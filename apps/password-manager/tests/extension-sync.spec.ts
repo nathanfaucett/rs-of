@@ -44,8 +44,8 @@ test("unpacked Chromium uploads, restores, and merges encrypted vault history wi
   async function signin({ popup, context, extensionId }: ExtensionLaunch) {
     await settings(popup).click();
     await popup.getByLabel("Sync Server URL").fill(nodeOrigin);
-    await popup.getByRole("button", { name: "Save Node URL" }).click();
-    await expect(popup.getByText("Node URL saved. Sign in to use it.")).toBeVisible();
+    await popup.getByRole("button", { name: "Save Sync Server URL" }).click();
+    await expect(popup.getByText("Sync Server URL saved.")).toBeVisible();
     const [tab] = await Promise.all([
       context.waitForEvent("page", { timeout: 30_000 }),
       popup.getByRole("button", { name: "Sign in to sync" }).click(),

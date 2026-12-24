@@ -6,6 +6,41 @@ const server = `ws://127.0.0.1:${DEVICES_SIGNAL_PORT}`;
 const socketUrl = `${server}/v1/ws`;
 const confirm = (page: Page) => page.getByRole("button", { name: "Confirm device", exact: true });
 
+test("invalid endpoints open advanced settings and block sync", async ({ page }) => {
+  const replacement = "https://replacement.test";
+  await page.route("**/setup/node", (route) => {
+    if (new URL(route.request().url()).origin !== replacement) {
+      return route.fulfill({ status: 404 });
+    }
+    return route.fulfill({ json: { state: "ready", idp: `${replacement}/idp`, storage: `${replacement}/storage` } });
+  });
+  await page.route(`${replacement}/**/health`, (route) => route.fulfill({ status: 200 }));
+  await page.goto("/settings");
+  const node = page.getByLabel("Sync Server URL", { exact: true });
+  const signaling = page.getByLabel("Signaling URL", { exact: true });
+  const signIn = page.getByRole("button", { name: "Sign in to sync" });
+  const add = page.getByRole("button", { name: "Add a device", exact: true });
+  await expect(node).toBeVisible();
+  await expect(signIn).toBeDisabled();
+  await expect(signaling).toBeVisible();
+  await expect(add).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Scan invitation" })).toBeEnabled();
+
+  await node.fill(replacement);
+  await page.getByRole("button", { name: "Save Sync Server URL" }).click();
+  await expect(signIn).toBeEnabled();
+  await signaling.fill(server);
+  await page.getByRole("button", { name: "Save signaling URL" }).click();
+  await expect(add).toBeEnabled();
+
+  await page.routeWebSocket(`${server}/v1/ws`, (socket) => socket.close());
+  await page.reload();
+  await expect(signaling).toBeVisible();
+  await expect(page.getByText("The signaling server did not answer", { exact: false })).toBeVisible();
+  await expect(add).toBeDisabled();
+  await expect(signIn).toBeEnabled();
+});
+
 async function openOptions(page: Page, name: string) {
   const summary = page.locator("summary").filter({ hasText: name });
   await expect(summary).toBeVisible();
@@ -415,7 +450,7 @@ devices(
     await saveSignalingUrl(first);
     await pair(first, second);
     await expect(second.getByRole("heading", { name: "Sync Server" })).toBeVisible();
-    await expect(second.getByRole("button", { name: "Sign In to Sync" })).toBeDisabled();
+    await expect(second.getByRole("button", { name: "Sign in to sync" })).toBeDisabled();
 
     await openOptions(second, "Device options");
     await second.getByRole("textbox", { name: "Device name", exact: true }).fill("My laptop");

@@ -29,67 +29,6 @@ export function suggestedDeviceName(userAgent: string, maxTouchPoints: number): 
   return /Mobile/i.test(userAgent) ? "Phone" : "Browser device";
 }
 
-export const deviceSettingsCopy = {
-  intro: "Sync automatically when both devices have the app open. No sign-in needed.",
-  roomNewText:
-    "Create a new Room for your devices, or join a Room with the 12-word code from one of your devices.",
-  roomSwitchText: "Data you bind to this Room will stop syncing with the server.",
-  createButton: "Create a new room",
-  newChainButton: "Start a new sync chain",
-  newChainText:
-    "Sync moves to a new Room. Devices in the old Room stop syncing with this profile. No data is erased.",
-  newChainConfirm: "Start the new sync chain",
-  resetChainButton: "Turn off device sync",
-  resetChainText:
-    "This removes the Room binding from this browser profile. You can create a Room or join one with a sync code again. Data on every device, including this one, stays as it is.",
-  resetChainConfirm: "Turn off device sync",
-  joinButton: "I have a sync code",
-  joinLabel: "Sync code",
-  joinSubmit: "Join this room",
-  allowButton: "Allow direct sync",
-  allowText:
-    "Finish binding this data to the Room. Approved devices can sync even when the app is locked.",
-
-  codeCopyButton: "Copy code",
-  codeCopied: "Code copied.",
-  codeKeepText: "Use this code to join the Room on another device.",
-  codeWarning: "Keep it private. It is not your data password.",
-  prerequisites:
-    "No connection server is set. Enter the address from your provider, or scan an invite from your other device.",
-
-  manualHeading: "Manual device approval",
-  manualText: "Manual approval applies to this device only. Approve the other device separately.",
-  manualKeyLabel: "This device’s public key",
-  manualPasteLabel: "Paste public key",
-  inviteButton: "Add a device",
-  scanButton: "Scan invitation",
-  cancelButton: "Cancel pairing",
-  listHeading: "Your other devices",
-
-  removeText:
-    "Removing a device stops exchange with it. It does not erase copies already on that device.",
-  removeButton: "Remove device",
-  retryRemoval: "Retry removal",
-  blockedRemoval: "Device is blocked here. Retry removal to save it.",
-  signalingLabel: "Signaling URL",
-  signalingText:
-    "Your devices meet here. Enter the signaling service base URL, including its mount path if it has one. Use wss://node.example.com/signaling for Unified or wss://signal.example.com for standalone. The URL and credentials are saved in this browser profile.",
-  signalingUsernameLabel: "Username (optional)",
-  signalingPasswordLabel: "Password (optional)",
-  saveSignalingButton: "Save signaling URL",
-  signalingUnreachable:
-    "The signaling server did not answer. Rooms meet there, so check the URL and the server, then retry.",
-  syncStatus: {
-    idle: "Waiting for your other devices",
-    connecting: "Connecting to your Room…",
-    signaling:
-      "The signaling server is not reachable. Rooms need it, so device sync waits for it. Local data is still available.",
-    syncing: "Synchronizing…",
-    synced: "Direct sync complete",
-    error: "Direct sync needs attention. Local data is still available.",
-  },
-};
-
 export interface DeviceSettingsProps<Mode extends DeviceSyncMode> {
   settingsPath: string;
   mode?: Mode;

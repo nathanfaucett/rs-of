@@ -26,11 +26,10 @@
     } from "@ofsdk/sdk";
     import QrScanner from "qr-scanner";
     import QRCode from "qrcode";
-    import { onMount, tick } from "svelte";
+    import { onMount, tick, untrack } from "svelte";
     import ConfirmDialog from "./ConfirmDialog.svelte";
     import {
         composeSignalingUrl,
-        deviceSettingsCopy as copy,
         type DevicePeer,
         type DeviceSettingsProps,
         type DeviceSyncStatus,
@@ -114,7 +113,16 @@
     const activeSignalingUrl = $derived(
         settings.signalingUrl || defaultSignalingUrl,
     );
-    const pairReady = $derived(!!activeSignalingUrl);
+    let verifiedSignalingUrl = $state("");
+    let signalingError = $state("");
+    let advancedConnection = $state(false);
+    const pairReady = $derived(
+        !!activeSignalingUrl && activeSignalingUrl === verifiedSignalingUrl,
+    );
+    const missingSignalingMessage =
+        "No connection server is set. Enter the address from your provider, or scan an invite from your other device.";
+    const unreachableSignalingMessage =
+        "The signaling server did not answer. Rooms meet there, so check the URL and the server, then retry.";
     const lifetime = new AbortController();
     const field =
         "w-full rounded-md border border-border bg-background p-2 font-mono";
@@ -172,6 +180,37 @@
         }
     }
 
+    function requireSignalingUrl(message: string) {
+        verifiedSignalingUrl = "";
+        signalingError = message;
+        advancedConnection = true;
+    }
+
+    $effect(() => {
+        const configured = activeSignalingUrl;
+        if (
+            !store ||
+            (configured && configured === untrack(() => verifiedSignalingUrl))
+        )
+            return;
+        let current = true;
+        if (!configured) requireSignalingUrl(missingSignalingMessage);
+        else {
+            signalingError = "";
+            void checkSignalingUrl(configured).then(
+                () => {
+                    if (current) verifiedSignalingUrl = configured;
+                },
+                () => {
+                    if (current) requireSignalingUrl(unreachableSignalingMessage);
+                },
+            );
+        }
+        return () => {
+            current = false;
+        };
+    });
+
     $effect(() => {
         const local = store;
         const selected = settings;
@@ -204,7 +243,7 @@
                 ? session.watch((status) => publish(status.peers))
                 : watchApprovedPeers(local.approvals, undefined, publish);
         }
-        if (!settings.roomId || !activeSignalingUrl)
+        if (!settings.roomId || !pairReady)
             return watchApprovedPeers(local.approvals, undefined, publish);
         return watchPeerPresence(
             {
@@ -426,12 +465,14 @@
             // The server is checked before the URL is trusted for sync and pairing.
             await checkSignalingUrl(signaling);
         } catch {
-            fail(copy.signalingUnreachable);
+            fail(unreachableSignalingMessage);
             saving = false;
             return;
         }
         try {
             await saveSettings({ ...local.settings, signalingUrl: signaling });
+            verifiedSignalingUrl = signaling;
+            signalingError = "";
             showSignalingUrl(signaling);
             note("Signaling URL saved", "success");
         } catch (cause) {
@@ -494,10 +535,16 @@
 
     async function start(invitation?: PairingInvitation) {
         const local = store;
-        if (!local || starting || pairing || (!invitation && mode && !consent)) return;
+        if (
+            !local ||
+            starting ||
+            pairing ||
+            (!invitation && (!pairReady || (mode && !consent)))
+        )
+            return;
         const signalingUrl = invitation?.signalingUrl ?? activeSignalingUrl;
         if (!signalingUrl) {
-            fail(copy.prerequisites);
+            fail(missingSignalingMessage);
             return;
         }
         cameraOpen = false;
@@ -512,7 +559,11 @@
                 // A Room joins on the signaling server, so prove it answers first.
                 await checkSignalingUrl(signalingUrl);
             } catch {
-                if (!controller.signal.aborted) fail(copy.signalingUnreachable);
+                if (!controller.signal.aborted) {
+                    if (signalingUrl === activeSignalingUrl)
+                        requireSignalingUrl(unreachableSignalingMessage);
+                    fail(unreachableSignalingMessage);
+                }
                 return;
             }
             if (controller.signal.aborted) return;
@@ -723,7 +774,7 @@
             failedRemoval = "";
         } catch {
             failedRemoval = key;
-            fail(copy.blockedRemoval);
+            fail("Device is blocked here. Retry removal to save it.");
         } finally {
             saving = false;
         }
@@ -734,7 +785,15 @@
         }
     }
 
-    const syncStatusText = $derived(copy.syncStatus[directStatus]);
+    const syncStatusText = $derived({
+    idle: "Waiting for your other devices",
+    connecting: "Connecting to your Room…",
+    signaling:
+      "The signaling server is not reachable. Rooms need it, so device sync waits for it. Local data is still available.",
+    syncing: "Synchronizing…",
+    synced: "Direct sync complete",
+    error: "Direct sync needs attention. Local data is still available.",
+    }[directStatus]);
     /** This profile's data travels in the Room only after this profile consents to it. */
     const consent = $derived(!!mode && mode.roomId === settings.roomId);
 </script>
@@ -789,14 +848,14 @@
         disabled={saving || starting || !!pairing || cameraOpen}
         onclick={() => (cameraOpen = true)}
     >
-        {copy.scanButton}
+        Scan invitation
     </Button>
 {/snippet}
 
 {#snippet codeCard()}
     {#if roomCode || (settings.roomId && generated)}
         <label class="grid gap-1 text-sm">
-            {copy.joinLabel}
+            Sync code
             <textarea
                 class={field}
                 readonly
@@ -811,19 +870,19 @@
                 disabled={saving}
                 onclick={() => void copyPhrase()}
             >
-                {copy.codeCopyButton}
+                Copy code
             </Button>
         </div>
         <p class="text-sm text-muted-foreground">
-            {copied ? copy.codeCopied : copy.codeKeepText}
-            {copy.codeWarning}
+            {copied ? "Code copied." : "Use this code to join the Room on another device."}
+            Keep it private. It is not your data password.
         </p>
     {/if}
 {/snippet}
 
 <section class="grid gap-4" aria-label="Devices">
     <h2 class="text-lg font-semibold">Sync with your devices</h2>
-    <p class="text-sm text-muted-foreground">{copy.intro}</p>
+    <p class="text-sm text-muted-foreground">Sync automatically when both devices have the app open. No sign-in needed.</p>
     {#if store}
         {#if !settings.roomId}
             <div class="flex flex-wrap gap-2">
@@ -838,7 +897,7 @@
                 </Button>
                 {@render scanButton()}
             </div>
-            {#if authenticated}<p class="text-sm">{copy.roomSwitchText}</p>{/if}
+            {#if authenticated}<p class="text-sm">Data you bind to this Room will stop syncing with the server.</p>{/if}
         {/if}
         {#if starting || pairing}
             <Button
@@ -857,7 +916,7 @@
                     else pairing.cancel();
                 }}
             >
-                {copy.cancelButton}
+                Cancel pairing
             </Button>
             <p role="status" class="text-sm text-muted-foreground">
                 {#if starting && !pairing}Connecting…
@@ -904,7 +963,7 @@
                 <p class="text-sm">Device sync is on.</p>
                 {@render resourceStatus(directStatus, syncStatusText)}
             {:else}
-                <p class="text-sm">{copy.allowText}</p>
+                <p class="text-sm">Finish binding this data to the Room. Approved devices can sync even when the app is locked.</p>
                 <div>
                     <Button
                         variant="secondary"
@@ -912,7 +971,7 @@
                         disabled={!pairReady || saving}
                         onclick={() => void allowDirect()}
                     >
-                        {copy.allowButton}
+                        Allow direct sync
                     </Button>
                 </div>
             {/if}
@@ -933,13 +992,13 @@
                             newChain = true;
                         }}
                     >
-                        {copy.newChainButton}
+                        Start a new sync chain
                     </Button>
                     <ConfirmDialog
                         bind:open={newChain}
-                        title={copy.newChainButton}
-                        description={copy.newChainText}
-                        confirmLabel={copy.newChainConfirm}
+                        title="Start a new sync chain"
+                        description="Sync moves to a new Room. Devices in the old Room stop syncing with this profile. No data is erased."
+                        confirmLabel="Start the new sync chain"
                         busy={saving}
                         onconfirm={() => void newSyncChain()}
                     />
@@ -957,13 +1016,13 @@
                                 resetChain = true;
                             }}
                         >
-                            {copy.resetChainButton}
+                            Turn off device sync
                         </Button>
                         <ConfirmDialog
                             bind:open={resetChain}
-                            title={copy.resetChainButton}
-                            description={copy.resetChainText}
-                            confirmLabel={copy.resetChainConfirm}
+                            title="Turn off device sync"
+                            description="This removes the Room binding from this browser profile. You can create a Room or join one with a sync code again. Data on every device, including this one, stays as it is."
+                            confirmLabel="Turn off device sync"
                             busy={saving}
                             onconfirm={() => void resetSyncChainNow()}
                         />
@@ -982,7 +1041,7 @@
                             cameraOpen}
                         onclick={() => void start()}
                     >
-                        {copy.inviteButton}
+                        Add a device
                     </Button>
                     {@render scanButton()}
                 </div>
@@ -1066,7 +1125,7 @@
             </div>
 
             <div class="grid gap-2 border-t border-border pt-4">
-                <h3 class="text-sm font-semibold">{copy.listHeading}</h3>
+                <h3 class="text-sm font-semibold">Your other devices</h3>
                 {#if peers.length}
                     <ul
                         class="divide-y divide-border overflow-hidden rounded-lg border border-border"
@@ -1182,7 +1241,7 @@
                                                 confirmRemoval = true;
                                             }}
                                         >
-                                            {copy.removeButton}
+                                            Remove device
                                         </Button>
                                     </div>
                                 </details>
@@ -1198,9 +1257,9 @@
                 {/if}
                 <ConfirmDialog
                     bind:open={confirmRemoval}
-                    title={copy.removeButton}
-                    description={copy.removeText}
-                    confirmLabel={copy.removeButton}
+                    title="Remove device"
+                    description="Removing a device stops exchange with it. It does not erase copies already on that device."
+                    confirmLabel="Remove device"
                     busy={saving}
                     onconfirm={() => {
                         const key = removalKey;
@@ -1222,7 +1281,7 @@
                             disabled={saving}
                             onclick={() => void remove(failedRemoval)}
                         >
-                            {copy.retryRemoval}
+                            Retry removal
                         </Button>
                     </div>
                 {/if}
@@ -1233,7 +1292,7 @@
                     Use a sync code instead
                 </summary>
                 <p class="my-2 text-sm text-muted-foreground">
-                    {copy.roomNewText}
+                    Create a new Room for your devices, or join a Room with the 12-word code from one of your devices.
                 </p>
                 {#if entering}
                     <form
@@ -1244,7 +1303,7 @@
                         }}
                     >
                         <label class="grid gap-1 text-sm">
-                            {copy.joinLabel}
+                            Sync code
                             <textarea
                                 class={field}
                                 bind:value={phrase}
@@ -1259,7 +1318,7 @@
                                 type="submit"
                                 disabled={!pairReady || saving}
                             >
-                                {copy.joinSubmit}
+                                Join this room
                             </Button>
                             <Button
                                 variant="secondary"
@@ -1282,7 +1341,7 @@
                             disabled={!pairReady || saving}
                             onclick={() => void startDirectSync()}
                         >
-                            {copy.createButton}
+                            Create a new room
                         </Button>
                         <Button
                             variant="secondary"
@@ -1290,13 +1349,13 @@
                             disabled={!pairReady || saving}
                             onclick={() => (entering = true)}
                         >
-                            {copy.joinButton}
+                            I have a sync code
                         </Button>
                     </div>
                 {/if}
             </details>
         {/if}
-        <details open={!pairReady}>
+        <details bind:open={advancedConnection}>
             <summary class="cursor-pointer text-sm font-medium">
                 Advanced connection settings
             </summary>
@@ -1308,7 +1367,7 @@
                 }}
             >
                 <label class="grid gap-1 text-sm">
-                    {copy.signalingLabel}
+                    Signaling URL
                     <input
                         class={field}
                         inputmode="url"
@@ -1322,7 +1381,7 @@
                 </label>
                 <div class="grid gap-2 sm:grid-cols-2">
                     <label class="grid gap-1 text-sm">
-                        {copy.signalingUsernameLabel}
+                        Username (optional)
                         <input
                             class={field}
                             name="signaling-username"
@@ -1333,7 +1392,7 @@
                         />
                     </label>
                     <label class="grid gap-1 text-sm">
-                        {copy.signalingPasswordLabel}
+                        Password (optional)
                         <input
                             class={field}
                             type="password"
@@ -1344,7 +1403,7 @@
                     </label>
                 </div>
                 <p class="text-sm text-muted-foreground">
-                    {copy.signalingText}
+                    Your devices meet here. Enter the signaling service base URL, including its mount path if it has one. Use wss://node.example.com/signaling for Unified or wss://signal.example.com for standalone. The URL and credentials are saved in this browser profile.
                 </p>
                 <div>
                     <Button
@@ -1352,20 +1411,20 @@
                         type="submit"
                         disabled={saving || starting || !!pairing}
                     >
-                        {copy.saveSignalingButton}
+                        Save signaling URL
                     </Button>
                 </div>
             </form>
             {#if settings.roomId}
                 <details class="mt-3 border-t border-border pt-3">
                     <summary class="text-sm font-semibold">
-                        {copy.manualHeading}
+                        Manual device approval
                     </summary>
                     <p class="text-sm text-muted-foreground">
-                        {copy.manualText}
+                        Manual approval applies to this device only. Approve the other device separately.
                     </p>
                     <label class="grid gap-1 text-sm">
-                        {copy.manualKeyLabel}
+                        This device’s public key
                         <input
                             class={field}
                             readonly
@@ -1380,7 +1439,7 @@
                         }}
                     >
                         <label class="grid gap-1 text-sm">
-                            {copy.manualPasteLabel}
+                            Paste public key
                             <input class={field} bind:value={pasted} required />
                         </label>
                         <div>
@@ -1396,8 +1455,11 @@
                 </details>
             {/if}
         </details>
-        {#if !pairReady}<p class="text-sm text-muted-foreground">
-                {copy.prerequisites}
+        {#if signalingError}<p
+                role="status"
+                class="text-sm text-muted-foreground"
+            >
+                {signalingError}
             </p>{/if}
     {:else}
         {@render codeCard()}

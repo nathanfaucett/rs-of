@@ -1,7 +1,6 @@
 <script lang="ts">
 import { Lock } from "@lucide/svelte";
-import { checkNodeHealth } from "@ofsdk/sdk";
-import { Alert, Button, buttonVariants, Card, PageHeader } from "@ofsdk/ui";
+import { Alert, Button, buttonVariants, Card, PageHeader, SyncServerSettings } from "@ofsdk/ui";
 
 import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
@@ -14,62 +13,6 @@ import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
 
-let signingOut = $state(false);
-let signingIn = $state(false);
-let nodeOrigin = $state(application.nodeOrigin);
-let nodeOverridden = $state(application.nodeOriginOverridden);
-let nodeError = $state<string | null>(null);
-let nodeSaved = $state(false);
-let nodeSaving = $state(false);
-let serverSettingsOpen = $state(isExtension && !application.isSignedIn);
-
-function saveNodeOrigin(event: SubmitEvent) {
-	event.preventDefault();
-	if (nodeSaving) return;
-	nodeSaving = true;
-	nodeError = null;
-	nodeSaved = false;
-	void (async () => {
-		try {
-			const normalized = normalizeNodeOrigin(nodeOrigin);
-			await checkNodeHealth(normalized);
-			application.setNodeOrigin(normalized);
-			nodeOrigin = application.nodeOrigin;
-			nodeOverridden = application.nodeOriginOverridden;
-			nodeSaved = true;
-		} catch (cause) {
-			nodeError = cause instanceof Error ? cause.message : "Could not save the Node URL.";
-		} finally {
-			nodeSaving = false;
-		}
-	})();
-}
-
-function resetNodeOrigin() {
-	if (nodeSaving) return;
-	nodeSaving = true;
-	nodeError = null;
-	nodeSaved = false;
-	try {
-		application.resetNodeOrigin();
-		nodeOrigin = application.nodeOrigin;
-		nodeOverridden = false;
-	} catch (cause) {
-		nodeError = cause instanceof Error ? cause.message : "Could not reset the Node URL.";
-	} finally {
-		nodeSaving = false;
-	}
-}
-
-async function signOut() {
-	signingOut = true;
-	try { await application.signout(); } finally { signingOut = false; }
-}
-
-async function signIn() {
-	signingIn = true;
-	try { await application.signin(); } finally { signingIn = false; }
-}
 let vaultData = $derived(vaultStateModule.vaultData);
 </script>
 
@@ -78,6 +21,18 @@ let vaultData = $derived(vaultStateModule.vaultData);
 <div class="min-w-0">
 	<div class="grid w-full min-w-0  gap-6">
 		<PageHeader title="Settings" description="Manage vault protection, item export, and direct device sync." />
+		<Card><DeviceSettings /></Card>
+		<SyncServerSettings account={application} normalizeOrigin={normalizeNodeOrigin} signedIn={application.isSignedIn} showAdvanced={isExtension}>
+		  <SyncStatus />
+		  {#if isExtension && application.isSignedIn}
+		    <p role="status">Storage sync: {application.syncStatus}</p>
+		  {/if}
+		  {#if isExtension}
+		    {#each Object.entries(application.syncErrors) as [database, failure] (database)}
+		      <Alert tone="danger">{failure}</Alert>
+		    {/each}
+		  {/if}
+		</SyncServerSettings>
 		{#if vaultData}
 			<Card title="Automatic lock">
 				<LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
@@ -103,62 +58,5 @@ let vaultData = $derived(vaultStateModule.vaultData);
 		{:else}
 			<div><a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/")}>Back to vault selector</a></div>
 		{/if}
-		<Card><DeviceSettings /></Card>
-		<Card title="Sync Server" description="Optional. Sign in to sync encrypted vault data with your server. Your master password stays local.">
-			<div class="grid gap-3">
-				<SyncStatus />
-				<details bind:open={serverSettingsOpen}>
-				<summary class="cursor-pointer text-sm font-medium">Advanced server settings</summary>
-				<form class="mt-2 grid gap-1 text-sm" onsubmit={saveNodeOrigin}>
-					<label class="font-medium" for="node-origin">{isExtension ? "Sync Server URL" : "Node URL"}</label>
-					<input
-						id="node-origin"
-						class="w-full rounded-md border border-border bg-background p-2 font-mono"
-						inputmode="url"
-						name="node-origin"
-						autocomplete="off"
-						spellcheck="false"
-						placeholder="https://unified.localhost:1355"
-						bind:value={nodeOrigin}
-						disabled={application.isSignedIn || nodeSaving}
-						oninput={() => { nodeSaved = false; nodeError = null; }}
-						required
-					/>
-					<p class="text-xs text-muted-foreground">
-						{application.isSignedIn
-							? "Sign out to change the Node this browser signs in to."
-							: "The Node this browser signs in to. Use it to point at another Node when sign-in is unavailable."}
-					</p>
-					{#if nodeError}<p class="text-xs text-destructive">{nodeError}</p>{/if}
-					{#if nodeSaved}<p class="text-xs text-muted-foreground">Node URL saved. Sign in to use it.</p>{/if}
-					<div class="flex flex-wrap gap-2 pt-1">
-						<Button variant="secondary" size="sm" type="submit" disabled={application.isSignedIn || nodeSaving}>
-							{nodeSaving ? "Checking…" : "Save Node URL"}
-						</Button>
-						{#if nodeOverridden}
-							<Button variant="ghost" size="sm" type="button" disabled={application.isSignedIn || nodeSaving} onclick={resetNodeOrigin}>
-								Reset to default
-							</Button>
-						{/if}
-					</div>
-				</form>
-				</details>
-				{#if isExtension && application.error}<Alert tone="danger">{application.error}</Alert>{/if}
-				{#if isExtension && application.isSignedIn}
-					<p role="status">Storage sync: {application.syncStatus}</p>
-				{/if}
-				{#if isExtension}
-					{#each Object.entries(application.syncErrors) as [database, failure] (database)}
-						<Alert tone="danger">{failure}</Alert>
-					{/each}
-				{/if}
-				{#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
-				{#if application.isSignedIn || application.logoutError}
-					<Button variant="secondary" class="justify-self-start" disabled={signingOut} onclick={signOut}>{signingOut ? "Signing out…" : application.logoutError ? "Retry sign-out" : "Sign out"}</Button>
-				{:else}
-					<Button variant="secondary" class="justify-self-start" disabled={signingIn} onclick={signIn}>{signingIn ? "Redirecting…" : "Sign in to sync"}</Button>
-				{/if}
-			</div>
-		</Card>
 	</div>
 </div>

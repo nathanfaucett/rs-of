@@ -300,7 +300,7 @@ async function signInFromLogger(page: Page, usernameValue: string, passwordValue
   await page.goto(loggerOrigin);
   await page.waitForLoadState("networkidle");
   await page.getByRole("link", { name: "Settings", exact: true }).click();
-  await page.getByRole("button", { name: "Sign In to Sync" }).click();
+  await page.getByRole("button", { name: "Sign in to sync" }).click();
   await page.waitForURL((url) => url.origin !== new URL(loggerOrigin).origin, { timeout: 60_000 });
 
   for (let step = 0; step < 5 && new URL(page.url()).origin !== loggerOrigin; step++) {
@@ -343,7 +343,7 @@ async function signInFromLogger(page: Page, usernameValue: string, passwordValue
 
   await expect(page).toHaveURL(loggerOrigin, { timeout: 60_000 });
   await page.getByRole("link", { name: "Settings", exact: true }).click();
-  await expect(page.getByRole("button", { name: "Sign Out", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
 }
 
 function changedEntryValues(before: RemoteSnapshot, after: RemoteSnapshot): boolean {
@@ -553,9 +553,9 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
         { cause }
       );
     }
-    await expect(page.getByRole("button", { name: "Sign Out", exact: true })).toBeVisible();
-    await page.getByRole("button", { name: "Sign Out", exact: true }).click();
-    await expect(page.getByRole("button", { name: "Sign In to Sync" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
     await expect(page.getByRole("link", { name: /Diary/ }).first()).toBeVisible();
     const exchangesAfterSignOut = storageIdentity.exchangeCount;
     await page.waitForTimeout(1500);
@@ -909,7 +909,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     }
     await merged.page.getByRole("link", { name: "All Logs" }).click();
     await merged.page.getByRole("link", { name: "Settings", exact: true }).click();
-    await merged.page.getByRole("button", { name: "Sign Out", exact: true }).click();
+    await merged.page.getByRole("button", { name: "Sign out", exact: true }).click();
     await merged.context.setOffline(true);
     await merged.page.getByRole("link", { name: /^Meals/ }).click();
     const localImage = merged.page.getByRole("img", { name: "Attachment", exact: true });
@@ -1397,7 +1397,7 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
       });
     await stallStorage(other);
     await other.goto(new URL("/settings", loggerOrigin).href);
-    await expect(other.getByRole("button", { name: "Sign Out", exact: true })).toBeVisible();
+    await expect(other.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
     await expect
       .poll(() => sessions.some(({ received, closed }) => received && !closed), {
         timeout: 60_000,
@@ -1426,7 +1426,7 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
     expect(newCode.split(" ")).toHaveLength(12);
     await expect(other.getByLabel("Sync code")).toHaveValue(newCode);
     for (const current of [page, other]) {
-      await expect(current.getByRole("button", { name: "Sign Out", exact: true })).toBeVisible();
+      await expect(current.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
       await current.bringToFront();
       await current.evaluate(() => window.dispatchEvent(new Event("online")));
       await expect(

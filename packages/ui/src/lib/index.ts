@@ -18,6 +18,7 @@ export { default as ConfirmDialog } from "./ConfirmDialog.svelte";
 export { cardVariants } from "./card-variants";
 export { checkboxGroupVariants, checkboxVariants } from "./checkbox-variants";
 
+export { default as SyncServerSettings } from "./SyncServerSettings.svelte";
 export { default as DeviceSettings } from "./DeviceSettings.svelte";
 export type { DialogProps } from "./Dialog.svelte";
 export { default as Dialog } from "./Dialog.svelte";
