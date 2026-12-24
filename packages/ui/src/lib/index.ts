@@ -17,8 +17,6 @@ export type { ConfirmDialogProps } from "./ConfirmDialog.svelte";
 export { default as ConfirmDialog } from "./ConfirmDialog.svelte";
 export { cardVariants } from "./card-variants";
 export { checkboxGroupVariants, checkboxVariants } from "./checkbox-variants";
-
-export { default as SyncServerSettings } from "./SyncServerSettings.svelte";
 export { default as DeviceSettings } from "./DeviceSettings.svelte";
 export type { DialogProps } from "./Dialog.svelte";
 export { default as Dialog } from "./Dialog.svelte";
@@ -76,6 +74,7 @@ export type { SelectProps } from "./Select.svelte";
 export { default as Select } from "./Select.svelte";
 export type { SidebarItem, SidebarProps } from "./Sidebar.svelte";
 export { default as Sidebar } from "./Sidebar.svelte";
+export { default as SyncServerSettings } from "./SyncServerSettings.svelte";
 export type { SyncChannelStatus, SyncStatusProps } from "./SyncStatus.svelte";
 export { default as SyncStatus } from "./SyncStatus.svelte";
 export type { TextareaProps } from "./Textarea.svelte";

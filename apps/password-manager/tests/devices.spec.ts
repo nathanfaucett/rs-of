@@ -14,7 +14,9 @@ test("invalid endpoints open advanced settings and block sync", async ({ page })
     if (new URL(route.request().url()).origin !== replacement) {
       return route.fulfill({ status: 404 });
     }
-    return route.fulfill({ json: { state: "ready", idp: `${replacement}/idp`, storage: `${replacement}/storage` } });
+    return route.fulfill({
+      json: { state: "ready", idp: `${replacement}/idp`, storage: `${replacement}/storage` },
+    });
   });
   await page.route(`${replacement}/**/health`, (route) => route.fulfill({ status: 200 }));
   await page.goto("/settings");
@@ -38,7 +40,9 @@ test("invalid endpoints open advanced settings and block sync", async ({ page })
   await page.routeWebSocket(`${server}/v1/ws`, (socket) => socket.close());
   await page.reload();
   await expect(signaling).toBeVisible();
-  await expect(page.getByText("The signaling server did not answer", { exact: false })).toBeVisible();
+  await expect(
+    page.getByText("The signaling server did not answer", { exact: false })
+  ).toBeVisible();
   await expect(add).toBeDisabled();
   await expect(signIn).toBeEnabled();
 });

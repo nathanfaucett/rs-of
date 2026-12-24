@@ -260,10 +260,10 @@ export async function openReceivingProfile(browser: Browser, username: string, p
     const sockets: string[] = [];
     receiver.on("websocket", (socket) => sockets.push(socket.url()));
     await receiver.goto(`${passwordManagerOrigin}/settings`);
-    const advanced = receiver.locator("details").filter({ has: receiver.getByText("Advanced server settings", { exact: true }) });
-    if (!(await advanced.evaluate((element: HTMLDetailsElement) => element.open))) {
-      await advanced.locator("summary").click();
-    }
+    await expect(
+      receiver.getByText("Check the URL in Advanced server settings.", { exact: false })
+    ).toBeVisible();
+    await expect(receiver.getByLabel("Sync Server URL")).toBeVisible();
     await receiver.getByLabel("Sync Server URL").fill(joinedNodeOrigin);
     await receiver.getByRole("button", { name: "Save Sync Server URL" }).click();
     await expect(receiver.getByText("Sync Server URL saved.")).toBeVisible();
