@@ -130,7 +130,7 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   await expect(page.getByText("Photo needs at least 1 image.", { exact: true })).toBeVisible();
 
   // The image control states the one-photo limit before a photo is attached.
-  await expect(page.getByText("0 of 1 image · at most 10 per Entry, 5 MiB each")).toBeVisible();
+  await expect(page.getByText("0 of 1 image · up to 5 MiB each")).toBeVisible();
 
   // Attach one photo, caption it, and note the meal.
   await page.locator('[data-testid="image-file-input"]').setInputFiles({
@@ -139,7 +139,7 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
     buffer: png,
   });
   await expect(page.getByRole("img", { name: "New attachment preview" })).toBeVisible();
-  await expect(page.getByText("1 of 1 image · at most 10 per Entry, 5 MiB each")).toBeVisible();
+  await expect(page.getByText("1 of 1 image · up to 5 MiB each")).toBeVisible();
   await page.getByLabel("Image caption").fill("Lunch salad");
   await page.getByLabel("Notes", { exact: true }).fill("With avocado");
 
@@ -150,7 +150,7 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
     buffer: png,
   });
   await expect(page.getByRole("alert")).toHaveText(
-    "At most 1 image per Entry (application limit 10, 5 MiB each)."
+    "At most 1 image for this field."
   );
   // The kept photo keeps its preview; the caption is already shown as its name.
   await expect(page.getByRole("img", { name: "Lunch salad" })).toBeVisible();

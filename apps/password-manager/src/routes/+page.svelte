@@ -18,6 +18,7 @@ const minimumPasswordLength = 8;
 let password = $state("");
 let confirmPassword = $state("");
 let showPassword = $state(false);
+let showConfirmation = $state(false);
 let vaultName = $state("");
 let error = $state("");
 let busy = $state(false);
@@ -116,7 +117,6 @@ function selectVault(identity: VaultIdentity) {
     showPassword = false;
     error = "";
     password = "";
-    showPassword = false;
     vaultStateModule.state = { status: "unlock-vault", identity };
 }
 
@@ -132,6 +132,8 @@ function showCreateVault(account = false) {
     error = "";
     password = "";
     confirmPassword = "";
+    showPassword = false;
+    showConfirmation = false;
     vaultName = "";
     if (switchable) creatingInSession = true;
     else vaultStateModule.state = { status: "create-vault" };
@@ -268,7 +270,7 @@ const title = $derived(creating ? "Create vault | Password Manager"
                                 <Input
                                     {...control}
                                     bind:value={confirmPassword}
-                                    type={showPassword ? "text" : "password"}
+                                    type={showConfirmation ? "text" : "password"}
                                     autocomplete="new-password"
                                     disabled={busy}
                                     class="flex-1"
@@ -278,12 +280,12 @@ const title = $derived(creating ? "Create vault | Password Manager"
                                     size="md"
                                     class="self-end"
                                     type="button"
-                                    onclick={() => (showPassword = !showPassword)}
-                                    aria-label={showPassword ? "Hide master password" : "Show master password"}
-                                    aria-pressed={showPassword}
+                                    onclick={() => (showConfirmation = !showConfirmation)}
+                                    aria-label={showConfirmation ? "Hide confirmation password" : "Show confirmation password"}
+                                    aria-pressed={showConfirmation}
                                     disabled={busy}
                                 >
-                                    {#if showPassword}<EyeOff class="w-5 h-5" />{:else}<Eye class="w-5 h-5" />{/if}
+                                    {#if showConfirmation}<EyeOff class="w-5 h-5" />{:else}<Eye class="w-5 h-5" />{/if}
                                 </Button>
                             </div>
                         {/snippet}

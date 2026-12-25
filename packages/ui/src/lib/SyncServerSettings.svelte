@@ -163,7 +163,7 @@ async function signOut() {
       </form>
     </details>
     {#if endpointError}<Alert tone="warning">{endpointError} Check the URL in Advanced server settings.</Alert>{/if}
-    {#if account.error}<Alert tone="warning">{account.error}</Alert>{/if}
+    {#if account.error && account.error !== endpointError}<Alert tone="warning">{account.error}</Alert>{/if}
     {#if account.logoutError}<Alert tone="danger">{account.logoutError}</Alert>{/if}
     {#if account.setupUrl}
       <a class="text-sm font-medium text-primary underline-offset-4 hover:underline" href={account.setupUrl}>Finish Node Setup</a>

@@ -50,7 +50,7 @@ let previews = $state<Map<string, string>>(new Map());
 
 function limitMessage(): string {
   const count = config.maxCount;
-  return `At most ${count} image${count === 1 ? "" : "s"} per Entry (application limit ${maxAttachmentsPerField}, ${maxImageBytes / (1024 * 1024)} MiB each).`;
+  return `At most ${count} image${count === 1 ? "" : "s"} for this field.`;
 }
 
 async function addFiles(files: FileList | null, input: HTMLInputElement | undefined) {
@@ -156,8 +156,8 @@ function setCaption(id: string, caption: string) {
     </Button>
   </div>
   <span class="text-xs text-muted-foreground">
-    {attachmentIds.length} of {config.maxCount} image{config.maxCount === 1 ? "" : "s"} · at most
-    {maxAttachmentsPerField} per Entry, {maxImageBytes / (1024 * 1024)} MiB each
+    {attachmentIds.length} of {config.maxCount} image{config.maxCount === 1 ? "" : "s"} · up to
+    {maxImageBytes / (1024 * 1024)} MiB each
   </span>
   {#if error}<p class="text-xs text-red-500" role="alert">{error}</p>{/if}
   <ul class="flex flex-col gap-2">
