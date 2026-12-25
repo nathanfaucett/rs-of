@@ -12,10 +12,9 @@ async fn memory_contract() {
 async fn file_contract() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let path = directory.path().join("contract.redb");
-    {
-        let database = Database::open(&path).expect("open database");
-        exercise(&database).await;
-    }
+    let database = Database::open(&path).expect("open database");
+    exercise(&database).await;
+    drop(database);
     let database = Database::open_existing(&path).expect("reopen database");
     assert_eq!(
         database.client().scan_all().await.expect("retained state"),
@@ -129,12 +128,9 @@ async fn file_writer_deadline_expires_while_another_transaction_holds_admission(
         Err(Error::Timeout)
     );
     writer.rollback().await.expect("release admission");
-    assert!(
-        client
-            .scan_all()
-            .await
-            .expect("read committed state")
-            .is_empty()
+    assert_eq!(
+        client.scan_all().await.expect("read committed state"),
+        [] as [(String, Value); 0]
     );
     timed
         .set("new", true, None)

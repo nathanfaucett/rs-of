@@ -6,8 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] Public KV tests cover native memory, Redb, and browser IndexedDB behavior for reads, scans, expiry, transactions, tombstones, and generations.
-- [ ] Stale transactions, failed commits, deadline expiry, and browser issued commits have explicit public outcomes.
-- [ ] Engine types, storage tables, B-trees, and browser store handles remain absent from public caller examples.
-- [ ] A real public contract test passes for transaction commit, rollback, delete recreation, expiry, and structured errors.
-- [ ] Browser cross-tab and cross-worker limitations are documented without false local notification claims.
+- [x] Public KV tests cover native memory, Redb, and browser IndexedDB behavior for reads, scans, expiry, transactions, tombstones, and generations.
+- [x] Stale transactions, failed commits, deadline expiry, and browser issued commits have explicit public outcomes.
+- [x] Engine types, storage tables, B-trees, and browser store handles remain absent from public caller examples.
+- [x] A real public contract test passes for transaction commit, rollback, delete recreation, expiry, and structured errors.
+- [x] Browser cross-tab and cross-worker limitations are documented without false local notification claims.
