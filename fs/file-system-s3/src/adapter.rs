@@ -142,7 +142,7 @@ impl ContentAdapter for S3ContentAdapter {
 }
 
 // Provider errors can include private endpoints, keys, or request details.
-fn provider_error(error: &object_store::Error) -> Error {
+const fn provider_error(error: &object_store::Error) -> Error {
     match error {
         object_store::Error::PermissionDenied { .. }
         | object_store::Error::Unauthenticated { .. } => Error::PermissionDenied,

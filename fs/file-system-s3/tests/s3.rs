@@ -1,4 +1,4 @@
-use std::time::Duration;
+use std::{io::ErrorKind, time::Duration};
 
 use bytes::Bytes;
 use file_system::{ContentAdapter, ContentRevision, Error};
@@ -178,5 +178,5 @@ async fn interrupted_puts_and_gets_are_safe_to_retry() {
 }
 
 fn assert_timeout(error: Error) {
-    assert!(matches!(error, Error::Io(e) if e.kind() == std::io::ErrorKind::TimedOut));
+    assert!(matches!(error, Error::Io(e) if e.kind() == ErrorKind::TimedOut));
 }
