@@ -6,8 +6,7 @@ use std::{
 
 use automerge::{AutoCommit, ChangeHash, ROOT, ReadDoc};
 use btree::{
-    BTree, BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeSignal,
-    StorageInvalidation,
+    BTree, BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeSignal, StorageInvalidation,
 };
 use btree_automerge::{
     AutomergeBTreeTransaction, AutomergeChangeStore, DocumentChangeKey, ThresholdPolicy, hash_heads,
@@ -782,5 +781,4 @@ mod tests {
         let store = KvStore::new(InMemoryBTree::new(), provider);
         let _tx = block_on(store.transaction()).unwrap();
     }
-
 }

@@ -182,8 +182,8 @@ impl HistorySession<'_> {
         };
         resource
             .session(sync_stage(|| async {
-            native_stage_factory(resource)
-                .map_err(|error| SyncError::Staging(error.to_string()))?;
+                native_stage_factory(resource)
+                    .map_err(|error| SyncError::Staging(error.to_string()))?;
                 let engine = resource
                     .read()
                     .await

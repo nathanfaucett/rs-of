@@ -21,10 +21,7 @@ use axum::{
 };
 use ofdb_sql::{
     Database, SessionConfig, SyncRole, SyncTransport,
-    history::{
-        DEFAULT_MAX_SESSION_BYTES, HistoryPublication, HistoryRevision,
-        SyncError,
-    },
+    history::{DEFAULT_MAX_SESSION_BYTES, HistoryPublication, HistoryRevision, SyncError},
 };
 use serde::{Deserialize, Serialize};
 use storage_service::{MemberRole, ResourceOwner, database_runtime::DatabaseRuntime};

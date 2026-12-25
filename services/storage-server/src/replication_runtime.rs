@@ -621,7 +621,6 @@ impl ReplicationHost {
             tokio::time::sleep(jittered(retry)).await;
             retry = (retry * 2).min(Duration::from_secs(30));
         }
-
     }
 }
 

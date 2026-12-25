@@ -1839,9 +1839,9 @@ where
         let mut payloads = Vec::with_capacity(ids.len());
         for id in ids {
             let hash: [u8; 32] =
-                id.0.as_slice()
-                    .try_into()
-                    .map_err(|error| EngineError::custom(format!("Invalid sync change ID: {error}")))?;
+                id.0.as_slice().try_into().map_err(|error| {
+                    EngineError::custom(format!("Invalid sync change ID: {error}"))
+                })?;
             let Some(change) = document.get_change_by_hash(&automerge::ChangeHash(hash)) else {
                 return Ok(None);
             };

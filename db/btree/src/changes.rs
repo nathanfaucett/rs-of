@@ -320,7 +320,11 @@ impl ChangeSubscription {
         }
         for &(source_index, revision) in &work.revisions {
             if let Some(source) = self.sources.get_mut(source_index) {
-                source.cursor = Some(source.cursor.map_or(revision, |cursor| cursor.max(revision)));
+                source.cursor = Some(
+                    source
+                        .cursor
+                        .map_or(revision, |cursor| cursor.max(revision)),
+                );
             }
         }
         true

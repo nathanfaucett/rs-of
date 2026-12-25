@@ -2691,8 +2691,7 @@ where
         // when metadata must travel with them.
         if remote.is_none_or(|remote| {
             remote.metadata_digest != engine::DocumentDigest::from_parts(b"", &summary.metadata)
-        })
-        {
+        }) {
             snapshot_requests.push(SyncSnapshotRequest { table, row });
             continue;
         }

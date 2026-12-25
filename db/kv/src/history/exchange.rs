@@ -653,8 +653,7 @@ where
             _ => return Err(Error::UnexpectedMessage),
         };
         if ids.iter().any(|id| {
-            decode_document_id(id)
-                .map_or(true, |(key, _)| !advertised_keys.contains(&key))
+            decode_document_id(id).map_or(true, |(key, _)| !advertised_keys.contains(&key))
         }) {
             return Err(Error::InvalidFrame);
         }

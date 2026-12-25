@@ -188,8 +188,15 @@ impl DatabaseProtocolHandler {
         if deleted {
             return Ok(());
         }
-        self.exchange(connection, resource, send, recv, SyncRole::Initiator, subscription)
-            .await
+        self.exchange(
+            connection,
+            resource,
+            send,
+            recv,
+            SyncRole::Initiator,
+            subscription,
+        )
+        .await
     }
 
     async fn authorize(
