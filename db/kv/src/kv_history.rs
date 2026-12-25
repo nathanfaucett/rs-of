@@ -8,6 +8,72 @@ use kv_store::{KvInvalidation, KvStore};
 use crate::history::CandidateValidator;
 
 impl Database {
+    /// # Errors
+    ///
+    /// Returns an error for transport, protocol, validation, pre-apply, or storage failure.
+    pub async fn exchange_history_selected<T, Q, U>(
+        &self,
+        transport: &mut T,
+        role: SyncRole,
+        config: Config,
+        invalidations: &[KvInvalidation],
+        check: Q,
+    ) -> Result<(), Error<T::Error>>
+    where
+        T: SyncTransport + platform::MaybeSend,
+        T::Error: platform::MaybeSend,
+        Q: FnMut() -> U + platform::MaybeSend,
+        U: Future<Output = Result<(), String>> + platform::MaybeSend,
+    {
+        match &self.storage {
+            #[cfg(feature = "in-memory")]
+            Storage::Memory(store) => {
+                history::synchronize_selected_validated(
+                    store,
+                    invalidations,
+                    transport,
+                    role,
+                    config,
+                    check,
+                    (|| ready(Ok(())), None),
+                )
+                .await
+            }
+            #[cfg(feature = "redb")]
+            Storage::Redb(resource) => resource
+                .session(async {
+                    let store = resource
+                        .read()
+                        .await
+                        .map_err(|error| Error::PreApply(error.to_string()))?;
+                    history::synchronize_selected_validated(
+                        &*store,
+                        invalidations,
+                        transport,
+                        role,
+                        config,
+                        check,
+                        (|| ready(Ok(())), None),
+                    )
+                    .await
+                })
+                .await
+                .map_err(|error| Error::PreApply(error.to_string()))?,
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            Storage::IndexedDb(store) => {
+                history::synchronize_selected_validated(
+                    store,
+                    invalidations,
+                    transport,
+                    role,
+                    config,
+                    check,
+                    (|| ready(Ok(())), None),
+                )
+                .await
+            }
+        }
+    }
     /// Exchanges native history with a checked transport.
     ///
     /// # Errors

@@ -7,6 +7,8 @@ error[E0061]: this method takes 2 arguments but 1 argument was supplied
 note: method defined here
  --> src/sync.rs
   |
+  | impl<PeerId> FileSystem<PeerId>
+...
   |     pub fn file_sessions<T>(
   |            ^^^^^^^^^^^^^
 help: provide the argument

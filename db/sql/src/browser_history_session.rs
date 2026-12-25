@@ -228,19 +228,18 @@ impl HistorySession<'_> {
 
         let snapshot = Database::in_memory();
         let local = if pristine {
-            snapshot.history_revision().await
+            history::history_revision(&[])
         } else {
-            database.history_revision().await
-        }?;
+            database.history_revision().await?
+        };
         let pinned = exchange(&snapshot, peer, &id, ReplicaIntent::Pull).await?;
-        let remote = snapshot.history_revision().await?;
         let pinned = pinned.ok_or(ReplicaError::Protocol("Missing SQL snapshot revision"))?;
-        if pinned != remote {
-            return Err(ReplicaError::Protocol(
-                "SQL snapshot did not match its pinned revision",
-            ));
-        }
         if snapshot.initial_restore_is_eligible().await? {
+            if snapshot.history_revision().await? != pinned {
+                return Err(ReplicaError::Protocol(
+                    "SQL snapshot did not match its pinned revision",
+                ));
+            }
             if pristine {
                 return Ok(None);
             }
@@ -251,16 +250,17 @@ impl HistorySession<'_> {
         validate(snapshot.clone())
             .await
             .map_err(ReplicaError::Peer)?;
-        if snapshot.history_revision().await? != remote {
+        let remote = snapshot.history_revision().await?;
+        if remote != pinned {
             return Err(ReplicaError::Protocol(
-                "Validation changed the SQL snapshot",
+                "SQL snapshot validation changed the pinned revision",
             ));
         }
         if local == remote {
             return Ok(Some(id));
         }
-        let candidate = if pristine {
-            snapshot
+        let (candidate, revision) = if pristine {
+            (snapshot, remote)
         } else {
             let staged = database
                 .stage_history(&snapshot, records)
@@ -274,9 +274,8 @@ impl HistorySession<'_> {
                     "Validation changed the staged SQL candidate",
                 ));
             }
-            staged
+            (staged, revision)
         };
-        let revision = candidate.history_revision().await?;
         if revision != remote {
             let record = (
                 id.clone(),
@@ -325,7 +324,7 @@ impl HistorySession<'_> {
 }
 
 impl HistorySession<'_> {
-    /// Delivers one pinned snapshot to a direct replica using SQL v7.
+    /// Delivers one pinned snapshot to a direct replica using SQL v8.
     /// # Errors
     /// Returns errors from local history, the transport, or the caller's admission check.
     pub async fn serve_replica_snapshot<T, Q, E>(

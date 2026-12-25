@@ -5,7 +5,7 @@
 **Blocked by:** None (can start immediately).
 
 **Status:** ready-for-agent
-**Work status:** open
+**Work status:** resolved
 
 - [ ] After manifest catalog entries are validated in a session, data-only batches skip full scans of all four catalog tables.
 - [ ] Catalog validation checks only affected tables, indices, and their direct dependencies whenever possible while still rejecting incomplete or invalid catalog definitions atomically.

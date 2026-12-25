@@ -5,7 +5,7 @@
 **Blocked by:** None (can start immediately).
 
 **Status:** ready-for-agent
-**Work status:** open
+**Work status:** resolved
 
 - [ ] SQL `serve_pull` serves directly from its single captured read-only snapshot and computed revision without importing units into a temporary in-memory database and re-discovering/re-exporting all history.
 - [ ] Browser `reconcile_replica` reuses already-computed revisions and exported snapshots instead of calling `history_revision()` repeatedly on unchanged handles.

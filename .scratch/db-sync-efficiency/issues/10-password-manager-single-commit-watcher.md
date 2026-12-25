@@ -5,7 +5,7 @@
 **Blocked by:** None (can start immediately).
 
 **Status:** ready-for-agent
-**Work status:** open
+**Work status:** resolved
 
 - [ ] `Session` and `EncryptedVault` coordinate through a single `database.onCommit` subscription per open vault database rather than subscribing independently to the same vault.
 - [ ] Committing an edit or receiving a sync update invalidates cached vault snapshots/items and notifies UI listeners exactly once.

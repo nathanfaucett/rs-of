@@ -21,7 +21,10 @@ use axum::{
 };
 use ofdb_sql::{
     Database, SessionConfig, SyncRole, SyncTransport,
-    history::{HistoryPublication, HistoryRevision, SyncError},
+    history::{
+        DEFAULT_MAX_SESSION_BYTES, HistoryPublication, HistoryRevision,
+        SyncError,
+    },
 };
 use serde::{Deserialize, Serialize};
 use storage_service::{MemberRole, ResourceOwner, database_runtime::DatabaseRuntime};
@@ -37,8 +40,8 @@ use crate::{
     },
 };
 
-pub const MAX_FRAME_PAYLOAD: u32 = 16 * 1024 * 1024;
-pub const MAX_SESSION_BYTES: u64 = 1024 * 1024 * 1024;
+pub const MAX_FRAME_PAYLOAD: u32 = 1024 * 1024;
+pub const MAX_SESSION_BYTES: u64 = DEFAULT_MAX_SESSION_BYTES as u64;
 pub const FRAMING_VERSION: u8 = 1;
 const PUBLISH_AUTH_TIMEOUT: Duration = Duration::from_secs(30);
 const COMPARE_SESSION_TIMEOUT: Duration = Duration::from_secs(120);
@@ -200,7 +203,7 @@ impl FrameCodec {
             return Err(FrameError::InvalidFlags);
         }
         let length = u32::from_le_bytes(bytes[2..6].try_into().expect("four length bytes"));
-        if length > MAX_FRAME_PAYLOAD {
+        if length as usize > MAX_FRAME_PAYLOAD as usize {
             return Err(FrameError::FrameTooLarge {
                 size: length,
                 max: MAX_FRAME_PAYLOAD,
@@ -478,14 +481,19 @@ impl SyncTransport for WebSocketTransport<'_> {
 
     async fn receive(&mut self) -> io::Result<Vec<u8>> {
         loop {
-            self.check().await?;
             let message = self.wire.receive().await?;
             self.check().await?;
             match message {
                 SyncMessage::OwnerMessage {
                     protocol_id: ProtocolId::OfdbSqlV7,
                     payload,
-                } => return Ok(payload),
+                } if payload.len() <= MAX_FRAME_PAYLOAD as usize => return Ok(payload),
+                SyncMessage::OwnerMessage { .. } => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "SQL sync frame exceeds protocol limit",
+                    ));
+                }
                 SyncMessage::Ping => self.wire.send(SyncMessage::Pong).await?,
                 _ => {
                     return Err(io::Error::new(
@@ -499,6 +507,12 @@ impl SyncTransport for WebSocketTransport<'_> {
 
     async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
         self.check().await?;
+        if frame.len() > MAX_FRAME_PAYLOAD as usize {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "SQL sync frame exceeds protocol limit",
+            ));
+        }
         self.wire
             .send(SyncMessage::OwnerMessage {
                 protocol_id: ProtocolId::OfdbSqlV7,

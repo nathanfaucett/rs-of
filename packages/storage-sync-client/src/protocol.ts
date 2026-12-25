@@ -24,8 +24,8 @@ export function publicationBytes(publication: HistoryPublication): Uint8Array {
   ]);
 }
 
-export const MAX_FRAME_BYTES = 16 * 1024 * 1024;
-export const MAX_SESSION_BYTES = 1024n * 1024n * 1024n;
+export const MAX_FRAME_BYTES = 1024 * 1024 + 8;
+export const MAX_SESSION_BYTES = 64n * 1024n * 1024n;
 const directions: SyncDirection[] = ["Push", "Pull", "Bidirectional"];
 
 function uint(value: bigint): number[] {

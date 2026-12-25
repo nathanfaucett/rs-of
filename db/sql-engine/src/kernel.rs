@@ -8,8 +8,6 @@ use platform::{MaybeSend, MaybeSync};
 use futures::Stream;
 
 #[cfg(feature = "std")]
-use btree::{ChangeEvent, ChangeSignal};
-
 use crate::EngineResult;
 
 pub trait KernelTransaction: MaybeSend + MaybeSync {
@@ -82,27 +80,6 @@ pub trait KernelTransaction: MaybeSend + MaybeSync {
         E: From<crate::EngineError> + MaybeSend,
     {
         ready(Err(crate::EngineError::Unsupported("checked commit").into()))
-    }
-
-    /// Publishes legacy events only after this transaction commits durably.
-    ///
-    /// # Errors
-    ///
-    /// Returns the transaction commit error and publishes no event on failure.
-    #[cfg(feature = "std")]
-    fn commit_with_events(
-        self,
-        events: Vec<ChangeEvent>,
-        signal: ChangeSignal,
-    ) -> impl Future<Output = EngineResult<()>> + MaybeSend
-    where
-        Self: Sized,
-    {
-        async move {
-            self.commit().await?;
-            signal.committed_with_events(events);
-            Ok(())
-        }
     }
 
     fn rollback(self) -> impl Future<Output = EngineResult<()>> + MaybeSend;

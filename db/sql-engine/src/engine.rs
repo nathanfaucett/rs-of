@@ -15,7 +15,9 @@ use std::sync::Arc;
 
 use platform::{MaybeSend, MaybeSync};
 
-use btree::{ChangeEvent, ChangeSignal, StorageKey};
+#[cfg(feature = "std")]
+use btree::ChangeSignal;
+
 use thiserror::Error;
 
 use query::{QueryParams, QueryResult, Statement, TranslateError, Translator};
@@ -318,31 +320,7 @@ where
         }
 
         #[cfg(feature = "std")]
-        let events = {
-            let mut events = Vec::new();
-            for change in &self.changes {
-                let crate::ChangeKey::Row { table, row } = &change.key;
-                if let Some(value) = &change.value {
-                    let storage_key = StorageKey {
-                        table: table.clone(),
-                        key: row.as_bytes().to_vec(),
-                    };
-                    for blob in self.engine.reconciler.committed_changes(value)? {
-                        events.push(ChangeEvent {
-                            key: storage_key.clone(),
-                            blob,
-                            generation: 0, // TODO: use proper generation
-                        });
-                    }
-                }
-            }
-            events
-        };
-
-        #[cfg(feature = "std")]
-        return transaction
-            .commit_with_events(events, self.engine.change_signal.clone())
-            .await;
+        return transaction.commit().await;
         #[cfg(not(feature = "std"))]
         return transaction.commit().await;
     }

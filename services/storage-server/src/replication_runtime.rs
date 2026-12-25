@@ -1,7 +1,6 @@
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
 use crate::local_replication_authorizer::ReplicaResource;
-use futures::{future::FutureExt, stream::StreamExt};
 use iroh::EndpointId;
 use iroh::protocol::Router as ProtocolRouter;
 use iroh_chain::Server;
@@ -44,6 +43,7 @@ struct ReplicationHost {
 }
 
 type JobKey = (EndpointId, String, String, String, String, bool);
+type AuthorizationKey = (EndpointId, String, String, String, String);
 
 enum Job {
     Running(JoinHandle<bool>),
@@ -52,6 +52,15 @@ enum Job {
 
 #[derive(Default)]
 struct Jobs(BTreeMap<JobKey, Job>);
+
+fn jittered(retry: Duration) -> Duration {
+    let bytes = uuid::Uuid::new_v4().as_bytes()[..4]
+        .try_into()
+        .expect("four jitter bytes");
+    let random = u64::from(u32::from_be_bytes(bytes));
+    let max = u64::try_from(retry.as_millis()).expect("retry interval fits u64 milliseconds") / 2;
+    retry + Duration::from_millis(random % max.max(1))
+}
 
 impl Jobs {
     async fn retain_peers(&mut self, server: &Server) {
@@ -160,33 +169,26 @@ impl StorageReplicationRuntime {
         if let Some(task) = self.policy_task.take() {
             task.abort();
         }
-        let changes = self.changes.clone();
+        let catalog_changes = self.changes.clone();
         let admission = self.host.database.admission.clone();
         let lifetime = self.lifetime.clone();
         admission.fence();
-        changes.send_replace(true);
+        catalog_changes.send_replace(true);
         self.policy_task = Some(tokio::spawn(async move {
-            let mut events = subscription.events();
             loop {
-                let event = tokio::select! {
+                let wake_changed = tokio::select! {
                     biased;
                     () = lifetime.cancelled() => break,
-                    event = events.next() => event,
+                    changed = subscription.changed() => changed,
                 };
-                let Some(_event) = event else {
-                    drop(events);
-                    if subscription.closed().now_or_never().is_some() {
-                        break;
-                    }
-                    tokio::task::yield_now().await;
-                    events = subscription.events();
-                    continue;
-                };
+                if !wake_changed {
+                    break;
+                }
                 admission.fence();
-                changes.send_modify(|_| {});
+                catalog_changes.send_modify(|_| {});
             }
             admission.fence();
-            changes.send_replace(false);
+            catalog_changes.send_replace(false);
         }));
     }
 
@@ -243,10 +245,12 @@ impl StorageReplicationRuntime {
         self.sync_task = Some(tokio::spawn(async move {
             let admission = host.database.admission.clone();
             let mut jobs = Jobs::default();
-            let mut retry = Duration::from_millis(100);
+            let mut retry = Duration::from_millis(250);
+            let mut authorization_cache = BTreeMap::new();
             loop {
                 if changes.has_changed().unwrap_or(true) {
                     jobs.cancel().await;
+                    authorization_cache.clear();
                     let _ = changes.borrow_and_update();
                 }
                 if !*changes.borrow() {
@@ -254,7 +258,7 @@ impl StorageReplicationRuntime {
                     return;
                 }
                 let generation = admission.generation();
-                let mut configure = Box::pin(host.configure());
+                let mut configure = Box::pin(host.configure(authorization_cache.clone()));
                 let mut invalidated = false;
                 let mut should_exit_outer = false;
                 let configured = loop {
@@ -264,6 +268,7 @@ impl StorageReplicationRuntime {
                         () = cancellation_token.cancelled() => { lifetime.cancel(); jobs.cancel().await; should_exit_outer = true; should_break = true; },
                         result = changes.changed() => {
                             jobs.cancel().await;
+                            authorization_cache.clear();
                             let result: Result<(), _> = result;
                             if result.is_err() || !*changes.borrow() { should_exit_outer = true; should_break = true; }
                             invalidated = true;
@@ -271,6 +276,7 @@ impl StorageReplicationRuntime {
                         result = peers.changed() => {
                             let result: Result<(), _> = result;
                             if result.is_err() { jobs.cancel().await; should_exit_outer = true; should_break = true; }
+                            authorization_cache.clear();
                             jobs.retain_peers(&host.server).await;
                             invalidated = true;
                         }
@@ -295,12 +301,13 @@ impl StorageReplicationRuntime {
                         admission.fence();
                         jobs.cancel().await;
                     }
-                    Ok(desired) => {
+                    Ok((updated_cache, desired)) => {
+                        authorization_cache = updated_cache;
                         if !admission.open(generation) {
                             continue;
                         }
                         host.configure_jobs(&mut jobs, desired).await;
-                        retry = Duration::from_millis(100);
+                        retry = Duration::from_millis(250);
                     }
                 }
                 let mut should_exit = false;
@@ -315,6 +322,7 @@ impl StorageReplicationRuntime {
                     result = peers.changed() => {
                         let result: Result<(), _> = result;
                         if result.is_err() { jobs.cancel().await; should_exit = true; }
+                        authorization_cache.clear();
                         jobs.retain_peers(&host.server).await;
                     }
                     _ = databases.changed() => {
@@ -323,16 +331,26 @@ impl StorageReplicationRuntime {
                     }
                     _ = selections.changed() => {
                         admission.fence();
+                        authorization_cache.clear();
                         change_sender.send_modify(|_| {});
                     }
                     _ = filesystems.changed() => {}
-                    () = tokio::time::sleep(retry), if failed => {
+                    () = tokio::time::sleep(jittered(retry)), if failed => {
                         retry = (retry * 2).min(Duration::from_secs(30));
                     }
                 }
                 if should_exit {
                     return;
                 }
+                tokio::select! {
+                    () = lifetime.cancelled() => { jobs.cancel().await; return; },
+                    () = cancellation_token.cancelled() => { lifetime.cancel(); jobs.cancel().await; return; },
+                    () = tokio::time::sleep(Duration::from_millis(50)) => {}
+                }
+                let _ = databases.borrow_and_update();
+                let _ = filesystems.borrow_and_update();
+                let _ = selections.borrow_and_update();
+                let _ = peers.borrow_and_update();
             }
         }));
         Ok(())
@@ -397,7 +415,13 @@ async fn refresh_device_peers(
 }
 
 impl ReplicationHost {
-    async fn configure(&self) -> io::Result<BTreeMap<JobKey, ReplicaResource>> {
+    async fn configure(
+        &self,
+        mut authorization_cache: BTreeMap<AuthorizationKey, bool>,
+    ) -> io::Result<(
+        BTreeMap<AuthorizationKey, bool>,
+        BTreeMap<JobKey, ReplicaResource>,
+    )> {
         let local = self.server.endpoint().id();
 
         let selected = self
@@ -439,12 +463,28 @@ impl ReplicationHost {
             .await
             .map_err(io::Error::other)?;
         let mut desired = BTreeMap::new();
+        let mut authorization_keys = std::collections::BTreeSet::new();
         for peer in self.server.peers().ids() {
             if peer == local {
                 continue;
             }
             for resource in &selected {
-                if !self.authorizer.authorize(local, peer, resource).await {
+                let key = (
+                    peer,
+                    resource.owner_subject.clone(),
+                    resource.application_id.clone(),
+                    resource.kind.clone(),
+                    resource.resource_id.clone(),
+                );
+                authorization_keys.insert(key.clone());
+                let authorized = if let Some(authorized) = authorization_cache.get(&key) {
+                    *authorized
+                } else {
+                    let authorized = self.authorizer.authorize(local, peer, resource).await;
+                    authorization_cache.insert(key, authorized);
+                    authorized
+                };
+                if !authorized {
                     continue;
                 }
                 let scope = ResourceScope(resource);
@@ -485,7 +525,8 @@ impl ReplicationHost {
                 desired.insert(key, resource.clone());
             }
         }
-        Ok(desired)
+        authorization_cache.retain(|key, _| authorization_keys.contains(key));
+        Ok((authorization_cache, desired))
     }
 
     async fn configure_jobs(&self, jobs: &mut Jobs, desired: BTreeMap<JobKey, ReplicaResource>) {
@@ -546,11 +587,11 @@ impl ReplicationHost {
             .as_ref()
             .filter(|_| !deleted)
             .and_then(|descriptor| self.database.sync_changes(descriptor).ok().flatten());
-        let mut retry = Duration::from_millis(100);
+        let mut retry = Duration::from_millis(250);
         loop {
             let result = if let Some(descriptor) = &database {
                 self.database
-                    .synchronize_peer(peer, descriptor.clone())
+                    .synchronize_peer_with_subscription(peer, descriptor.clone(), &mut subscription)
                     .await
             } else if resource.kind == "filesystem" {
                 self.file_system
@@ -565,10 +606,10 @@ impl ReplicationHost {
             if result.is_ok()
                 && let Some(changes) = subscription.as_mut()
             {
-                if changes.events().next().await.is_none() {
+                if !changes.changed().await {
                     return false;
                 }
-                retry = Duration::from_millis(100);
+                retry = Duration::from_millis(250);
                 continue;
             }
             if let Err(error) = result {
@@ -577,9 +618,10 @@ impl ReplicationHost {
                     resource.kind
                 );
             }
-            tokio::time::sleep(retry).await;
+            tokio::time::sleep(jittered(retry)).await;
             retry = (retry * 2).min(Duration::from_secs(30));
         }
+
     }
 }
 

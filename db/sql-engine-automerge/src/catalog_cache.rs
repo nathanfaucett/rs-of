@@ -1,6 +1,7 @@
 use std::{collections::BTreeMap, sync::Mutex};
 
 use btree_automerge::{DocumentChangeKey, DocumentId};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use value::Row;
 
@@ -27,7 +28,7 @@ pub struct CatalogCache(Mutex<State>);
 
 #[derive(Debug)]
 struct Snapshot {
-    source: Vec<(Vec<u8>, Vec<u8>)>,
+    digest: [u8; 32],
     rows: Vec<(Uuid, Row, bool)>,
     bytes: usize,
 }
@@ -36,34 +37,32 @@ struct Snapshot {
 pub struct CatalogSnapshots(Mutex<BTreeMap<String, Snapshot>>);
 
 impl CatalogSnapshots {
-    pub fn get(
-        &self,
-        table: &str,
-        source: &[(Vec<u8>, Vec<u8>)],
-    ) -> Option<Vec<(Uuid, Row, bool)>> {
+    pub fn digest(source: &[(Vec<u8>, Vec<u8>)]) -> [u8; 32] {
+        let mut digest = Sha256::new();
+        for (key, value) in source {
+            digest.update((key.len() as u64).to_le_bytes());
+            digest.update(key);
+            digest.update((value.len() as u64).to_le_bytes());
+            digest.update(value);
+        }
+        digest.finalize().into()
+    }
+
+    pub fn get(&self, table: &str, digest: &[u8; 32]) -> Option<Vec<(Uuid, Row, bool)>> {
         self.0
             .lock()
             .expect("catalog snapshot cache lock")
             .get(table)
-            .filter(|snapshot| snapshot.source == source)
+            .filter(|snapshot| &snapshot.digest == digest)
             .map(|snapshot| snapshot.rows.clone())
     }
 
-    pub fn insert(
-        &self,
-        table: &str,
-        source: Vec<(Vec<u8>, Vec<u8>)>,
-        rows: Vec<(Uuid, Row, bool)>,
-    ) {
+    pub fn insert(&self, table: &str, digest: [u8; 32], rows: Vec<(Uuid, Row, bool)>) {
         let Ok(encoded) = postcard::to_allocvec(&rows) else {
             return;
         };
-        let bytes = source
-            .iter()
-            .map(|(key, value)| key.len() + value.len())
-            .sum::<usize>()
-            + encoded.len()
-            + rows.len() * size_of::<(Uuid, Row, bool)>();
+        let bytes =
+            size_of_val(&digest) + encoded.len() + rows.len() * size_of::<(Uuid, Row, bool)>();
         if bytes > MAX_BYTES {
             return;
         }
@@ -82,7 +81,7 @@ impl CatalogSnapshots {
         snapshots.insert(
             table.to_owned(),
             Snapshot {
-                source,
+                digest,
                 rows,
                 bytes,
             },
@@ -132,6 +131,21 @@ impl CatalogCache {
                 row,
                 bytes,
             },
+        );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CatalogSnapshots;
+
+    #[test]
+    fn snapshot_digest_tracks_bytes_under_a_stable_key() {
+        let before = vec![(b"stable-key".to_vec(), b"before".to_vec())];
+        let after = vec![(b"stable-key".to_vec(), b"after".to_vec())];
+        assert_ne!(
+            CatalogSnapshots::digest(&before),
+            CatalogSnapshots::digest(&after)
         );
     }
 }

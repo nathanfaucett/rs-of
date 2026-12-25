@@ -5,7 +5,7 @@
 **Blocked by:** None (can start immediately).
 
 **Status:** ready-for-agent
-**Work status:** open
+**Work status:** resolved
 
 - [ ] SQL `Inventory` messages span multiple bounded 1 MiB frames instead of silently dropping remaining rows and forcing full snapshot fallbacks.
 - [ ] `RowReconciler` exposes batched change export so `build_outbound` opens one read transaction per batch and reconstructs each modified row document at most once regardless of how many missing changes it exports.

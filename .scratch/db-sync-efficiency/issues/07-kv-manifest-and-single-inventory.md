@@ -5,7 +5,7 @@
 **Blocked by:** 06: Make KV change and snapshot import single-pass.
 
 **Status:** ready-for-agent
-**Work status:** open
+**Work status:** resolved
 
 - [ ] KV history protocol version is bumped cleanly (with no legacy adapter) to exchange a compact `(logical key, generation, head digest)` manifest first and skip change-hash inventories for matching documents.
 - [ ] Bidirectional sessions exchange missing-key inventories once per session instead of repeating full inventories in both directions.

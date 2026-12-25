@@ -1,6 +1,6 @@
 use std::ops::Bound;
 
-use btree::{BTreeError, ChangeEvent, ChangeSignal, ChangeSubscription};
+use btree::{BTreeError, ChangeSubscription};
 use btree_indexeddb::{Database, Snapshot};
 use engine::{EngineError, EngineResult, Kernel, KernelTransaction};
 use futures::{Stream, stream};
@@ -123,17 +123,6 @@ impl KernelTransaction for IndexedDbTransaction {
         // No yield between admission and issuing the revision-checked IndexedDB transaction.
         check().await?;
         self.commit().await.map_err(E::from)
-    }
-
-    async fn commit_with_events(
-        self,
-        events: Vec<ChangeEvent>,
-        signal: ChangeSignal,
-    ) -> EngineResult<()> {
-        self.snapshot
-            .commit_with_events(events, signal)
-            .await
-            .map_err(commit_error)
     }
 
     async fn rollback(self) -> EngineResult<()> {

@@ -547,8 +547,8 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
         "{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata"
     ))
     .await;
-    // A filesystem frame wrapping a KV v3 Hello, followed by a broad Selection.
-    let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 4];
+    // A filesystem frame wrapping a KV v5 Hello, followed by a broad Selection.
+    let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 5];
     client.send(hello.to_vec()).await.expect("send hello");
     assert_eq!(client.receive().await.expect("server hello"), hello);
     fixture.owner_allowed.store(false, Ordering::SeqCst);

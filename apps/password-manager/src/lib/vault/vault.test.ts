@@ -65,6 +65,25 @@ it("confirms the master password without changing the active vault session", asy
   }
 }, 15000);
 
+it("invalidates and notifies once for a committed write owned by the session watcher", async () => {
+  const session = new VaultSession();
+  try {
+    await session.createVault("master-password", "Single commit watcher");
+    const handle = session.handle();
+    assert(handle);
+    const invalidate = vi.spyOn(handle, "invalidateItemsCache");
+    const refreshed = vi.fn();
+    session.subscribeToCommits(refreshed);
+
+    await handle.encryptAndStore(secureNote("One committed item"));
+
+    expect(invalidate).toHaveBeenCalledOnce();
+    expect(refreshed).toHaveBeenCalledOnce();
+  } finally {
+    session.dispose();
+  }
+}, 15000);
+
 it("does not return decrypted data when close races in-flight reads", async () => {
   const id = crypto.randomUUID();
   const plaintext = secureNote("Locked after decrypt");
@@ -445,8 +464,12 @@ it("reuses decrypted snapshots until a commit or successful write invalidates th
       reads++;
       return [] as T[];
     },
-    write: async () => {},
-    writeBatch: async () => {},
+    write: async () => {
+      for (const listener of listeners) listener();
+    },
+    writeBatch: async () => {
+      for (const listener of listeners) listener();
+    },
     parseMeta: () => ({
       id,
       name: "Test vault",

@@ -92,7 +92,7 @@ export class VaultSession {
     request: string = this.generation
   ): Promise<VaultSessionStatus> {
     this.requireGeneration(request);
-    const handle = await createVaultHandle(password, name.trim());
+    const handle = await createVaultHandle(password, name.trim(), false);
     let activated = false;
     try {
       await this.openCommitDatabases();
@@ -113,7 +113,7 @@ export class VaultSession {
     request: string = this.generation
   ): Promise<VaultSessionStatus> {
     this.requireGeneration(request);
-    const handle = await unlockVault(password, identity);
+    const handle = await unlockVault(password, identity, false);
     let activated = false;
     try {
       await this.openCommitDatabases();

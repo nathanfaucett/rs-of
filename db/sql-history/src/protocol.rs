@@ -3,7 +3,7 @@ use alloc::{string::String, vec::Vec};
 use crate::{SyncChangeId, SyncKey, SyncManifest, SyncStateUnit};
 use engine::Uuid;
 use serde::{Deserialize, Serialize};
-pub const PROTOCOL_VERSION: u16 = 7;
+pub const PROTOCOL_VERSION: u16 = 8;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SyncHello {
@@ -15,6 +15,7 @@ pub struct SyncHello {
 pub struct SyncRowInventory {
     pub table: String,
     pub row: Uuid,
+    pub metadata_digest: engine::DocumentDigest,
     pub changes: Vec<SyncChangeId>,
 }
 

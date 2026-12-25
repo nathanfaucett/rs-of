@@ -54,6 +54,23 @@ pub struct Database {
 }
 
 impl Database {
+    #[cfg(feature = "sync")]
+    #[must_use]
+    pub fn committed_invalidations(
+        &self,
+        work: &btree::ChangeWork,
+    ) -> Vec<kv_store::KvInvalidation> {
+        match &self.storage {
+            #[cfg(feature = "redb")]
+            Storage::Redb(resource) => resource
+                .inspect(|store| {
+                    let table = self.storage_table.as_deref().unwrap_or("ofdb-kv");
+                    store.committed_invalidations(table, work)
+                })
+                .unwrap_or_else(|_| vec![kv_store::KvInvalidation::All]),
+            _ => vec![kv_store::KvInvalidation::All],
+        }
+    }
     /// Shared hosts permanently fence and remove only the selected namespace, never the host file.
     /// Dedicated files permanently fence issued handles and opens, drain admitted operations,
     /// cancels sessions, rolls back idle transactions, then removes this dedicated file.

@@ -1,4 +1,5 @@
 use btree::ChangeEvent;
+use btree::{ChangeWork, StorageInvalidation};
 use futures::Stream;
 
 /// Committed-change observation for caller-owned synchronization.
@@ -17,10 +18,25 @@ impl From<btree::ChangeSubscription> for ChangeSubscription {
 }
 
 impl ChangeSubscription {
-    /// Returns a stream of committed changes with their incremental blobs.
-    /// Each event is delivered exactly once per subscription in generation order.
     pub fn events(&mut self) -> impl Stream<Item = ChangeEvent> + '_ {
         self.changes.events()
+    }
+    pub async fn changed(&mut self) -> bool {
+        self.changes.changed().await
+    }
+
+    #[must_use]
+    pub fn pending(&mut self) -> ChangeWork {
+        self.changes.pending()
+    }
+
+    pub fn acknowledge(&mut self, work: &ChangeWork) -> bool {
+        self.changes.acknowledge(work)
+    }
+
+    #[must_use]
+    pub fn invalidations(&mut self) -> Vec<StorageInvalidation> {
+        self.pending().invalidations().to_vec()
     }
 
     /// Combine stores into one lifecycle. Changes to either schedule one shared pass.

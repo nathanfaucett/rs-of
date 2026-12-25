@@ -5,7 +5,7 @@
 **Blocked by:** 02: Wire per-peer selected sync into native SQL and KV replication.
 
 **Status:** ready-for-agent
-**Work status:** open
+**Work status:** resolved
 
 - [ ] Storage WebSocket SQL upgrade limits (`max_message_size`, `max_frame_size`, `max_session_bytes`) align with SQL protocol limits (1 MiB frame, 64 MiB default session) and reject oversized frames before unnecessary buffering.
 - [ ] WebSocket and native peer `receive()` paths perform one authorization check after frame receipt instead of checking both before and after reading; pre-send and pre-apply checks (including under the writer lock) and immediate policy-invalidation fencing remain enforced.

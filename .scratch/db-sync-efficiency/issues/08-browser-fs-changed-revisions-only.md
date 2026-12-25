@@ -5,7 +5,7 @@
 **Blocked by:** None (can start immediately).
 
 **Status:** ready-for-agent
-**Work status:** open
+**Work status:** resolved
 
 - [ ] After metadata exchange, `watchStorageFileSystem` identifies dirty, pending-upload, or missing-content File Entries and opens upload/download sessions only for those paths.
 - [ ] Unchanged File Entries whose local and remote Content Revisions match open zero WebSocket sessions on repeated rounds, focus, online, or pageshow wakeups.

@@ -49,6 +49,14 @@ pub use database::Database;
 pub use error::{Error, ErrorKind};
 #[cfg(feature = "sync")]
 pub use history::{Config as SyncConfig, Error as SyncError, SyncRole, SyncTransport};
+#[cfg(any(
+    feature = "in-memory",
+    feature = "indexeddb",
+    feature = "redb",
+    feature = "sync",
+    feature = "wasm"
+))]
+pub use kv_store::KvInvalidation;
 #[cfg(feature = "sync")]
 pub use sync::ChangeSubscription;
 #[cfg(any(

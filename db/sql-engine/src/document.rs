@@ -194,6 +194,56 @@ where
         id: &DocumentChangeId,
         max_bytes: usize,
     ) -> impl Future<Output = EngineResult<Option<Vec<u8>>>> + MaybeSend;
+    /// Exports several changes for one row from one reconstructed document.
+    /// Results preserve the requested ID order. `None` means at least one change
+    /// is unavailable and the caller must use a snapshot.
+    fn export_changes(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: Uuid,
+        ids: &[DocumentChangeId],
+        max_bytes: usize,
+    ) -> impl Future<Output = EngineResult<Option<Vec<Vec<u8>>>>> + MaybeSend {
+        async move {
+            let mut remaining = max_bytes;
+            let mut changes = Vec::with_capacity(ids.len());
+            for id in ids {
+                let Some(change) = self
+                    .export_change(transaction, table, row, id, remaining)
+                    .await?
+                else {
+                    return Ok(None);
+                };
+                remaining = remaining.saturating_sub(change.len());
+                changes.push(change);
+            }
+            Ok(Some(changes))
+        }
+    }
+    /// Reports whether `candidate_state` and metadata include all history in the
+    /// current row. `None` requests the caller to verify by re-export after merge.
+    fn snapshot_extends(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: Uuid,
+        current_state: &[u8],
+        current_metadata: &[u8],
+        candidate_state: &[u8],
+        candidate_metadata: &[u8],
+    ) -> impl Future<Output = EngineResult<Option<bool>>> + MaybeSend {
+        let _ = (
+            transaction,
+            table,
+            row,
+            current_state,
+            current_metadata,
+            candidate_state,
+            candidate_metadata,
+        );
+        async { Ok(None) }
+    }
     /// Validates the advertised identity and every payload dependency before writing.
     /// Native payloads may contain several changes. Known history is an idempotent no-op;
     /// unresolved dependencies return `EngineError::SyncDependencyUnavailable`.

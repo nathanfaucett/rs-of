@@ -105,7 +105,8 @@ impl AutomergeRowCodec {
             while let Some(entry) = entries.next().await {
                 source.push(entry?);
             }
-            if let Some(rows) = self.catalog_snapshots.get(table, &source) {
+            let digest = CatalogSnapshots::digest(&source);
+            if let Some(rows) = self.catalog_snapshots.get(table, &digest) {
                 for state in rows {
                     yield Ok(state);
                 }
@@ -129,7 +130,7 @@ impl AutomergeRowCodec {
                     rows.push(state.clone());
                     yield Ok(state);
                 }
-                self.catalog_snapshots.insert(table, source, rows);
+                self.catalog_snapshots.insert(table, digest, rows);
             }
         }
     }
@@ -1808,7 +1809,7 @@ where
         let hash: [u8; 32] =
             id.0.as_slice()
                 .try_into()
-                .map_err(|_| EngineError::custom("Invalid sync change ID"))?;
+                .map_err(|error| EngineError::custom(format!("Invalid sync change ID: {error}")))?;
         let Some(document) = Self::document(transaction, table, &Self::document_id(&row)).await?
         else {
             return Ok(None);
@@ -1820,6 +1821,100 @@ where
             return Err(EngineError::custom("Change payload exceeds byte budget"));
         }
         Ok(Some(change.raw_bytes().to_vec()))
+    }
+
+    async fn export_changes(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: Uuid,
+        ids: &[DocumentChangeId],
+        max_bytes: usize,
+    ) -> EngineResult<Option<Vec<Vec<u8>>>> {
+        let Some(document) = Self::document(transaction, table, &Self::document_id(&row)).await?
+        else {
+            return Ok(None);
+        };
+        let mut remaining = max_bytes;
+        let mut payloads = Vec::with_capacity(ids.len());
+        for id in ids {
+            let hash: [u8; 32] =
+                id.0.as_slice()
+                    .try_into()
+                    .map_err(|error| EngineError::custom(format!("Invalid sync change ID: {error}")))?;
+            let Some(change) = document.get_change_by_hash(&automerge::ChangeHash(hash)) else {
+                return Ok(None);
+            };
+            let bytes = change.raw_bytes();
+            if bytes.len() > remaining {
+                return Err(EngineError::custom("Change payload exceeds byte budget"));
+            }
+            remaining -= bytes.len();
+            payloads.push(bytes.to_vec());
+        }
+        Ok(Some(payloads))
+    }
+
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "the trait contract requires an async snapshot check"
+    )]
+    async fn snapshot_extends(
+        &self,
+        _transaction: &T,
+        _table: &str,
+        _row: Uuid,
+        current_state: &[u8],
+        current_metadata: &[u8],
+        candidate_state: &[u8],
+        candidate_metadata: &[u8],
+    ) -> EngineResult<Option<bool>> {
+        let state_extends = if current_state.is_empty() {
+            true
+        } else if candidate_state.is_empty() {
+            false
+        } else {
+            let mut current = AutoCommit::load(current_state).map_err(EngineError::custom)?;
+            let mut candidate = AutoCommit::load(candidate_state).map_err(EngineError::custom)?;
+            let candidate_changes = candidate
+                .get_changes(&[])
+                .into_iter()
+                .map(|change| change.hash())
+                .collect::<BTreeSet<_>>();
+            current
+                .get_changes(&[])
+                .into_iter()
+                .all(|change| candidate_changes.contains(&change.hash()))
+        };
+        let metadata_extends = if current_metadata.is_empty() {
+            true
+        } else if candidate_metadata.is_empty() {
+            false
+        } else {
+            let current: RowMetadata =
+                postcard::from_bytes(current_metadata).map_err(EngineError::custom)?;
+            let candidate: RowMetadata =
+                postcard::from_bytes(candidate_metadata).map_err(EngineError::custom)?;
+            current.version <= candidate.version
+                && (!current.deleted || candidate.deleted)
+                && candidate
+                    .drop_events
+                    .windows(2)
+                    .all(|pair| pair[0] < pair[1])
+                && candidate
+                    .observed_drops
+                    .windows(2)
+                    .all(|pair| pair[0] < pair[1])
+                && current
+                    .drop_events
+                    .iter()
+                    .all(|event| candidate.drop_events.contains(event))
+                && current
+                    .observed_drops
+                    .iter()
+                    .all(|event| candidate.observed_drops.contains(event))
+        };
+        Ok(Some(state_extends && metadata_extends))
     }
 
     #[allow(

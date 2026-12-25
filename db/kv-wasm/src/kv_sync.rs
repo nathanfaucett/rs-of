@@ -1,9 +1,8 @@
 use core::{future::ready, time::Duration};
 
 use futures_util::{FutureExt, StreamExt};
-use ofdb_btree::ChangeEvent;
 use ofdb_kv::{Database, SyncConfig, SyncError, SyncRole, SyncTransport};
-use ofdb_sync::ChangeSubscription;
+use ofdb_sync::{ChangeEvent, ChangeSubscription};
 use wasm_bindgen::prelude::*;
 
 use crate::frame::{FrameError, check_active, receive_bytes, send_bytes};

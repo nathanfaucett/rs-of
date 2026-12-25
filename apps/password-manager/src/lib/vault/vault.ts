@@ -92,7 +92,11 @@ async function primaryVaultTaken(): Promise<boolean> {
   }
 }
 
-export async function createVault(password: string, name: string): Promise<VaultHandle> {
+export async function createVault(
+  password: string,
+  name: string,
+  watchCommits = true
+): Promise<VaultHandle> {
   const id = crypto.randomUUID();
   const databaseName = (await primaryVaultTaken())
     ? vaultDatabaseName(id)
@@ -102,14 +106,18 @@ export async function createVault(password: string, name: string): Promise<Vault
   const vaultDatabase = localDatabase(client, true, database);
   try {
     const { publicKey } = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password);
-    return await createEncryptedVault(vaultDatabase, name, id, publicKey, databaseName);
+    return await createEncryptedVault(vaultDatabase, name, id, publicKey, databaseName, watchCommits);
   } catch (error) {
     await vaultDatabase.close();
     throw error;
   }
 }
 
-export async function unlockVault(password: string, identity: VaultIdentity): Promise<VaultHandle> {
+export async function unlockVault(
+  password: string,
+  identity: VaultIdentity,
+  watchCommits = true
+): Promise<VaultHandle> {
   const database = await openVaultDatabase(identity.databaseName);
   if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) throw new Error("Vault not found");
   let client: Client | undefined;
@@ -120,7 +128,8 @@ export async function unlockVault(password: string, identity: VaultIdentity): Pr
       password,
       identity.id,
       identity.subject ?? LOCAL_IDENTITY_SUBJECT,
-      identity.databaseName
+      identity.databaseName,
+      watchCommits
     );
     if (!vault) throw new Error("Vault not found");
     return vault;

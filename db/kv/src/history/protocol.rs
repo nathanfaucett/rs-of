@@ -10,7 +10,13 @@ pub struct KvSnapshot {
     pub key: DocumentChangeKey,
     pub payload: Vec<u8>,
 }
-pub const VERSION: u8 = 4;
+pub const VERSION: u8 = 5;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct KvManifest {
+    pub id: Vec<u8>,
+    pub head_digest: [u8; 32],
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KvInventory {
@@ -111,6 +117,7 @@ pub enum Message {
 
     /// None is broad comparison; Some selects the union of both peers' logical keys.
     Selection(Option<Vec<String>>),
+    Manifest(Vec<KvManifest>),
     Inventory(Vec<KvInventory>),
     Changes(Vec<KvChanges>),
     Snapshots(Vec<KvSnapshot>),
@@ -158,6 +165,14 @@ pub fn decode_frame<E>(bytes: &[u8], config: Config) -> Result<Message, Error<E>
     }
     match &message {
         Message::Inventory(items) => {
+            if items.len() > config.max_snapshots_per_batch {
+                return Err(Error::FrameTooLarge);
+            }
+            for item in items {
+                kv_store::decode_document_id(&item.id).map_err(|_| Error::InvalidFrame)?;
+            }
+        }
+        Message::Manifest(items) => {
             if items.len() > config.max_snapshots_per_batch {
                 return Err(Error::FrameTooLarge);
             }

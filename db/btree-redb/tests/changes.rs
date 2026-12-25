@@ -9,7 +9,7 @@ mod tests {
 
     use btree::BTreeTransaction;
     use btree_redb::{Bytes, RedbDatabase};
-    use futures::{FutureExt, StreamExt, executor::block_on};
+    use futures::executor::block_on;
 
     #[test]
     fn pending_notifications_are_none_before_commit() {
@@ -19,10 +19,9 @@ mod tests {
                 redb::Database::create(directory.path().join("pending.redb")).expect("database"),
             ));
             let mut changes = database.subscribe_changes();
-            let mut stream = changes.events();
-            assert!(
-                stream.next().now_or_never().is_none(),
-                "no events before commit"
+            assert_eq!(
+                changes.pending().invalidations(),
+                &[btree::StorageInvalidation::All]
             );
         });
     }
@@ -35,6 +34,8 @@ mod tests {
                 redb::Database::create(directory.path().join("committed.redb")).expect("database"),
             ));
             let mut changes = database.subscribe_changes();
+            let initial = changes.pending();
+            assert!(changes.acknowledge(&initial));
             let tx = database.transaction().await.expect("transaction");
             tx.table::<Bytes, Bytes>("items")
                 .insert(Bytes(vec![1]), Bytes(vec![2]))
@@ -42,10 +43,9 @@ mod tests {
                 .expect("write");
             tx.commit().await.expect("commit");
 
-            let mut stream = changes.events();
-            let event = stream.next().await.expect("event available");
-            assert_eq!(event.key.key, vec![1]);
-            assert_eq!(event.blob, vec![2]);
+            let work = changes.pending();
+            assert!(work.invalidations().iter().any(|item| matches!(item,
+                btree::StorageInvalidation::Key { key, .. } if key == &vec![1])));
         });
     }
 
@@ -57,12 +57,14 @@ mod tests {
                 redb::Database::create(directory.path().join("scoped.redb")).expect("database"),
             ));
             let mut changes = database.subscribe_changes();
+            let initial = changes.pending();
+            assert!(changes.acknowledge(&initial));
             let tx = database.transaction().await.expect("transaction");
             tx.create_table::<Bytes, Bytes>("items").expect("table");
             tx.commit().await.expect("commit");
 
-            // No events for table creation
-            assert!(changes.events().next().now_or_never().is_none());
+            // Table creation alone does not emit a data invalidation.
+            assert_eq!(changes.pending().invalidations(), &[]);
 
             let tx = database.transaction().await.expect("transaction");
             tx.table::<Bytes, Bytes>("items")
@@ -72,9 +74,9 @@ mod tests {
             tx.commit().await.expect("commit");
 
             // Wait for new events before polling stream
-            let mut stream = changes.events();
-            let event = stream.next().await.expect("event available");
-            assert_eq!(event.key.key, vec![1]);
+            let work = changes.pending();
+            assert!(work.invalidations().iter().any(|item| matches!(item,
+                btree::StorageInvalidation::Key { key, .. } if key == &vec![1])));
         });
     }
 
@@ -93,7 +95,7 @@ mod tests {
                 .expect("write");
             tx.commit().await.expect("commit");
 
-            let _event = changes.events().next().await;
+            let _work = changes.pending();
 
             // Dropping the subscription should not block
             // (the stream is dropped before we drop changes)

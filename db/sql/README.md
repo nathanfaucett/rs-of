@@ -147,13 +147,13 @@ With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscript
 
 ### History sessions
 
-History sessions require `validated-history` (included by `wasm` and `native-stage`). SQL wire **v7** is incompatible with earlier versions. `Database::history_session().exchange(...)` uses file staging for dedicated Replicas and bounded memory staging for other stores, including browsers. It checks caller admission before applying history. On native Redb, `serve_pull` on the same interface delivers a read-only snapshot and returns its exact revision. The caller authorizes admission and supplies a transport that checks each read and send. Use a fresh transport after interruption and reconcile again; earlier complete apply batches can remain committed.
+History sessions require `validated-history` (included by `wasm` and `native-stage`). SQL wire **v8** is incompatible with earlier versions. `Database::history_session().exchange(...)` uses file staging for dedicated Replicas and bounded memory staging for other stores, including browsers. It checks caller admission before applying history. On native Redb, `serve_pull` on the same interface delivers a read-only snapshot and returns its exact revision. The caller authorizes admission and supplies a transport that checks each read and send. Use a fresh transport after interruption and reconcile again; earlier complete apply batches can remain committed.
 
 The session also receives first uploads and compare publications, looks up receipts,
 and resolves uncertain publications. On browsers, replica reconciliation validates a
 private stage, fences publication against local writes, and resolves any pending
-operation before staging again. A receipt confirms a commit; SQL v7 completion alone
-does not. SQL v7, receipt records, and browser journal encoding are unchanged.
+operation before staging again. A receipt confirms a commit; SQL v8 completion alone
+does not. SQL v8, receipt records, and browser journal encoding are unchanged.
 
 ```rust,ignore
 let mut peer_changes = database.sync_changes()?;
@@ -219,7 +219,7 @@ test harness used 16 MiB. No default-stack guarantee is claimed.
 
 ### Browser checked synchronization
 
-Add `validated-history` to `indexeddb` to use `Database::history_session().exchange(...)` for a broad SQL history v7 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol, native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
+Add `validated-history` to `indexeddb` to use `Database::history_session().exchange(...)` for a broad SQL history v8 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol carries metadata digests and multi-frame row inventories; native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
 
 Sessions reuse bounded memory staging (`SessionConfig::max_session_bytes`, default
 64 MiB) and existing checked atomic apply. File stage types and stage-directory

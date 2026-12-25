@@ -109,6 +109,7 @@ export class VaultHandle implements VaultHandleLike {
   private snapshotRevision = 0;
   private snapshotCache: { revision: number; promise: Promise<ItemSnapshot> } | undefined;
   private stopCommitListener: (() => void) | undefined;
+  private readonly invalidateAfterWrite: boolean;
   private lockGeneration = 0;
   private closePromise: Promise<void> | undefined;
   private readonly pendingWrites = new Set<Promise<void>>();
@@ -126,7 +127,8 @@ export class VaultHandle implements VaultHandleLike {
     vaultKey: Uint8Array,
     createdAt: string,
     subject = LOCAL_IDENTITY_SUBJECT,
-    databaseName = PRIMARY_VAULT_DATABASE_NAME
+    databaseName = PRIMARY_VAULT_DATABASE_NAME,
+    watchCommits = true
   ) {
     this.database = database;
     this.subject = subject;
@@ -137,7 +139,8 @@ export class VaultHandle implements VaultHandleLike {
     this.vaultId = id;
     this.vaultCreatedAt = createdAt;
     this.unlockedName = name;
-    this.stopCommitListener = database.onCommit?.(() => this.invalidateSnapshot());
+    this.invalidateAfterWrite = database.onCommit === undefined;
+    if (watchCommits) this.stopCommitListener = database.onCommit?.(() => this.invalidateSnapshot());
   }
 
   get name(): string {
@@ -361,7 +364,7 @@ export class VaultHandle implements VaultHandleLike {
     }
     await this.write(generation, () => this.database.writeBatch(statements));
     this.assertUnlocked(generation);
-    this.invalidateSnapshot();
+    if (this.invalidateAfterWrite) this.invalidateSnapshot();
   }
 
   private async encryptedWrite(
@@ -442,7 +445,7 @@ export class VaultHandle implements VaultHandleLike {
     this.assertUnlocked(generation);
     await this.write(generation, () => this.database.write(sql, params));
     this.assertUnlocked(generation);
-    this.invalidateSnapshot();
+    if (this.invalidateAfterWrite) this.invalidateSnapshot();
     return item;
   }
 
@@ -485,7 +488,7 @@ export class VaultHandle implements VaultHandleLike {
       )
     );
     this.assertUnlocked(generation);
-    this.invalidateSnapshot();
+    if (this.invalidateAfterWrite) this.invalidateSnapshot();
     return settings;
   }
 
@@ -553,7 +556,8 @@ export async function createEncryptedVault(
   name: string,
   id: string,
   publicKey: CryptoKey,
-  databaseName: string
+  databaseName: string,
+  watchCommits = true
 ): Promise<VaultHandle> {
   const vaultName = normalizeVaultName(name);
   const createdAt = new Date().toISOString();
@@ -578,7 +582,8 @@ export async function createEncryptedVault(
     vaultKey,
     createdAt,
     LOCAL_IDENTITY_SUBJECT,
-    databaseName
+    databaseName,
+    watchCommits
   );
 }
 
@@ -587,7 +592,8 @@ export async function unlockEncryptedVault(
   password: string,
   id: string,
   subject = LOCAL_IDENTITY_SUBJECT,
-  databaseName = PRIMARY_VAULT_DATABASE_NAME
+  databaseName = PRIMARY_VAULT_DATABASE_NAME,
+  watchCommits = true
 ): Promise<VaultHandle | null> {
   const [row] = await database.read(
     "SELECT id, name, created_at, status FROM vaults WHERE id = ?",
@@ -612,7 +618,8 @@ export async function unlockEncryptedVault(
         vaultKey,
         row.createdAt,
         subject,
-        databaseName
+        databaseName,
+        watchCommits
       );
     } catch (error) {
       vaultKey.fill(0);

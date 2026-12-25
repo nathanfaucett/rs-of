@@ -20,6 +20,14 @@ pub struct KvHistory {
     pub changes: Vec<ChangeSummary>,
 }
 
+/// Hash-only inventory for sync negotiation; it does not decode the stored value.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KvHistoryInventory {
+    pub id: Vec<u8>,
+    pub head_digest: [u8; 32],
+    pub hashes: Vec<[u8; 32]>,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ChangeApply {
     Applied,

@@ -15,7 +15,7 @@ A local SQL commit subscription can see incoming history **after local apply**. 
 
 ## Exchange SQL history between two bound peers
 
-Use these three entry points for the same bidirectional SQL history v7 exchange between compatible, already-bound replicas. Run one initiator and one responder concurrently. Admit the peer and agree on the store before sending history. Do not use this bare exchange for unbound vault restore or application-validated publication.
+Use these three entry points for the same bidirectional SQL history v8 exchange between compatible, already-bound replicas. Run one initiator and one responder concurrently. Admit the peer and agree on the store before sending history. Do not use this bare exchange for unbound vault restore or application-validated publication.
 
 **Rust facade.** Enable `validated-history` in `ofdb-sql`. On each side, `transport` implements `ofdb_sql::history::SyncTransport` with ordered, bounded byte frames. Use the complementary `SyncRole::Responder` at the other end. The caller owns transport cleanup and `check_admission`, which returns `Result<(), String>` and must reject if the attempt is no longer permitted.
 

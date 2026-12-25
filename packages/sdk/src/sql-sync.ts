@@ -14,6 +14,8 @@ export function storageSqlPeer(
   active: () => boolean,
   resourceId?: string
 ): SqlReplicaPeer {
+  let cachedToken: { value: string; expiresAt: number } | undefined;
+
   async function connect<T>(
     id: string,
     readOnly: boolean,
@@ -26,13 +28,19 @@ export function storageSqlPeer(
       async tokenProvider(tokenSignal) {
         try {
           if (!active()) throw new Error("SQL attachment is no longer active");
-          const token = await storage.getRetainedSqlSyncToken(
-            readOnly ? ["read"] : ["read", "write"],
-            tokenSignal
-          );
+          let token = cachedToken;
+          if (!token || token.expiresAt <= Date.now()) {
+            const value = await storage.getRetainedSqlSyncToken(
+              readOnly ? ["read"] : ["read", "write"],
+              tokenSignal
+            );
+            token = { value, expiresAt: Date.now() + 30_000 };
+            cachedToken = token;
+          }
           if (!active()) throw new Error("SQL attachment is no longer active");
-          return token;
+          return token.value;
         } catch (cause) {
+          cachedToken = undefined;
           tokenFailure = { cause };
           throw cause;
         }
@@ -50,6 +58,7 @@ export function storageSqlPeer(
         checkActive: active,
       });
     } catch (cause) {
+      if (cause instanceof SyncError && cause.code === "auth") cachedToken = undefined;
       if (tokenFailure && cause instanceof SyncError && cause.code === "auth")
         throw tokenFailure.cause;
       throw cause;
@@ -128,10 +137,13 @@ export function watchSqlSync(
   const { signal, onStatus } = options;
   const events = ["online", "focus", "pageshow"];
   const document = globalThis.document;
+  const lifetime = new AbortController();
+  const retrySignal = AbortSignal.any([signal, lifetime.signal]);
   let established: string | undefined;
   let pending = false;
   let running: Promise<void> | undefined;
   let closed = false;
+  let retries = 0;
   const active = () => !closed && peer.active();
   const report = (status: SqlNamedSyncStatus) => {
     if (active()) onStatus(status);
@@ -148,6 +160,7 @@ export function watchSqlSync(
             ...options,
             established,
           });
+          retries = 0;
           if (first || !pending) report({ status: established ? "synced" : "idle" });
         } catch (cause) {
           report({
@@ -155,6 +168,20 @@ export function watchSqlSync(
             error:
               cause instanceof Error ? cause : new Error("SQL synchronization failed", { cause }),
           });
+          if (!active()) continue;
+          const delay = Math.min(250 * 2 ** Math.min(retries, 7), 30_000);
+          retries++;
+          await new Promise<void>((resolve) => {
+            const finish = () => {
+              clearTimeout(timer);
+              retrySignal.removeEventListener("abort", finish);
+              resolve();
+            };
+            const timer = setTimeout(finish, delay * (0.5 + Math.random() * 0.5));
+            retrySignal.addEventListener("abort", finish, { once: true });
+            if (retrySignal.aborted) finish();
+          });
+          if (active()) pending = true;
         }
       }
     } finally {
@@ -182,6 +209,7 @@ export function watchSqlSync(
   function stop() {
     if (closed) return;
     closed = true;
+    lifetime.abort();
     unsubscribe();
     for (const event of events) globalThis.removeEventListener?.(event, wake);
     document?.removeEventListener("visibilitychange", visible);

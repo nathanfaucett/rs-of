@@ -1,5 +1,5 @@
 use std::{
-    collections::VecDeque,
+    collections::{BTreeSet, VecDeque},
     pin::Pin,
     sync::Arc,
     task::{Context, Poll},
@@ -31,6 +31,13 @@ pub struct StorageKey {
     pub key: Vec<u8>,
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct ChangeEvent {
+    pub key: StorageKey,
+    pub blob: Vec<u8>,
+    pub generation: u64,
+}
+
 impl StorageKey {
     /// Create a `StorageKey` for KV (empty table).
     #[must_use]
@@ -48,21 +55,10 @@ impl StorageKey {
     }
 }
 
-/// A committed change with its incremental Automerge blob.
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ChangeEvent {
-    /// Logical key: table (SQL) or empty (KV), plus row/document key
-    pub key: StorageKey,
-    /// Raw Automerge change bytes (`change.raw_bytes()`)
-    pub blob: Vec<u8>,
-    /// Optional: generation/version for ordering
-    pub generation: u64,
-}
-
 #[derive(Debug, Default)]
 struct History {
     revision: u64,
-    batches: VecDeque<(u64, Vec<StorageInvalidation>, Vec<ChangeEvent>)>,
+    batches: VecDeque<(u64, Vec<StorageInvalidation>)>,
     closed: bool,
 }
 
@@ -92,9 +88,8 @@ impl ChangeSignal {
         ChangeSubscription {
             sources: vec![Source {
                 history: self.history.subscribe(),
-                acknowledged: None,
+                cursor: None,
                 event_cursor: 0,
-                event_index: 0,
             }],
             identity: Arc::new(()),
         }
@@ -144,62 +139,31 @@ impl ChangeSignal {
                 .revision
                 .checked_add(1)
                 .expect("committed revision exhausted");
-            history
-                .batches
-                .push_back((history.revision, batch, Vec::new()));
+            history.batches.push_back((history.revision, batch));
             if history.batches.len() > HISTORY_COMMITS {
                 history.batches.pop_front();
             }
         });
     }
 
-    /// Called by storage backend on successful commit.
-    /// Includes the incremental blob so consumers don't need to re-fetch.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the committed revision counter is exhausted.
+    /// Legacy convenience: invalidation-only notifications discard event payload blobs.
     pub fn committed_with_events(&self, events: impl IntoIterator<Item = ChangeEvent>) {
-        let events: Vec<ChangeEvent> = events.into_iter().collect();
-        let mut invalidations = Vec::new();
-        let mut bytes = 0;
-        for event in &events {
-            invalidations.push(StorageInvalidation::Key {
-                table: event.key.table.clone(),
-                key: event.key.key.clone(),
-            });
-            bytes += event.blob.len();
-        }
-        if invalidations.is_empty() {
-            return;
-        }
-        if invalidations.len() > BATCH_KEYS || bytes > BATCH_BYTES {
-            invalidations = vec![StorageInvalidation::All];
-        } else {
-            invalidations.sort_unstable();
-            invalidations.dedup();
-        }
-        self.history.send_modify(|history| {
-            history.revision = history
-                .revision
-                .checked_add(1)
-                .expect("committed revision exhausted");
-            history
-                .batches
-                .push_back((history.revision, invalidations, events));
-            if history.batches.len() > HISTORY_COMMITS {
-                history.batches.pop_front();
-            }
-        });
+        let invalidations = events
+            .into_iter()
+            .map(|event| StorageInvalidation::Key {
+                table: event.key.table,
+                key: event.key.key,
+            })
+            .collect::<Vec<_>>();
+        self.committed_with(invalidations);
     }
 }
 
 #[derive(Debug)]
 struct Source {
     history: watch::Receiver<History>,
-    acknowledged: Option<u64>,
+    cursor: Option<u64>,
     event_cursor: usize,
-    event_index: usize,
 }
 
 /// Selected invalidation and its opaque completion watermark. Drop on failure/cancellation;
@@ -207,12 +171,19 @@ struct Source {
 #[derive(Debug)]
 pub struct ChangeWork {
     invalidations: Vec<StorageInvalidation>,
+    revision: u64,
+    revisions: Vec<(usize, u64)>,
+    identity: Arc<()>,
 }
 
 impl ChangeWork {
     #[must_use]
     pub fn invalidations(&self) -> &[StorageInvalidation] {
         &self.invalidations
+    }
+    #[must_use]
+    pub const fn revision(&self) -> u64 {
+        self.revision
     }
 }
 
@@ -232,9 +203,8 @@ impl Clone for ChangeSubscription {
                 .iter()
                 .map(|source| Source {
                     history: source.history.clone(),
-                    acknowledged: source.acknowledged,
+                    cursor: None,
                     event_cursor: source.event_cursor,
-                    event_index: source.event_index,
                 })
                 .collect(),
             identity: Arc::new(()),
@@ -252,12 +222,10 @@ impl ChangeSubscription {
         self
     }
 
-    /// Returns a stream of `ChangeEvent`. No select/acknowledge needed.
-    /// Each event is delivered exactly once per subscription.
     pub const fn events(&mut self) -> EventStream<'_> {
         EventStream {
             sources: &mut self.sources,
-            delivered_any: false,
+            delivered: false,
         }
     }
 
@@ -284,10 +252,82 @@ impl ChangeSubscription {
     pub fn consume(&mut self) {
         for source in &mut self.sources {
             source.history.borrow_and_update();
-            // Update event cursor to current batch count so new events are delivered
-            source.event_cursor = source.history.borrow().batches.len();
-            source.event_index = 0;
+            let len = source.history.borrow().batches.len();
+            source.event_cursor = len;
         }
+    }
+
+    #[must_use]
+    pub fn pending(&mut self) -> ChangeWork {
+        let mut invalidations = BTreeSet::new();
+        let mut revision = 0;
+        let mut all = false;
+        let mut revisions = Vec::new();
+        for (source_index, source) in self.sources.iter_mut().enumerate() {
+            let history = source.history.borrow_and_update();
+            if let Some(current) = history.batches.back().map(|(revision, _)| *revision) {
+                revision = revision.max(current);
+                revisions.push((source_index, current));
+                match source.cursor {
+                    None => all = true,
+                    Some(cursor) => {
+                        let oldest = history.batches.front().map(|(revision, _)| *revision);
+                        if oldest.is_some_and(|oldest| cursor < oldest.saturating_sub(1)) {
+                            all = true;
+                        } else {
+                            for (commit, batch) in &history.batches {
+                                if *commit > cursor {
+                                    for invalidation in batch {
+                                        if invalidation == &StorageInvalidation::All {
+                                            all = true;
+                                        } else {
+                                            invalidations.insert(invalidation.clone());
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            } else {
+                revisions.push((source_index, history.revision));
+                if source.cursor.is_none() {
+                    all = true;
+                }
+            }
+            drop(history);
+        }
+        ChangeWork {
+            invalidations: if all {
+                vec![StorageInvalidation::All]
+            } else {
+                invalidations.into_iter().collect()
+            },
+            revision,
+            revisions,
+            identity: Arc::clone(&self.identity),
+        }
+    }
+
+    #[must_use]
+    pub fn select_pending(&mut self) -> ChangeWork {
+        self.pending()
+    }
+
+    pub fn acknowledge(&mut self, work: &ChangeWork) -> bool {
+        if !Arc::ptr_eq(&self.identity, &work.identity) {
+            return false;
+        }
+        for &(source_index, revision) in &work.revisions {
+            if let Some(source) = self.sources.get_mut(source_index) {
+                source.cursor = Some(source.cursor.map_or(revision, |cursor| cursor.max(revision)));
+            }
+        }
+        true
+    }
+
+    pub fn ack(&mut self, work: &ChangeWork) -> bool {
+        self.acknowledge(work)
     }
 
     #[doc(hidden)]
@@ -304,19 +344,10 @@ impl ChangeSubscription {
     }
 }
 
-/// Stream of `ChangeEvent` returned by `ChangeSubscription::events()`.
+#[derive(Debug)]
 pub struct EventStream<'a> {
     sources: &'a mut Vec<Source>,
-    /// Tracks whether this stream has delivered any events in its lifetime.
-    delivered_any: bool,
-}
-
-impl fmt::Debug for EventStream<'_> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("EventStream")
-            .field("delivered_any", &self.delivered_any)
-            .finish_non_exhaustive()
-    }
+    delivered: bool,
 }
 
 impl Stream for EventStream<'_> {
@@ -324,63 +355,39 @@ impl Stream for EventStream<'_> {
 
     fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
         let this = self.get_mut();
-
-        // Try to deliver events from each source
         for source in &mut *this.sources {
             let history = source.history.borrow_and_update();
-            if history.closed {
-                return Poll::Ready(None);
-            }
-            let batches = &history.batches;
-
-            // Deliver events from current batch position
-            while source.event_cursor < batches.len() {
-                let batch = &batches[source.event_cursor];
-                let (_, _invals, events) = batch;
-
-                // Sort events by generation for consistent ordering
-                let mut sorted_events: Vec<_> = events.iter().collect();
-                sorted_events.sort_by_key(|e| e.generation);
-
-                if source.event_index < sorted_events.len() {
-                    // There are undelivered events in this batch
-                    this.delivered_any = true;
-                    let event = sorted_events[source.event_index].clone();
-                    source.event_index += 1;
-                    return Poll::Ready(Some(event));
-                }
-
-                // Finished this batch, move to next
+            if source.event_cursor < history.batches.len() {
+                let (_, batch) = &history.batches[source.event_cursor];
                 source.event_cursor += 1;
-                source.event_index = 0;
+                if let Some(invalidation) = batch.first() {
+                    let (table, key) = match invalidation {
+                        StorageInvalidation::All => (String::new(), Vec::new()),
+                        StorageInvalidation::Table(table) => (table.clone(), Vec::new()),
+                        StorageInvalidation::Key { table, key } => (table.clone(), key.clone()),
+                    };
+                    this.delivered = true;
+                    drop(history);
+                    return Poll::Ready(Some(ChangeEvent {
+                        key: StorageKey { table, key },
+                        blob: Vec::new(),
+                        generation: 0,
+                    }));
+                }
             }
             drop(history);
         }
-
-        // No undelivered historical events.
-        // If this stream has delivered events before, it means we've exhausted history - end the stream.
-        // If this stream has NOT delivered any events (cursor already at end from previous stream),
-        // wait for future changes.
-        if this.delivered_any {
-            // This stream delivered events and now there are no more - end (snapshot semantics)
+        if this.delivered {
             return Poll::Ready(None);
         }
-
-        // This stream never delivered any events - wait for future changes.
         let mut waiting = this
             .sources
             .iter_mut()
             .map(|source| source.history.changed())
             .collect::<FuturesUnordered<_>>();
-
-        // Poll each future to register waker
         match Pin::new(&mut waiting).poll_next(cx) {
-            Poll::Ready(Some(Ok(()))) => {
-                // New changes available, will be delivered on next poll
-                Poll::Pending
-            }
             Poll::Ready(Some(Err(_)) | None) => Poll::Ready(None),
-            Poll::Pending => Poll::Pending,
+            Poll::Ready(Some(Ok(()))) | Poll::Pending => Poll::Pending,
         }
     }
 }

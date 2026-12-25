@@ -53,7 +53,7 @@ impl Mutations {
             .lock()
             .expect("transaction table mutation lock")
             .iter()
-            .filter(|(table, (old, new))| old != new || dropped.contains(*table))
+            .filter(|(table, (old, new))| (*old && !*new) || dropped.contains(*table))
             .map(|(table, _)| StorageInvalidation::Table(table.clone()))
             .collect::<Vec<_>>();
         result.extend(
@@ -68,19 +68,5 @@ impl Mutations {
                 }),
         );
         result
-    }
-
-    pub fn take_events(&self) -> Vec<(String, Vec<u8>, Vec<u8>)> {
-        let mut keys = self.keys.lock().expect("transaction mutation lock");
-        let mut events = Vec::new();
-        keys.retain(|(table, key), (old, new)| {
-            if old == new {
-                true
-            } else {
-                events.push((table.clone(), key.clone(), new.take().unwrap_or_default()));
-                false
-            }
-        });
-        events
     }
 }

@@ -837,6 +837,7 @@ it("uploads or restores every file using the existing binary sessions and durabl
           ? { entries: [file("/nested/café & #.png")] }
           : { entries: [file("/nested/upload.png")], next: "next" },
     hasContent: async (path: string) => !path.includes("café"),
+    revision: async (path: string) => `revision:${path}`,
     serveFile,
     fetchFileFrom,
     onMetadataChange: () => () => {},

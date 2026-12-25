@@ -248,6 +248,91 @@ where
     .await
 }
 
+/// Serves a previously captured immutable snapshot without importing it into another engine.
+///
+/// # Errors
+///
+/// Returns an error for invalid history, transport, protocol, or session limits.
+pub async fn synchronize_pull_snapshot<T>(
+    units: Vec<SyncStateUnit>,
+    transport: &mut T,
+    config: &SessionConfig,
+) -> Result<SyncResult, SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    if config.max_units_per_frame == 0 || config.max_session_bytes == 0 {
+        return Err(SyncError::InvalidConfiguration);
+    }
+    validate_state_batch(&units)?;
+    validate_row_addresses(&units, &[])?;
+    let retained_bytes = units.iter().fold(0usize, |total, unit| {
+        total.saturating_add(state_unit_payload_size(unit))
+    });
+    if retained_bytes > config.max_session_bytes {
+        return Err(SyncError::SessionTooLarge {
+            size: retained_bytes,
+            max: config.max_session_bytes,
+        });
+    }
+
+    exchange_hello(transport, SyncRole::Responder).await?;
+    let manifest = SyncManifest::new(
+        units
+            .iter()
+            .map(|unit| (unit.key.clone(), unit.digest))
+            .collect(),
+    );
+    let remote_manifest = exchange_manifest_value(transport, SyncRole::Responder, manifest).await?;
+    let _remote_inventory = exchange_inventories(
+        transport,
+        SyncRole::Responder,
+        Vec::new(),
+        config.max_units_per_frame,
+        config.max_session_bytes,
+    )
+    .await?;
+    loop {
+        match receive_message(transport).await?.0 {
+            SyncMessage::Done => break,
+            SyncMessage::State(units) if units.is_empty() => {}
+            SyncMessage::Changes(changes) if changes.is_empty() => {}
+            _ => return Err(SyncError::UnexpectedMessage),
+        }
+    }
+    let outbound = Outbound {
+        snapshots: units
+            .iter()
+            .filter(|unit| !remote_manifest.contains(&unit.key, unit.digest))
+            .cloned()
+            .collect(),
+        changes: Vec::new(),
+    };
+    let sent = send_outbound(transport, &outbound, config.max_units_per_frame).await?;
+    let requests = exchange_snapshot_requests(transport, SyncRole::Responder, &[]).await?;
+    let by_key = units
+        .into_iter()
+        .map(|unit| (unit.key.clone(), unit))
+        .collect::<BTreeMap<_, _>>();
+    let mut recovery = Vec::with_capacity(requests.len());
+    for request in requests {
+        let key = SyncKey::Row {
+            table: request.table,
+            row: request.row,
+        };
+        if let Some(unit) = by_key.get(&key) {
+            recovery.push(unit.clone());
+        }
+    }
+    let sent_recovery = send_snapshots(transport, &recovery, config.max_units_per_frame).await?;
+    Ok(SyncResult {
+        sent_units: sent.snapshots + sent_recovery,
+        sent_snapshots: sent.snapshots + sent_recovery,
+        ..SyncResult::default()
+    })
+}
+
 /// Checked selected discovery. Both peers must use this entry point.
 ///
 /// Capture each peer's pending work before calling; acknowledge only on success. All is required
@@ -626,7 +711,14 @@ where
     let local_inventories =
         with_engine_abort(transport, inventory_for(&summaries, &remote_manifest)).await?;
 
-    let remote_inventories = exchange_inventories(transport, role, local_inventories).await?;
+    let remote_inventories = exchange_inventories(
+        transport,
+        role,
+        local_inventories,
+        config.max_units_per_frame,
+        config.max_session_bytes,
+    )
+    .await?;
 
     if let Some(scope) = &scope {
         for inventory in &remote_inventories {
@@ -683,9 +775,6 @@ where
             (sent, received)
         }
         SyncRole::Responder if pull_only => {
-            if !matches!(receive_message(transport).await?.0, SyncMessage::Done) {
-                return Err(SyncError::UnexpectedMessage);
-            }
             let sent = send_outbound(transport, &outbound, config.max_units_per_frame).await?;
             (
                 sent,
@@ -754,9 +843,6 @@ where
             (sent, received)
         }
         SyncRole::Responder if pull_only => {
-            if !matches!(receive_message(transport).await?.0, SyncMessage::Done) {
-                return Err(SyncError::UnexpectedMessage);
-            }
             let sent = send_snapshots(transport, &recovery, config.max_units_per_frame).await?;
             (sent, (0, 0))
         }
@@ -1393,6 +1479,11 @@ where
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
+    let candidates = units
+        .iter()
+        .enumerate()
+        .map(|(index, unit)| (unit.key.clone(), index))
+        .collect::<BTreeMap<_, _>>();
     engine
         .mutate_tables_with_commit(
             &tables,
@@ -1432,6 +1523,7 @@ where
                             }
                         }
                     }
+                    let mut candidate_verified = revisions.is_some();
                     if let Some((expected, _)) = revisions {
                         let current = sync_stage(|| {
                             export_transaction_history(codec, transaction, max_bytes, None)
@@ -1439,6 +1531,38 @@ where
                         .await?;
                         if history_revision(&current) != expected {
                             return Err(EngineError::InvalidQuery("destination history changed"));
+                        }
+                        for unit in &current {
+                            let Some(candidate_index) = candidates.get(&unit.key) else {
+                                return Err(EngineError::InvalidQuery(
+                                    "candidate does not extend destination history",
+                                ));
+                            };
+                            let candidate = &units[*candidate_index];
+                            match codec
+                                .snapshot_extends(
+                                    transaction,
+                                    match &unit.key {
+                                        SyncKey::Row { table, .. } => table,
+                                    },
+                                    match &unit.key {
+                                        SyncKey::Row { row, .. } => *row,
+                                    },
+                                    &unit.state,
+                                    &unit.metadata,
+                                    &candidate.state,
+                                    &candidate.metadata,
+                                )
+                                .await?
+                            {
+                                Some(true) => {}
+                                Some(false) => {
+                                    return Err(EngineError::InvalidQuery(
+                                        "candidate does not extend destination history",
+                                    ));
+                                }
+                                None => candidate_verified = false,
+                            }
                         }
                     }
                     for order in 0..=4 {
@@ -1453,7 +1577,9 @@ where
                             validate_catalog(codec, transaction, &units, &[], None).await?;
                         }
                     }
-                    if let Some((_, candidate)) = revisions {
+                    if let Some((_, candidate)) = revisions
+                        && !candidate_verified
+                    {
                         let result = sync_stage(|| {
                             export_transaction_history(codec, transaction, max_bytes, None)
                         })
@@ -2044,6 +2170,8 @@ where
     let mut field_status: BTreeMap<Uuid, BTreeMap<String, bool>> = BTreeMap::new();
     let mut table_columns: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut index_columns: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
+    let mut table_definitions = Vec::new();
+    let mut index_definitions = Vec::new();
     let mut lookup_bytes = 0usize;
     for table in catalog_tables {
         let rows = codec.scan_row_states(transaction, table);
@@ -2088,6 +2216,12 @@ where
                 )));
             }
             match table {
+                ENGINE_TABLES_STORAGE => {
+                    let name = values[0]
+                        .as_text()
+                        .expect("catalog table name was validated");
+                    table_definitions.push((id, name.to_string()));
+                }
                 ENGINE_TABLE_FIELDS_STORAGE => {
                     let table_id = values[0]
                         .to_uuid()
@@ -2147,25 +2281,24 @@ where
                         .or_default()
                         .push(column.to_string());
                 }
+                ENGINE_INDICES_STORAGE => {
+                    let name = values[1]
+                        .as_text()
+                        .expect("catalog index name was validated");
+                    let table_id = values[3]
+                        .to_uuid()
+                        .expect("catalog index table identity was validated");
+                    index_definitions.push((id, name.to_string(), table_id));
+                }
                 _ => {}
             }
         }
     }
     let mut table_names = BTreeSet::new();
     let mut table_lookup_bytes = 0usize;
-    let tables = codec.scan_row_states(transaction, ENGINE_TABLES_STORAGE);
-    pin_mut!(tables);
-    while let Some(state) = tables.next().await {
-        let (table_id, value, deleted) = state?;
-        if deleted {
-            continue;
-        }
-
-        let name = value.values[0]
-            .as_text()
-            .expect("catalog table name was validated");
+    for (table_id, name) in table_definitions {
         if matches!(
-            name,
+            name.as_str(),
             ENGINE_PUBLISH_RECEIPTS_STORAGE | ENGINE_INITIAL_RESTORE_STORAGE
         ) {
             return Err(EngineError::InvalidQuery("reserved local metadata storage"));
@@ -2179,10 +2312,10 @@ where
             )));
         }
         table_lookup_bytes = next_bytes;
-        table_names.insert(name.to_string());
+        table_names.insert(name.clone());
         let has_primary_key = field_status
             .get(&table_id)
-            .and_then(|names| names.get(name));
+            .and_then(|names| names.get(&name));
         let Some(has_primary_key) = has_primary_key else {
             return Err(EngineError::custom(format!(
                 "Incomplete catalog: table {name} has no fields"
@@ -2207,26 +2340,14 @@ where
             )));
         }
     }
-    let indices = codec.scan_row_states(transaction, ENGINE_INDICES_STORAGE);
-    pin_mut!(indices);
-    while let Some(state) = indices.next().await {
-        let (id, value, deleted) = state?;
-        if deleted {
-            continue;
-        }
-        let name = value.values[1]
-            .as_text()
-            .expect("catalog index table name was validated");
-        let table_id = value.values[3]
-            .to_uuid()
-            .expect("catalog index table identity was validated");
+    for (id, name, table_id) in index_definitions {
         if codec
             .table_definition_was_dropped(transaction, &table_id)
             .await?
         {
             continue;
         }
-        if !table_names.contains(name) {
+        if !table_names.contains(&name) {
             return Err(EngineError::custom(format!(
                 "Incomplete catalog: index {id} references missing table {name}"
             )));
@@ -2236,7 +2357,7 @@ where
                 "Incomplete catalog: index {id} has no fields"
             )));
         };
-        let available_columns = table_columns.get(name);
+        let available_columns = table_columns.get(&name);
         for column in columns {
             if !available_columns.is_some_and(|columns| columns.contains(column)) {
                 return Err(EngineError::custom(format!(
@@ -2401,24 +2522,23 @@ fn inventory_for(
     remote_manifest: &SyncManifest,
 ) -> Result<Vec<SyncRowInventory>, EngineError> {
     let mut inventory = Vec::new();
-    // Reserve the variant tag and the largest possible vector length prefix.
-    let mut used = 11usize;
     for (key, summary) in summaries {
         if remote_manifest.contains(key, summary.digest) {
             continue;
         }
         let SyncKey::Row { table, row } = key;
-        let size = serialized_size(&(table, row, &summary.changes)).map_err(EngineError::custom)?;
-        if size > MAX_MESSAGE_BYTES.saturating_sub(used) {
-            // Missing inventories already select snapshots; no wire-format change is needed.
-            continue;
-        }
-        used += size;
-        inventory.push(SyncRowInventory {
+        let item = SyncRowInventory {
             table: table.clone(),
             row: *row,
+            metadata_digest: engine::DocumentDigest::from_parts(b"", &summary.metadata),
             changes: summary.changes.clone(),
-        });
+        };
+        let size = serialized_size(&item).map_err(EngineError::custom)?;
+        if size > MAX_MESSAGE_BYTES.saturating_sub(16) {
+            // One oversized row inventory uses the existing snapshot recovery path.
+            continue;
+        }
+        inventory.push(item);
     }
     Ok(inventory)
 }
@@ -2427,36 +2547,118 @@ async fn exchange_inventories<T>(
     transport: &mut T,
     role: SyncRole,
     local: Vec<SyncRowInventory>,
+    batch_size: usize,
+    max_session_bytes: usize,
 ) -> Result<Vec<SyncRowInventory>, SyncError<T::Error>>
 where
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
 {
-    let message = SyncMessage::Inventory(local);
     match role {
         SyncRole::Initiator => {
-            send_message(transport, &message).await?;
-            receive_inventory(transport).await
+            send_inventory(transport, &local, batch_size, max_session_bytes).await?;
+            receive_inventory(transport, max_session_bytes).await
         }
         SyncRole::Responder => {
-            let remote = receive_inventory(transport).await?;
-            send_message(transport, &message).await?;
+            let remote = receive_inventory(transport, max_session_bytes).await?;
+            send_inventory(transport, &local, batch_size, max_session_bytes).await?;
             Ok(remote)
         }
     }
 }
 
+async fn send_inventory<T>(
+    transport: &mut T,
+    inventory: &[SyncRowInventory],
+    batch_size: usize,
+    max_session_bytes: usize,
+) -> Result<(), SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let header = serialized_size(&SyncMessage::Inventory(Vec::new()))
+        .map_err(|error| SyncError::Protocol(error.to_string()))?
+        - 1;
+    let mut used_session = 0usize;
+    let mut bytes = 0usize;
+    let mut frame = Vec::new();
+    for item in inventory {
+        let size = serialized_size(item).map_err(|error| SyncError::Protocol(error.to_string()))?;
+        let count = frame.len() + 1;
+        let prefix =
+            serialized_size(&count).map_err(|error| SyncError::Protocol(error.to_string()))?;
+        if !frame.is_empty()
+            && (count > batch_size || header + prefix + bytes + size > MAX_MESSAGE_BYTES)
+        {
+            let message = SyncMessage::Inventory(take(&mut frame));
+            used_session =
+                account_inventory_message(transport, used_session, &message, max_session_bytes)
+                    .await?;
+            send_message(transport, &message).await?;
+            bytes = 0;
+        }
+        bytes += size;
+        frame.push(item.clone());
+    }
+    let message = SyncMessage::Inventory(frame);
+    account_inventory_message(transport, used_session, &message, max_session_bytes).await?;
+    send_message(transport, &message).await?;
+    send_message(transport, &SyncMessage::Done).await
+}
+
+async fn account_inventory_message<T>(
+    transport: &mut T,
+    used: usize,
+    message: &SyncMessage,
+    max: usize,
+) -> Result<usize, SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let encoded =
+        serialized_size(message).map_err(|error| SyncError::Protocol(error.to_string()))?;
+    let retained = retained_message_bytes(message);
+    account_message(transport, used, encoded, retained, max).await
+}
+
 async fn receive_inventory<T>(
     transport: &mut T,
+    max_session_bytes: usize,
 ) -> Result<Vec<SyncRowInventory>, SyncError<T::Error>>
 where
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
 {
-    match receive_message(transport).await?.0 {
-        SyncMessage::Inventory(inventory) => Ok(inventory),
-        SyncMessage::Abort(reason) => Err(SyncError::RemoteAbort(reason)),
-        _ => Err(SyncError::UnexpectedMessage),
+    let mut used = 0;
+    let mut inventories = Vec::new();
+    let mut seen = BTreeSet::new();
+    loop {
+        let (message, bytes) = receive_message(transport).await?;
+        if message == SyncMessage::Done {
+            return Ok(inventories);
+        }
+        used = account_message(
+            transport,
+            used,
+            bytes,
+            retained_message_bytes(&message),
+            max_session_bytes,
+        )
+        .await?;
+        match message {
+            SyncMessage::Inventory(inventory) => {
+                for item in inventory {
+                    if !seen.insert(item.key()) {
+                        return Err(SyncError::Protocol(String::from("duplicate row inventory")));
+                    }
+                    inventories.push(item);
+                }
+            }
+            SyncMessage::Abort(reason) => return Err(SyncError::RemoteAbort(reason)),
+            _ => return Err(SyncError::UnexpectedMessage),
+        }
     }
 }
 
@@ -2487,7 +2689,10 @@ where
         let remote = remote_inventories.get(&unit_key);
         // Metadata is outside document history. Never select document-only deltas
         // when metadata must travel with them.
-        if remote.is_none() || !summary.metadata.is_empty() {
+        if remote.is_none_or(|remote| {
+            remote.metadata_digest != engine::DocumentDigest::from_parts(b"", &summary.metadata)
+        })
+        {
             snapshot_requests.push(SyncSnapshotRequest { table, row });
             continue;
         }
@@ -2511,22 +2716,26 @@ where
         let (changes, view) = engine
             .read_transaction(move |codec, transaction| {
                 Box::pin(async move {
-                    let mut changes = Vec::new();
+                    let overhead = local
+                        .iter()
+                        .map(|id| id.0.len() + table_for_export.len() + 16 + 64)
+                        .sum::<usize>();
+                    let Some(payloads) = codec
+                        .export_changes(
+                            transaction,
+                            &table_for_export,
+                            row,
+                            &local,
+                            max_bytes.saturating_sub(row_bytes_start.saturating_add(overhead)),
+                        )
+                        .await?
+                    else {
+                        return Ok((None, None));
+                    };
+                    let mut changes = Vec::with_capacity(local.len());
                     let mut used = row_bytes_start;
-                    for id in local {
+                    for (id, payload) in local.into_iter().zip(payloads) {
                         let overhead = id.0.len() + table_for_export.len() + 16 + 64;
-                        let Some(payload) = codec
-                            .export_change(
-                                transaction,
-                                &table_for_export,
-                                row,
-                                &id,
-                                max_bytes.saturating_sub(used.saturating_add(overhead)),
-                            )
-                            .await?
-                        else {
-                            return Ok((None, None));
-                        };
                         used = account_engine_payload(used, payload.len() + overhead, max_bytes)?;
                         changes.push(SyncIncrementalChange {
                             table: table_for_export.clone(),
@@ -2627,10 +2836,13 @@ where
     let header = serialized_size(&message(Vec::new()))
         .map_err(|error| SyncError::Protocol(error.to_string()))?
         - 1;
+    let sizes = units
+        .iter()
+        .map(|unit| serialized_size(unit).map_err(|error| SyncError::Protocol(error.to_string())))
+        .collect::<Result<Vec<_>, _>>()?;
     let mut start = 0;
     let mut bytes = 0;
-    for (index, unit) in units.iter().enumerate() {
-        let size = serialized_size(unit).map_err(|error| SyncError::Protocol(error.to_string()))?;
+    for (index, size) in sizes.into_iter().enumerate() {
         let count = index - start + 1;
         let prefix =
             serialized_size(&count).map_err(|error| SyncError::Protocol(error.to_string()))?;
@@ -2914,7 +3126,7 @@ where
             Arc::new(snapshot),
             Arc::new(Vec::new()),
             Some(manifest),
-            false,
+            true,
             scope.as_deref(),
             check,
         ))
@@ -3724,6 +3936,21 @@ fn retained_message_bytes(message: &SyncMessage) -> usize {
                 )
                 .saturating_add(128)
         }),
+        SyncMessage::Inventory(inventories) => {
+            inventories.iter().fold(0usize, |used, inventory| {
+                used.saturating_add(size_of::<SyncRowInventory>())
+                    .saturating_add(inventory.table.len())
+                    .saturating_add(inventory.row.as_bytes().len())
+                    .saturating_add(size_of::<engine::DocumentDigest>())
+                    .saturating_add(
+                        inventory
+                            .changes
+                            .iter()
+                            .fold(0usize, |bytes, id| bytes.saturating_add(id.0.len())),
+                    )
+                    .saturating_add(128)
+            })
+        }
         _ => 0,
     }
 }
@@ -3800,6 +4027,7 @@ mod test_support;
 #[cfg(test)]
 mod tests {
     use alloc::{
+        boxed::Box,
         collections::{BTreeMap, BTreeSet},
         string::String,
         sync::Arc,
@@ -3816,14 +4044,16 @@ mod tests {
         ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE, ENGINE_TABLE_FIELDS_STORAGE,
         ENGINE_TABLES_STORAGE, Uuid,
     };
+    use futures::TryStreamExt;
     use futures::executor::block_on;
     use postcard::experimental::serialized_size;
 
     use super::test_support::TestCodec;
     use super::{
         DEFAULT_MAX_SESSION_BYTES, MAX_MESSAGE_BYTES, Outbound, SyncError, account_message,
-        build_outbound, catalog_order, consume_recovery_snapshot, inventory_for, receive_message,
-        retained_message_bytes, send_message, send_outbound, send_snapshots, validate_hello,
+        apply_received_batch, build_outbound, catalog_order, consume_recovery_snapshot,
+        inventory_for, receive_message, retained_message_bytes, send_inventory, send_message,
+        send_outbound, send_snapshots, synchronize_pull_snapshot, validate_hello,
         validate_recovery_complete, validate_state_batch,
     };
     use crate::SyncIncrementalChange;
@@ -3832,7 +4062,7 @@ mod tests {
         SyncRowInventory, SyncSnapshotRequest, SyncStateUnit, SyncTransport,
     };
     use engine::{
-        DocumentSummary, Engine, EngineResult, InMemoryKernel, Kernel, KernelTransaction,
+        DocumentSummary, Engine, EngineResult, InMemoryKernel, Kernel, KernelTransaction, RowCodec,
     };
 
     #[derive(Default)]
@@ -3873,6 +4103,28 @@ mod tests {
         }
     }
 
+    struct PullTransport {
+        inbound: Vec<Vec<u8>>,
+        frames: Vec<Vec<u8>>,
+    }
+
+    impl SyncTransport for PullTransport {
+        type Error = &'static str;
+
+        fn receive(&mut self) -> impl Future<Output = Result<Vec<u8>, Self::Error>> + Send {
+            ready(if self.inbound.is_empty() {
+                Err("no inbound frame")
+            } else {
+                Ok(self.inbound.remove(0))
+            })
+        }
+
+        fn send(&mut self, frame: Vec<u8>) -> impl Future<Output = Result<(), Self::Error>> + Send {
+            self.frames.push(frame);
+            ready(Ok(()))
+        }
+    }
+
     struct CountingKernel {
         inner: InMemoryKernel,
         reads: Arc<AtomicUsize>,
@@ -3899,6 +4151,20 @@ mod tests {
                 changes,
             },
         )
+    }
+
+    fn row_inventory(
+        table: String,
+        row: Uuid,
+        changes: Vec<SyncChangeId>,
+        metadata: &[u8],
+    ) -> SyncRowInventory {
+        SyncRowInventory {
+            table,
+            row,
+            metadata_digest: engine::DocumentDigest::from_parts(b"", metadata),
+            changes,
+        }
     }
 
     #[test]
@@ -3958,6 +4224,55 @@ mod tests {
     }
 
     #[test]
+    fn pull_serves_the_captured_snapshot_without_reimport() {
+        block_on(async {
+            let unit = SyncStateUnit::new(
+                SyncKey::Row {
+                    table: String::from("people"),
+                    row: Uuid::now_v7(),
+                },
+                vec![4, 5, 6],
+                Vec::new(),
+            );
+            let inbound = [
+                SyncMessage::Hello(SyncHello {
+                    protocol_version: PROTOCOL_VERSION,
+                    manifest: SyncManifest::default(),
+                }),
+                SyncMessage::Manifest(SyncManifest::default()),
+                SyncMessage::Inventory(Vec::new()),
+                SyncMessage::Done,
+                SyncMessage::Done,
+                SyncMessage::RequestSnapshots(Vec::new()),
+                SyncMessage::Done,
+            ]
+            .into_iter()
+            .map(|message| postcard::to_allocvec(&message).expect("encode peer message"))
+            .collect();
+            let mut transport = PullTransport {
+                inbound,
+                frames: Vec::new(),
+            };
+            let result = synchronize_pull_snapshot(
+                vec![unit.clone()],
+                &mut transport,
+                &crate::SessionConfig::default(),
+            )
+            .await
+            .expect("serve captured snapshot");
+            assert_eq!(result.sent_snapshots, 1);
+            let messages = transport
+                .frames
+                .iter()
+                .map(|frame| postcard::from_bytes::<SyncMessage>(frame).expect("decode response"))
+                .collect::<Vec<_>>();
+            assert!(messages.iter().any(|message| {
+                matches!(message, SyncMessage::State(state) if state == from_ref(&unit))
+            }));
+        });
+    }
+
+    #[test]
     fn outbound_respects_count_limit_and_rejects_oversized_single_unit() {
         block_on(async {
             let snapshot = SyncStateUnit::new(history(Vec::new()).0, vec![1], Vec::new());
@@ -3982,7 +4297,7 @@ mod tests {
     }
 
     #[test]
-    fn inventories_skip_equal_rows_and_fall_back_when_frame_is_full() {
+    fn inventories_span_frames_without_dropping_rows() {
         let summaries = (0..4)
             .map(|id| {
                 let (mut key, summary) = history(vec![SyncChangeId(vec![id; 400_000])]);
@@ -3993,15 +4308,27 @@ mod tests {
             .collect::<Vec<_>>();
         let manifest = SyncManifest::new(vec![(summaries[0].0.clone(), summaries[0].1.digest)]);
         let inventory = inventory_for(&summaries, &manifest).expect("bounded inventory");
-        assert_eq!(inventory.len(), 2);
+        assert_eq!(inventory.len(), 3);
         assert_eq!(inventory[0].key(), summaries[1].0);
         assert_eq!(inventory[1].key(), summaries[2].0);
-        assert!(
-            postcard::to_allocvec(&SyncMessage::Inventory(inventory))
-                .expect("encode inventory")
-                .len()
-                <= MAX_MESSAGE_BYTES
-        );
+        assert_eq!(inventory[2].key(), summaries[3].0);
+        block_on(async {
+            let mut transport = RecordingTransport::default();
+            send_inventory(&mut transport, &inventory, 64, DEFAULT_MAX_SESSION_BYTES)
+                .await
+                .expect("send complete inventory");
+            let mut received = Vec::new();
+            for frame in &transport.frames {
+                assert!(frame.len() <= MAX_MESSAGE_BYTES);
+                match postcard::from_bytes::<SyncMessage>(frame).expect("decode inventory") {
+                    SyncMessage::Inventory(items) => received.extend(items),
+                    SyncMessage::Done => {}
+                    other => panic!("unexpected inventory frame: {other:?}"),
+                }
+            }
+            assert_eq!(received, inventory);
+            assert!(transport.frames.len() > 2);
+        });
         assert_eq!(
             inventory_for(
                 &[history(vec![SyncChangeId(vec![0; MAX_MESSAGE_BYTES])])],
@@ -4040,11 +4367,7 @@ mod tests {
             let SyncKey::Row { table, row } = key.clone();
             let remote = BTreeMap::from([(
                 key.clone(),
-                SyncRowInventory {
-                    table,
-                    row,
-                    changes: vec![SyncChangeId(vec![1])],
-                },
+                row_inventory(table, row, vec![SyncChangeId(vec![1])], b""),
             )]);
             let outbound = build_outbound(
                 &engine,
@@ -4066,6 +4389,131 @@ mod tests {
                 vec![9, 2, 7]
             );
             assert_eq!(reads.load(Ordering::Relaxed), 1);
+        });
+    }
+
+    #[test]
+    fn unchanged_metadata_keeps_deltas_eligible() {
+        block_on(async {
+            let kernel = CountingKernel {
+                inner: InMemoryKernel::new(),
+                reads: Arc::new(AtomicUsize::new(0)),
+            };
+            let mut tx = kernel.inner.transaction().await.expect("seed transaction");
+            tx.ensure_table("__test_changes")
+                .await
+                .expect("history table");
+            for id in [9, 2] {
+                tx.put_bytes("__test_changes", vec![id], vec![id; 4])
+                    .await
+                    .expect("seed change");
+            }
+            tx.commit().await.expect("commit history");
+            let engine = Engine::new(kernel, TestCodec);
+            let (key, mut summary) = history(vec![SyncChangeId(vec![9]), SyncChangeId(vec![2])]);
+            summary.metadata = vec![7, 8];
+            summary.digest = StateDigest::from_parts(b"history", &summary.metadata);
+            let SyncKey::Row { table, row } = key.clone();
+            let remote = BTreeMap::from([(
+                key.clone(),
+                row_inventory(table, row, vec![SyncChangeId(vec![2])], &summary.metadata),
+            )]);
+            let outbound = build_outbound(
+                &engine,
+                vec![(key, summary)],
+                &SyncManifest::default(),
+                remote,
+                DEFAULT_MAX_SESSION_BYTES,
+                None,
+            )
+            .await
+            .expect("export unchanged-metadata delta");
+            assert_eq!(
+                outbound
+                    .changes
+                    .iter()
+                    .map(|change| change.id.0[0])
+                    .collect::<Vec<_>>(),
+                vec![9]
+            );
+            assert_eq!(outbound.snapshots, []);
+        });
+    }
+
+    #[test]
+    fn changed_metadata_uses_snapshot_recovery() {
+        block_on(async {
+            let kernel = CountingKernel {
+                inner: InMemoryKernel::new(),
+                reads: Arc::new(AtomicUsize::new(0)),
+            };
+            let (key, mut summary) = history(vec![SyncChangeId(vec![9])]);
+            let SyncKey::Row { table, row } = key.clone();
+            let state =
+                postcard::to_allocvec(&value::Row::from(["current"])).expect("encode row state");
+            let mut tx = kernel.inner.transaction().await.expect("seed transaction");
+            tx.ensure_table(&table).await.expect("row table");
+            tx.put_bytes(&table, row.as_bytes().to_vec(), state.clone())
+                .await
+                .expect("seed row state");
+            tx.commit().await.expect("commit row state");
+            summary.metadata = vec![1];
+            summary.digest = StateDigest::from_parts(b"history", &summary.metadata);
+            let remote =
+                BTreeMap::from([(key.clone(), row_inventory(table, row, Vec::new(), b""))]);
+            let engine = Engine::new(kernel, TestCodec);
+            let outbound = build_outbound(
+                &engine,
+                vec![(key, summary)],
+                &SyncManifest::default(),
+                remote,
+                DEFAULT_MAX_SESSION_BYTES,
+                None,
+            )
+            .await
+            .expect("recover changed metadata");
+            assert_eq!(outbound.changes, []);
+            assert_eq!(outbound.snapshots.len(), 1);
+            assert_eq!(outbound.snapshots[0].state, state);
+        });
+    }
+
+    #[test]
+    fn validated_catalog_skips_scans_for_later_data_batches() {
+        block_on(async {
+            let engine = Engine::new(InMemoryKernel::new(), TestCodec);
+            for byte in [1, 2] {
+                let unit = SyncStateUnit::new(
+                    SyncKey::Row {
+                        table: String::from("items"),
+                        row: Uuid::now_v7(),
+                    },
+                    postcard::to_allocvec(&value::Row::from([i64::from(byte)]))
+                        .expect("encode row"),
+                    Vec::new(),
+                );
+                apply_received_batch(
+                    &engine,
+                    Arc::new(vec![unit]),
+                    Arc::new(Vec::new()),
+                    None,
+                    true,
+                    None,
+                    &mut || Box::pin(ready(Ok(()))),
+                )
+                .await
+                .expect("apply data after catalog validation");
+            }
+            assert_eq!(
+                engine
+                    .read_transaction(|codec, tx| {
+                        Box::pin(codec.scan_row_states(tx, "items").try_collect::<Vec<_>>())
+                    })
+                    .await
+                    .expect("read applied rows")
+                    .len(),
+                2
+            );
         });
     }
 
@@ -4095,11 +4543,7 @@ mod tests {
             for remote in [
                 BTreeMap::from([(
                     key.clone(),
-                    SyncRowInventory {
-                        table: table.clone(),
-                        row,
-                        changes: Vec::new(),
-                    },
+                    row_inventory(table.clone(), row, Vec::new(), b""),
                 )]),
                 BTreeMap::new(),
             ] {
@@ -4134,14 +4578,7 @@ mod tests {
                 .collect::<Vec<_>>();
             let (key, summary) = history(changes.clone());
             let SyncKey::Row { table, row } = key.clone();
-            let remote = BTreeMap::from([(
-                key.clone(),
-                SyncRowInventory {
-                    table,
-                    row,
-                    changes,
-                },
-            )]);
+            let remote = BTreeMap::from([(key.clone(), row_inventory(table, row, changes, b""))]);
             let outbound = build_outbound(
                 &engine,
                 vec![(key, summary)],

@@ -5,7 +5,7 @@
 **Blocked by:** None (can start immediately).
 
 **Status:** ready-for-agent
-**Work status:** open
+**Work status:** resolved
 
 - [ ] `KvTransaction::import_changes` and `KvTransaction::import_snapshot` share an internal helper that passes the already-loaded document and head state without reloading from storage.
 - [ ] Dirty/changed detection compares head hashes directly rather than extracting full `KvHistory` before and after every import.

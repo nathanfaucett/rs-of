@@ -5,7 +5,7 @@
 **Blocked by:** None (can start immediately).
 
 **Status:** ready-for-agent
-**Work status:** open
+**Work status:** resolved
 
 - [ ] Shared B-tree change subscriptions expose coalesced wakeups that keep wakers alive across repeated pending polls and select pending `ChangeWork` by monotonic commit revision rather than queue index.
 - [ ] More than 128 commits before consumption, new subscriptions, clones, oversized commits, and unknown keys return `All` gap fallback without skipping commits or stalling; dropping unacknowledged work preserves it for retry, and acknowledging advances only the captured watermark.

@@ -1,7 +1,7 @@
 mod document_id;
 mod history;
 
-pub use history::{ChangeApply, ChangeSummary, KvHistory, NativeChange};
+pub use history::{ChangeApply, ChangeSummary, KvHistory, KvHistoryInventory, NativeChange};
 
 mod store;
 mod value_document;

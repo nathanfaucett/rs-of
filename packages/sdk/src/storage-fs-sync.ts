@@ -22,9 +22,11 @@ export function watchStorageFileSystem(
   client: StorageClient,
   signal: AbortSignal,
   requireActive: () => void
-): { finished: () => Promise<void> } {
+): { finished: () => Promise<void>; verify: () => void } {
   let pending = false;
   let running: Promise<void> | undefined;
+  let verifyAll = true;
+  const confirmed = new Map<string, string>();
   const active = () => {
     try {
       requireActive();
@@ -63,8 +65,8 @@ export function watchStorageFileSystem(
       await receipt(frames);
     });
 
-    async function transfer(path: string) {
-      if (await fileSystem.hasContent(path)) {
+    async function transfer(path: string, hasContent: boolean) {
+      if (hasContent) {
         await session({ mode: "upload", path }, async (frames) => {
           let first: Uint8Array | undefined = await frames.receive();
           if (isDone(first)) return;
@@ -97,7 +99,13 @@ export function watchStorageFileSystem(
           if (meta.kind === "Directory") await scan(path);
           else {
             try {
-              await transfer(path);
+              const revision = await fileSystem.revision(path);
+              const hasContent = await fileSystem.hasContent(path);
+              if (!verifyAll && hasContent && confirmed.get(path) === revision) continue;
+              await transfer(path, hasContent);
+              if ((await fileSystem.revision(path)) === revision && (await fileSystem.hasContent(path))) {
+                confirmed.set(path, revision);
+              }
             } catch (cause) {
               requireActive();
               failure ??= { cause };
@@ -108,6 +116,7 @@ export function watchStorageFileSystem(
       } while (cursor);
     }
     await scan("");
+    verifyAll = false;
     if (failure) throw failure.cause;
   }
 
@@ -156,5 +165,12 @@ export function watchStorageFileSystem(
   signal.addEventListener("abort", stop, { once: true });
   if (signal.aborted) stop();
   sync();
-  return { finished: () => running ?? Promise.resolve() };
+  return {
+    finished: () => running ?? Promise.resolve(),
+    verify() {
+      if (!active()) return;
+      verifyAll = true;
+      sync();
+    },
+  };
 }

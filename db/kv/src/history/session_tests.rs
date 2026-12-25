@@ -102,9 +102,20 @@ mod tests {
                     encode_frame(&Message::Hello { version: VERSION }, Config::default()).unwrap(),
                 )
                 .unwrap();
+            let message = Message::Selection(None);
+            peer_sender
+                .unbounded_send(encode_frame(&message, Config::default()).expect("handshake"))
+                .expect("queue");
             for message in [
-                Message::Selection(None),
-                Message::Inventory(vec![]),
+                Message::Manifest(vec![super::super::KvManifest {
+                    id: snapshot.key.id.clone(),
+                    head_digest: [0; 32],
+                }]),
+                Message::End,
+                Message::Inventory(vec![super::super::KvInventory {
+                    id: snapshot.key.id.clone(),
+                    hashes: vec![],
+                }]),
                 Message::End,
             ] {
                 peer_sender

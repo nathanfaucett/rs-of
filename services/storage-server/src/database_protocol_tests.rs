@@ -40,10 +40,32 @@ impl SyncTransport for MemorySyncTransport {
 #[tokio::test]
 async fn transport_rechecks_each_send_and_after_receipt() {
     let checks = Arc::new(AtomicUsize::new(0));
+    let received_checks = checks.clone();
+    let mut transport = AuthorizedTransport {
+        transport: MemorySyncTransport {
+            incoming: VecDeque::from([vec![3]]),
+            outgoing: vec![],
+        },
+        authorize: Arc::new(move || {
+            let checks = received_checks.clone();
+            Box::pin(async move {
+                checks.fetch_add(1, Ordering::SeqCst);
+                true
+            })
+        }),
+    };
+    assert_eq!(
+        transport.receive().await.expect("authorized receipt"),
+        vec![3]
+    );
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
+
+    let checks = Arc::new(AtomicUsize::new(0));
+    let send_checks = checks.clone();
     let mut transport = AuthorizedTransport {
         transport: MemorySyncTransport::default(),
         authorize: Arc::new(move || {
-            let checks = checks.clone();
+            let checks = send_checks.clone();
             Box::pin(async move { checks.fetch_add(1, Ordering::SeqCst) == 0 })
         }),
     };
@@ -59,16 +81,21 @@ async fn transport_rechecks_each_send_and_after_receipt() {
             .kind(),
         io::ErrorKind::PermissionDenied
     );
+    assert_eq!(checks.load(Ordering::SeqCst), 2);
     assert_eq!(transport.transport.outgoing, [vec![1]]);
     let checks = Arc::new(AtomicUsize::new(0));
+    let receipt_checks = checks.clone();
     let mut transport = AuthorizedTransport {
         transport: MemorySyncTransport {
             incoming: VecDeque::from([vec![3]]),
             outgoing: vec![],
         },
         authorize: Arc::new(move || {
-            let checks = checks.clone();
-            Box::pin(async move { checks.fetch_add(1, Ordering::SeqCst) == 0 })
+            let checks = receipt_checks.clone();
+            Box::pin(async move {
+                checks.fetch_add(1, Ordering::SeqCst);
+                false
+            })
         }),
     };
     assert_eq!(
@@ -79,6 +106,7 @@ async fn transport_rechecks_each_send_and_after_receipt() {
             .kind(),
         io::ErrorKind::PermissionDenied
     );
+    assert_eq!(checks.load(Ordering::SeqCst), 1);
     assert!(transport.transport.incoming.is_empty());
 }
 

@@ -11,9 +11,7 @@ use async_stream::stream;
 use futures::Stream;
 use redb::{Database, ReadableTable, Table, TableDefinition, TableHandle, WriteTransaction};
 
-use btree::{
-    BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeEvent, ChangeSignal, StorageKey,
-};
+use btree::{BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeSignal};
 
 use crate::{
     changes::Mutations,
@@ -304,17 +302,8 @@ impl NativeWriteTransaction {
             }
             WriteBackend::Shared(_) => {}
         }
-        // Build events from mutations for push-based sync
-        let events = self.mutations.take_events();
-        let change_events: Vec<ChangeEvent> = events
-            .into_iter()
-            .map(|(table, key, blob)| ChangeEvent {
-                key: StorageKey { table, key },
-                blob,
-                generation: 0,
-            })
-            .collect();
-        self.changes.committed_with_events(change_events);
+        let invalidations = self.mutations.invalidations();
+        self.changes.committed_with(invalidations);
         drop(shared_admission);
         Ok(Ok(()))
     }

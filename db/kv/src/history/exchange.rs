@@ -11,14 +11,15 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use btree::{BTree, BTreeResult, BTreeTransaction};
 use kv_store::{
-    ChangeApply, KvInvalidation, KvStore, KvTransaction, NativeChange, decode_document_id,
+    ChangeApply, KvHistoryInventory, KvInvalidation, KvStore, KvTransaction, NativeChange,
+    decode_document_id,
 };
 
 use value::Value;
 
 use super::{
-    Config, Error, KvChange, KvChanges, KvInventory, KvSnapshot, Message, SyncRole, SyncTransport,
-    decode_frame, encode_frame, protocol::VERSION,
+    Config, Error, KvChange, KvChanges, KvInventory, KvManifest, KvSnapshot, Message, SyncRole,
+    SyncTransport, decode_frame, encode_frame, protocol::VERSION,
 };
 
 /// Validates the touched reconciled values against the live values before the batch.
@@ -131,6 +132,10 @@ where
 /// # Errors
 ///
 /// Returns an error for transport, protocol, validation, pre-apply, or history failure.
+#[allow(
+    clippy::too_many_lines,
+    reason = "one selected exchange owns setup, transfer, and completion"
+)]
 pub async fn synchronize_selected_validated<B, T, Q, U, L, V, G>(
     store: &KvStore<B>,
     invalidations: &[KvInvalidation],
@@ -188,12 +193,73 @@ where
         ),
         _ => None,
     };
+    let local_inventory = inventory(store, keys.as_deref())
+        .await
+        .map_err(storage_error)?;
+    let local_manifest = local_inventory
+        .iter()
+        .map(|item| KvManifest {
+            id: item.id.clone(),
+            head_digest: item.head_digest,
+        })
+        .collect::<Vec<_>>();
+    let remote_manifest = match role {
+        SyncRole::Initiator => {
+            send_manifest(transport, &local_manifest, config).await?;
+            receive_manifest(transport, config).await?
+        }
+        SyncRole::Responder => {
+            let remote = receive_manifest(transport, config).await?;
+            send_manifest(transport, &local_manifest, config).await?;
+            remote
+        }
+    };
+    let local_digests = local_manifest
+        .iter()
+        .map(|item| (item.id.as_slice(), item.head_digest))
+        .collect::<BTreeMap<_, _>>();
+    let remote_digests = remote_manifest
+        .iter()
+        .map(|item| (item.id.as_slice(), item.head_digest))
+        .collect::<BTreeMap<_, _>>();
+    let local_needed = local_inventory
+        .iter()
+        .filter(|item| remote_digests.get(item.id.as_slice()) != Some(&item.head_digest))
+        .map(|item| KvInventory {
+            id: item.id.clone(),
+            hashes: item.hashes.clone(),
+        })
+        .collect::<Vec<_>>();
+    let remote_needed_ids = remote_manifest
+        .iter()
+        .filter(|item| local_digests.get(item.id.as_slice()) != Some(&item.head_digest))
+        .map(|item| item.id.as_slice())
+        .collect::<BTreeSet<_>>();
+    let remote_needed = match role {
+        SyncRole::Initiator => {
+            send_inventory(transport, &local_needed, config).await?;
+            receive_inventory(transport, config).await?
+        }
+        SyncRole::Responder => {
+            let remote = receive_inventory(transport, config).await?;
+            send_inventory(transport, &local_needed, config).await?;
+            remote
+        }
+    };
+    if remote_needed
+        .iter()
+        .any(|item| !remote_needed_ids.contains(item.id.as_slice()))
+        || remote_needed.len() != remote_needed_ids.len()
+    {
+        return Err(Error::InvalidFrame);
+    }
     match role {
         SyncRole::Initiator => {
-            send_direction(store, transport, keys.as_deref(), config).await?;
+            send_direction(store, transport, &local_needed, &remote_needed, config).await?;
             receive_direction(
                 store,
                 transport,
+                &remote_needed,
                 config,
                 &mut check,
                 &mut lock_apply,
@@ -209,13 +275,14 @@ where
             receive_direction(
                 store,
                 transport,
+                &remote_needed,
                 config,
                 &mut check,
                 &mut lock_apply,
                 validate,
             )
             .await?;
-            send_direction(store, transport, keys.as_deref(), config).await?;
+            send_direction(store, transport, &local_needed, &remote_needed, config).await?;
             if receive(transport, config).await? != Message::Finished {
                 return Err(Error::UnexpectedMessage);
             }
@@ -243,31 +310,58 @@ const fn hello<E>(message: &Message) -> Result<(), Error<E>> {
 async fn inventory<B: BTree<Vec<u8>, Vec<u8>>>(
     store: &KvStore<B>,
     keys: Option<&[String]>,
-) -> BTreeResult<Vec<KvInventory>> {
+) -> BTreeResult<Vec<KvHistoryInventory>> {
     let tx = store.transaction().await?;
-    let histories = if let Some(keys) = keys {
-        let mut histories = Vec::new();
-        for key in keys {
-            if let Some(history) = tx.history(key).await? {
-                histories.push(history);
-            }
-        }
-        histories
-    } else {
-        tx.histories().await?
-    };
+    let histories = tx.inventories(keys).await?;
     tx.rollback().await?;
-    Ok(histories
-        .into_iter()
-        .map(|history| KvInventory {
-            id: history.id,
-            hashes: history
-                .changes
-                .into_iter()
-                .map(|change| change.hash)
-                .collect(),
-        })
-        .collect())
+    Ok(histories)
+}
+async fn send_manifest<T: SyncTransport>(
+    transport: &mut T,
+    items: &[KvManifest],
+    config: Config,
+) -> Result<(), Error<T::Error>> {
+    let mut remaining = items;
+    while !remaining.is_empty() {
+        let count = batch_len(remaining, config)?;
+        send(
+            transport,
+            Message::Manifest(remaining[..count].to_vec()),
+            config,
+        )
+        .await?;
+        remaining = &remaining[count..];
+    }
+    send(transport, Message::End, config).await
+}
+async fn receive_manifest<T: SyncTransport>(
+    transport: &mut T,
+    config: Config,
+) -> Result<Vec<KvManifest>, Error<T::Error>> {
+    let mut items = Vec::new();
+    let mut ids = BTreeSet::new();
+    let mut bytes = 0usize;
+    loop {
+        let frame = transport.receive().await.map_err(Error::Transport)?;
+        match decode_frame(&frame, config)? {
+            Message::Manifest(batch) => {
+                bytes = bytes.saturating_add(frame.len());
+                if bytes > config.max_inventory_bytes
+                    || items.len().saturating_add(batch.len()) > config.max_inventory_entries
+                {
+                    return Err(Error::FrameTooLarge);
+                }
+                for item in batch {
+                    if !ids.insert(item.id.clone()) {
+                        return Err(Error::InvalidFrame);
+                    }
+                    items.push(item);
+                }
+            }
+            Message::End => return Ok(items),
+            _ => return Err(Error::UnexpectedMessage),
+        }
+    }
 }
 async fn send_inventory<T: SyncTransport>(
     transport: &mut T,
@@ -282,11 +376,17 @@ async fn send_inventory<T: SyncTransport>(
                 id: first.id.clone(),
                 hashes: Vec::new(),
             })?;
-            let mut count = config.max_frame_bytes.saturating_sub(overhead) / 32;
-            while count > 0
-                && !batch_fits(overhead - 1 + encoded_size(&count)? + count * 32, 1, config)?
-            {
-                count -= 1;
+            let fixed = 1usize
+                .saturating_add(encoded_size(&1)?)
+                .saturating_add(overhead.saturating_sub(encoded_size(&0)?));
+            let available = config.max_frame_bytes.saturating_sub(fixed);
+            let mut count = available / 32;
+            loop {
+                let next = available.saturating_sub(encoded_size(&count)?) / 32;
+                if next == count {
+                    break;
+                }
+                count = next;
             }
             if count == 0 || first.hashes.is_empty() {
                 return Err(Error::FrameTooLarge);
@@ -389,22 +489,22 @@ async fn receive_inventory<T: SyncTransport>(
 async fn send_direction<B: BTree<Vec<u8>, Vec<u8>>, T: SyncTransport>(
     store: &KvStore<B>,
     transport: &mut T,
-    keys: Option<&[String]>,
+    local: &[KvInventory],
+    remote: &[KvInventory],
     config: Config,
 ) -> Result<(), Error<T::Error>> {
-    let mut local = inventory(store, keys).await.map_err(storage_error)?;
-    send_inventory(transport, &local, config).await?;
-    let remote = receive_inventory(transport, config)
-        .await?
-        .into_iter()
-        .map(|item| (item.id, item.hashes))
+    let remote = remote
+        .iter()
+        .map(|item| (item.id.as_slice(), item.hashes.as_slice()))
         .collect::<BTreeMap<_, _>>();
-    local.retain(|item| {
-        !remote.get(&item.id).is_some_and(|known| {
-            let known = known.iter().collect::<BTreeSet<_>>();
-            item.hashes.iter().all(|hash| known.contains(hash))
+    let local = local
+        .iter()
+        .filter(|item| {
+            !remote
+                .get(item.id.as_slice())
+                .is_some_and(|known| item.hashes.iter().all(|hash| known.contains(hash)))
         })
-    });
+        .collect::<Vec<_>>();
     // Each complete batch is prepared in one transaction and released before network I/O.
     let mut remaining = local.as_slice();
     while !remaining.is_empty() {
@@ -417,18 +517,14 @@ async fn send_direction<B: BTree<Vec<u8>, Vec<u8>>, T: SyncTransport>(
         let mut consumed = 0;
         for item in remaining.iter().take(config.max_snapshots_per_batch.max(1)) {
             let (key, _) = decode_document_id(&item.id).map_err(storage_error)?;
-            let Some(current) = tx.history(&key).await.map_err(storage_error)? else {
-                consumed += 1;
-                continue;
-            };
-            if let Some(known) = remote.get(&current.id) {
+            if let Some(known) = remote.get(item.id.as_slice()) {
                 let changes = tx
-                    .export_changes(&current.id, known)
+                    .export_changes(&item.id, known)
                     .await
                     .map_err(storage_error)?;
                 if !changes.is_empty() {
                     let delta = KvChanges {
-                        id: current.id,
+                        id: item.id.clone(),
                         changes: changes
                             .into_iter()
                             .map(|change| KvChange {
@@ -519,6 +615,7 @@ async fn send_direction<B: BTree<Vec<u8>, Vec<u8>>, T: SyncTransport>(
 async fn receive_direction<B, T, Q, U, L, V, G>(
     store: &KvStore<B>,
     transport: &mut T,
+    advertised: &[KvInventory],
     config: Config,
     check: &mut Q,
     lock_apply: &mut L,
@@ -532,18 +629,10 @@ where
     L: FnMut() -> V,
     V: Future<Output = Result<G, T::Error>>,
 {
-    let advertised = receive_inventory(transport, config).await?;
-    let keys = advertised
+    let advertised_keys = advertised
         .iter()
-        .map(|item| decode_document_id(&item.id).map(|(key, _)| key))
-        .collect::<BTreeResult<Vec<_>>>()
-        .map_err(storage_error)?;
-    send_inventory(
-        transport,
-        &inventory(store, Some(&keys)).await.map_err(storage_error)?,
-        config,
-    )
-    .await?;
+        .filter_map(|item| decode_document_id(&item.id).ok().map(|(key, _)| key))
+        .collect::<BTreeSet<_>>();
     let mut recovery: Vec<KvChanges> = Vec::new();
     let mut snapshots = BTreeMap::new();
     let mut recovery_bytes = 0usize;
@@ -557,6 +646,17 @@ where
             || (!recovery.is_empty() && !matches!(message, Message::Snapshots(_)))
         {
             return Err(Error::UnexpectedMessage);
+        }
+        let ids: Vec<&[u8]> = match &message {
+            Message::Snapshots(items) => items.iter().map(|item| item.key.id.as_slice()).collect(),
+            Message::Changes(items) => items.iter().map(|item| item.id.as_slice()).collect(),
+            _ => return Err(Error::UnexpectedMessage),
+        };
+        if ids.iter().any(|id| {
+            decode_document_id(id)
+                .map_or(true, |(key, _)| !advertised_keys.contains(&key))
+        }) {
+            return Err(Error::InvalidFrame);
         }
         if !recovery.is_empty() {
             recovery_bytes = recovery_bytes.saturating_add(frame.len());
@@ -622,6 +722,10 @@ where
     }
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "one batch apply owns validation, recovery, and commit"
+)]
 async fn apply_batch<B: BTree<Vec<u8>, Vec<u8>>, Q, U, E>(
     store: &KvStore<B>,
     message: &Message,
@@ -635,13 +739,28 @@ where
 {
     let mut tx = store.transaction().await.map_err(storage_error)?;
     let previous = if validate.is_some() {
-        match tx.scan_all(i64::MIN).await {
-            Ok(values) => values,
-            Err(error) => {
-                tx.rollback().await.map_err(storage_error)?;
-                return Err(storage_error(error));
+        let ids: Vec<&[u8]> = match message {
+            Message::Snapshots(items) => items.iter().map(|item| item.key.id.as_slice()).collect(),
+            Message::Changes(items) => items.iter().map(|item| item.id.as_slice()).collect(),
+            _ => return Ok(false),
+        };
+        let keys = ids
+            .into_iter()
+            .map(|id| decode_document_id(id).map(|(key, _)| key))
+            .collect::<BTreeResult<BTreeSet<_>>>()
+            .map_err(storage_error)?;
+        let mut values = Vec::new();
+        for key in keys {
+            match tx.candidate(&key).await {
+                Ok(Some(value)) => values.push((key, value)),
+                Ok(None) => {}
+                Err(error) => {
+                    tx.rollback().await.map_err(storage_error)?;
+                    return Err(storage_error(error));
+                }
             }
         }
+        values
     } else {
         Vec::new()
     };
@@ -675,19 +794,17 @@ where
         }
         for required in recovery {
             let (key, generation) = decode_document_id(&required.id)?;
-            let current = tx
-                .history(&key)
+            if !tx
+                .contains_changes(
+                    &key,
+                    generation,
+                    &required
+                        .changes
+                        .iter()
+                        .map(|change| change.hash)
+                        .collect::<Vec<_>>(),
+                )
                 .await?
-                .ok_or(btree::BTreeError::InvalidDocument)?;
-            let (_, current_generation) = decode_document_id(&current.id)?;
-            if current_generation < generation
-                || (current_generation == generation
-                    && required.changes.iter().any(|change| {
-                        !current
-                            .changes
-                            .iter()
-                            .any(|known| known.hash == change.hash)
-                    }))
             {
                 return Err(btree::BTreeError::InvalidDocument);
             }
@@ -727,8 +844,14 @@ async fn validate_candidates<T: BTreeTransaction<Vec<u8>, Vec<u8>>, E>(
     validate: &dyn CandidateValidator<'_>,
 ) -> Result<(), Error<E>> {
     let ids = match message {
-        Message::Snapshots(items) => items.iter().map(|item| &item.key.id).collect::<Vec<_>>(),
-        Message::Changes(items) => items.iter().map(|item| &item.id).collect(),
+        Message::Snapshots(items) => items
+            .iter()
+            .map(|item| item.key.id.as_slice())
+            .collect::<BTreeSet<_>>(),
+        Message::Changes(items) => items
+            .iter()
+            .map(|item| item.id.as_slice())
+            .collect::<BTreeSet<_>>(),
         _ => unreachable!("only data batches reach validation"),
     };
     let mut candidates = Vec::with_capacity(ids.len());

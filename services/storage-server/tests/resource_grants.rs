@@ -568,7 +568,7 @@ async fn kv_and_filesystem_member_access() {
             let (mut metadata_socket, _) = connect_async(metadata(&member))
                 .await
                 .expect("read-write member metadata socket");
-            let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 4];
+            let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 5];
             metadata_socket
                 .send(Message::Binary(hello.to_vec().into()))
                 .await

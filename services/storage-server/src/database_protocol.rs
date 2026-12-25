@@ -97,10 +97,11 @@ impl DatabaseProtocolHandler {
         }
     }
 
-    pub async fn synchronize_peer(
+    pub async fn synchronize_peer_with_subscription(
         &self,
         peer: EndpointId,
         resource: DatabaseResourceDescriptor,
+        subscription: &mut Option<ofdb_sync::ChangeSubscription>,
     ) -> io::Result<()> {
         tokio::select! {
             biased;
@@ -110,7 +111,7 @@ impl DatabaseProtocolHandler {
                 tokio::select! {
                     biased;
                     () = permit.cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "simultaneous database session yielded to lower-ID initiator")),
-                    result = self.synchronize_peer_active(peer, resource) => result,
+                    result = self.synchronize_peer_active(peer, resource, subscription) => result,
                 }
             } => result,
         }
@@ -143,6 +144,7 @@ impl DatabaseProtocolHandler {
         &self,
         peer: EndpointId,
         resource: DatabaseResourceDescriptor,
+        subscription: &mut Option<ofdb_sync::ChangeSubscription>,
     ) -> io::Result<()> {
         let connection = self
             .server
@@ -186,7 +188,7 @@ impl DatabaseProtocolHandler {
         if deleted {
             return Ok(());
         }
-        self.exchange(connection, resource, send, recv, SyncRole::Initiator)
+        self.exchange(connection, resource, send, recv, SyncRole::Initiator, subscription)
             .await
     }
 
@@ -282,7 +284,7 @@ impl DatabaseProtocolHandler {
                 }
                 self.require_authorized(&handshake.resource, &connection).await?;
                 write_frame(&mut send, b"OK").await?;
-                self.exchange(connection, handshake.resource, send, recv, SyncRole::Responder).await
+                self.exchange(connection, handshake.resource, send, recv, SyncRole::Responder, &mut None).await
             } => result,
         };
         if let Err(error) = result {
@@ -298,6 +300,7 @@ impl DatabaseProtocolHandler {
         send: iroh::endpoint::SendStream,
         recv: iroh::endpoint::RecvStream,
         role: SyncRole,
+        subscription: &mut Option<ofdb_sync::ChangeSubscription>,
     ) -> io::Result<()> {
         self.require_authorized(&resource, &connection).await?;
         let id = resource.database_id.parse().map_err(io::Error::other)?;
@@ -323,33 +326,100 @@ impl DatabaseProtocolHandler {
                     .databases
                     .open_selected(&scope, id)?
                     .ok_or_else(|| io::Error::other("selected SQL resource missing"))?;
-                sql.history_session()
-                    .exchange(&mut transport, &SessionConfig::default(), role, || {
-                        check_apply(authorize.clone(), self.cancellation_token.clone())
-                    })
+                if subscription.is_none() {
+                    *subscription = sql.sync_changes().ok();
+                }
+                let work = subscription
+                    .as_mut()
+                    .map(ofdb_sync::ChangeSubscription::pending);
+                let selection =
+                    work.as_ref()
+                        .map_or(ofdb_sql::history::SyncSelection::All, |work| {
+                            let mut tables = Vec::new();
+                            let mut rows = Vec::new();
+                            for invalidation in work.invalidations() {
+                                match invalidation {
+                                    ofdb_sync::StorageInvalidation::All => {
+                                        return ofdb_sql::history::SyncSelection::All;
+                                    }
+                                    ofdb_sync::StorageInvalidation::Table(table) => {
+                                        tables.push(table.clone());
+                                    }
+                                    ofdb_sync::StorageInvalidation::Key { table, key } => {
+                                        if let Ok(row) = uuid::Uuid::from_slice(key) {
+                                            rows.push(ofdb_sql::history::SyncKey::Row {
+                                                table: table.clone(),
+                                                row,
+                                            });
+                                        } else {
+                                            return ofdb_sql::history::SyncSelection::All;
+                                        }
+                                    }
+                                }
+                            }
+                            if tables.is_empty() && rows.is_empty() {
+                                ofdb_sql::history::SyncSelection::All
+                            } else {
+                                ofdb_sql::history::SyncSelection::Selected { tables, rows }
+                            }
+                        });
+                let result = sql
+                    .history_session()
+                    .exchange_selected(
+                        &mut transport,
+                        &SessionConfig::default(),
+                        role,
+                        selection,
+                        || check_apply(authorize.clone(), self.cancellation_token.clone()),
+                    )
                     .await
-                    .map(|_| ())
-                    .map_err(sql_sync_error)
+                    .map(std::mem::drop)
+                    .map_err(sql_sync_error);
+                if result.is_ok()
+                    && let (Some(subscription), Some(work)) = (subscription.as_mut(), work.as_ref())
+                {
+                    subscription.acknowledge(work);
+                }
+                result
             }
             DatabaseKind::Kv => {
                 let kv = self
                     .databases
                     .open_kv_selected(&scope, id)?
                     .ok_or_else(|| io::Error::other("selected KV resource missing"))?;
+                if subscription.is_none() {
+                    *subscription = kv.sync_changes().ok();
+                }
+                let work = subscription
+                    .as_mut()
+                    .map(ofdb_sync::ChangeSubscription::pending);
+                let invalidations = work.as_ref().map_or_else(
+                    || vec![ofdb_kv::KvInvalidation::All],
+                    |work| kv.committed_invalidations(work),
+                );
                 let role = match role {
                     SyncRole::Initiator => ofdb_kv::history::SyncRole::Initiator,
                     SyncRole::Responder => ofdb_kv::history::SyncRole::Responder,
                 };
-                kv.exchange_history(
-                    &mut KvAuthorizedTransport {
-                        transport: &mut transport,
-                    },
-                    role,
-                    crate::sync_limits::kv_sync_config(),
-                    || check_apply(authorize.clone(), self.cancellation_token.clone()),
-                )
-                .await
-                .map_err(kv_sync_error)
+                let result = kv
+                    .exchange_history_selected(
+                        &mut KvAuthorizedTransport {
+                            transport: &mut transport,
+                        },
+                        role,
+                        crate::sync_limits::kv_sync_config(),
+                        &invalidations,
+                        || check_apply(authorize.clone(), self.cancellation_token.clone()),
+                    )
+                    .await
+                    .map(std::mem::drop)
+                    .map_err(kv_sync_error);
+                if result.is_ok()
+                    && let (Some(subscription), Some(work)) = (subscription.as_mut(), work.as_ref())
+                {
+                    subscription.acknowledge(work);
+                }
+                result
             }
         }
     }
@@ -402,7 +472,6 @@ struct AuthorizedTransport<T = DatabaseTransport> {
 impl<T: SyncTransport<Error = io::Error> + Send> SyncTransport for AuthorizedTransport<T> {
     type Error = io::Error;
     async fn receive(&mut self) -> io::Result<Vec<u8>> {
-        require_frame(&self.authorize).await?;
         let frame = self.transport.receive().await?;
         require_frame(&self.authorize).await?;
         Ok(frame)

@@ -5,7 +5,7 @@
 **Blocked by:** 01: Replace blob event streams with revision-keyed invalidation subscriptions.
 
 **Status:** ready-for-agent
-**Work status:** open
+**Work status:** resolved
 
 - [ ] The native Storage replication runtime keeps one independent, unmerged change subscription per `(peer, Resource)` relationship and recreates it on peer connect, reconnect, restart, or selection reset.
 - [ ] Captured SQL invalidations flow through `HistorySession` into selected SQL discovery, and captured KV invalidations flow through the KV `Database` facade into selected KV discovery; production paths no longer hardcode `All`.

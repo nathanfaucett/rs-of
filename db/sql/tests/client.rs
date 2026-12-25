@@ -1204,7 +1204,7 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
         type Error = &'static str;
 
         async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
-            // SQL v7 sends a Done after initial transfer and again after recovery.
+            // SQL v8 sends a Done after initial transfer and again after recovery.
             if frame == [8] {
                 self.1.fetch_add(1, Ordering::Relaxed);
             }
