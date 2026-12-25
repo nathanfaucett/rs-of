@@ -26,6 +26,7 @@ pub enum Error {
     NoReachableProvider,
     UnsupportedSyncProtocolVersion(u8),
     SyncFrameTooLarge,
+    SyncSessionTooLarge { size: usize, max: usize },
     InvalidSyncFrame(String),
     Io(io::Error),
     Metadata(String),
@@ -64,6 +65,9 @@ impl fmt::Display for Error {
                 write!(f, "unsupported filesystem sync protocol version: {version}")
             }
             Self::SyncFrameTooLarge => f.write_str("filesystem sync frame exceeds size limit"),
+            Self::SyncSessionTooLarge { size, max } => {
+                write!(f, "filesystem sync session size {size} exceeds {max} bytes")
+            }
             Self::InvalidSyncFrame(error) => {
                 write!(f, "invalid filesystem sync frame: {error}")
             }

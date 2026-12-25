@@ -394,13 +394,18 @@ impl file_system::OrderedFrames for MetadataFrames {
             .await
             .map_err(|_send_error| file_system::Error::Offline)
     }
-    async fn receive(&self) -> Result<Vec<u8>, file_system::Error> {
-        self.recv
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, file_system::Error> {
+        let frame = self
+            .recv
             .lock()
             .await
             .recv()
             .await
-            .ok_or(file_system::Error::Offline)
+            .ok_or(file_system::Error::Offline)?;
+        if frame.len() > max_bytes {
+            return Err(file_system::Error::SyncFrameTooLarge);
+        }
+        Ok(frame)
     }
     fn check(&self) -> Result<(), file_system::Error> {
         Ok(())

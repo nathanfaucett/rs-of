@@ -34,13 +34,14 @@ use of_model::storage::namespace::StorageNamespace;
 use ofdb_sql::{SessionConfig, SyncRole, SyncTransport};
 use serde::{Deserialize, Serialize};
 use storage_service::database_runtime::DatabaseRuntime;
+use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use db::database_transport::DatabaseTransport;
 
 use crate::local_replication_authorizer::{LocalReplicationAuthorizer, ReplicaResource};
 
-use crate::data_protocol::DATABASE_STREAM_KIND;
+use crate::{data_protocol::DATABASE_STREAM_KIND, sync_limits::SESSION_TIMEOUT};
 
 type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 const MAX_HANDSHAKE_BYTES: usize = 4096;
@@ -111,7 +112,9 @@ impl DatabaseProtocolHandler {
                 tokio::select! {
                     biased;
                     () = permit.cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "simultaneous database session yielded to lower-ID initiator")),
-                    result = self.synchronize_peer_active(peer, resource, subscription) => result,
+                    result = timeout(SESSION_TIMEOUT, self.synchronize_peer_active(peer, resource, subscription)) => {
+                        result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "database sync deadline expired"))?
+                    },
                 }
             } => result,
         }
@@ -274,6 +277,7 @@ impl DatabaseProtocolHandler {
         let result = tokio::select! {
             biased;
             () = self.cancellation_token.cancelled() => return,
+            () = sleep(SESSION_TIMEOUT) => Err(io::Error::new(io::ErrorKind::TimedOut, "database sync deadline expired")),
             result = async {
                 let handshake: DatabaseSyncHandshake = serde_json::from_slice(&read_frame(&mut recv, MAX_HANDSHAKE_BYTES).await?).map_err(io::Error::other)?;
                 self.require_authorized(&handshake.resource, &connection).await?;
@@ -479,6 +483,7 @@ struct AuthorizedTransport<T = DatabaseTransport> {
 impl<T: SyncTransport<Error = io::Error> + Send> SyncTransport for AuthorizedTransport<T> {
     type Error = io::Error;
     async fn receive(&mut self) -> io::Result<Vec<u8>> {
+        require_frame(&self.authorize).await?;
         let frame = self.transport.receive().await?;
         require_frame(&self.authorize).await?;
         Ok(frame)

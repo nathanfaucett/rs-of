@@ -842,6 +842,7 @@ fn errno(error: Error) -> Errno {
         | Error::NoPeers
         | Error::NoReachableProvider
         | Error::UnsupportedSyncProtocolVersion(_)
+        | Error::SyncSessionTooLarge { .. }
         | Error::SyncFrameTooLarge
         | Error::InvalidSyncFrame(_)
         | Error::Metadata(_) => libc::EIO,

@@ -124,7 +124,9 @@ pub fn history_kind<E>(error: &SyncError<E>) -> &'static str {
         SyncError::Transport(_) => "transport",
         SyncError::InvalidConfiguration => "validation",
         SyncError::Protocol(_) | SyncError::UnexpectedMessage => "protocol",
-        SyncError::MessageTooLarge { .. } | SyncError::SessionTooLarge { .. } => "limit-exceeded",
+        SyncError::MessageTooLarge { .. }
+        | SyncError::MessageTooManyItems { .. }
+        | SyncError::SessionTooLarge { .. } => "limit-exceeded",
         SyncError::IncompatibleProtocol(_) => "unsupported",
     }
 }

@@ -4,26 +4,16 @@ use automerge::{
     AutoCommit, Change, ObjType, ScalarValue,
     legacy::{Key, ObjectId, Op, OpId, OpType},
 };
-use ofdb_kv::{
-    SyncConfig, SyncError,
-    history::{Message, decode_frame},
-};
+use ofdb_kv::history::Message;
 
 use crate::{Error, file_system::RETIREMENT_PREFIX};
 
-pub fn validate_retirement_history(frame: &[u8], config: SyncConfig) -> Result<(), Error> {
-    let message = decode_frame::<Error>(frame, config).map_err(|error| match error {
-        SyncError::FrameTooLarge => Error::SyncFrameTooLarge,
-        _ => Error::InvalidSyncFrame(error.to_string()),
-    })?;
+pub fn validate_retirement_history(message: &Message) -> Result<(), Error> {
     // The prefix contains no NUL bytes, so it is identical in the wire Document ID.
     let prefix = RETIREMENT_PREFIX.as_bytes();
     match message {
         Message::Snapshots(items) => {
-            for item in items
-                .into_iter()
-                .filter(|item| item.key.id.starts_with(prefix))
-            {
+            for item in items.iter().filter(|item| item.key.id.starts_with(prefix)) {
                 let mut document = AutoCommit::load(&item.payload).map_err(marker_decode_error)?;
                 let changes = document.get_changes(&[]);
                 if changes.is_empty() || !changes.iter().all(is_marker_creation) {
@@ -32,9 +22,10 @@ pub fn validate_retirement_history(frame: &[u8], config: SyncConfig) -> Result<(
             }
         }
         Message::Changes(items) => {
-            for item in items.into_iter().filter(|item| item.id.starts_with(prefix)) {
-                for change in item.changes {
-                    let change = Change::from_bytes(change.payload).map_err(marker_decode_error)?;
+            for item in items.iter().filter(|item| item.id.starts_with(prefix)) {
+                for change in &item.changes {
+                    let change =
+                        Change::from_bytes(change.payload.clone()).map_err(marker_decode_error)?;
                     if !is_marker_creation(&change) {
                         return Err(invalid_marker());
                     }

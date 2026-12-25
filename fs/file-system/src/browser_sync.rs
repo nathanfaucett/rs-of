@@ -6,7 +6,7 @@
 use js_sys::{Promise, Uint8Array};
 use wasm_bindgen::prelude::*;
 
-use crate::{Error, MAX_FILESYSTEM_SYNC_FRAME_SIZE, OperationControl, OrderedFrames};
+use crate::{Error, OperationControl, OrderedFrames};
 
 #[wasm_bindgen(typescript_custom_section)]
 const FRAME_TRANSPORT: &str = r#"
@@ -58,7 +58,7 @@ impl OrderedFrames for FrameTransport {
         Ok(())
     }
 
-    async fn receive(&self) -> Result<Vec<u8>, Error> {
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, Error> {
         let value = self
             .receive_frame()
             .map_err(|_error| Error::Offline)?
@@ -67,7 +67,7 @@ impl OrderedFrames for FrameTransport {
         let frame = value
             .dyn_into::<Uint8Array>()
             .map_err(|_error| Error::InvalidSyncFrame("invalid file session frame".into()))?;
-        if frame.length() as usize > MAX_FILESYSTEM_SYNC_FRAME_SIZE {
+        if frame.length() as usize > max_bytes {
             return Err(Error::SyncFrameTooLarge);
         }
         Ok(frame.to_vec())

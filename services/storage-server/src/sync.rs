@@ -35,13 +35,13 @@ use crate::{
         state::RouterState,
         storage_authorization::{StorageAuthorizationError, inspect_storage_token_read_only},
     },
+    sync_limits::SESSION_TIMEOUT,
 };
 
 pub const MAX_FRAME_PAYLOAD: u32 = 1024 * 1024;
 pub const MAX_SESSION_BYTES: u64 = DEFAULT_MAX_SESSION_BYTES as u64;
 pub const FRAMING_VERSION: u8 = 1;
 const PUBLISH_AUTH_TIMEOUT: Duration = Duration::from_secs(30);
-const COMPARE_SESSION_TIMEOUT: Duration = Duration::from_secs(120);
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -478,6 +478,7 @@ impl SyncTransport for WebSocketTransport<'_> {
 
     async fn receive(&mut self) -> io::Result<Vec<u8>> {
         loop {
+            self.check().await?;
             let message = self.wire.receive().await?;
             self.check().await?;
             match message {
@@ -521,9 +522,13 @@ impl SyncTransport for WebSocketTransport<'_> {
 
 async fn handle_socket(socket: WebSocket, state: Arc<SyncState>) {
     let mut wire = WireSocket { socket, bytes: 0 };
-    if let Err(reason) = attach_and_sync(&mut wire, &state).await {
-        let _ = wire.send(SyncMessage::Abort(reason)).await;
-    }
+    // If the deadline expires, the peer must resolve an uncertain publication by its tuple.
+    let _ = timeout(SESSION_TIMEOUT, async {
+        if let Err(reason) = attach_and_sync(&mut wire, &state).await {
+            let _ = wire.send(SyncMessage::Abort(reason)).await;
+        }
+    })
+    .await;
 }
 
 #[derive(Clone, Copy)]
@@ -668,15 +673,11 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
     .map_err(|_| AbortReason::BackendUnavailable)?;
     if let Intent::Check(publication) | Intent::Resolve(publication) = intent {
         let result = if matches!(intent, Intent::Resolve(_)) {
-            timeout(
-                COMPARE_SESSION_TIMEOUT,
-                database
-                    .history_session()
-                    .resolve_publication(publication, || check_publish(&authorization)),
-            )
-            .await
-            .map_err(|_elapsed| AbortReason::BackendUnavailable)?
-            .map(SyncMessage::PublicationResolved)
+            database
+                .history_session()
+                .resolve_publication(publication, || check_publish(&authorization))
+                .await
+                .map(SyncMessage::PublicationResolved)
         } else {
             let status = database
                 .history_session()
@@ -698,7 +699,7 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
             .await
             .map_err(|_| AbortReason::BackendUnavailable);
     }
-    let exchange = exchange_attached_history(
+    exchange_attached_history(
         WebSocketTransport {
             wire,
             authorization: &authorization,
@@ -706,14 +707,8 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
         },
         &database,
         intent,
-    );
-    if matches!(intent, Intent::Compare(_) | Intent::RevisionedPull) {
-        timeout(COMPARE_SESSION_TIMEOUT, exchange)
-            .await
-            .map_err(|_| AbortReason::BackendUnavailable)?
-    } else {
-        exchange.await
-    }
+    )
+    .await
 }
 
 async fn check_publish(authorization: &SessionAuthorization<'_>) -> Result<(), String> {

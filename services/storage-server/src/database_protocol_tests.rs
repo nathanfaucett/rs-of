@@ -38,7 +38,7 @@ impl SyncTransport for MemorySyncTransport {
 }
 
 #[tokio::test]
-async fn transport_rechecks_each_send_and_after_receipt() {
+async fn transport_checks_before_io_and_rechecks_after_receipt() {
     let checks = Arc::new(AtomicUsize::new(0));
     let received_checks = checks.clone();
     let mut transport = AuthorizedTransport {
@@ -58,7 +58,7 @@ async fn transport_rechecks_each_send_and_after_receipt() {
         transport.receive().await.expect("authorized receipt"),
         vec![3]
     );
-    assert_eq!(checks.load(Ordering::SeqCst), 1);
+    assert_eq!(checks.load(Ordering::SeqCst), 2);
 
     let checks = Arc::new(AtomicUsize::new(0));
     let send_checks = checks.clone();
@@ -92,10 +92,7 @@ async fn transport_rechecks_each_send_and_after_receipt() {
         },
         authorize: Arc::new(move || {
             let checks = receipt_checks.clone();
-            Box::pin(async move {
-                checks.fetch_add(1, Ordering::SeqCst);
-                false
-            })
+            Box::pin(async move { checks.fetch_add(1, Ordering::SeqCst) == 0 })
         }),
     };
     assert_eq!(
@@ -106,7 +103,7 @@ async fn transport_rechecks_each_send_and_after_receipt() {
             .kind(),
         io::ErrorKind::PermissionDenied
     );
-    assert_eq!(checks.load(Ordering::SeqCst), 1);
+    assert_eq!(checks.load(Ordering::SeqCst), 2);
     assert!(transport.transport.incoming.is_empty());
 }
 

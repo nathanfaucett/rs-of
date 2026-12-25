@@ -1229,6 +1229,55 @@ async fn revision_of(database: &ofdb_sql::Database) -> HistoryRevision {
 }
 
 #[tokio::test]
+async fn ws_compare_deadline_requires_durable_resolution() {
+    let fixture = Fixture::new().await;
+    let target = fixture
+        .databases
+        .open_selected(&fixture.namespace, fixture.identity.store_id)
+        .expect("open target")
+        .expect("selected target");
+    sql(
+        &target,
+        "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT)",
+    )
+    .await;
+    let snapshot = ofdb_sql::Database::in_memory();
+    let expected = fixture.revisioned_pull(&snapshot).await;
+    let publication = HistoryPublication {
+        operation: uuid::Uuid::now_v7(),
+        expected,
+        candidate: expected,
+    };
+    let mut socket = fixture.compare(publication).await;
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(121)).await;
+    tokio::time::resume();
+
+    let response = timeout(Duration::from_secs(5), socket.next())
+        .await
+        .expect("deadline closes the socket");
+    assert!(
+        !matches!(response, Some(Ok(Message::Binary(_)))),
+        "{response:?}"
+    );
+    assert_eq!(
+        fixture.receipt(publication).await,
+        SyncMessage::PublicationStatus(false)
+    );
+    assert_eq!(
+        fixture.resolve(publication).await,
+        SyncMessage::PublicationResolved(false)
+    );
+    let late = fixture.compare(publication).await;
+    let mut late = stage_upload(&snapshot, late).await;
+    assert_eq!(
+        receive(&mut late).await,
+        SyncMessage::Abort(AbortReason::PublicationAlreadyUsed)
+    );
+}
+
+#[tokio::test]
 async fn ws_compare_publish_rejects_stale_revision_and_checks_lost_receipt() {
     for shared in [false, true] {
         let fixture = Fixture::with_storage(shared).await;

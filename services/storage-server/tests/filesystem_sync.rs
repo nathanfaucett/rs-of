@@ -324,12 +324,13 @@ impl OrderedFrames for ClientFrames {
             .map_err(|_error| Error::Offline)
     }
 
-    async fn receive(&self) -> Result<Vec<u8>, Error> {
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, Error> {
         match timeout(Duration::from_secs(5), self.next_message())
             .await
             .expect("frame deadline")
         {
-            Some(Ok(Message::Binary(bytes))) => Ok(bytes.to_vec()),
+            Some(Ok(Message::Binary(bytes))) if bytes.len() <= max_bytes => Ok(bytes.to_vec()),
+            Some(Ok(Message::Binary(_))) => Err(Error::SyncFrameTooLarge),
             _ => Err(Error::Offline),
         }
     }
@@ -358,8 +359,8 @@ impl OrderedFrames for CorruptUpload {
         self.0.send(frame).await
     }
 
-    async fn receive(&self) -> Result<Vec<u8>, Error> {
-        self.0.receive().await
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, Error> {
+        self.0.receive(max_bytes).await
     }
 
     fn check(&self) -> Result<(), Error> {
@@ -395,7 +396,7 @@ async fn exchange_metadata(fs: &FileSystem<String>, url: &str, peer: &str) {
     .expect("metadata exchange");
     assert_eq!(
         frames
-            .receive()
+            .receive(1)
             .await
             .expect("server metadata acknowledgement"),
         [0]
@@ -457,7 +458,7 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
         .expect("serve source revision");
     assert_eq!(
         upload
-            .receive()
+            .receive(1)
             .await
             .expect("server upload acknowledgement"),
         [0]
@@ -481,7 +482,7 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
     let duplicate = ClientFrames::connect(&upload_url).await;
     assert_eq!(
         duplicate
-            .receive()
+            .receive(1)
             .await
             .expect("duplicate upload needs no file request"),
         [0]
@@ -550,7 +551,10 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
     // A filesystem frame wrapping a KV v5 Hello, followed by a broad Selection.
     let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 5];
     client.send(hello.to_vec()).await.expect("send hello");
-    assert_eq!(client.receive().await.expect("server hello"), hello);
+    assert_eq!(
+        client.receive(hello.len()).await.expect("server hello"),
+        hello
+    );
     fixture.owner_allowed.store(false, Ordering::SeqCst);
     client
         .send(vec![FILESYSTEM_SYNC_PROTOCOL_VERSION, 1, 0])

@@ -35,6 +35,7 @@ impl From<Error> for JsValue {
             Error::PassthroughWrite | Error::UnsupportedSyncProtocolVersion(_) => "unsupported",
             Error::InvalidReadLength
             | Error::InvalidScanLimit
+            | Error::SyncSessionTooLarge { .. }
             | Error::SyncFrameTooLarge
             | Error::ContentTooLarge => "limit-exceeded",
             Error::Offline | Error::NoPeers | Error::NoReachableProvider => "connect",

@@ -39,7 +39,9 @@ const READ_LENGTH: u32 = 64 * 1024;
 /// authorized; `OperationControl` separately admits metadata and content operations.
 pub trait OrderedFrames: Clone + MaybeSend + MaybeSync + 'static {
     fn send(&self, frame: Vec<u8>) -> impl Future<Output = Result<(), Error>> + MaybeSend;
-    fn receive(&self) -> impl Future<Output = Result<Vec<u8>, Error>> + MaybeSend;
+    /// Rejects frames above the caller's limit before copying them into a session buffer.
+    fn receive(&self, max_bytes: usize)
+    -> impl Future<Output = Result<Vec<u8>, Error>> + MaybeSend;
     /// Checks the current connection authorization.
     ///
     /// # Errors
@@ -58,11 +60,13 @@ impl<F: OrderedFrames> CheckedFrames<F> {
         self.0.send(frame).await
     }
 
-    async fn receive(&self) -> Result<Vec<u8>, Error> {
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, Error> {
         self.0.check()?;
-        let frame = self.0.receive().await?;
+        let frame = self.0.receive(max_bytes).await?;
         self.0.check()?;
-        check_frame_size(&frame)?;
+        if frame.len() > max_bytes {
+            return Err(Error::SyncFrameTooLarge);
+        }
         Ok(frame)
     }
 
@@ -72,7 +76,7 @@ impl<F: OrderedFrames> CheckedFrames<F> {
     }
 
     async fn receive_value<T: DeserializeOwned>(&self) -> Result<T, Error> {
-        let frame = self.receive().await?;
+        let frame = self.receive(MAX_FILESYSTEM_SYNC_FRAME_SIZE).await?;
         let (value, rest) = postcard::take_from_bytes(&frame).map_err(|_error| invalid_frame())?;
         if !rest.is_empty() {
             return Err(invalid_frame());
@@ -232,23 +236,25 @@ where
     }
 
     async fn receive(&mut self) -> Result<Vec<u8>, Error> {
-        let frame = self
-            .owner
-            .wait(
-                self.control
-                    .wait(CheckedFrames(self.frames.clone()).receive()),
-            )
-            .await???;
+        let frame =
+            self.owner
+                .wait(self.control.wait(
+                    CheckedFrames(self.frames.clone()).receive(self.config.max_frame_bytes + 1),
+                ))
+                .await???;
         let mut frame = frame;
         match frame.first() {
             Some(&FILESYSTEM_SYNC_PROTOCOL_VERSION) => {
                 frame.remove(0);
-                validate_retirement_history(&frame, self.config)?;
                 Ok(frame)
             }
             Some(&version) => Err(Error::UnsupportedSyncProtocolVersion(version)),
             None => Err(invalid_frame()),
         }
+    }
+
+    fn validate_message(&self, message: &ofdb_kv::history::Message) -> Result<(), Error> {
+        validate_retirement_history(message)
     }
 }
 
@@ -361,6 +367,7 @@ where
         .map_err(|error| match error {
             SyncError::Transport(error) => error,
             SyncError::FrameTooLarge => Error::SyncFrameTooLarge,
+            SyncError::SessionTooLarge { size, max } => Error::SyncSessionTooLarge { size, max },
             SyncError::PreApply(_) if control.is_cancelled() => Error::Cancelled,
             SyncError::PreApply(_) => Error::PermissionDenied,
             SyncError::Storage(reason) => Error::Metadata(reason),

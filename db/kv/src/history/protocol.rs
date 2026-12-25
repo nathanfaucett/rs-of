@@ -44,6 +44,15 @@ pub trait SyncTransport {
     fn receive(
         &mut self,
     ) -> impl Future<Output = Result<Vec<u8>, Self::Error>> + platform::MaybeSend;
+    /// Checks owner-specific constraints after protocol bounds have been enforced.
+    ///
+    /// # Errors
+    ///
+    /// Returns the owner's validation error if the message is not allowed.
+    fn validate_message(&self, _message: &Message) -> Result<(), Self::Error> {
+        Ok(())
+    }
+
     fn send(
         &mut self,
         frame: Vec<u8>,
@@ -64,6 +73,8 @@ pub enum SyncRole {
 pub struct Config {
     pub max_frame_bytes: usize,
     pub max_snapshots_per_batch: usize,
+    /// Cumulative received wire bytes and decoded protocol allocations.
+    pub max_session_bytes: usize,
     /// Maximum cumulative encoded bytes in one received directional inventory.
     pub max_inventory_bytes: usize,
     /// Maximum distinct documents retained per directional comparison.
@@ -75,6 +86,7 @@ impl Default for Config {
         Self {
             max_frame_bytes: 8 * 1024 * 1024,
             max_snapshots_per_batch: 128,
+            max_session_bytes: 256 * 1024 * 1024,
             max_inventory_bytes: 64 * 1024 * 1024,
             max_inventory_entries: 65_536,
         }
@@ -89,6 +101,10 @@ pub enum Error<E> {
     Codec(String),
     InvalidFrame,
     FrameTooLarge,
+    SessionTooLarge {
+        size: usize,
+        max: usize,
+    },
     UnsupportedVersion(u8),
     UnexpectedMessage,
     Storage(String),
@@ -102,6 +118,9 @@ impl<E: Display> Display for Error<E> {
             Self::Codec(s) => write!(f, "codec error: {s}"),
             Self::InvalidFrame => write!(f, "invalid frame"),
             Self::FrameTooLarge => write!(f, "frame too large"),
+            Self::SessionTooLarge { size, max } => {
+                write!(f, "sync session size {size} exceeds {max} bytes")
+            }
             Self::UnsupportedVersion(v) => write!(f, "unsupported version: {v}"),
             Self::UnexpectedMessage => write!(f, "unexpected message"),
             Self::Storage(s) => write!(f, "storage error: {s}"),
@@ -154,7 +173,10 @@ pub fn decode_frame<E>(bytes: &[u8], config: Config) -> Result<Message, Error<E>
     if bytes.len() > config.max_frame_bytes {
         return Err(Error::FrameTooLarge);
     }
-    let message: Message = postcard::from_bytes(bytes).map_err(|_| Error::InvalidFrame)?;
+    let (message, rest) = postcard::take_from_bytes(bytes).map_err(|_| Error::InvalidFrame)?;
+    if !rest.is_empty() {
+        return Err(Error::InvalidFrame);
+    }
     if let Message::Snapshots(snapshots) = &message {
         if snapshots.len() > config.max_snapshots_per_batch {
             return Err(Error::FrameTooLarge);
@@ -164,6 +186,9 @@ pub fn decode_frame<E>(bytes: &[u8], config: Config) -> Result<Message, Error<E>
         }
     }
     match &message {
+        Message::Selection(Some(keys)) if keys.len() > config.max_inventory_entries => {
+            return Err(Error::FrameTooLarge);
+        }
         Message::Inventory(items) => {
             if items.len() > config.max_snapshots_per_batch {
                 return Err(Error::FrameTooLarge);

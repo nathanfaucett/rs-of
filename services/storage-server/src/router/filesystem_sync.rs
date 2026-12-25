@@ -35,7 +35,6 @@ use super::{
 
 const RESOURCE: &str = "storage:filesystems";
 const ADMISSION_TIMEOUT: Duration = Duration::from_secs(15);
-const SYNC_TIMEOUT: Duration = Duration::from_secs(120);
 const DONE: [u8; 1] = [0];
 
 #[derive(Clone, Copy, Deserialize)]
@@ -239,13 +238,17 @@ impl OrderedFrames for SocketFrames {
         .map_err(|_| Error::Cancelled)?
     }
 
-    async fn receive(&self) -> Result<Vec<u8>, Error> {
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, Error> {
         self.check()?;
         timeout_at(self.deadline, async {
+            self.access.recheck().await?;
             loop {
                 match self.socket.lock().await.recv().await {
                     Some(Ok(Message::Binary(frame))) => {
                         self.access.recheck().await?;
+                        if frame.len() > max_bytes {
+                            return Err(Error::SyncFrameTooLarge);
+                        }
                         return Ok(frame.to_vec());
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
@@ -274,7 +277,7 @@ async fn serve(
 ) {
     // This alias identifies the connection to offs, not a Device or an advertised provider.
     let peer = EndpointId::from_bytes(&[0; 32]).expect("valid browser connection alias");
-    let deadline = Instant::now() + SYNC_TIMEOUT;
+    let deadline = Instant::now() + crate::sync_limits::SESSION_TIMEOUT;
     let frames = SocketFrames {
         socket: Arc::new(Mutex::new(socket)),
         access,
@@ -332,7 +335,7 @@ async fn serve(
         match mode {
             Mode::Metadata | Mode::Upload => frames.send(DONE.to_vec()).await?,
             Mode::Download => {
-                if frames.receive().await? != DONE {
+                if frames.receive(DONE.len()).await? != DONE {
                     return Err(Error::InvalidSyncFrame(
                         "expected download acknowledgement".into(),
                     ));

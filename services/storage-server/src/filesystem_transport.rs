@@ -121,12 +121,16 @@ impl OrderedFrames for IrohFileTransport {
             .map_err(file_system::Error::Io)
     }
 
-    async fn receive(&self) -> Result<Vec<u8>, file_system::Error> {
-        tokio::select! {
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, file_system::Error> {
+        let frame = tokio::select! {
             biased;
             () = closed(&self.inner) => Err(file_system::Error::Offline),
             frame = async { self.inner.metadata.lock().await.recv().await } => frame.ok_or(file_system::Error::Offline),
+        }?;
+        if frame.len() > max_bytes {
+            return Err(file_system::Error::SyncFrameTooLarge);
         }
+        Ok(frame)
     }
 
     fn check(&self) -> Result<(), file_system::Error> {
@@ -985,7 +989,14 @@ async fn read_message<P: DeserializeOwned + Ord>(
     }
     let mut frame = vec![0; len];
     recv.read_exact(&mut frame).await.map_err(Error::other)?;
-    postcard::from_bytes(&frame).map_err(Error::other)
+    let (message, rest) = postcard::take_from_bytes(&frame).map_err(Error::other)?;
+    if !rest.is_empty() {
+        return Err(Error::new(
+            ErrorKind::InvalidData,
+            "trailing bytes in filesystem frame",
+        ));
+    }
+    Ok(message)
 }
 
 async fn write_frame(send: &mut SendStream, frame: &[u8]) -> Result<(), Error> {

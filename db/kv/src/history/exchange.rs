@@ -153,6 +153,11 @@ where
     L: FnMut() -> V,
     V: Future<Output = Result<G, T::Error>>,
 {
+    let mut session = SessionTransport {
+        transport,
+        received_bytes: 0,
+    };
+    let transport = &mut session;
     let local = if invalidations.contains(&KvInvalidation::All) {
         None
     } else {
@@ -317,7 +322,7 @@ async fn inventory<B: BTree<Vec<u8>, Vec<u8>>>(
     Ok(histories)
 }
 async fn send_manifest<T: SyncTransport>(
-    transport: &mut T,
+    transport: &mut SessionTransport<'_, T>,
     items: &[KvManifest],
     config: Config,
 ) -> Result<(), Error<T::Error>> {
@@ -335,17 +340,17 @@ async fn send_manifest<T: SyncTransport>(
     send(transport, Message::End, config).await
 }
 async fn receive_manifest<T: SyncTransport>(
-    transport: &mut T,
+    transport: &mut SessionTransport<'_, T>,
     config: Config,
 ) -> Result<Vec<KvManifest>, Error<T::Error>> {
     let mut items = Vec::new();
     let mut ids = BTreeSet::new();
     let mut bytes = 0usize;
     loop {
-        let frame = transport.receive().await.map_err(Error::Transport)?;
-        match decode_frame(&frame, config)? {
+        let (message, frame_bytes) = transport.receive(config).await?;
+        match message {
             Message::Manifest(batch) => {
-                bytes = bytes.saturating_add(frame.len());
+                bytes = bytes.saturating_add(frame_bytes);
                 if bytes > config.max_inventory_bytes
                     || items.len().saturating_add(batch.len()) > config.max_inventory_entries
                 {
@@ -364,7 +369,7 @@ async fn receive_manifest<T: SyncTransport>(
     }
 }
 async fn send_inventory<T: SyncTransport>(
-    transport: &mut T,
+    transport: &mut SessionTransport<'_, T>,
     items: &[KvInventory],
     config: Config,
 ) -> Result<(), Error<T::Error>> {
@@ -445,17 +450,17 @@ fn batch_len<E>(items: &[impl serde::Serialize], config: Config) -> Result<usize
 }
 
 async fn receive_inventory<T: SyncTransport>(
-    transport: &mut T,
+    transport: &mut SessionTransport<'_, T>,
     config: Config,
 ) -> Result<Vec<KvInventory>, Error<T::Error>> {
     let mut items: Vec<KvInventory> = Vec::new();
     let mut ids = BTreeSet::new();
     let mut bytes = 0usize;
     loop {
-        let frame = transport.receive().await.map_err(Error::Transport)?;
-        match decode_frame(&frame, config)? {
+        let (message, frame_bytes) = transport.receive(config).await?;
+        match message {
             Message::Inventory(batch) => {
-                bytes = bytes.saturating_add(frame.len());
+                bytes = bytes.saturating_add(frame_bytes);
                 if bytes > config.max_inventory_bytes {
                     return Err(Error::FrameTooLarge);
                 }
@@ -488,7 +493,7 @@ async fn receive_inventory<T: SyncTransport>(
 )]
 async fn send_direction<B: BTree<Vec<u8>, Vec<u8>>, T: SyncTransport>(
     store: &KvStore<B>,
-    transport: &mut T,
+    transport: &mut SessionTransport<'_, T>,
     local: &[KvInventory],
     remote: &[KvInventory],
     config: Config,
@@ -614,7 +619,7 @@ async fn send_direction<B: BTree<Vec<u8>, Vec<u8>>, T: SyncTransport>(
 
 async fn receive_direction<B, T, Q, U, L, V, G>(
     store: &KvStore<B>,
-    transport: &mut T,
+    transport: &mut SessionTransport<'_, T>,
     advertised: &[KvInventory],
     config: Config,
     check: &mut Q,
@@ -637,8 +642,7 @@ where
     let mut snapshots = BTreeMap::new();
     let mut recovery_bytes = 0usize;
     loop {
-        let frame = transport.receive().await.map_err(Error::Transport)?;
-        let mut message = decode_frame(&frame, config)?;
+        let (mut message, frame_bytes) = transport.receive(config).await?;
         if message == Message::End && recovery.is_empty() {
             return Ok(());
         }
@@ -658,7 +662,7 @@ where
             return Err(Error::InvalidFrame);
         }
         if !recovery.is_empty() {
-            recovery_bytes = recovery_bytes.saturating_add(frame.len());
+            recovery_bytes = recovery_bytes.saturating_add(frame_bytes);
             if recovery_bytes > config.max_inventory_bytes {
                 return Err(Error::FrameTooLarge);
             }
@@ -706,6 +710,7 @@ where
             recovery.clear();
             recovery_bytes = 0;
         } else if let Message::Changes(items) = message {
+            recovery_bytes = frame_bytes;
             recovery = items;
         }
         send(
@@ -863,7 +868,7 @@ async fn validate_candidates<T: BTreeTransaction<Vec<u8>, Vec<u8>>, E>(
 }
 
 async fn send<T: SyncTransport>(
-    transport: &mut T,
+    transport: &mut SessionTransport<'_, T>,
     message: Message,
     config: Config,
 ) -> Result<(), Error<T::Error>> {
@@ -871,16 +876,83 @@ async fn send<T: SyncTransport>(
         Error::FrameTooLarge => Error::FrameTooLarge,
         _ => Error::InvalidFrame,
     })?;
-    transport.send(frame).await.map_err(Error::Transport)
+    transport
+        .transport
+        .send(frame)
+        .await
+        .map_err(Error::Transport)
 }
 async fn receive<T: SyncTransport>(
-    transport: &mut T,
+    transport: &mut SessionTransport<'_, T>,
     config: Config,
 ) -> Result<Message, Error<T::Error>> {
-    decode_frame(
-        &transport.receive().await.map_err(Error::Transport)?,
-        config,
-    )
+    Ok(transport.receive(config).await?.0)
+}
+
+struct SessionTransport<'a, T> {
+    transport: &'a mut T,
+    received_bytes: usize,
+}
+
+impl<T: SyncTransport> SessionTransport<'_, T> {
+    async fn receive(&mut self, config: Config) -> Result<(Message, usize), Error<T::Error>> {
+        let frame = self.transport.receive().await.map_err(Error::Transport)?;
+        if frame.len() > config.max_frame_bytes {
+            return Err(Error::FrameTooLarge);
+        }
+        self.charge(frame.len(), config.max_session_bytes)?;
+        let message = decode_frame(&frame, config)?;
+        self.charge(decoded_bytes(&message), config.max_session_bytes)?;
+        self.transport
+            .validate_message(&message)
+            .map_err(Error::Transport)?;
+        Ok((message, frame.len()))
+    }
+
+    const fn charge(&mut self, bytes: usize, max: usize) -> Result<(), Error<T::Error>> {
+        let size = self.received_bytes.saturating_add(bytes);
+        if size > max {
+            return Err(Error::SessionTooLarge { size, max });
+        }
+        self.received_bytes = size;
+        Ok(())
+    }
+}
+
+fn decoded_bytes(message: &Message) -> usize {
+    fn allocated<T>(items: &Vec<T>, nested: impl Fn(&T) -> usize) -> usize {
+        items.iter().fold(
+            items.capacity().saturating_mul(size_of::<T>()),
+            |bytes, item| bytes.saturating_add(nested(item)),
+        )
+    }
+
+    match message {
+        Message::Selection(Some(keys)) => allocated(keys, String::capacity),
+        Message::Manifest(items) => allocated(items, |item| item.id.capacity()),
+        Message::Inventory(items) => allocated(items, |item| {
+            item.id
+                .capacity()
+                .saturating_add(allocated(&item.hashes, |_| 0))
+        }),
+        Message::Snapshots(items) => allocated(items, |item| {
+            item.key
+                .id
+                .capacity()
+                .saturating_add(item.payload.capacity())
+        }),
+        Message::Changes(items) => allocated(items, |item| {
+            item.id
+                .capacity()
+                .saturating_add(allocated(&item.changes, |change| {
+                    change
+                        .payload
+                        .capacity()
+                        .saturating_add(allocated(&change.deps, |_| 0))
+                }))
+        }),
+        _ => 0,
+    }
 }
 fn storage_error<E: Debug, T>(error: E) -> Error<T> {
     Error::Storage(format!("{error:?}"))

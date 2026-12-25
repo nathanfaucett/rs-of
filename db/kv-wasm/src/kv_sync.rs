@@ -86,7 +86,7 @@ pub async fn exchange_history(
                 SyncError::Codec(_) | SyncError::InvalidFrame | SyncError::UnexpectedMessage => {
                     "protocol"
                 }
-                SyncError::FrameTooLarge => "limit-exceeded",
+                SyncError::FrameTooLarge | SyncError::SessionTooLarge { .. } => "limit-exceeded",
                 SyncError::UnsupportedVersion(_) => "unsupported",
                 SyncError::Storage(_) => "storage",
             };

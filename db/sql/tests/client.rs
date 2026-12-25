@@ -401,15 +401,27 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
     );
     let params = QueryParams::Positional(key.values.clone());
     let config = SessionConfig::default();
-    for label in [None, Some("original"), Some("updated")] {
-        let receiver_config = SessionConfig {
-            max_session_bytes: if label.is_none() {
-                1
-            } else {
-                config.max_session_bytes
+    for (label, receiver_config, interrupt) in [
+        (
+            None,
+            SessionConfig {
+                max_session_bytes: 1,
+                ..config.clone()
             },
-            ..config
-        };
+            false,
+        ),
+        (
+            None,
+            SessionConfig {
+                max_units_per_frame: 1,
+                ..config.clone()
+            },
+            false,
+        ),
+        (None, config.clone(), true),
+        (Some("original"), config.clone(), false),
+        (Some("updated"), config.clone(), false),
+    ] {
         if label == Some("updated") {
             b.client()
                 .execute_sql(
@@ -435,12 +447,23 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
                 },
                 async {
                     let mut transport = right;
+                    let mut batches = 0;
                     b.history_session()
                         .exchange(
                             &mut transport,
                             &receiver_config,
                             SyncRole::Responder,
-                            || async { Ok(()) },
+                            || {
+                                batches += 1;
+                                let admit = !interrupt || batches == 1;
+                                async move {
+                                    if admit {
+                                        Ok(())
+                                    } else {
+                                        Err("interrupted".into())
+                                    }
+                                }
+                            },
                         )
                         .await
                 },
@@ -449,15 +472,29 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
         .await
         .expect("peer session completes");
         let Some(label) = label else {
-            assert!(
-                matches!(b_sync, Err(SyncError::SessionTooLarge { max: 1, .. })),
-                "{b_sync:?}"
-            );
+            if interrupt {
+                assert!(matches!(b_sync, Err(SyncError::PreApply(_))), "{b_sync:?}");
+                let rows = b
+                    .client()
+                    .execute_sql("SELECT id, label FROM items", None)
+                    .await
+                    .expect("committed catalog is still visible");
+                assert!(rows[0].rows.is_empty(), "denied row batch is absent");
+            } else {
+                assert!(
+                    matches!(
+                        b_sync,
+                        Err(SyncError::SessionTooLarge { max: 1, .. }
+                            | SyncError::MessageTooManyItems { max: 1, .. })
+                    ),
+                    "{b_sync:?}"
+                );
+                assert_eq!(
+                    b.history_manifest().await.expect("unchanged destination"),
+                    SyncManifest::default()
+                );
+            }
             assert!(a_sync.is_err(), "the peer cannot report success");
-            assert_eq!(
-                b.history_manifest().await.expect("unchanged destination"),
-                SyncManifest::default()
-            );
             continue;
         };
         assert!(a_sync.is_ok() && b_sync.is_ok(), "{a_sync:?}; {b_sync:?}");
@@ -473,6 +510,47 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
             );
         }
     }
+}
+
+#[cfg(all(feature = "in-memory", feature = "validated-history"))]
+#[tokio::test]
+async fn peer_session_rejects_trailing_hello_bytes() {
+    use history_transport::{Channel, unbounded_channel};
+    use ofdb_sql::history::{SessionConfig, SyncError, SyncRole};
+
+    let source = Database::in_memory();
+    let target = Database::in_memory();
+    let config = SessionConfig::default();
+    let (send, mut capture) = unbounded_channel();
+    let (inject, recv) = unbounded_channel();
+    let (unused, source_recv) = unbounded_channel();
+    let (target_send, _responses) = unbounded_channel();
+    let mut source_wire = Channel(send, source_recv);
+    let mut target_wire = Channel(target_send, recv);
+    let source_exchange = source.history_session().exchange(
+        &mut source_wire,
+        &config,
+        SyncRole::Initiator,
+        || async { Ok(()) },
+    );
+    let receive = async {
+        let mut hello = capture.recv().await.expect("capture hello");
+        hello.push(0);
+        inject.send(hello).expect("deliver malformed hello");
+        drop(inject);
+        target
+            .history_session()
+            .exchange(&mut target_wire, &config, SyncRole::Responder, || async {
+                Ok(())
+            })
+            .await
+    };
+    let result = tokio::select! {
+        result = receive => result,
+        result = source_exchange => panic!("source finished early: {result:?}"),
+    };
+    drop(unused);
+    assert!(matches!(result, Err(SyncError::Protocol(_))), "{result:?}");
 }
 
 #[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]

@@ -87,13 +87,18 @@ impl OrderedFrames for MemoryFrames {
             .map_err(|_error| Error::Offline)
     }
 
-    async fn receive(&self) -> Result<Vec<u8>, Error> {
-        self.incoming
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, Error> {
+        let frame = self
+            .incoming
             .lock()
             .await
             .recv()
             .await
-            .ok_or(Error::Offline)
+            .ok_or(Error::Offline)?;
+        if frame.len() > max_bytes {
+            return Err(Error::SyncFrameTooLarge);
+        }
+        Ok(frame)
     }
 
     fn check(&self) -> Result<(), Error> {
@@ -361,11 +366,56 @@ async fn rejects_v1_metadata_gossip() {
     fs::remove_dir_all(root).expect("remove test replica");
 }
 
+#[tokio::test]
+async fn metadata_exchange_charges_frames_to_the_same_session() {
+    let root = env::temp_dir().join(format!("offs-ordered-{}", Uuid::now_v7()));
+    let target = FileSystem::open(&root, CLEAN.to_owned())
+        .await
+        .expect("target opens");
+    let (peer, frames) = MemoryFrames::pair();
+    let config = SyncConfig {
+        max_session_bytes: 2,
+        ..SyncConfig::default()
+    };
+    let version = file_system::FILESYSTEM_SYNC_PROTOCOL_VERSION;
+    let (_, result) = timeout(Duration::from_secs(10), async {
+        tokio::join!(
+            async {
+                peer.send(vec![version, 0, 5]).await.expect("send hello");
+                assert_eq!(
+                    peer.receive(3).await.expect("receive hello"),
+                    [version, 0, 5]
+                );
+                peer.send(vec![version, 1, 0])
+                    .await
+                    .expect("send selection");
+            },
+            exchange_ordered_metadata(
+                &target,
+                SOURCE.to_owned(),
+                frames,
+                allow_all(),
+                SyncRole::Responder,
+                config
+            )
+        )
+    })
+    .await
+    .expect("exchange completes");
+    assert!(
+        matches!(result, Err(Error::SyncSessionTooLarge { max: 2, .. })),
+        "{result:?}"
+    );
+    drop(target);
+    fs::remove_dir_all(root).expect("remove test replica");
+}
+
 const TEST_CONFIG: ofdb_kv::SyncConfig = ofdb_kv::SyncConfig {
     max_frame_bytes: 32 * 1024,
     max_snapshots_per_batch: 3,
     max_inventory_bytes: 16 * 1024 * 1024,
     max_inventory_entries: 1000,
+    max_session_bytes: 64 * 1024 * 1024,
 };
 
 async fn exchange_bounded(
@@ -600,10 +650,10 @@ async fn metadata_export_policy_and_cancellation_fence_outbound_frames() {
     .expect("cancellation releases the blocked send");
     assert!(matches!(result, Err(Error::Cancelled)));
     assert_eq!(
-        right.receive().await.expect("only filler was admitted"),
+        right.receive(32).await.expect("only filler was admitted"),
         [0]
     );
-    assert!(matches!(right.receive().await, Err(Error::Offline)));
+    assert!(matches!(right.receive(32).await, Err(Error::Offline)));
     drop(source);
     fs::remove_dir_all(root).expect("remove test replica");
 }

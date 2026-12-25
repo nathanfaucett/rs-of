@@ -111,6 +111,9 @@ pub enum SyncError<E> {
     #[error("sync message size {size} exceeds {max} bytes")]
     MessageTooLarge { size: usize, max: usize },
 
+    #[error("sync message item count {count} exceeds {max}")]
+    MessageTooManyItems { count: usize, max: usize },
+
     #[error("sync session payload size {size} exceeds {max} bytes")]
     SessionTooLarge { size: usize, max: usize },
 
@@ -293,13 +296,8 @@ where
         config.max_session_bytes,
     )
     .await?;
-    loop {
-        match receive_message(transport).await?.0 {
-            SyncMessage::Done => break,
-            SyncMessage::State(units) if units.is_empty() => {}
-            SyncMessage::Changes(changes) if changes.is_empty() => {}
-            _ => return Err(SyncError::UnexpectedMessage),
-        }
+    if receive_message(transport).await?.0 != SyncMessage::Done {
+        return Err(SyncError::UnexpectedMessage);
     }
     let outbound = Outbound {
         snapshots: units
@@ -765,7 +763,7 @@ where
                     engine,
                     transport,
                     &remote_manifest,
-                    config.max_session_bytes,
+                    config,
                     stage_factory,
                     &mut check,
                     scope.as_mut(),
@@ -792,7 +790,7 @@ where
                     engine,
                     transport,
                     &remote_manifest,
-                    config.max_session_bytes,
+                    config,
                     stage_factory,
                     &mut check,
                     scope.as_mut(),
@@ -833,7 +831,7 @@ where
                     &mut received,
                     &local_requests,
                     &remote_manifest,
-                    config.max_session_bytes,
+                    config,
                     stage_factory,
                     &mut check,
                     scope.as_mut(),
@@ -854,7 +852,7 @@ where
                     &mut received,
                     &local_requests,
                     &remote_manifest,
-                    config.max_session_bytes,
+                    config,
                     stage_factory,
                     &mut check,
                     scope.as_mut(),
@@ -2557,10 +2555,10 @@ where
     match role {
         SyncRole::Initiator => {
             send_inventory(transport, &local, batch_size, max_session_bytes).await?;
-            receive_inventory(transport, max_session_bytes).await
+            receive_inventory(transport, batch_size, max_session_bytes).await
         }
         SyncRole::Responder => {
-            let remote = receive_inventory(transport, max_session_bytes).await?;
+            let remote = receive_inventory(transport, batch_size, max_session_bytes).await?;
             send_inventory(transport, &local, batch_size, max_session_bytes).await?;
             Ok(remote)
         }
@@ -2625,6 +2623,7 @@ where
 
 async fn receive_inventory<T>(
     transport: &mut T,
+    max_units_per_frame: usize,
     max_session_bytes: usize,
 ) -> Result<Vec<SyncRowInventory>, SyncError<T::Error>>
 where
@@ -2636,6 +2635,7 @@ where
     let mut seen = BTreeSet::new();
     loop {
         let (message, bytes) = receive_message(transport).await?;
+        check_message_items(transport, &message, max_units_per_frame).await?;
         if message == SyncMessage::Done {
             return Ok(inventories);
         }
@@ -3033,7 +3033,7 @@ async fn receive_recovery<K, R, T, F>(
     received: &mut Received,
     requested: &[SyncSnapshotRequest],
     manifest: &SyncManifest,
-    max_session_bytes: usize,
+    config: &SessionConfig,
     stage_factory: &F,
     check: &mut Check<'_>,
     mut scope: Option<&mut TableScope<'_>>,
@@ -3056,12 +3056,13 @@ where
     let mut received_bytes = received.bytes;
     loop {
         let (message, message_bytes) = receive_message(transport).await?;
+        check_message_items(transport, &message, config.max_units_per_frame).await?;
         received_bytes = account_message(
             transport,
             received_bytes,
             message_bytes,
             retained_message_bytes(&message),
-            max_session_bytes,
+            config.max_session_bytes,
         )
         .await?;
         match message {
@@ -3532,7 +3533,7 @@ async fn receive_outbound<K, R, T, F>(
     engine: &Engine<K, R>,
     transport: &mut T,
     manifest: &SyncManifest,
-    max_session_bytes: usize,
+    config: &SessionConfig,
     stage_factory: &F,
     check: &mut Check<'_>,
     mut scope: Option<&mut TableScope<'_>>,
@@ -3579,12 +3580,13 @@ where
     let mut current_change_ids = BTreeSet::new();
     loop {
         let (message, message_bytes) = receive_message(transport).await?;
+        check_message_items(transport, &message, config.max_units_per_frame).await?;
         count.bytes = account_message(
             transport,
             count.bytes,
             message_bytes,
             retained_message_bytes(&message),
-            max_session_bytes,
+            config.max_session_bytes,
         )
         .await?;
         match message {
@@ -4014,9 +4016,36 @@ where
         });
     }
     let size = frame.len();
-    let message =
-        postcard::from_bytes(&frame).map_err(|error| SyncError::Protocol(error.to_string()))?;
+    let (message, rest) = postcard::take_from_bytes(&frame)
+        .map_err(|error| SyncError::Protocol(error.to_string()))?;
+    if !rest.is_empty() {
+        return Err(SyncError::Protocol("trailing bytes in sync message".into()));
+    }
     Ok((message, size))
+}
+
+fn check_message_items<T>(
+    transport: &mut T,
+    message: &SyncMessage,
+    max: usize,
+) -> impl Future<Output = Result<(), SyncError<T::Error>>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let count = match message {
+        SyncMessage::Inventory(items) => items.len(),
+        SyncMessage::State(items) => items.len(),
+        SyncMessage::Changes(items) => items.len(),
+        _ => 0,
+    };
+    ready(if count > max {
+        let error = SyncError::MessageTooManyItems { count, max };
+        let _ = send_message(transport, &SyncMessage::Abort(error.to_string())).now_or_never();
+        Err(error)
+    } else {
+        Ok(())
+    })
 }
 
 #[cfg(test)]
