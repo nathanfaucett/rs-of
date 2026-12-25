@@ -1,12 +1,11 @@
 <script lang="ts">
 	import type { ResourceMemberRole } from "@ofsdk/sdk";
-	import { Alert, Button, Card, FormField, Input, Select } from "@ofsdk/ui";
+	import { Alert, Button, Card, FormField, inputVariants } from "@ofsdk/ui";
 	import { onMount, untrack } from "svelte";
 	import { application } from "$lib/auth/application.svelte";
 	import type { MemberView } from "$lib/auth/members";
 
 	let subject = $state("");
-	let role = $state<ResourceMemberRole>("read-write");
 	let busy = $state(false);
 
 	const roles: { value: ResourceMemberRole; label: string }[] = [
@@ -30,7 +29,7 @@
 		if (busy) return;
 		busy = true;
 		try {
-			await application.inviteMember(subject, role);
+			await application.inviteMember(subject);
 			subject = "";
 		} finally {
 			busy = false;
@@ -50,7 +49,7 @@
 
 <Card
 	title="Vault members"
-	description="Invite a User by their sign-in subject. The invite contains no secret. The server stores the vault key only in encrypted form."
+	description="Invite a User by their sign-in subject. Members can read and edit this vault. The invite contains no secret. The server stores the vault key only in encrypted form."
 >
 	<div class="grid gap-3">
 		{#if application.memberError}<Alert tone="danger">{application.memberError}</Alert>{/if}
@@ -58,7 +57,7 @@
 			<p class="text-sm text-muted-foreground">Sign in to sync this vault before you invite a member.</p>
 		{:else}
 			<form
-				class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto_auto] sm:items-end"
+				class="grid gap-3 sm:grid-cols-[minmax(0,1fr)_auto] sm:items-end"
 				onsubmit={(event) => {
 					event.preventDefault();
 					void invite();
@@ -66,23 +65,15 @@
 			>
 				<FormField label="Member User subject" required>
 					{#snippet children(control)}
-						<Input
+						<input
 							{...control}
+							class={inputVariants()}
 							bind:value={subject}
 							autocomplete="off"
 							spellcheck={false}
 							placeholder="User subject ID"
 							disabled={busy}
 						/>
-					{/snippet}
-				</FormField>
-				<FormField label="Role">
-					{#snippet children(control)}
-						<Select {...control} bind:value={role} disabled={busy}>
-							{#each roles as entry (entry.value)}
-								<option value={entry.value}>{entry.label}</option>
-							{/each}
-						</Select>
 					{/snippet}
 				</FormField>
 				<Button variant="primary" size="md" type="submit" disabled={busy || !subject.trim()}>

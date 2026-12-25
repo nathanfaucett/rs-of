@@ -3,6 +3,7 @@ import type { LockSettings } from "./lock";
 import { accountVault, bindAccountVault } from "./storage/account-vaults";
 import { localVaultDatabaseNames } from "./storage/local-databases";
 import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
+import { openWrappedVaultKey } from "./storage/protected-vault-key";
 import { openVaultDatabase } from "./storage/shared-database";
 import type { VaultIdentity } from "./storage/VaultRegistry";
 import { PRIMARY_VAULT_DATABASE_NAME } from "./storage/vault-format";
@@ -120,14 +121,33 @@ export class VaultSession {
     );
   }
 
+  captureAccountIdentity(scope: string) {
+    const generation = this.generation;
+    const guard = () => this.requireGeneration(generation);
+    guard();
+    const { record } = this.requireLocalIdentity();
+    if (record.subject !== scope) throw new Error("Unlock an account vault first.");
+    return {
+      publicKey: record.publicKey,
+      guard,
+      openVaultId: async (ciphertext: string) => {
+        guard();
+        const wrapped = await openWrappedVaultKey(
+          this.requireLocalIdentity().privateKey,
+          ciphertext
+        );
+        wrapped?.vaultKey.fill(0);
+        guard();
+        return wrapped?.id;
+      },
+    };
+  }
+
   async unlockVault(password: string, identity: VaultIdentity, request: string = this.generation) {
     this.requireGeneration(request);
-    const local =
-      this.checkDeadline &&
-      ((identity.subject ?? LOCAL_IDENTITY_SUBJECT) === LOCAL_IDENTITY_SUBJECT ||
-        accountVault(identity.databaseName))
-        ? await openUserIdentity(identity.subject ?? LOCAL_IDENTITY_SUBJECT, password, false)
-        : undefined;
+    const local = this.checkDeadline
+      ? await openUserIdentity(identity.subject ?? LOCAL_IDENTITY_SUBJECT, password, false)
+      : undefined;
     this.requireGeneration(request);
     return this.open(unlockVault(local ?? password, identity, false), request, local);
   }

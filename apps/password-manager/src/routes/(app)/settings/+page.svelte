@@ -11,10 +11,8 @@ import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import AccountVaultSettings from "$lib/vault/components/AccountVaultSettings.svelte";
 import MemberManagement from "$lib/vault/components/MemberManagement.svelte";
 import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
-
-import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
-
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
+import { accountVault } from "$lib/vault/storage/account-vaults";
 
 let vaultData = $derived(vaultStateModule.vaultData);
 </script>
@@ -46,7 +44,7 @@ let vaultData = $derived(vaultStateModule.vaultData);
 					<AccountVaultSettings vault={vaultData.vault} subject={vaultData.subject} />
 				{/key}
 			{/if}
-			{#if isExtension || vaultData.subject !== LOCAL_IDENTITY_SUBJECT}
+			{#if isExtension || accountVault(vaultData.vault.databaseName)}
 				<MemberManagement />
 			{/if}
 

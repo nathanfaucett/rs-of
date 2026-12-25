@@ -4,7 +4,6 @@ import { type VaultSessionStatus, vaultTransport } from "$lib/extension/transpor
 import { isExtension } from "$lib/shared/runtime";
 import { createInactivityLock, DEFAULT_LOCK_SETTINGS, type LockSettings } from "$lib/vault/lock";
 import type { AccountCredential, AccountLink } from "$lib/vault/session";
-import { accountVault } from "$lib/vault/storage/account-vaults";
 import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { VaultIdentity } from "$lib/vault/vault";
@@ -80,33 +79,27 @@ function activate(status: VaultSessionStatus, keepSession = false) {
     vault,
     generation: status.generation,
     subject: status.unlocked.subject ?? LOCAL_IDENTITY_SUBJECT,
-    switchable:
-      isLocal(status.unlocked) || (!isExtension && !!accountVault(status.unlocked.databaseName)),
+    switchable: !isExtension,
     lockSettings: settings,
     inactivity,
   };
   if (!isExtension && !previous) inactivity.start(settings);
 }
 
-let account = $state.raw<{ scope: string; subject: string }>();
+let account = $state<string>();
 
-type VaultOwner = Pick<VaultIdentity, "databaseName" | "subject">;
+type VaultOwner = Pick<VaultIdentity, "subject">;
 
 function isLocal(identity: VaultOwner) {
   return (identity.subject ?? LOCAL_IDENTITY_SUBJECT) === LOCAL_IDENTITY_SUBJECT;
 }
 
 function canOpenVault(identity: VaultOwner) {
-  return (
-    isExtension ||
-    !account ||
-    isLocal(identity) ||
-    identity.subject === (accountVault(identity.databaseName) ? account.scope : account.subject)
-  );
+  return isExtension || !account || isLocal(identity) || identity.subject === account;
 }
 
-async function setAccount(next?: { scope: string; subject: string }) {
-  if (next?.scope === account?.scope) return;
+async function setAccount(next?: string) {
+  if (next === account) return;
   const previous = account;
   account = next;
   const current = vaultState;
@@ -116,7 +109,6 @@ async function setAccount(next?: { scope: string; subject: string }) {
     (current.status === "unlock-vault" && !canOpenVault(current.identity)) ||
     (current.status === "unlocked" &&
       !canOpenVault({
-        databaseName: current.vault.databaseName,
         subject: current.subject,
       }))
   ) {
@@ -317,6 +309,12 @@ export const vaultStateModule = {
   createAccountVault,
   linkLocalVault,
   canSwitchVaults,
+  captureAccountIdentity(scope: string) {
+    if (getVaultData()?.subject !== scope) throw new Error("Unlock an account vault first.");
+    const captured = transport.captureAccountIdentity?.(scope);
+    if (!captured) throw new Error("Sharing is not available on this device.");
+    return captured;
+  },
   canOpenVault,
   setAccount,
   refreshVaultSelector,

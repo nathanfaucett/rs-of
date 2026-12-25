@@ -10,7 +10,6 @@ import {
   getBrowserPeerStore,
   NodeSetupRequiredError,
   type PeerConnection,
-  type ResourceMemberRole,
   type ScopedStorage,
   startDirectSyncSession,
 } from "@ofsdk/sdk";
@@ -67,7 +66,6 @@ import {
   LOCAL_IDENTITY_SUBJECT,
   readSharedVaultBinding,
 } from "$lib/vault/storage/local-shared-vaults";
-import { openWrappedVaultKey } from "$lib/vault/storage/protected-vault-key";
 import { openVaultDatabase } from "$lib/vault/storage/shared-database";
 import {
   isVaultDatabaseName,
@@ -196,9 +194,9 @@ function getSdk() {
         mayCreateAccountIdentity = false;
         catalogRequest = undefined;
         identityResource = undefined;
-        void vaultStateModule.setAccount(
-          identity && accountScope ? { scope: accountScope, subject: identity.subject } : undefined
-        );
+        invites = [];
+        inviteError = null;
+        void vaultStateModule.setAccount(accountScope);
         if (connections.size > 0) pendingReleases.push(...[...connections.values()]);
         connections.clear();
         statuses = {};
@@ -412,7 +410,7 @@ async function trackDatabases(restoredNames?: string[]) {
     if (binding?.subject === scope) targets.set(name, binding.resourceId);
     if (!binding) {
       const shared = await readSharedVaultBinding(name);
-      if (shared?.subject === subject) {
+      if (shared?.subject === scope) {
         sharedBindings.set(name, shared.resourceId);
         targets.set(name, shared.resourceId);
       }
@@ -653,11 +651,12 @@ function syncFailure(status: ApplicationSyncStatus): string | undefined {
 /** Lists the grants the server addresses to this User, without any password. */
 async function refreshInvites() {
   if (!authenticated || !sessionSubject) return;
+  const current = generation;
   try {
-    invites = (await listInvites(await memberStorage(), sessionSubject)).map(toInviteView);
-    inviteError = null;
+    const listed = await listInvites(await memberStorage(), sessionSubject);
+    if (current === generation) invites = listed.map(toInviteView);
   } catch (cause) {
-    inviteFailure(cause);
+    if (current === generation) inviteFailure(cause);
   }
 }
 
@@ -665,38 +664,32 @@ function inviteFailure(cause: unknown) {
   inviteError = cause instanceof Error ? cause.message : "Could not reach the shared vaults.";
 }
 
-/**
- * Accepts every invite this User holds: it ensures an identity, submits the public key into a
- * pending grant, and opens every grant that carries the wrapped vault key. One User's password
- * opens every vault the server shares with them, and no other User's password is used.
- */
-async function acceptInvites(password: string) {
+/** Accepts invites using the identity already unlocked for this account. */
+async function acceptInvites() {
   const subject = sessionSubject;
-  if (!authenticated || !subject) {
-    inviteError = "Sign in before you accept a shared vault.";
-    return;
-  }
+  const scope = accountScope;
+  if (!authenticated || !subject || !scope) return;
   try {
+    const { publicKey, guard, openVaultId } = vaultStateModule.captureAccountIdentity(scope);
     const storage = await memberStorage();
-    const identity = await openUserIdentity(subject, password);
     const grants = await listInvites(storage, subject);
-    invites = grants.map(toInviteView);
+    guard();
     for (const grant of invitesNeedingKey(grants)) {
-      await submitMemberPublicKey(storage, grant.resourceId, identity.record.publicKey);
+      guard();
+      await submitMemberPublicKey(storage, grant.resourceId, publicKey);
     }
-    inviteError = null;
     const listed = await listInvites(storage, subject);
     const localVaults = await listVaults();
     const claimed = new Set<string>();
     let joined: VaultIdentity | undefined;
     for (const grant of keyedInvites(listed)) {
-      const wrapped = await openWrappedVaultKey(identity.privateKey, grant.wrappedKey);
-      // A wrapped key another identity owns fails closed, and this User skips that grant.
-      if (!wrapped) continue;
-      wrapped.vaultKey.fill(0);
-      // A grant re-invited after a revocation reopens the vault this device already holds.
-      let vault = localVaults.find((entry) => entry.id === wrapped.id && entry.subject === subject);
-      const databaseName = await joinSharedVault(wrapped.id, grant.resourceId, subject);
+      guard();
+      const vaultId = await openVaultId(grant.wrappedKey);
+      if (!vaultId) continue;
+      let vault = localVaults.find((entry) => entry.id === vaultId && entry.subject === scope);
+      if (vault && grant.state === "claimed") continue;
+      const databaseName = await joinSharedVault(vaultId, grant.resourceId, scope);
+      guard();
       if (grant.state === "ready") {
         await claimMemberGrant(storage, grant.resourceId);
         claimed.add(grant.resourceId);
@@ -709,9 +702,9 @@ async function acceptInvites(password: string) {
           await trackDatabases();
           if (!connections.has(databaseName)) throw new Error("Could not attach the shared vault.");
           await exchange.promise;
-          if (sessionSubject !== subject) return;
+          guard();
           vault = (await listVaults()).find(
-            (entry) => entry.databaseName === databaseName && entry.id === wrapped.id
+            (entry) => entry.databaseName === databaseName && entry.id === vaultId
           );
           if (!vault)
             throw new Error(
@@ -723,14 +716,12 @@ async function acceptInvites(password: string) {
       }
       joined ??= vault;
     }
+    guard();
     invites = claimedInvites(listed, claimed).map(toInviteView);
-    if (joined) {
-      await trackDatabases();
-      await connections.get(joined.databaseName)?.attaching;
-      await vaultStateModule.unlockExistingVault(password, joined);
-    }
+    inviteError = null;
+    if (joined) await vaultStateModule.switchLocalVault(joined);
   } catch (cause) {
-    inviteFailure(cause);
+    if (scope === accountScope) inviteFailure(cause);
   }
 }
 
@@ -801,7 +792,7 @@ function markRevoked(entries: readonly MemberView[], memberSubject: string): Mem
 }
 
 /** One member of the vault, invited by its User subject, not by an e-mail address. */
-async function inviteMember(memberSubject: string, role: ResourceMemberRole) {
+async function inviteMember(memberSubject: string) {
   const subject = memberSubject.trim();
   const scope = currentScope();
   if (!subject) {
@@ -820,15 +811,16 @@ async function inviteMember(memberSubject: string, role: ResourceMemberRole) {
     memberError = "Unlock the vault before you manage its members.";
     return;
   }
-  const granted = scope.entries.find((member) => member.subject === subject);
-  if (granted && granted.state !== "revoked") {
-    memberError = "That User already has a grant. Revoke it before you invite again.";
-    return;
-  }
   try {
     const storage = await memberStorage();
     const resourceId = await ownedMemberResource(storage, scope.databaseName);
-    await createMemberGrant(storage, resourceId, { memberSubject: subject, role });
+    const existing = await listMemberGrants(storage, resourceId);
+    if (existing.some((member) => member.subject === subject)) {
+      writeMembers(scope, mergeMembers(scope.entries, existing.map(toMemberView)));
+      memberError = "That User already has a grant. Revoke it before you invite again.";
+      return;
+    }
+    await createMemberGrant(storage, resourceId, { memberSubject: subject, role: "read-write" });
     const grants = await listMemberGrants(storage, resourceId);
     writeMembers(scope, mergeMembers(scope.entries, grants.map(toMemberView)));
     memberError = null;

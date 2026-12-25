@@ -24,6 +24,7 @@ export interface VaultTransport {
   refreshVaults(): Promise<VaultIdentity[]>;
   createVault(password: string, name: string): Promise<VaultSessionStatus>;
   unlockVault(password: string, identity: VaultIdentity): Promise<VaultSessionStatus>;
+  captureAccountIdentity?(scope: string): ReturnType<VaultSession["captureAccountIdentity"]>;
   createAccountVault?(name: string, credential: AccountCredential): Promise<VaultSessionStatus>;
   linkLocalVault?(prepare: AccountLink): Promise<VaultSessionStatus>;
   createLocalVault?(name: string): Promise<VaultSessionStatus>;
@@ -69,6 +70,7 @@ export function localVaultTransport(checkDeadline: () => void): VaultTransport {
       status = await session.unlockVault(password, identity);
       return status;
     },
+    captureAccountIdentity: (scope) => session.captureAccountIdentity(scope),
     async createAccountVault(name, credential) {
       status = await session.createAccountVault(name, credential);
       return status;

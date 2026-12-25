@@ -183,7 +183,6 @@ const title = $derived(creating ? "Create vault | Password Manager"
                     </div>
                 </div>
             </Card>
-            {#if application.isAuthenticated}<SharedVaultInvites />{/if}
             <Card title="Sync" description="A Sync Server or a device Room brings your vault to this browser.">
                 <div class="grid gap-3">
                     {#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
@@ -209,6 +208,9 @@ const title = $derived(creating ? "Create vault | Password Manager"
                     <Button variant="secondary" type="button" onclick={() => void vaultStateModule.lockVault()}>Lock vault</Button>
                 </div>
             </Card>
+            {#if application.isAuthenticated && vaultStateModule.vaultData?.subject !== LOCAL_IDENTITY_SUBJECT}
+                <SharedVaultInvites />
+            {/if}
         </Page>
     {:else if creating}
         <Page width="narrow">
