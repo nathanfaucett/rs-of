@@ -12,6 +12,7 @@ export const LOCAL_IDENTITY_SUBJECT = "local";
 export type SharedVaultBinding = Readonly<{
   /** The owner's Storage Resource, which carries the shared vault's rows and its grant. */
   resourceId: string;
+  vaultId: string;
   /** This User's own identity, which unwraps the protected key for this vault. */
   subject: string;
 }>;
@@ -35,10 +36,18 @@ function committed(tx: IDBTransaction): Promise<void> {
 function parse(value: unknown): SharedVaultBinding | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const record = value as Record<string, unknown>;
-  if (typeof record["resourceId"] !== "string" || typeof record["subject"] !== "string") {
+  if (
+    typeof record["resourceId"] !== "string" ||
+    typeof record["subject"] !== "string" ||
+    typeof record["vaultId"] !== "string"
+  ) {
     return undefined;
   }
-  return { resourceId: record["resourceId"], subject: record["subject"] };
+  return {
+    resourceId: record["resourceId"],
+    subject: record["subject"],
+    vaultId: record["vaultId"],
+  };
 }
 
 /** Records how one local database binds to a shared Resource. */
@@ -57,7 +66,9 @@ export async function recordSharedVault(
       const existing = parse(saved.result);
       conflict =
         existing !== undefined &&
-        (existing.resourceId !== binding.resourceId || existing.subject !== binding.subject);
+        (existing.resourceId !== binding.resourceId ||
+          existing.subject !== binding.subject ||
+          existing.vaultId !== binding.vaultId);
       if (!existing) store.put(binding, databaseName);
     };
     await done;
@@ -72,20 +83,28 @@ export async function readSharedVaultBinding(
   databaseName: string
 ): Promise<SharedVaultBinding | undefined> {
   const db = await openDatabase();
-  return parse(
-    await new Promise((resolve, reject) => {
-      const request = db.transaction(objectStore).objectStore(objectStore).get(databaseName);
-      request.onsuccess = () => resolve(request.result);
-      request.onerror = () => reject(request.error);
-    })
-  );
+  try {
+    return parse(
+      await new Promise((resolve, reject) => {
+        const request = db.transaction(objectStore).objectStore(objectStore).get(databaseName);
+        request.onsuccess = () => resolve(request.result);
+        request.onerror = () => reject(request.error);
+      })
+    );
+  } finally {
+    db.close();
+  }
 }
 
 /** Forgets the binding, so a deleted vault leaves no local record. */
 export async function forgetSharedVault(databaseName: string): Promise<void> {
   const db = await openDatabase();
-  const tx = db.transaction(objectStore, "readwrite");
-  const done = committed(tx);
-  tx.objectStore(objectStore).delete(databaseName);
-  await done;
+  try {
+    const tx = db.transaction(objectStore, "readwrite");
+    const done = committed(tx);
+    tx.objectStore(objectStore).delete(databaseName);
+    await done;
+  } finally {
+    db.close();
+  }
 }

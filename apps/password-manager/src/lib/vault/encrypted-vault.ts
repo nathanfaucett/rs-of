@@ -8,7 +8,7 @@ import {
   type ItemSnapshot,
   validateItemSnapshot,
 } from "./folder";
-import { decryptLockSettings, encryptLockSettings, type LockSettings } from "./lock";
+import { type LockSettings, loadLockPolicy, saveLockPolicy } from "./lock";
 import { type Secret, SecretSchema } from "./secrets/secret";
 import { decrypt, encrypt, normalizeVaultName, toBase64 } from "./storage/crypto";
 import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
@@ -67,11 +67,6 @@ async function readVaultRecords(
     database.encryptedRows.parseItemRow,
     [id]
   );
-  const [lockSettingsRow] = await database.read(
-    "SELECT vault_id, ciphertext, nonce, updated_at FROM lock_settings WHERE vault_id = ?",
-    database.encryptedRows.parseLockSettingsRow,
-    [id]
-  );
   await Promise.all(
     secretRows.map(async (row) => {
       const secret = v.parse(
@@ -91,13 +86,6 @@ async function readVaultRecords(
       if (folder.id !== row.id) throw new Error("Malformed vault snapshot.");
       return folder;
     })
-  );
-  await decryptLockSettings(
-    key,
-    id,
-    lockSettingsRow
-      ? JSON.stringify({ ciphertext: lockSettingsRow.ciphertext, nonce: lockSettingsRow.nonce })
-      : null
   );
 }
 
@@ -141,7 +129,8 @@ export class VaultHandle implements VaultHandleLike {
     this.vaultCreatedAt = createdAt;
     this.unlockedName = name;
     this.invalidateAfterWrite = database.onCommit === undefined;
-    if (watchCommits) this.stopCommitListener = database.onCommit?.(() => this.invalidateSnapshot());
+    if (watchCommits)
+      this.stopCommitListener = database.onCommit?.(() => this.invalidateSnapshot());
   }
 
   get name(): string {
@@ -490,41 +479,15 @@ export class VaultHandle implements VaultHandleLike {
 
   async loadLockSettings(): Promise<LockSettings> {
     const generation = this.currentGeneration();
-    await this.database.verifyExists?.(this.id);
-    this.assertUnlocked(generation);
-    const results = await this.database.read(
-      `SELECT vault_id, ciphertext, nonce, updated_at FROM lock_settings WHERE vault_id = ?`,
-      this.database.encryptedRows.parseLockSettingsRow,
-      [this.id]
-    );
-    this.assertUnlocked(generation);
-    const saved = results[0];
-    const settings = await decryptLockSettings(
-      this.key,
-      this.id,
-      saved ? JSON.stringify({ ciphertext: saved.ciphertext, nonce: saved.nonce }) : null
-    );
+    const settings = await loadLockPolicy(this.subject);
     this.assertUnlocked(generation);
     return settings;
   }
 
   async saveLockSettings(settings: LockSettings): Promise<LockSettings> {
     const generation = this.currentGeneration();
-    await this.database.verifyExists?.(this.id);
+    await saveLockPolicy(this.subject, settings, () => this.assertUnlocked(generation));
     this.assertUnlocked(generation);
-    const encryptedJson = await encryptLockSettings(this.key, this.id, settings);
-    this.assertUnlocked(generation);
-    const encrypted = JSON.parse(encryptedJson);
-    await this.write(generation, () =>
-      this.database.write(
-        `INSERT INTO lock_settings (vault_id, ciphertext, nonce, updated_at) VALUES (?, ?, ?, ?)
-         ON CONFLICT(vault_id) DO UPDATE SET ciphertext = excluded.ciphertext, nonce = excluded.nonce, updated_at = excluded.updated_at`,
-        [this.id, encrypted.ciphertext, encrypted.nonce, new Date().toISOString()],
-        () => this.assertUnlocked(generation)
-      )
-    );
-    this.assertUnlocked(generation);
-    if (this.invalidateAfterWrite) this.invalidateSnapshot();
     return settings;
   }
 

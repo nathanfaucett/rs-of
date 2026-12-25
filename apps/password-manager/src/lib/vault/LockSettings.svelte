@@ -46,8 +46,8 @@ async function save() {
     <FormField
         label="Lock after inactivity"
         description={isExtension
-            ? "Saving applies the timeout now. Chromium can stop the worker and lock the vault sooner."
-            : "Saving applies the timeout now and stores it in this encrypted vault. Reload requires your master password."}>
+            ? "Saving applies the timeout to this profile. Browser session ends when Chrome closes."
+            : "Saving applies the timeout to this identity on this device. Reload requires your master password."}>
         {#snippet children({ id, "aria-describedby": describedby, "aria-invalid": invalid })}
             <Select
                 {id}
@@ -57,7 +57,7 @@ async function save() {
                 onchange={(event) => selected = Number(event.currentTarget.value)}
                 disabled={busy}>
                 {#each LOCK_TIMEOUT_OPTIONS as opt (opt.value)}
-                    <option value={opt.value}>{isExtension && opt.value === 0 ? "Browser session (lock when the worker stops)" : opt.label}</option>
+                    <option value={opt.value}>{opt.label}</option>
                 {/each}
             </Select>
         {/snippet}

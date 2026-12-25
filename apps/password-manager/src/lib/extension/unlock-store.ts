@@ -2,6 +2,7 @@ import * as v from "valibot";
 
 const UnlockKey = "vault-unlock";
 const Capability = v.strictObject({
+  unlockId: v.string(),
   vaultId: v.string(),
   databaseName: v.string(),
   subject: v.string(),

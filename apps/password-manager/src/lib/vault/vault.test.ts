@@ -1,6 +1,7 @@
 // @vitest-environment playwright
 
 import { afterEach, assert, expect, it, vi } from "vitest";
+import { openSyncDatabase } from "$lib/auth/sync-databases";
 import { clearStorage, getStorageClient, secureNote, unlockVaultById } from "../../test/utils";
 import { type VaultDatabase, VaultHandle } from "./encrypted-vault";
 import type { Secret } from "./secrets/secret";
@@ -273,13 +274,7 @@ it("creates a vault and reopens without repeating schema changes", async () => {
     const tables = await client.execute("SELECT name FROM tables ORDER BY name", (row) =>
       parseText(row, "name")
     );
-    expect(tables).toEqual([
-      "folders",
-      "lock_settings",
-      "protected_vault_keys",
-      "secrets",
-      "vaults",
-    ]);
+    expect(tables).toEqual(["folders", "protected_vault_keys", "secrets", "vaults"]);
     const vaultFields = await client.execute(
       "SELECT name FROM table_fields WHERE table = 'vaults' ORDER BY position",
       (row) => parseText(row, "name")
@@ -363,20 +358,18 @@ it("persists encrypted logins across lock/unlock and permanently removes a delet
     await vault.saveLockSettings({ timeoutMinutes: 1 });
     const { client, close } = await getStorageClient(PRIMARY_VAULT_DATABASE_NAME);
     try {
-      for (const table of ["secrets", "lock_settings"]) {
-        const [result] = await client.executeRaw(
-          `SELECT ciphertext, nonce FROM ${table} WHERE vault_id = ?`,
-          [{ type: "text", value: vaultId }]
-        );
-        expect(result?.rows).toEqual([
-          [
-            { type: "text", value: expect.stringMatching(/^[A-Za-z0-9+/]+=*$/) },
-            { type: "text", value: expect.stringMatching(/^[A-Za-z0-9+/]{16}$/) },
-          ],
-        ]);
-        expect(JSON.stringify(result?.rows)).not.toContain("test-password");
-        expect(JSON.stringify(result?.rows)).not.toContain(password);
-      }
+      const [result] = await client.executeRaw(
+        "SELECT ciphertext, nonce FROM secrets WHERE vault_id = ?",
+        [{ type: "text", value: vaultId }]
+      );
+      expect(result?.rows).toEqual([
+        [
+          { type: "text", value: expect.stringMatching(/^[A-Za-z0-9+/]+=*$/) },
+          { type: "text", value: expect.stringMatching(/^[A-Za-z0-9+/]{16}$/) },
+        ],
+      ]);
+      expect(JSON.stringify(result?.rows)).not.toContain("test-password");
+      expect(JSON.stringify(result?.rows)).not.toContain(password);
     } finally {
       close();
     }
@@ -414,7 +407,7 @@ it("rejects malformed local timestamps", async () => {
   async function setTimestamp(value: string) {
     const { client, close } = await getStorageClient(PRIMARY_VAULT_DATABASE_NAME);
     try {
-      for (const table of ["secrets", "folders", "lock_settings"]) {
+      for (const table of ["secrets", "folders"]) {
         await client.executeRaw(`UPDATE ${table} SET updated_at = ? WHERE vault_id = ?`, [
           { type: "text", value },
           { type: "text", value: vault.id },
@@ -434,7 +427,7 @@ it("rejects malformed local timestamps", async () => {
     await setTimestamp("not a timestamp");
     await expect(reopened.loadSecrets()).rejects.toThrow("SQL row parser failed");
     await expect(reopened.loadFolders()).rejects.toThrow("SQL row parser failed");
-    await expect(reopened.loadLockSettings()).rejects.toThrow("SQL row parser failed");
+    expect(await reopened.loadLockSettings()).toEqual({ timeoutMinutes: 1 });
   } finally {
     await reopened.close();
   }
@@ -603,15 +596,33 @@ it("binds a shared vault without writing local SQL history, even on retry", asyn
   const resourceId = crypto.randomUUID();
   const databaseName = await joinSharedVault(vaultId, resourceId, subject);
   await expect(joinSharedVault(vaultId, resourceId, subject)).resolves.toBe(databaseName);
-  await expect(joinSharedVault(vaultId, crypto.randomUUID(), subject)).rejects.toThrow(
-    "already bound"
-  );
-  expect(await readSharedVaultBinding(databaseName)).toEqual({ resourceId, subject });
+  const otherSubject = crypto.randomUUID();
+  const otherName = await joinSharedVault(vaultId, resourceId, otherSubject);
+  expect(otherName).not.toBe(databaseName);
+  expect(await readSharedVaultBinding(databaseName)).toMatchObject({ resourceId, subject });
+  expect(await readSharedVaultBinding(otherName)).toMatchObject({
+    resourceId,
+    subject: otherSubject,
+  });
   expect(await listVaults()).toEqual([]);
   const database = await openVaultDatabase(databaseName);
   try {
     expect(await database.initialRestoreIsEligible()).toBe(true);
   } finally {
     database.close();
+  }
+}, 20000);
+
+it("rejects a valid vault snapshot for a different shared vault", async () => {
+  const other = await createVault("synthetic-vault-password", "Other vault");
+  const sharedName = await joinSharedVault(crypto.randomUUID(), crypto.randomUUID(), "member");
+  const storage = await openSyncDatabase(sharedName);
+  const stage = await openVaultDatabase(other.databaseName);
+  try {
+    await expect(storage.validate(stage)).rejects.toThrow("exactly the bound vault");
+  } finally {
+    stage.close();
+    storage.database.close();
+    await other.close();
   }
 }, 20000);

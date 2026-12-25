@@ -18,6 +18,7 @@ type VaultState =
       status: "unlocked";
       vault: VaultHandleLike;
       generation: string;
+      unlockId?: string;
       switchable: boolean;
       subject: string;
       lockSettings: LockSettings;
@@ -78,6 +79,7 @@ function activate(status: VaultSessionStatus, keepSession = false) {
     status: "unlocked",
     vault,
     generation: status.generation,
+    unlockId: status.unlockId,
     subject: status.unlocked.subject ?? LOCAL_IDENTITY_SUBJECT,
     switchable: !isExtension,
     lockSettings: settings,
@@ -127,7 +129,7 @@ async function createAccountVault(name: string, credential: AccountCredential) {
 async function linkLocalVault(prepare: AccountLink) {
   const status = await transport.linkLocalVault?.(prepare);
   if (!status) throw new Error("Account linking is not available.");
-  activate(status, true);
+  activate(status);
   await goto(resolve("/vault"));
 }
 
@@ -243,9 +245,14 @@ function refreshAfterCommit() {
     vaultState.status === "unlocked" &&
     (!transport.status().unlocked || vaultState.generation !== transport.status().generation)
   ) {
+    const status = transport.status();
+    if (status.unlocked && status.unlockId && status.unlockId === vaultState.unlockId) {
+      activate(status);
+      return;
+    }
     ++session;
     retireVault();
-    vaultState = { status: "select-vault", vaults: transport.status().vaults };
+    vaultState = { status: "select-vault", vaults: status.vaults };
     void goto(resolve("/"));
     return;
   }

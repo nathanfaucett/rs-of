@@ -1181,6 +1181,8 @@ test("browser-session unlock survives popup closure and real worker stop", async
     await expect(popup.getByText("Lock settings saved.")).toBeVisible();
     const worker = await backgroundWorker(context, extensionId);
     expect(await worker.evaluate(() => chrome.alarms.getAll())).toEqual([]);
+    const { page: openTab } = await openExtensionPage(context, extensionId);
+    await expect(openTab).toHaveURL(/\/vault$/);
     await popup.close();
     const workers = await context.newPage();
     await stopWorker(workers, extensionId);
@@ -1188,6 +1190,8 @@ test("browser-session unlock survives popup closure and real worker stop", async
     await expect(reopened).toHaveURL(/\/vault$/);
     const resumed = await sessionBinding(reopened);
     expect(resumed.generation).not.toBe(stale.generation);
+    await expect(openTab).toHaveURL(/\/vault$/);
+    await expect(openTab.getByText("Resume account", { exact: true }).first()).toBeVisible();
     expect(await readBoundSnapshot(reopened, resumed)).toMatchObject({
       items: [{ name: "Resume account", secret: "resume-test-secret" }],
     });
@@ -1195,6 +1199,13 @@ test("browser-session unlock survives popup closure and real worker stop", async
       ok: false,
       error: "Vault session changed.",
     });
+    await openTab.getByRole("button", { name: "New item", exact: true }).click();
+    await openTab.getByRole("menuitem", { name: "New secure note" }).click();
+    await openTab.getByLabel("Name", { exact: true }).fill("Saved after worker restart");
+    await openTab.getByRole("button", { name: "Create item" }).click();
+    await expect(
+      openTab.getByText("Saved after worker restart", { exact: true }).first()
+    ).toBeVisible();
     await reopened.getByRole("button", { name: "Lock vault" }).click();
     await expect(
       reopened.getByRole("button", { name: "Eviction vault", exact: true })

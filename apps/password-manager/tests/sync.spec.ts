@@ -36,9 +36,6 @@ function assertEncryptedSnapshot(snapshot: RemoteSnapshot, markers: string[]) {
   for (const row of snapshot.folders) {
     assertEnvelope(text(row, "ciphertext"), text(row, "nonce"));
   }
-  for (const row of snapshot.lockSettings) {
-    assertEnvelope(text(row, "ciphertext"), text(row, "nonce"));
-  }
   // Every protected vault key row is one opaque RSA-2048 block: the server keeps no vault key.
   expect(snapshot.protectedKeys).toHaveLength(2);
   for (const row of snapshot.protectedKeys) {

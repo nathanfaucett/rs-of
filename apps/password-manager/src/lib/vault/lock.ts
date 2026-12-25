@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { decrypt, encrypt } from "./storage/crypto";
+import { withProfileStore } from "./storage/profile-store";
 
 // Consumers:
 // - LockSettings.svelte (UI)
@@ -17,12 +17,6 @@ export function isBrowserSession(settings: LockSettings): boolean {
   return settings.timeoutMinutes === 0;
 }
 
-const encryptedSchema = v.strictObject({
-  ciphertext: v.string(),
-  nonce: v.string(),
-});
-const purpose = (id: string) => new TextEncoder().encode(`password-manager/lock-settings/v1/${id}`);
-
 export const LOCK_TIMEOUT_OPTIONS = [
   { value: 0, label: "Browser session (lock on close)" },
   { value: 1, label: "1 minute" },
@@ -31,33 +25,19 @@ export const LOCK_TIMEOUT_OPTIONS = [
   { value: 30, label: "30 minutes" },
 ] as const;
 
-export async function encryptLockSettings(
-  key: CryptoKey,
-  id: string,
-  settings: LockSettings
-): Promise<string> {
-  return JSON.stringify(
-    await encrypt(key, JSON.stringify(v.parse(LockSettingsSchema, settings)), purpose(id))
-  );
+const settingsStore = "password-manager-lock-policy";
+
+export async function loadLockPolicy(subject: string): Promise<LockSettings> {
+  const value = await withProfileStore(settingsStore, "readonly", (store) => store.get(subject));
+  return value === undefined ? DEFAULT_LOCK_SETTINGS : v.parse(LockSettingsSchema, value);
 }
 
-export async function decryptLockSettings(
-  key: CryptoKey,
-  id: string,
-  saved: string | null
-): Promise<LockSettings> {
-  if (saved === null) return { ...DEFAULT_LOCK_SETTINGS };
-  try {
-    const { ciphertext, nonce } = v.parse(encryptedSchema, JSON.parse(saved));
-    return v.parse(
-      LockSettingsSchema,
-      JSON.parse(await decrypt(key, ciphertext, nonce, purpose(id)))
-    );
-  } catch {
-    throw new Error(
-      "Cannot read lock settings. Keep the vault data; reopen with a supported app. No settings were reset."
-    );
-  }
+export function saveLockPolicy(subject: string, value: LockSettings, guard: () => void) {
+  const settings = v.parse(LockSettingsSchema, value);
+  return withProfileStore(settingsStore, "readwrite", (store) => {
+    guard();
+    return store.put(settings, subject);
+  });
 }
 
 export function createInactivityLock(onlock: () => void, timeProvider: () => number = Date.now) {

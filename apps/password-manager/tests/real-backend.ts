@@ -18,7 +18,6 @@ export type RemoteSnapshot = {
   protectedKeys: SqlRow[];
   secrets: SqlRow[];
   folders: SqlRow[];
-  lockSettings: SqlRow[];
 };
 
 export function captureStorageIdentity(
@@ -122,13 +121,12 @@ export async function readRemote(
           sql: "SELECT id, vault_id, ciphertext, nonce, created_at, updated_at FROM folders",
           params: [],
         },
-        { sql: "SELECT vault_id, ciphertext, nonce, updated_at FROM lock_settings", params: [] },
       ],
     },
     ["read"]
   );
-  const [vaults, protectedKeys, secrets, folders, lockSettings] = result.results;
-  if (!vaults || !protectedKeys || !secrets || !folders || !lockSettings) {
+  const [vaults, protectedKeys, secrets, folders] = result.results;
+  if (!vaults || !protectedKeys || !secrets || !folders) {
     throw new Error("Storage returned an incomplete Password Manager SQL snapshot");
   }
   return {
@@ -137,7 +135,6 @@ export async function readRemote(
     protectedKeys: sqlRows(protectedKeys),
     secrets: sqlRows(secrets),
     folders: sqlRows(folders),
-    lockSettings: sqlRows(lockSettings),
   };
 }
 
@@ -155,8 +152,8 @@ export function assertEnvelope(ciphertext: string, nonce: string) {
 }
 
 export function snapshotFingerprint(snapshot: RemoteSnapshot): string {
-  const rows = [snapshot.vaults, snapshot.secrets, snapshot.folders, snapshot.lockSettings].map(
-    (table) => table.map((row) => JSON.stringify(row)).sort()
+  const rows = [snapshot.vaults, snapshot.secrets, snapshot.folders].map((table) =>
+    table.map((row) => JSON.stringify(row)).sort()
   );
   return JSON.stringify(rows);
 }

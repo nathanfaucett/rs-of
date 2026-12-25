@@ -1,8 +1,12 @@
 import { afterEach, expect, test, vi } from "vitest";
-import { wakeSync } from "./sync";
+import { syncState, wakeSync } from "./sync";
 
-const { readRoom, databaseNames, attach, detach, sync } = vi.hoisted(() => ({
-  readRoom: vi.fn(),
+const { session, databaseNames, attach, detach, sync } = vi.hoisted(() => ({
+  session: {
+    status: "authenticated",
+    generation: 1,
+    identity: { issuer: "https://node.localhost", application: "extension", subject: "first" },
+  },
   databaseNames: vi.fn(),
   attach: vi.fn(),
   detach: vi.fn(),
@@ -11,32 +15,31 @@ const { readRoom, databaseNames, attach, detach, sync } = vi.hoisted(() => ({
 
 vi.mock("@ofsdk/sdk", () => ({
   createBrowserApplicationSdk: async () => ({
-    session: { status: "authenticated" },
+    session,
     restore: async () => {},
     subscribe: () => {},
     attachSqlDatabase: attach,
   }),
 }));
-vi.mock("./sync-session-store", () => ({
+vi.mock("./sync-session-store", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./sync-session-store")>()),
   readSyncSession: async () => ({ node: "https://node.localhost", entries: {} }),
-  saveSyncSession: vi.fn(),
-}));
-vi.mock("$lib/devices/vault-binding", () => ({ readVaultSyncMode: readRoom }));
-vi.mock("$lib/vault/storage/local-shared-vaults", () => ({
-  readSharedVaultBinding: async () => null,
 }));
 vi.mock("$lib/auth/sync-databases", () => ({
   syncDatabaseNames: databaseNames,
   openSyncDatabase: async () => ({ database: { close: () => {} } }),
 }));
 
-test("a Room binding during a wake keeps the owned vault attached for the next wake", async () => {
+test("a later wake reuses the attachment, but a different account cannot attach the profile", async () => {
   const firstRead = Promise.withResolvers<void>();
   const finishFirst = Promise.withResolvers<string[]>();
   vi.stubGlobal("chrome", {
-    runtime: { id: "test", getURL: (path: string) => `chrome-extension://test/${path}` },
+    runtime: {
+      id: "test",
+      getURL: (path: string) => `chrome-extension://test/${path}`,
+      sendMessage: async () => {},
+    },
   });
-  readRoom.mockResolvedValue(null);
   databaseNames
     .mockImplementationOnce(() => {
       firstRead.resolve();
@@ -47,7 +50,6 @@ test("a Room binding during a wake keeps the owned vault attached for the next w
 
   const first = wakeSync();
   await firstRead.promise;
-  readRoom.mockResolvedValue({ databaseName: "vault" });
   const followUp = wakeSync();
   expect(wakeSync()).toBe(followUp);
   finishFirst.resolve(["vault"]);
@@ -55,10 +57,16 @@ test("a Room binding during a wake keeps the owned vault attached for the next w
   expect(followUp).not.toBe(first);
 
   await followUp;
-  expect(readRoom).toHaveBeenCalledTimes(2);
   expect(attach).toHaveBeenCalledTimes(1);
   expect(detach).not.toHaveBeenCalled();
   expect(sync).toHaveBeenCalledTimes(1);
+
+  session.identity.subject = "second";
+  session.generation++;
+  await wakeSync();
+  expect(detach).toHaveBeenCalledTimes(1);
+  expect(attach).toHaveBeenCalledTimes(1);
+  expect(syncState().errors["sync"]).toContain("another account");
 });
 
 afterEach(() => vi.unstubAllGlobals());

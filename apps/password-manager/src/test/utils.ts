@@ -7,7 +7,7 @@ import { listVaults, unlockVault } from "$lib/vault/vault";
 
 async function deleteDatabase(name: string): Promise<void> {
   await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(`ofdb:sql:${name}`);
+    const request = indexedDB.deleteDatabase(name);
     request.onsuccess = () => resolve();
     request.onerror = () => reject(request.error);
     request.onblocked = () => reject(new Error(`${name} is still open`));
@@ -18,7 +18,11 @@ export async function clearStorage(): Promise<void> {
   // Delete every vault database to free quota, and every local identity database so each test starts a clean device
   const vaultNames = await localVaultDatabaseNames();
   const identityNames = await localIdentityDatabaseNames();
-  await Promise.all([...vaultNames, ...identityNames].map(deleteDatabase));
+  await Promise.all([
+    ...[...vaultNames, ...identityNames].map((name) => deleteDatabase(`ofdb:sql:${name}`)),
+    deleteDatabase("password-manager-lock-policy"),
+    deleteDatabase("password-manager-shared-vaults"),
+  ]);
 }
 
 export async function getStorageClient(databaseName: string): Promise<{

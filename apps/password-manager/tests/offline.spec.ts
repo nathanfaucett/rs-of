@@ -420,6 +420,10 @@ test("one offline unlock opens two local vaults until the session locks", async 
   await expect(masterPassword).toHaveCount(0);
   await button("Create vault").click();
   await addNote("Work note");
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByLabel("Lock after inactivity").selectOption("1");
+  await button("Save lock settings").click();
+  await expect(page.getByText("Lock settings saved.")).toBeVisible();
   await expect(button("Personal note")).toHaveCount(0);
 
   await button("Switch vault").click();
@@ -464,13 +468,13 @@ test("one offline unlock opens two local vaults until the session locks", async 
   await button("Unlock").click();
   await expect(button("Personal note")).toBeVisible();
   await expect(button("Uncommitted note")).toHaveCount(0);
-  await page.clock.fastForward(240_000);
+  await page.clock.fastForward(45_000);
   // Programmatic navigation and status checks must not count as user activity.
   await button("Switch vault").dispatchEvent("click");
   await button("Work vault").dispatchEvent("click");
   await expect(button("Work note")).toBeVisible();
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-  await page.clock.fastForward(60_000);
+  await page.clock.fastForward(15_000);
   await expect(page).toHaveURL("/");
   await expect(button("Work note")).toHaveCount(0);
   await button("Personal vault").click();

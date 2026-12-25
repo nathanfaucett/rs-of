@@ -211,6 +211,7 @@ export function startExtensionWorker(): void {
       if (saved) capability = saved;
       else
         persistUnlock({
+          unlockId: crypto.randomUUID(),
           vaultId: handle.id,
           databaseName: handle.databaseName,
           subject: handle.subject,
@@ -696,8 +697,10 @@ async function operate(
         true
       );
       return respond(request.type, {});
-    case "session:status":
-      return respond(request.type, await session.status());
+    case "session:status": {
+      const status = await session.status();
+      return respond(request.type, { ...status, unlockId: capability?.unlockId });
+    }
     case "vault:create": {
       const status = await session.createVault(request.password, request.name, generation);
       await confirmActivation(status.generation);

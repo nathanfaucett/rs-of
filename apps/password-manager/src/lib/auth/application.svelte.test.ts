@@ -14,14 +14,16 @@ import { releaseVaultSyncMode } from "$lib/devices/vault-binding";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { openUserIdentity, userIdentityDatabaseName } from "$lib/user-identity";
 import { fromBase64, toBase64 } from "$lib/vault/storage/crypto";
-import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
+import {
+  LOCAL_IDENTITY_SUBJECT,
+  readSharedVaultBinding,
+} from "$lib/vault/storage/local-shared-vaults";
 import { readProtectedVaultKey } from "$lib/vault/storage/protected-vault-key";
 import {
   dbParams,
   PRIMARY_VAULT_DATABASE_NAME,
   parseText,
   VAULT_SCHEMA,
-  vaultDatabaseName,
 } from "$lib/vault/storage/vault-format";
 import { listVaults } from "$lib/vault/vault";
 import { clearStorage, getStorageClient, secureNote } from "../../test/utils";
@@ -117,11 +119,13 @@ function createFakeStorage() {
     async restoreSharedVault(database: Database) {
       const grant = memberRow(RESOURCE_ID);
       if (grant?.state !== "claimed") throw new Error("The grant was not claimed");
-      const [metadata] = [...vaultNames.entries()].filter(
-        ([id]) => vaultDatabaseName(id) === database.storageName
-      );
-      if (!metadata) throw new Error("No remote vault snapshot");
-      const [id, { name, createdAt }] = metadata;
+      const { storageName } = database;
+      if (!storageName) throw new Error("Expected a named shared replica");
+      const binding = await readSharedVaultBinding(storageName);
+      const metadata = binding && vaultNames.get(binding.vaultId);
+      if (!metadata || !binding) throw new Error("No remote vault snapshot");
+      const { vaultId: id } = binding;
+      const { name, createdAt } = metadata;
       if (!(await database.initialRestoreIsEligible()))
         throw new Error("The vault already has history");
       await database.withSchemaTransaction(VAULT_SCHEMA, async (tx) => {
@@ -852,6 +856,7 @@ async function readMemberVaultKeyRow(databaseName: string, vaultId: string) {
 }
 
 it("lists the grants addressed to the member's subject after sign-in, with role and state", async () => {
+  await application.restore();
   await vaultStateModule.init();
   await storage.putResourceGrant("sql", RESOURCE_ID, {
     memberSubject: MEMBER_SUBJECT,
@@ -915,11 +920,11 @@ it("submits the unlocked account public key into a pending grant", async () => {
 });
 
 it("joins a ready grant with the member's own password, claims it, and attaches by Resource ID", async () => {
+  await application.restore();
   const memberPassword = "synthetic-member-own-password";
   const vaultId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
   const vaultKey = crypto.getRandomValues(new Uint8Array(32));
-  const databaseName = vaultDatabaseName(vaultId);
   storage.publishVaultName(vaultId, "Family vault", createdAt);
   await storage.putResourceGrant("sql", RESOURCE_ID, {
     memberSubject: MEMBER_SUBJECT,
@@ -943,7 +948,7 @@ it("joins a ready grant with the member's own password, claims it, and attaches 
   expect(storage.claimResourceGrant).toHaveBeenCalledWith("sql", RESOURCE_ID);
   const [attachment] = sdk.attachSqlDatabase.mock.calls
     .map(([options]) => options)
-    .filter((options) => options.database.storageName === databaseName);
+    .filter((options) => options.resourceId === RESOURCE_ID);
   if (!attachment) throw new Error("Expected an attachment for the shared vault database");
   expect(attachment.resourceId).toBe(RESOURCE_ID);
   expect(application.invites).toEqual([
@@ -954,6 +959,7 @@ it("joins a ready grant with the member's own password, claims it, and attaches 
   const unlocked = vaultStateModule.vaultData;
   if (!unlocked) throw new Error("Expected the shared vault to unlock");
   expect(unlocked.vault.id).toBe(vaultId);
+  const { databaseName } = unlocked.vault;
   expect(unlocked.vault.name).toBe("Family vault");
   expect((await listVaults()).filter(({ databaseName: name }) => name === databaseName)).toEqual([
     { id: vaultId, label: "Family vault", status: "ready", databaseName, subject: MEMBER_SCOPE },
@@ -978,7 +984,6 @@ async function joinAsMember(role: ResourceMemberRole, password: string) {
   const vaultId = crypto.randomUUID();
   const createdAt = new Date().toISOString();
   const vaultKey = crypto.getRandomValues(new Uint8Array(32));
-  const databaseName = vaultDatabaseName(vaultId);
   storage.publishVaultName(vaultId, "Family vault", createdAt);
   await storage.putResourceGrant("sql", RESOURCE_ID, { memberSubject: MEMBER_SUBJECT, role });
   storage.signInAs(MEMBER_SUBJECT);
@@ -998,7 +1003,12 @@ async function joinAsMember(role: ResourceMemberRole, password: string) {
   return {
     identity,
     unlocked: vaultStateModule.vaultData.vault,
-    vault: { vaultId, createdAt, vaultKey, databaseName },
+    vault: {
+      vaultId,
+      createdAt,
+      vaultKey,
+      databaseName: vaultStateModule.vaultData.vault.databaseName,
+    },
   };
 }
 

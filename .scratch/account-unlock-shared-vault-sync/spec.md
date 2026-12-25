@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: Resolved
+
 ## Problem Statement
 
 A User can have several vaults, but unlock is tied to the selected vault. Owned vaults use the local identity; shared vaults use the signed-in User identity keypair. The two paths do not give the User one unlock for all vaults. In the Chrome extension, **Browser session** ends when Chrome stops the worker, even if the browser is still open.
@@ -62,3 +64,9 @@ Sharing gives full access to one vault. Each User unlocks that vault with their 
 - Dependencies: existing User identity keypairs, protected vault keys, Storage Resource Grants, SDK peer transport, and guarded SQL replica publication.
 - Advances [M2 and M3 of the product goal](../../docs/goal.md#milestones) and its shared-vault workflow. This is a target, not a support claim.
 - Current evidence: [Password Manager](../../apps/password-manager/README.md) documents local vaults, Storage sharing, Room-bound direct sync, and worker-memory extension unlock. The [SDK transport](../../packages/sdk/direct-peer-transport.md) admits a connection but does not select the store or interpret history. The combined workflow is not implemented or qualified by those separate paths.
+
+## Comments
+
+Integration review follow-up: extension Storage sync is bound to one verified account per Chrome profile. Lock policy is device-local and scoped to the unlock identity. Shared replicas are scoped to the account and Resource. Storage and direct sync use one vault validator. Open extension pages can adopt a resumed unlock without accepting old worker requests.
+
+Verified with the full Password Manager app suite (285 tests), Chromium offline unlock and worker restart, owned and shared dual-path acceptance, and real-Node extension sync. The account-rebinding denial and two-recipient replica allocation have focused browser coverage; there is no separate real-Node scenario for these two cases. The real-Node runs used an existing build of the unchanged backend. This changes the unreleased vault SQL format and shared replica naming without migrating earlier development data.

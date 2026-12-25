@@ -60,6 +60,7 @@ export type SessionBinding = v.InferOutput<typeof binding>;
 
 const sessionStatus = v.strictObject({
   generation: uuid(),
+  unlockId: v.optional(uuid()),
   vaults: v.array(vaultIdentity),
   unlocked: v.nullable(vaultIdentity),
   lockSettings: v.nullable(lockSettings),

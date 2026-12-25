@@ -167,7 +167,7 @@ const title = $derived(creating ? "Create vault | Password Manager"
             {/if}
             <Card title="Your vaults" description={vaultStateModule.state.vaults.length ? "Select a vault to unlock its contents." : "No vaults in this browser yet. Create one to get started."}>
                 <div class="grid gap-3">
-                    {#each vaultStateModule.state.vaults.filter(vaultStateModule.canOpenVault) as identity (identity.id)}
+                    {#each vaultStateModule.state.vaults.filter(vaultStateModule.canOpenVault) as identity (`${identity.databaseName}:${identity.id}`)}
                         <Button variant="secondary" class="h-auto min-h-10 justify-start whitespace-normal break-all text-left" type="button" disabled={busy || (application.isAuthenticated && application.accountRestore === "checking" && !!accountVault(identity.databaseName))} onclick={() => selectVault(identity)}>
                             {identity.label}
                             {#if vaultStateModule.state.vaults.some((other) => other.id !== identity.id && other.label === identity.label)}
@@ -196,7 +196,7 @@ const title = $derived(creating ? "Create vault | Password Manager"
             {#if error}<Alert tone="danger">{error}</Alert>{/if}
             <Card title={vaultStateModule.vaultData?.subject === LOCAL_IDENTITY_SUBJECT ? "Your local vaults" : "Your account vaults"}>
                 <div class="grid gap-3">
-                    {#each sessionVaults as identity (identity.id)}
+                    {#each sessionVaults as identity (`${identity.databaseName}:${identity.id}`)}
                         <Button variant="secondary" type="button" disabled={busy} onclick={() => void selectSessionVault(identity)}>
                             {identity.label}
                             {#if sessionVaults.some((other) => other.id !== identity.id && other.label === identity.label)}

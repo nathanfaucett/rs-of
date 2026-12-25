@@ -130,7 +130,7 @@ export function workerVaultTransport(): VaultTransport {
 
   function stale(owner: SessionBinding) {
     if (owner.generation !== status.generation || owner.vaultId !== status.unlocked?.id) return;
-    adopt({ ...status, unlocked: null, lockSettings: null });
+    void handle?.close();
     void resync().catch(() => {});
   }
 

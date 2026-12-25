@@ -78,9 +78,7 @@ it("stages independent same-name Vaults with their original encrypted records an
             expect(items[0]).toMatchObject(item);
             expect(items.map((row) => row.id)).not.toContain(deleted);
             expect(folders).toEqual([folder]);
-            expect(await vault.loadLockSettings()).toEqual({
-              timeoutMinutes: id === fixtures[0]?.id ? 1 : 15,
-            });
+            expect(await vault.loadLockSettings()).toEqual({ timeoutMinutes: 15 });
           } finally {
             await vault.close();
           }

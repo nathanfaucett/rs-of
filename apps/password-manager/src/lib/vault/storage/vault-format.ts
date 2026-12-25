@@ -27,12 +27,6 @@ CREATE TABLE IF NOT EXISTS protected_vault_keys (
   ciphertext TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_protected_vault_keys_vault ON protected_vault_keys(vault_id);
-CREATE TABLE IF NOT EXISTS lock_settings (
-  vault_id TEXT PRIMARY KEY,
-  ciphertext TEXT NOT NULL,
-  nonce TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
 CREATE TABLE IF NOT EXISTS secrets (
   id TEXT PRIMARY KEY,
   vault_id TEXT NOT NULL,
@@ -65,7 +59,6 @@ const encryptedItem = {
 export const vaultHistoryRecords: HistoryRecord[] = [
   { table: "folders", ...encryptedItem },
   { table: "secrets", ...encryptedItem },
-  { table: "lock_settings", identity: "vault_id", ...encryptedFields },
   {
     table: "vaults",
     identity: "id",
@@ -118,7 +111,6 @@ function encryptedRowParsers(timestamp: v.GenericSchema<string>) {
     updatedAt: timestamp,
   };
   const itemSchema = v.strictObject({ id: v.string(), ...shared, createdAt: timestamp });
-  const lockSettingsSchema = v.strictObject(shared);
   const readEncrypted = (row: Record<string, SqlValue>) => ({
     vaultId: parseText(row, "vault_id"),
     ciphertext: parseText(row, "ciphertext"),
@@ -132,9 +124,6 @@ function encryptedRowParsers(timestamp: v.GenericSchema<string>) {
         ...readEncrypted(row),
         createdAt: parseText(row, "created_at"),
       });
-    },
-    parseLockSettingsRow(row: Record<string, SqlValue>) {
-      return v.parse(lockSettingsSchema, readEncrypted(row));
     },
   };
 }
@@ -192,10 +181,6 @@ async function validateVaultRows(database: Database): Promise<void> {
         (row) => checkRow(sharedEncryptedRows.parseItemRow(row))
       );
     }
-    await client.execute(
-      "SELECT vault_id, ciphertext, nonce, updated_at FROM lock_settings",
-      (row) => checkRow(sharedEncryptedRows.parseLockSettingsRow(row))
-    );
   } finally {
     client.close();
   }

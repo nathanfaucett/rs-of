@@ -70,12 +70,10 @@ import { openVaultDatabase } from "$lib/vault/storage/shared-database";
 import {
   isVaultDatabaseName,
   PRIMARY_VAULT_DATABASE_NAME,
-  validateVaultDatabase,
   vaultDatabaseName,
-  vaultHistoryRecords,
 } from "$lib/vault/storage/vault-format";
 import { joinSharedVault, listVaults, type VaultIdentity } from "$lib/vault/vault";
-import { openSyncDatabase, validateOwnedVault } from "./sync-databases";
+import { openSyncDatabase } from "./sync-databases";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
 type Database = Awaited<ReturnType<typeof openVaultDatabase>>;
@@ -195,6 +193,8 @@ function getSdk() {
         catalogRequest = undefined;
         identityResource = undefined;
         invites = [];
+        members = undefined;
+        memberError = null;
         inviteError = null;
         void vaultStateModule.setAccount(accountScope);
         if (connections.size > 0) pendingReleases.push(...[...connections.values()]);
@@ -374,7 +374,7 @@ async function attach(sdk: ApplicationSdk, current: Connection) {
   let database: Database | undefined;
   try {
     if (connections.get(databaseName) !== current) return;
-    const options = await openSyncDatabase(databaseName, !!accountVault(databaseName));
+    const options = await openSyncDatabase(databaseName);
     database = options.database;
     if (connections.get(databaseName) !== current) {
       database.close();
@@ -561,14 +561,15 @@ async function syncDirectVault(
     ) {
       await writeUserIdentity(received);
     }
-    database = await openVaultDatabase(databaseName);
+    const options = await openSyncDatabase(databaseName);
+    database = options.database;
     transport.closed.throwIfAborted();
     const { protocol, version, store } = scope;
     await database.syncDirectReplica(transport, {
       scope: `${protocol}/v${version}/${store}`,
       peerKey: peer,
-      records: vaultHistoryRecords,
-      validate: owned ? validateOwnedVault : validateVaultDatabase,
+      records: options.records,
+      validate: options.validate,
     });
     owner = "synced";
   } catch {
@@ -593,7 +594,10 @@ function memberStorage(): Promise<ScopedStorage> {
 function readMembers(): MemberView[] {
   const unlocked = vaultStateModule.vaultData;
   if (!unlocked) return members?.entries ?? [];
-  return members?.vaultId === unlocked.vault.id ? members.entries : [];
+  return members?.databaseName === unlocked.vault.databaseName &&
+    members.vaultId === unlocked.vault.id
+    ? members.entries
+    : [];
 }
 
 /** The vault to manage: the unlocked one, or the one this session last listed. */
@@ -685,9 +689,11 @@ async function acceptInvites() {
       guard();
       const vaultId = await openVaultId(grant.wrappedKey);
       if (!vaultId) continue;
-      let vault = localVaults.find((entry) => entry.id === vaultId && entry.subject === scope);
-      if (vault && grant.state === "claimed") continue;
       const databaseName = await joinSharedVault(vaultId, grant.resourceId, scope);
+      let vault = localVaults.find(
+        (entry) => entry.databaseName === databaseName && entry.id === vaultId
+      );
+      if (vault && grant.state === "claimed") continue;
       guard();
       if (grant.state === "ready") {
         await claimMemberGrant(storage, grant.resourceId);

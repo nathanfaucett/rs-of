@@ -1,3 +1,4 @@
+import { bytesToHex } from "@noble/hashes/utils.js";
 import type { Client, Database } from "@ofsdk/sql";
 import { openUserIdentity, type UserIdentity } from "../user-identity";
 import {
@@ -144,11 +145,22 @@ export async function unlockVault(
   watchCommits = true
 ): Promise<VaultHandle> {
   return openExistingVault(identity, (database, subject) =>
-    unlockEncryptedVault(database, credential, identity.id, subject, identity.databaseName, watchCommits)
+    unlockEncryptedVault(
+      database,
+      credential,
+      identity.id,
+      subject,
+      identity.databaseName,
+      watchCommits
+    )
   );
 }
 
-export function resumeVault(identity: VaultIdentity, key: string, watchCommits = true): Promise<VaultHandle> {
+export function resumeVault(
+  identity: VaultIdentity,
+  key: string,
+  watchCommits = true
+): Promise<VaultHandle> {
   return openExistingVault(identity, async (database, subject) => {
     const bytes = new Uint8Array(fromBase64(key));
     try {
@@ -157,7 +169,8 @@ export function resumeVault(identity: VaultIdentity, key: string, watchCommits =
         identity.id,
         subject,
         identity.databaseName,
-        bytes
+        bytes,
+        watchCommits
       );
     } catch (error) {
       bytes.fill(0);
@@ -210,8 +223,10 @@ export async function listVaults(): Promise<VaultIdentity[]> {
 
 /** Bind before opening the database so even an interrupted join resumes by Resource ID. */
 export async function joinSharedVault(vaultId: string, resourceId: string, subject: string) {
-  const databaseName = vaultDatabaseName(vaultId);
-  await recordSharedVault(databaseName, { resourceId, subject });
+  const key = new TextEncoder().encode(JSON.stringify([subject, resourceId]));
+  const id = bytesToHex(new Uint8Array(await crypto.subtle.digest("SHA-256", key)));
+  const databaseName = vaultDatabaseName(id);
+  await recordSharedVault(databaseName, { resourceId, subject, vaultId });
   const database = await openVaultDatabase(databaseName);
   database.close();
   return databaseName;

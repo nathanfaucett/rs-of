@@ -25,6 +25,7 @@ import {
  */
 export interface VaultSessionStatus {
   generation: string;
+  unlockId?: string;
   vaults: VaultIdentity[];
   /** The unlocked vault identity, or null while the session holds no unlocked key. */
   unlocked: VaultIdentity | null;
@@ -115,7 +116,12 @@ export class VaultSession {
       : undefined;
     this.requireGeneration(request);
     return this.open(
-      createVaultHandle(local ?? password, name.trim(), () => this.requireGeneration(request), false),
+      createVaultHandle(
+        local ?? password,
+        name.trim(),
+        () => this.requireGeneration(request),
+        false
+      ),
       request,
       local
     );
@@ -184,7 +190,7 @@ export class VaultSession {
         unlockVault(account, { ...current.identity, subject }, false),
         request,
         account,
-        current.settings,
+        undefined,
         () => bindAccountVault(databaseName, { subject, remoteName, resourceId })
       );
     });

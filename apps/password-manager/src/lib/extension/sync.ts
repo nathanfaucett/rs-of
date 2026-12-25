@@ -1,10 +1,8 @@
 import { type ApplicationSdk, createBrowserApplicationSdk } from "@ofsdk/sdk";
 import { normalizeNodeOrigin } from "$lib/auth/node-origin";
 import { openSyncDatabase, syncDatabaseNames } from "$lib/auth/sync-databases";
-import { readVaultSyncMode } from "$lib/devices/vault-binding";
-import { readSharedVaultBinding } from "$lib/vault/storage/local-shared-vaults";
 
-import { readSyncSession, saveSyncSession } from "./sync-session-store";
+import { claimSyncOwner, readSyncSession, saveSyncSession } from "./sync-session-store";
 
 const redirectUri = () => chrome.runtime.getURL("callback.html");
 const connections = new Map<
@@ -118,26 +116,34 @@ async function exchange() {
     errors = databaseErrors;
     announce();
   }
-  const room = await readVaultSyncMode();
-  const directOnly =
-    room && (await readSharedVaultBinding(room.databaseName)) ? room.databaseName : undefined;
-  if (directOnly) await detach(directOnly);
+  const { identity, generation } = sdk.session;
+  if (
+    !identity ||
+    !(await claimSyncOwner(
+      JSON.stringify([identity.issuer, identity.application, identity.subject])
+    ))
+  ) {
+    await Promise.all([...connections.keys()].map(detach));
+    errors = { ...errors, sync: "This extension profile already syncs with another account." };
+    announce();
+    return;
+  }
   for (const name of await syncDatabaseNames()) {
-    if (name === directOnly) continue;
+    if (sdk.session.generation !== generation) return;
     const existing = connections.get(name);
     if (existing) {
       existing.attachment.sync();
       continue;
     }
-    const binding = await readSharedVaultBinding(name);
     const options = await openSyncDatabase(name);
     try {
+      if (sdk.session.generation !== generation) {
+        options.database.close();
+        return;
+      }
       connections.set(name, {
         database: options.database,
-        attachment: sdk.attachSqlDatabase({
-          ...options,
-          ...(binding ? { resourceId: binding.resourceId } : {}),
-        }),
+        attachment: sdk.attachSqlDatabase(options),
       });
     } catch (cause) {
       options.database.close();
