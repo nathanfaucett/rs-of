@@ -7,8 +7,8 @@
 **Status:** ready-for-agent
 **Work status:** resolved
 
-- [ ] SQL `serve_pull` serves directly from its single captured read-only snapshot and computed revision without importing units into a temporary in-memory database and re-discovering/re-exporting all history.
-- [ ] Browser `reconcile_replica` reuses already-computed revisions and exported snapshots instead of calling `history_revision()` repeatedly on unchanged handles.
-- [ ] Guarded publication validates the staged candidate once and avoids running two full `export_transaction_history` passes inside the live destination writer lock when comparing/publishing.
-- [ ] Snapshot immutability, revision mismatch rejection (`DestinationChanged`), first-upload admission (`DestinationHasHistory`), and receipt guarantees remain intact.
-- [ ] Operation-count tests assert bounded export and decode counts for `serve_pull`, `reconcile_replica`, and compare/first-upload publish; existing replica and lost-receipt suites pass.
+- [x] SQL `serve_pull` serves directly from its single captured read-only snapshot and computed revision without importing units into a temporary in-memory database and re-discovering/re-exporting all history.
+- [x] Browser `reconcile_replica` reuses already-computed revisions and exported snapshots instead of calling `history_revision()` repeatedly on unchanged handles.
+- [x] Guarded publication validates the staged candidate once and avoids running two full `export_transaction_history` passes inside the live destination writer lock when comparing/publishing.
+- [x] Snapshot immutability, revision mismatch rejection (`DestinationChanged`), first-upload admission (`DestinationHasHistory`), and receipt guarantees remain intact.
+- [x] Operation-count tests assert bounded export and decode counts for `serve_pull`, `reconcile_replica`, and compare/first-upload publish; existing replica and lost-receipt suites pass.

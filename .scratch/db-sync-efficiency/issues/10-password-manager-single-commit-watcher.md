@@ -7,7 +7,7 @@
 **Status:** ready-for-agent
 **Work status:** resolved
 
-- [ ] `Session` and `EncryptedVault` coordinate through a single `database.onCommit` subscription per open vault database rather than subscribing independently to the same vault.
-- [ ] Committing an edit or receiving a sync update invalidates cached vault snapshots/items and notifies UI listeners exactly once.
-- [ ] Lock, vault switch, and disposal release the single subscription cleanly without leaking listeners or missing pristine-database first restores.
-- [ ] Vault unit tests assert single cache invalidation and single listener refresh per commit, and unlock/dispose cleanup.
+- [x] `Session` and `EncryptedVault` coordinate through a single `database.onCommit` subscription per open vault database rather than subscribing independently to the same vault.
+- [x] Committing an edit or receiving a sync update invalidates cached vault snapshots/items and notifies UI listeners exactly once.
+- [x] Lock, vault switch, and disposal release the single subscription cleanly without leaking listeners or missing pristine-database first restores.
+- [x] Vault unit tests assert single cache invalidation and single listener refresh per commit, and unlock/dispose cleanup.

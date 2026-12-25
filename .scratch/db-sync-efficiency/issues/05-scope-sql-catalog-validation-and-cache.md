@@ -7,7 +7,7 @@
 **Status:** ready-for-agent
 **Work status:** resolved
 
-- [ ] After manifest catalog entries are validated in a session, data-only batches skip full scans of all four catalog tables.
-- [ ] Catalog validation checks only affected tables, indices, and their direct dependencies whenever possible while still rejecting incomplete or invalid catalog definitions atomically.
-- [ ] `CatalogSnapshots` keys cached entries by content digest or transaction revision rather than storing and comparing full raw key/value byte vectors.
-- [ ] Regression tests confirm reduced catalog scan counts on multi-batch data applies, preserved rejection of malformed/incomplete catalogs, and correct cache invalidation on catalog updates.
+- [x] After manifest catalog entries are validated in a session, data-only batches skip full scans of all four catalog tables.
+- [x] Catalog validation checks only affected tables, indices, and their direct dependencies whenever possible while still rejecting incomplete or invalid catalog definitions atomically.
+- [x] `CatalogSnapshots` keys cached entries by content digest or transaction revision rather than storing and comparing full raw key/value byte vectors.
+- [x] Regression tests confirm reduced catalog scan counts on multi-batch data applies, preserved rejection of malformed/incomplete catalogs, and correct cache invalidation on catalog updates.

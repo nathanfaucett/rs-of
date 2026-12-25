@@ -7,9 +7,9 @@
 **Status:** ready-for-agent
 **Work status:** resolved
 
-- [ ] KV history protocol version is bumped cleanly (with no legacy adapter) to exchange a compact `(logical key, generation, head digest)` manifest first and skip change-hash inventories for matching documents.
-- [ ] Bidirectional sessions exchange missing-key inventories once per session instead of repeating full inventories in both directions.
-- [ ] `KvStore` exposes a hash-only inventory query that avoids `read_document` decoding and dependency vector allocation; `send_direction` reuses loaded histories/heads within a batch, avoids rebuilding `BTreeSet` per item, and packs inventory frames analytically without decrement-by-one size loops.
-- [ ] Recovery verification reuses applied head containment instead of re-reading full `KvHistory` per required item.
-- [ ] Candidate validation in `apply_batch` reads only previous values for keys touched by the incoming batch instead of calling `scan_all`.
-- [ ] Protocol tests assert zero change-hash traffic for unchanged keys on reconnect, single inventory exchange per session, touched-key-only validation reads, snapshot recovery, and rejection of old protocol versions; KV design docs reflect the new protocol version.
+- [x] KV history protocol version is bumped cleanly (with no legacy adapter) to exchange a compact `(logical key, generation, head digest)` manifest first and skip change-hash inventories for matching documents.
+- [x] Bidirectional sessions exchange missing-key inventories once per session instead of repeating full inventories in both directions.
+- [x] `KvStore` exposes a hash-only inventory query that avoids `read_document` decoding and dependency vector allocation; `send_direction` reuses loaded histories/heads within a batch, avoids rebuilding `BTreeSet` per item, and packs inventory frames analytically without decrement-by-one size loops.
+- [x] Recovery verification reuses applied head containment instead of re-reading full `KvHistory` per required item.
+- [x] Candidate validation in `apply_batch` reads only previous values for keys touched by the incoming batch instead of calling `scan_all`.
+- [x] Protocol tests assert zero change-hash traffic for unchanged keys on reconnect, single inventory exchange per session, touched-key-only validation reads, snapshot recovery, and rejection of old protocol versions; KV design docs reflect the new protocol version.

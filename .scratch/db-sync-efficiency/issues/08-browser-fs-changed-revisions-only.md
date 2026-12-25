@@ -7,7 +7,7 @@
 **Status:** ready-for-agent
 **Work status:** resolved
 
-- [ ] After metadata exchange, `watchStorageFileSystem` identifies dirty, pending-upload, or missing-content File Entries and opens upload/download sessions only for those paths.
-- [ ] Unchanged File Entries whose local and remote Content Revisions match open zero WebSocket sessions on repeated rounds, focus, online, or pageshow wakeups.
-- [ ] Full verification remains an explicit path for initial restore or gap recovery without weakening Content Revision digest verification or upload/download acknowledgments.
-- [ ] SDK tests verify socket counts match only changed/missing files across repeated sync rounds, initial restore, and error recovery; existing browser File System sync behavior continues to pass.
+- [x] After metadata exchange, `watchStorageFileSystem` identifies dirty, pending-upload, or missing-content File Entries and opens upload/download sessions only for those paths.
+- [x] Unchanged File Entries whose local and remote Content Revisions match open zero WebSocket sessions on repeated rounds, focus, online, or pageshow wakeups.
+- [x] Full verification remains an explicit path for initial restore or gap recovery without weakening Content Revision digest verification or upload/download acknowledgments.
+- [x] SDK tests verify socket counts match only changed/missing files across repeated sync rounds, initial restore, and error recovery; existing browser File System sync behavior continues to pass.
