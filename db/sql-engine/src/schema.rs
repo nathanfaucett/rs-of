@@ -57,35 +57,6 @@ pub fn validate_row_id(table: &str, id: &Uuid) -> EngineResult<()> {
     }
 }
 
-#[cfg(test)]
-mod identity_tests {
-    use uuid::Uuid;
-
-    use super::{ENGINE_TABLES_STORAGE, validate_row_id};
-
-    #[test]
-    fn user_and_catalog_row_ids_have_explicit_version_and_variant_contracts() {
-        for version in 0..16 {
-            for variant in [0, 0x80, 0xc0, 0xe0] {
-                let mut bytes = [1; 16];
-                bytes[6] = version << 4;
-                bytes[8] = variant;
-                let id = Uuid::from_bytes(bytes);
-                assert_eq!(
-                    validate_row_id("user_rows", &id).is_ok(),
-                    variant == 0x80 && version == 7
-                );
-                assert_eq!(
-                    validate_row_id(ENGINE_TABLES_STORAGE, &id).is_ok(),
-                    variant == 0x80 && version == 7
-                );
-            }
-        }
-        assert!(validate_row_id("user_rows", &Uuid::nil()).is_err());
-        assert!(validate_row_id("user_rows", &Uuid::max()).is_err());
-    }
-}
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TableRow {
     pub name: String,
@@ -1218,4 +1189,33 @@ pub async fn active_table_names<T: KernelTransaction, R: RowCodec<T>>(
     result.sort();
     result.dedup();
     Ok(result)
+}
+
+#[cfg(test)]
+mod identity_tests {
+    use uuid::Uuid;
+
+    use super::{ENGINE_TABLES_STORAGE, validate_row_id};
+
+    #[test]
+    fn user_and_catalog_row_ids_have_explicit_version_and_variant_contracts() {
+        for version in 0..16 {
+            for variant in [0, 0x80, 0xc0, 0xe0] {
+                let mut bytes = [1; 16];
+                bytes[6] = version << 4;
+                bytes[8] = variant;
+                let id = Uuid::from_bytes(bytes);
+                assert_eq!(
+                    validate_row_id("user_rows", &id).is_ok(),
+                    variant == 0x80 && version == 7
+                );
+                assert_eq!(
+                    validate_row_id(ENGINE_TABLES_STORAGE, &id).is_ok(),
+                    variant == 0x80 && version == 7
+                );
+            }
+        }
+        assert!(validate_row_id("user_rows", &Uuid::nil()).is_err());
+        assert!(validate_row_id("user_rows", &Uuid::max()).is_err());
+    }
 }

@@ -69,6 +69,27 @@ pub fn history_revision(units: &[SyncStateUnit]) -> HistoryRevision {
     hash.finalize().into()
 }
 
+#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
+pub struct SyncManifest {
+    pub entries: Vec<(SyncKey, StateDigest)>,
+}
+
+impl SyncManifest {
+    #[must_use]
+    pub fn new(mut entries: Vec<(SyncKey, StateDigest)>) -> Self {
+        entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+        entries.dedup_by(|left, right| left.0 == right.0);
+        Self { entries }
+    }
+
+    #[must_use]
+    pub fn contains(&self, key: &SyncKey, digest: StateDigest) -> bool {
+        self.entries
+            .binary_search_by(|(candidate, _)| candidate.cmp(key))
+            .is_ok_and(|index| self.entries[index].1 == digest)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use alloc::{string::String, vec};
@@ -90,26 +111,5 @@ mod tests {
         assert!(unit.verify_digest());
         unit.state[0] ^= 1;
         assert!(!unit.verify_digest());
-    }
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
-pub struct SyncManifest {
-    pub entries: Vec<(SyncKey, StateDigest)>,
-}
-
-impl SyncManifest {
-    #[must_use]
-    pub fn new(mut entries: Vec<(SyncKey, StateDigest)>) -> Self {
-        entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
-        entries.dedup_by(|left, right| left.0 == right.0);
-        Self { entries }
-    }
-
-    #[must_use]
-    pub fn contains(&self, key: &SyncKey, digest: StateDigest) -> bool {
-        self.entries
-            .binary_search_by(|(candidate, _)| candidate.cmp(key))
-            .is_ok_and(|index| self.entries[index].1 == digest)
     }
 }
