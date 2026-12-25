@@ -36,18 +36,7 @@ async fn redis_cli_uses_the_kv_subset() {
         .to_string();
     let database = DatabaseFile(temp_dir().join(format!("ofdb-redis-{}.redb", id())));
     let _ = remove_file(&database.0);
-    {
-        let db = ofdb_kv::Database::open(&database.0).expect("open the seed database");
-        let client = db.client();
-        client
-            .set("text", "public KV", None)
-            .await
-            .expect("seed a text value");
-        client
-            .set("integer", 7_i64, None)
-            .await
-            .expect("seed a typed value")
-    };
+    seed_database(&database.0).await;
     let mut server = start_server(&database.0, &port);
     let run = |commands: &str| {
         let mut child = Command::new(&cli)
@@ -91,6 +80,19 @@ async fn redis_cli_uses_the_kv_subset() {
         scan.contains("LIMIT scan exceeds 128 generations"),
         "{scan:?}"
     );
+}
+
+async fn seed_database(database: &Path) {
+    let db = ofdb_kv::Database::open(database).expect("open the seed database");
+    let client = db.client();
+    client
+        .set("text", "public KV", None)
+        .await
+        .expect("seed a text value");
+    client
+        .set("integer", 7_i64, None)
+        .await
+        .expect("seed a typed value");
 }
 
 fn start_server(database: &Path, port: &str) -> Server {
