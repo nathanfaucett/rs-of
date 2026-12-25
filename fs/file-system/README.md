@@ -68,3 +68,5 @@ a Passthrough path, as a peer fetch can. It leaves the Residency rule unchanged.
 Metadata exchange continues independently and does not establish content
 availability. The adapter seam changes no persisted format or wire protocol.
 The TypeScript wrapper continues to use ordered peer transfers.
+
+Native service hosts can use the [S3 content adapter](../file-system-s3/README.md).

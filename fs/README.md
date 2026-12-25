@@ -24,6 +24,7 @@ Catalog snapshot import keeps one entry per Resource ID. A rename increments the
 | Crate              | Purpose                                           |
 | ------------------ | ------------------------------------------------- |
 | `file-system`      | Core filesystem and synchronization contracts     |
+| `file-system-s3`   | Optional S3 content adapter for native File Systems |
 | `file-system-fuse` | Linux FUSE mounts for Full-residency File Systems |
 | `file-system-wasm` | Browser WebAssembly bindings                      |
 
