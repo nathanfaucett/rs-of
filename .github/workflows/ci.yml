@@ -94,7 +94,7 @@ jobs:
   cargo-tests:
     name: Cargo tests
     runs-on: ubuntu-latest
-    needs: ci-image
+    needs: [ci-image, fmt, lint, typescript, openapi]
     defaults: *ci-shell
     steps:
       - *checkout
@@ -154,7 +154,7 @@ jobs:
   apps:
     name: Apps
     runs-on: ubuntu-latest
-    needs: ci-image
+    needs: [ci-image, fmt, lint, typescript, openapi]
     defaults: *ci-shell
     steps:
       - *checkout
@@ -188,7 +188,7 @@ jobs:
     name: Browser suites
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: ci-image
+    needs: [ci-image, fmt, lint, typescript, openapi]
     defaults: *ci-shell
     steps:
       - *checkout
@@ -230,7 +230,7 @@ jobs:
     name: E2E integration tests (browser extension)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: ci-image
+    needs: [ci-image, fmt, lint, typescript, openapi]
     defaults: *ci-shell
     steps:
       - *checkout
@@ -267,6 +267,7 @@ jobs:
     name: E2E integration tests (vault sync and native replication)
     runs-on: ubuntu-latest
     timeout-minutes: 45
+    needs: [fmt, lint, typescript, openapi]
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"

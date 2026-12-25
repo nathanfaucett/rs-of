@@ -28,7 +28,8 @@ where
         return Ok(None);
     };
 
-    let compacted = allow_compaction && if policy.should_compact(
+    let compacted = allow_compaction
+        && if policy.should_compact(
             reconstructed_document.deltas,
             reconstructed_document.bytes_size,
         ) {
