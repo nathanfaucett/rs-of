@@ -1,4 +1,4 @@
-# Storage Library Service Parity
+# Library Contract and Service Adapter Parity
 
 Status: ready-for-agent
 
@@ -7,6 +7,8 @@ Status: ready-for-agent
 SQL, KV, and filesystem data need to work in both embedded applications and server processes. Today, embedded use works through project-specific persistence and synchronization facades, while service use has HTTP, gRPC, WebSocket, and transport-specific adapters.
 
 Application and service callers need consistent transactions, lifecycle, recovery, synchronization, limits, and error behavior. The data libraries must not expose backend-specific engines or require callers to implement transport authorization.
+
+This specification improves the public SQL, KV, and filesystem library contracts. It does not define Storage authorization, Resource catalogs, Device Selection, or application-specific policy. The owning service or application supplies identity, authorization, peer discovery, transport policy, and remote routing outside these libraries.
 
 The current SQL facade supports embedded Redb and memory engines, browser IndexedDB, a remote gRPC client and server, and an independent PostgreSQL query adapter. The KV facade supports embedded Redb and memory engines, browser IndexedDB, and a remote gRPC client and server. The filesystem supports native directories, browser OPFS and IndexedDB metadata, and Redb-based metadata.
 
@@ -59,7 +61,7 @@ Use the public library facades at the highest practical seam. Do not test throug
 29. As a library maintainer, I want lifecycle and synchronization behavior centralized in public facades, so that adapters do not duplicate persistence invariants.
 30. As a library maintainer, I want a new backend to prove the public contract through focused tests, so that a service port cannot bypass transaction or history behavior.
 31. As an application auditor, I want authorization checks to remain outside SQL, KV, and filesystem engines, so that a direct library call cannot inherit server identity assumptions.
-32. As an application auditor, I want Resource access and Device approval checks to remain in the owning service context, so that embedded use does not receive false server privileges.
+32. As an application auditor, I want identity and authorization checks to remain in the owning application or service context, so that direct library use does not receive false server privileges.
 33. As an application auditor, I want filesystem retirement and deletion semantics to remain separate, so that permanent retirement is not confused with ordinary path deletion.
 34. As a browser application auditor, I want external browser writes and cross-tab updates to have a documented reconciliation path, so that stale local work cannot replace known remote history.
 35. As a service auditor, I want lost commit responses to include an unknown outcome, so that callers do not claim success or rollback without evidence.
@@ -80,7 +82,7 @@ Use the public library facades at the highest practical seam. Do not test throug
 - Treat Redis-compatible KV behavior as a server protocol subset. Document supported commands and data types. Do not imply Redis transaction, cluster, eviction, Lua, or replication compatibility beyond implemented behavior.
 - Treat S3-compatible storage as an optional filesystem content adapter and not as metadata storage. It must be revision-bound, digest-checked, and bounded for uploads and downloads.
 - Add HTTP object and KV adapters only when the public operations and error categories can be preserved. Do not expose provider-specific SDK objects through public interfaces.
-- Keep service authorization and identity outside the data libraries. Admission, action checks, cancellation, peer selection, and policy rechecks remain caller responsibilities.
+- Keep service authorization and identity outside the data libraries. Admission, action checks, cancellation, peer selection, policy rechecks, and domain authorization remain caller responsibilities.
 - Keep history synchronization explicit. A change subscription schedules work; it does not start a synchronization task or provide durable replay.
 - Keep a transport interface small: ordered byte frames, bounded reads, send and receive operations, and an external cancellation or publication check.
 - Keep per-session limits explicit: frame size, item count, decoded session size, deadline, and apply batch size. Transports must enforce read bounds before session buffering.
@@ -124,7 +126,7 @@ Use the public library facades at the highest practical seam. Do not test throug
 - Legacy protocol fallback or compatibility adapters for incompatible wire or persisted formats.
 - Transparent multihop SQL, KV, or filesystem synchronization.
 - Automatic peer discovery, durable mesh replay, or application transport policy.
-- Server implementation of Vault encryption or application validation.
+- Server or library implementation of application-owned encryption or application validation.
 - Redis features not defined in a supported command subset.
 - Full SQL compatibility for every PostgreSQL dialect, extension, type, or planner feature.
 - Full POSIX filesystem semantics, atomic replacement, recursive delete, and concurrent writer behavior outside the established FUSE and browser contracts.

@@ -1,6 +1,6 @@
 # 07: S3-compatible filesystem content
 
-**What to build:** Server filesystem replicas can upload and fetch revision-bound file content through an S3-compatible object service while the filesystem catalog and metadata remain locally authoritative. See the [spec](../spec.md).
+**What to build:** Server or service-hosted filesystem replicas can upload and fetch revision-bound file content through an S3-compatible object service while the filesystem catalog and metadata remain locally authoritative. See the [spec](../spec.md).
 
 **Blocked by:** 06: Filesystem content adapter seam.
 

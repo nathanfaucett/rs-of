@@ -2,7 +2,7 @@
 
 **What to build:** Embedded and browser application callers can use KV values, expiry, tombstones, generations, transactions, and structured errors through a public contract matrix that exposes no Redb or IndexedDB implementation. See the [spec](../spec.md).
 
-**Blocked by:** 01: SQL public contract conformance.
+**Blocked by:** None (can start immediately).
 
 **Status:** ready-for-agent
 

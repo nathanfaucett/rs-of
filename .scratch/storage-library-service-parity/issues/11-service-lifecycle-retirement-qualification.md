@@ -1,8 +1,8 @@
 # 11: Service lifecycle and retirement qualification
 
-**What to build:** Storage service operators can retire, reopen, clean, fence, and restart SQL, KV, and filesystem resources without corrupting active handles or leaving unbounded staging work. See the [spec](../spec.md).
+**What to build:** Library and service operators can retire, reopen, clean, fence, and restart SQL, KV, and filesystem resources without corrupting active handles or leaving unbounded staging work. See the [spec](../spec.md).
 
-**Blocked by:** 03: PostgreSQL wire service; 05: Redis-compatible KV subset; 07: S3-compatible filesystem content; 08: libSQL query and storage adapter; 10: Durable server replay and scheduling.
+**Blocked by:** 10: Durable server replay and scheduling.
 
 **Status:** ready-for-agent
 

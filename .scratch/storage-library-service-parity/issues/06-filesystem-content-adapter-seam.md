@@ -2,7 +2,7 @@
 
 **What to build:** The filesystem keeps metadata, revision identity, residency, and digest validation independent of content publication and fetch adapters. See the [spec](../spec.md).
 
-**Blocked by:** 01: SQL public contract conformance.
+**Blocked by:** None (can start immediately).
 
 **Status:** ready-for-agent
 
