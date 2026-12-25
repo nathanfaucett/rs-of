@@ -427,7 +427,8 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// Returns an error for transport or commit failure.
+    /// Preserves the error kind and marks the durable outcome as unknown.
+    /// Check committed state before retrying a mutation.
     pub async fn commit(self) -> Result<(), QueryError> {
         let deadline = self.request_deadline;
         Self::run(deadline, async move {
@@ -445,6 +446,7 @@ impl Transaction {
             }
         })
         .await
+        .map_err(QueryError::with_unknown_commit_outcome)
     }
 
     /// Rolls back the transaction.

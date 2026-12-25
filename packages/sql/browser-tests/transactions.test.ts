@@ -24,6 +24,7 @@ test("atomic commit, rollback, stale writers and consumed handles survive page r
     const stale = await client.transaction();
     await stale.executeRaw("INSERT INTO items VALUES (4,'stale')");
     await client.executeRaw("INSERT INTO items VALUES (5,'winner')");
+    const snapshot = await stale.executeRaw("SELECT id FROM items ORDER BY id");
     const conflict = await stale.commit().then(
       () => undefined,
       (error) => ({
@@ -42,9 +43,14 @@ test("atomic commit, rollback, stale writers and consumed handles survive page r
     }
     client.close();
     db.close();
-    return { invisible, conflict, consumed };
+    return { invisible, snapshot: snapshot[0].rows, conflict, consumed };
   });
   expect(before.invisible[0].rows).toEqual([]);
+  expect(before.snapshot).toEqual([
+    [{ type: "integer", value: "1" }],
+    [{ type: "integer", value: "2" }],
+    [{ type: "integer", value: "4" }],
+  ]);
   expect(before.conflict).toEqual({ typed: true, outcome: "unknown" });
   expect(before.consumed).toBe(3);
   await page.reload();
@@ -216,3 +222,46 @@ for (const stage of ["before-commit", "after-native-commit"]) {
     );
   });
 }
+
+test("commit deadline reports unknown after durable completion", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { Database, CommitError } = window.sql;
+    const db = await Database.open("commit-deadline");
+    const client = db.client();
+    const timed = client.withDeadline(500n);
+    try {
+      await client.executeRaw("CREATE TABLE items (id INTEGER PRIMARY KEY)");
+      const tx = await timed.transaction();
+      await tx.executeRaw("INSERT INTO items VALUES (1)");
+      const hold = window.faults.holdNextCompletion("readwrite");
+      try {
+        const pending = tx.commit().catch((error: unknown) => {
+          if (!(error instanceof CommitError)) throw error;
+          return { kind: error.kind, outcome: error.outcome };
+        });
+        await hold.completed;
+        const failure = await pending;
+        const reopened = await Database.open("commit-deadline");
+        const reader = reopened.client();
+        try {
+          const rows = await reader.executeRaw("SELECT id FROM items");
+          return { failure, rows: rows[0].rows };
+        } finally {
+          reader.close();
+          reopened.close();
+        }
+      } finally {
+        hold.release();
+        tx.close();
+      }
+    } finally {
+      timed.close();
+      client.close();
+      db.close();
+    }
+  });
+  expect(result).toEqual({
+    failure: { kind: "timeout", outcome: "unknown" },
+    rows: [[{ type: "integer", value: "1" }]],
+  });
+});

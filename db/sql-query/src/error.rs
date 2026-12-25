@@ -39,6 +39,7 @@ impl QueryErrorKind {
 pub struct QueryError {
     pub kind: QueryErrorKind,
     pub message: String,
+    commit_outcome_unknown: bool,
 }
 
 impl QueryError {
@@ -46,7 +47,21 @@ impl QueryError {
         Self {
             kind,
             message: message.into(),
+            commit_outcome_unknown: false,
         }
+    }
+
+    /// Marks an error returned by a failed transaction commit attempt.
+    #[must_use]
+    pub const fn with_unknown_commit_outcome(mut self) -> Self {
+        self.commit_outcome_unknown = true;
+        self
+    }
+
+    /// Whether the commit attempt failed without confirming the durable outcome.
+    #[must_use]
+    pub const fn commit_outcome_unknown(&self) -> bool {
+        self.commit_outcome_unknown
     }
 }
 

@@ -39,11 +39,24 @@ async fn shared_transactions_allow_control_reads_and_reject_stale_writes() {
         .execute_sql("UPDATE notes SET value = 'second'", None)
         .await
         .expect("concurrent write");
+    let snapshot = transaction
+        .execute_sql("SELECT value FROM notes", None)
+        .await
+        .expect("repeat read in the original snapshot");
+    assert_eq!(
+        snapshot[0].rows[0].values[0],
+        ofdb_sql::Value::Text("first".into())
+    );
     transaction
         .execute_sql("UPDATE notes SET value = 'stale'", None)
         .await
         .expect("write old snapshot");
-    assert!(transaction.commit().await.is_err());
+    let error = transaction
+        .commit()
+        .await
+        .expect_err("stale mutation must fail");
+    assert_eq!(error.kind, ofdb_sql::ErrorKind::Storage);
+    assert!(error.commit_outcome_unknown());
     let rows = resource
         .client()
         .execute_sql("SELECT value FROM notes", None)

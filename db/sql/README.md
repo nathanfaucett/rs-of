@@ -29,6 +29,31 @@ Neither handle has a default request deadline. `Client::with_deadline(Duration)`
 
 `serve_tcp` and `serve_unix` borrow the embedded database and serve a shared engine clone. The caller owns the database handle and shutdown future. The serving future owns the bound listener until shutdown. The caller owns Unix socket path cleanup. Sync is a separate explicit operation. An interrupted session can leave already-applied batches committed; run sync again to reconcile. SQL transactions use `Client::transaction()` for embedded and remote access. A remote transaction holds one server-side engine transaction across calls; dropping its handle rolls it back. Each execute batch is atomic within the transaction. Commit applies the transaction as one engine operation; rollback discards it. Remote calls do not share a transaction unless they use the same transaction handle.
 
+## Embedded SQL contract
+
+Use `Database` to open the store and its `Client` for SQL, transactions, and
+explicit migrations. One explicit transaction reads one snapshot and sees its
+own staged writes. Rollback discards those writes. A backend with optimistic
+writes rejects a stale mutation instead of replaying it. A migration whose
+version is recorded with different contents fails validation before applying
+more changes.
+
+Check `Error::kind` for the error category. A failed explicit `commit` sets
+`Error::commit_outcome_unknown()` to true, including when the category is
+`Timeout`. The caller must read committed state before retrying. A deadline
+during a statement inside a transaction does not itself issue a commit. The
+error field is local to the SQL client and does not change storage formats or
+wire messages.
+
+### Platform limits
+
+- **Native memory** keeps data for the lifetime of the database or its handles.
+- **Native file** keeps data across reopen. Blocking storage work can extend
+  beyond a configured deadline. Native deadlines require a Tokio timer.
+- **Browser IndexedDB** uses platform timers. See
+  [browser SQL persistence](#browser-sql-persistence) for snapshot cost,
+  durability, and runtime limits.
+
 ## PostgreSQL query backend
 
 Enable `postgres` and add `sql` for SQL-text translation. The backend compiles the
