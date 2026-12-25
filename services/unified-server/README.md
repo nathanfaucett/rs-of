@@ -19,7 +19,7 @@ Installation Devices are not Sync Server sign-in or Direct browser sync. Sync Se
 
 ## Peer signaling
 
-The Node serves the peer signaling endpoint at `/signaling/v1/ws` on the Node origin, with no separate signaling service. An application build that names this Node suggests that origin with `/signaling` as the signaling base URL; a build without a configured Node origin suggests nothing and the person enters their own. The client appends the `/v1/ws` path itself. Set the same trusted URL on both devices. Signaling does not require Node setup or sign-in. The [signaling authentication, limits, and wire protocol](../signaling-server/README.md) are the same as for the standalone process, including optional `SIGNAL_USERNAME` and `SIGNAL_PASSWORD`. `SIGNAL_BIND` does not apply to Unified.
+The Node serves the peer signaling endpoint at `/signaling/v1/ws` on the Node origin, with no separate signaling service. An application build that names this Node suggests that origin with `/signaling` as the signaling base URL; a build without a configured Node origin suggests nothing and the person enters their own. The client appends the `/v1/ws` path itself. Set the same trusted URL on both devices. Signaling does not require Node setup or sign-in. The [signaling authentication, limits, and wire protocol](../signaling-server/README.md) are the same as for the standalone process, including optional `SIGNAL_USERNAME` and `SIGNAL_PASSWORD`. `HOST` does not apply to Unified.
 
 ## Device-local Replica storage
 

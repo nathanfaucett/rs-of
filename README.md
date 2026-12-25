@@ -127,7 +127,7 @@ docker run --rm -p 8080:8080 \
   ghcr.io/nathanfaucett/rs-of/unified-server:main
 ```
 
-Run one of the two compositions at a time (see below). Each service container reads its own config from the compose volume; pass environment variables for origins. These URL settings do not change the listener address. The IdP image sets `local_private_keys: true` by default: issuer keys live in `/app/data/idp-keys.redb` so the image boots without a platform credential store. Remove the flag to use the OS credential store instead. The signaling image listens on `0.0.0.0:8080` by default (`PORT` to change, or set `SIGNAL_BIND=host:port` for full control).
+Run one of the two compositions at a time (see below). Each service container reads its own config from the compose volume; pass environment variables for origins. These URL settings do not change the listener address. The IdP image sets `local_private_keys: true` by default: issuer keys live in `/app/data/idp-keys.redb` so the image boots without a platform credential store. Remove the flag to use the OS credential store instead. The signaling image listens on `127.0.0.1:8080`; `HOST` changes the listen host and `PORT` the port.
 
 ### Compose examples
 

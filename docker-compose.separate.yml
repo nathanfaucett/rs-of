@@ -156,7 +156,10 @@ services:
     restart: unless-stopped
     network_mode: host
     environment:
-      SIGNAL_BIND: 127.0.0.1:8080
+      HOST: 127.0.0.1
+      # Set both to require HTTP Basic on the WebSocket upgrade.
+      # SIGNAL_USERNAME: owner
+      # SIGNAL_PASSWORD: use-a-long-random-secret
 
 volumes:
   db-identity:

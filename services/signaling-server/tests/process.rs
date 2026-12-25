@@ -36,7 +36,8 @@ impl Server {
     fn start(settings: &[(&str, &str)]) -> Self {
         let child = Command::new(env!("CARGO_BIN_EXE_signaling-server"))
             .env_clear()
-            .env("SIGNAL_BIND", "127.0.0.1:0")
+            .env("HOST", "127.0.0.1")
+            .env("PORT", "0")
             .envs(settings.iter().copied())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

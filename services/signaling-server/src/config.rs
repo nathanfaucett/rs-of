@@ -1,6 +1,6 @@
 use std::env;
 use std::io::{Error, Result};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::time::Duration;
 
 use axum::http::{HeaderMap, header::AUTHORIZATION};
@@ -69,18 +69,17 @@ fn credentials() -> Result<Option<UpgradeCredentials>> {
 }
 
 pub fn bind_address() -> Result<SocketAddr> {
-    match env::var("SIGNAL_BIND") {
-        Ok(value) => value.parse().map_err(|_parse| invalid("SIGNAL_BIND")),
-        Err(env::VarError::NotPresent) => match env::var("PORT") {
-            Ok(value) => value
-                .parse()
-                .map(|port| SocketAddr::from(([0, 0, 0, 0], port)))
-                .map_err(|_parse| invalid("PORT")),
-            Err(env::VarError::NotPresent) => Ok(SocketAddr::from(([127, 0, 0, 1], 8080))),
-            Err(_) => Err(invalid("PORT")),
-        },
-        Err(_) => Err(invalid("SIGNAL_BIND")),
-    }
+    let host = match env::var("HOST") {
+        Ok(value) => value.parse::<IpAddr>().map_err(|_parse| invalid("HOST"))?,
+        Err(env::VarError::NotPresent) => IpAddr::from([127, 0, 0, 1]),
+        Err(_) => return Err(invalid("HOST")),
+    };
+    let port = match env::var("PORT") {
+        Ok(value) => value.parse::<u16>().map_err(|_parse| invalid("PORT"))?,
+        Err(env::VarError::NotPresent) => 8080,
+        Err(_) => return Err(invalid("PORT")),
+    };
+    Ok(SocketAddr::new(host, port))
 }
 
 impl Config {

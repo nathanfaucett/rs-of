@@ -48,7 +48,7 @@ const signalingServer = fileURLToPath(
 const test = base.extend({
   peers: async ({ browser, baseURL }, use) => {
     const server = spawn(process.env.SIGNALING_SERVER_BIN ?? signalingServer, [], {
-      env: { ...process.env, SIGNAL_BIND: "127.0.0.1:0" },
+      env: { ...process.env, HOST: "127.0.0.1", PORT: "0" },
       stdio: ["ignore", "pipe", "inherit"],
     });
     const output = createInterface({ input: server.stdout });

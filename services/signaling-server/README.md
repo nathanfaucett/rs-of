@@ -8,7 +8,7 @@ This standalone process provides transient Room presence and addressed setup mes
 
 ```sh
 cargo build --locked --release -p signaling-server
-SIGNAL_BIND=127.0.0.1:8080 ./target/release/signaling-server
+HOST=127.0.0.1 PORT=8080 ./target/release/signaling-server
 ```
 
 Run it in a container with the [compose example](../../docker-compose.separate.yml) from the repository root:
@@ -19,7 +19,28 @@ docker compose -f docker-compose.separate.yml up -d signal
 
 The unified Node serves the same protocol at `/signaling/v1/ws` on the Node origin, so it needs no separate signaling process; see the [Unified endpoint](../unified-server/README.md#peer-signaling).
 
-Run one instance. The process serves plain HTTP on loopback by default. Set `SIGNAL_USERNAME` and `SIGNAL_PASSWORD` together to require HTTP Basic authentication before the WebSocket upgrade. Both values must be nonempty; leave both unset to allow unauthenticated upgrades. Clients are configured with the server's base URL, such as `wss://username:password@signal.example.com`, with reserved characters percent-encoded; the client appends `/v1/ws`. Missing or incorrect credentials receive HTTP 401 without a socket. This is one shared service credential, not a User identity or per-Room authorization.
+Run one instance. The process serves plain HTTP on loopback by default. Set `SIGNAL_USERNAME` and `SIGNAL_PASSWORD` together to require HTTP Basic authentication before the WebSocket upgrade. Both values must be nonempty; leave both unset to allow unauthenticated upgrades. Missing or incorrect credentials receive HTTP 401 without a socket. This is one shared service credential, not a User identity or per-Room authorization.
+
+For a password-protected process, start it with both variables set:
+
+```sh
+HOST=127.0.0.1 PORT=8080 \
+SIGNAL_USERNAME=owner \
+SIGNAL_PASSWORD='use-a-long-random-secret' \
+./target/release/signaling-server
+```
+
+For a password-protected container, pass the same variables to the image:
+
+```sh
+docker run -d --name signal --network host \
+  -e HOST=127.0.0.1 \
+  -e SIGNAL_USERNAME=owner \
+  -e SIGNAL_PASSWORD='use-a-long-random-secret' \
+  ghcr.io/nathanfaucett/rs-of/signaling-server:main
+```
+
+Clients are configured with the server's base URL, such as `wss://username:password@signal.example.com`; the client appends `/v1/ws`. Percent-encode reserved characters in the credentials, so the password `p@ss:word` becomes `wss://owner:p%40ss%3Aword@signal.example.com`.
 
 Terminate TLS at a trusted reverse proxy and expose only `wss://signal.example.com/v1/ws`. For example, with Caddy on the same host:
 
@@ -77,17 +98,18 @@ An upgrade with missing or incorrect required credentials gets HTTP 401 and a Ba
 
 Set positive integers within the stated maxima. Sizes are UTF-8 bytes, not character counts. Metadata and payload limits count the raw JSON value, including delimiters. Outbound queue limits count serialized JSON events, including the roster; allow enough bytes for the expected roster and largest forwarded message.
 
-| Environment variable      |          Default | Maximum | Applies to                                                                                 |
-| ------------------------- | ---------------: | ------: | ------------------------------------------------------------------------------------------ |
-| `SIGNAL_BIND`             | `127.0.0.1:8080` |       — | Listen socket address                                                                      |
-| `SIGNAL_USERNAME`         |            unset |       — | Optional shared Basic username; set a nonempty username and password together              |
-| `SIGNAL_PASSWORD`         |            unset |       — | Optional shared Basic password; set a nonempty username and password together              |
-| `SIGNAL_CONNECTIONS`      |              128 |    1024 | Concurrent upgrades and sockets                                                            |
-| `SIGNAL_ROOMS`            |               64 |    1024 | Live Rooms; empty Rooms are removed                                                        |
-| `SIGNAL_FRAME_BYTES`      |            32768 |   65536 | Inbound frame and assembled message                                                        |
-| `SIGNAL_METADATA_BYTES`   |             1024 |    4096 | Join metadata                                                                              |
-| `SIGNAL_PAYLOAD_BYTES`    |            16384 |   65536 | Send payload; still subject to the message limit                                           |
-| `SIGNAL_QUEUE_BYTES`      |           262144 | 1048576 | Outbound queue and its in-flight queued event per socket; also capped at 64 waiting events |
-| `SIGNAL_SENDS_PER_SECOND` |               32 |    1024 | Joined text messages per socket, including invalid requests; fixed one-second windows      |
-| `SIGNAL_JOIN_MS`          |             5000 |  120000 | Time from upgrade to join                                                                  |
-| `SIGNAL_HEARTBEAT_MS`     |            15000 |  120000 | Ping interval, Pong deadline, and timeout per write                                        |
+| Environment variable      |     Default | Maximum | Applies to                                                                                 |
+| ------------------------- | ----------: | ------: | ------------------------------------------------------------------------------------------ |
+| `HOST`                    | `127.0.0.1` |       — | Listen host                                                                                |
+| `PORT`                    |      `8080` |       — | Listen port                                                                                |
+| `SIGNAL_USERNAME`         |       unset |       — | Optional shared Basic username; set a nonempty username and password together              |
+| `SIGNAL_PASSWORD`         |       unset |       — | Optional shared Basic password; set a nonempty username and password together              |
+| `SIGNAL_CONNECTIONS`      |         128 |    1024 | Concurrent upgrades and sockets                                                            |
+| `SIGNAL_ROOMS`            |          64 |    1024 | Live Rooms; empty Rooms are removed                                                        |
+| `SIGNAL_FRAME_BYTES`      |       32768 |   65536 | Inbound frame and assembled message                                                        |
+| `SIGNAL_METADATA_BYTES`   |        1024 |    4096 | Join metadata                                                                              |
+| `SIGNAL_PAYLOAD_BYTES`    |       16384 |   65536 | Send payload; still subject to the message limit                                           |
+| `SIGNAL_QUEUE_BYTES`      |      262144 | 1048576 | Outbound queue and its in-flight queued event per socket; also capped at 64 waiting events |
+| `SIGNAL_SENDS_PER_SECOND` |          32 |    1024 | Joined text messages per socket, including invalid requests; fixed one-second windows      |
+| `SIGNAL_JOIN_MS`          |        5000 |  120000 | Time from upgrade to join                                                                  |
+| `SIGNAL_HEARTBEAT_MS`     |       15000 |  120000 | Ping interval, Pong deadline, and timeout per write                                        |

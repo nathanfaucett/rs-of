@@ -12,7 +12,8 @@ const test = base.extend({
     const server = spawn(process.env.SIGNALING_SERVER_BIN ?? signalingServer, [], {
       env: {
         ...process.env,
-        SIGNAL_BIND: "127.0.0.1:0",
+        HOST: "127.0.0.1",
+        PORT: "0",
         SIGNAL_USERNAME: "owner",
         SIGNAL_PASSWORD: "p@ss:word",
       },

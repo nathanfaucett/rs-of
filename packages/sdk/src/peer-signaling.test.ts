@@ -12,7 +12,7 @@ it.skipIf(!binary)(
   async () => {
     const lifetime = new AbortController();
     const server = spawn(binary as string, [], {
-      env: { ...process.env, SIGNAL_BIND: "127.0.0.1:0" },
+      env: { ...process.env, HOST: "127.0.0.1", PORT: "0" },
       stdio: ["ignore", "pipe", "inherit"],
     });
     const lines = createInterface({ input: server.stdout });
@@ -59,7 +59,7 @@ it.skipIf(!binary)(
   async () => {
     const lifetime = new AbortController();
     const server = spawn(binary as string, [], {
-      env: { ...process.env, SIGNAL_BIND: "127.0.0.1:0" },
+      env: { ...process.env, HOST: "127.0.0.1", PORT: "0" },
       stdio: ["ignore", "pipe", "inherit"],
     });
     const lines = createInterface({ input: server.stdout });
