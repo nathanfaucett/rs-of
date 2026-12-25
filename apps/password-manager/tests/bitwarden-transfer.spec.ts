@@ -34,15 +34,25 @@ async function transfer(
   await page.getByLabel("Master password", { exact: true }).fill(password);
   await page.getByLabel("Confirm password").fill(password);
   await page.getByRole("button", { name: "Create vault", exact: true }).click();
-  await page.getByRole("link", { name: "Import", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByText("Tools", { exact: true })
+    .click();
+  await page.getByRole("link", { name: "Import items", exact: true }).click();
   await page.getByLabel("File format").selectOption(format);
   await page.getByLabel("Bitwarden file").setInputFiles(input);
   if (encrypted) await page.getByLabel("Export password", { exact: true }).fill(exportPassword);
   await page.getByRole("button", { name: "Import items", exact: true }).click();
   await expect(page.getByText("Import complete: 2 items, 1 folder.")).toBeVisible();
 
-  await page.getByRole("link", { name: "Settings", exact: true }).click();
-  await page.getByRole("link", { name: "Export vault", exact: true }).click();
+  const exportLink = page.getByRole("link", { name: "Export vault", exact: true });
+  if (!(await exportLink.isVisible())) {
+    await page
+      .getByRole("navigation", { name: "Main navigation" })
+      .getByText("Tools", { exact: true })
+      .click();
+  }
+  await exportLink.click();
   await page.getByLabel("File format").selectOption(format);
   await page.getByLabel("Vault master password", { exact: true }).fill(password);
   if (encrypted) {

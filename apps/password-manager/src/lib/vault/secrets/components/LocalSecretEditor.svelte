@@ -1,6 +1,6 @@
 <script lang="ts">
 import { Pencil, Trash2 } from "@lucide/svelte";
-import { Alert, Button, buttonVariants, Card, Checkbox, Dialog, FormField, Input, Select } from "@ofsdk/ui";
+import { Alert, Button, buttonVariants, Dialog, FormField, Input, Select } from "@ofsdk/ui";
 
 import { onDestroy, onMount, tick, untrack } from "svelte";
 import { goto } from "$app/navigation";
@@ -10,8 +10,9 @@ import { listenToWorker, popupMatches } from "$lib/extension/client";
 import { isExtension } from "$lib/shared/runtime";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { type ItemSort, type ItemTypeFilter, searchItems } from "../search";
-import { type Secret, secretKindLabels, secretKinds } from "../secret";
+import { type Secret, secretKindLabels } from "../secret";
 import { createLocalSecretWorkflow } from "../workflow.svelte";
+import FilterSidebar from "./FilterSidebar.svelte";
 import FolderControls from "./FolderControls.svelte";
 import NewItemMenu from "./NewItemMenu.svelte";
 import SecretDetail from "./SecretDetail.svelte";
@@ -49,7 +50,7 @@ onDestroy(retire);
 
 let retired = $state(false);
 
-export function clearFilters() {
+function clearFilters() {
     if (setFolderFilter("all")) onClearFilters?.();
 }
 
@@ -133,12 +134,11 @@ const folderChoices = $derived.by(() => {
         return { ...folder, label };
     });
 });
+let filtersOpen = $state(false);
 let folderControls = $state<ReturnType<typeof FolderControls>>();
 
 export function hasUnsavedChanges() { return workflow.dirty || workflow.busy || !!folderControls?.dirty(); }
-export function folders() { return folderChoices; }
-export function folderFilter() { return workflow.folderFilter; }
-export function setFolderFilter(id: string) {
+function setFolderFilter(id: string) {
     if (id === workflow.folderFilter) return true;
     if (!workflow.canEdit) return false;
     if (folderControls?.dirty() && !window.confirm("Discard unsaved changes?")) return false;
@@ -176,13 +176,39 @@ function navigate(action: () => void) {
     if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ""; }
 }} />
 
-<div class={["grid grid-cols-1 items-start gap-4", detail && "lg:grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)]"]}>
-    <Card title="Items" description="Stored locally in your encrypted vault.">
-        {#snippet actions()}
-            <Button variant="secondary" size="md" type="button" disabled={!workflow.canRefresh} onclick={() => navigate(() => void workflow.refresh())}>Refresh</Button>
-            <NewItemMenu disabled={!workflow.canEdit} onselect={(kind) => navigate(() => goto(resolve(`/vault/new?kind=${kind}`)))} />
+<div class="grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 lg:grid-cols-[16rem_minmax(0,1fr)] lg:gap-x-6">
+    <div class="flex min-w-0 flex-wrap items-end gap-2 lg:col-start-2">
+        <div class="min-w-0 flex-[1_1_12rem]">
+            <FormField id={`${searchId}-text`} label="Search items">
+                {#snippet children(control)}
+                    <Input {...control} type="search" autocomplete="off" spellcheck="false"
+                        placeholder="Name, username, website, or notes"
+                        value={searchText} disabled={workflow.loading || !!workflow.loadError}
+                        oninput={(e) => onSearchTextChange?.(e.currentTarget.value)} />
+                {/snippet}
+            </FormField>
+        </div>
+        <Button variant="secondary" size="md" type="button" class="lg:hidden"
+            aria-controls={`${uid}-filters`} aria-expanded={filtersOpen}
+            onclick={() => filtersOpen = !filtersOpen}>Filters and sort</Button>
+        <Button variant="secondary" size="md" type="button" disabled={!workflow.canRefresh} onclick={() => navigate(() => void workflow.refresh())}>Refresh</Button>
+        <NewItemMenu disabled={!workflow.canEdit} onselect={(kind) => navigate(() => goto(resolve(`/vault/new?kind=${kind}`)))} />
+    </div>
+
+    <aside id={`${uid}-filters`} aria-label="Filters"
+        class={["col-start-1 row-start-2 min-h-0 min-w-0 overflow-y-auto overscroll-contain lg:row-span-2 lg:row-start-1 lg:block", !filtersOpen && "hidden"]}>
+        <FilterSidebar folderFilter={workflow.folderFilter} {searchText} {itemType} {favoritesOnly} {sort}
+            onItemTypeChange={(value) => onItemTypeChange?.(value)}
+            onFavoritesOnlyChange={(value) => onFavoritesOnlyChange?.(value)} onSortChange={(value) => onSortChange?.(value)}
+            onClearFilters={clearFilters}>
+            {#snippet folderActions()}
+                <FolderControls bind:this={folderControls} {workflow} {navigate} folders={folderChoices} onselect={setFolderFilter} />
             {/snippet}
-        {#if !retired}
+        </FilterSidebar>
+    </aside>
+
+    <div class={["col-start-1 row-start-2 grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-4 overflow-hidden lg:col-start-2", filtersOpen && "max-lg:hidden", detail && "lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"]}>
+    <section aria-label="Vault results" class={["min-h-0 min-w-0 overflow-y-auto overscroll-contain rounded-xl border bg-card p-3", detail && "max-lg:hidden"]}>
             {#if suggestions.length}
                 <section class="mb-4" aria-labelledby={`${uid}-autofill`}>
                     <h2 id={`${uid}-autofill`} class="text-sm font-semibold">Autofill</h2>
@@ -199,61 +225,6 @@ function navigate(action: () => void) {
                     </ul>
                 </section>
             {/if}
-            <div class="mb-4">
-                <FormField id={`${searchId}-text`} label="Search items" description="Search names, usernames, websites, notes, and custom-field names.">
-                    {#snippet children(control)}
-                        <Input {...control} type="search" autocomplete="off" spellcheck="false"
-                            value={searchText} disabled={workflow.loading || !!workflow.loadError}
-                            oninput={(e) => onSearchTextChange?.(e.currentTarget.value)} />
-                    {/snippet}
-                </FormField>
-            </div>
-            <details class="mb-4 rounded-lg border px-3 lg:hidden">
-                <summary class="cursor-pointer py-3 text-sm font-medium">Filters and sort{#if workflow.folderFilter !== "all" || itemType !== "all" || favoritesOnly} · Filters active{/if}</summary>
-                <fieldset aria-label="Filters and sort" class="flex min-w-0 flex-wrap items-end gap-3 pb-3 [&>div]:min-w-0 [&>div]:max-w-full" disabled={workflow.loading || !!workflow.loadError}>
-                <FormField id={`${searchId}-folder`} label="Folder">
-                    {#snippet children(control)}
-                        <Select {...control} class="max-w-full" value={workflow.folderFilter} onchange={(e) => {
-                                                    if (!setFolderFilter(e.currentTarget.value)) e.currentTarget.value = workflow.folderFilter;
-                                                }}>
-                            <option value="all">All folders</option>
-                            <option value="unfiled">Unfiled</option>
-                            {#each folderChoices as folder (folder.id)}
-                                <option value={folder.id}>{folder.label}</option>
-                            {/each}
-                        </Select>
-                    {/snippet}
-                </FormField>
-                <FormField id={`${searchId}-type`} label="Item type">
-                    {#snippet children(control)}
-                        <Select {...control} value={itemType} onchange={(e) => onItemTypeChange?.(e.currentTarget.value as ItemTypeFilter)}>
-                            <option value="all">All types</option>
-                            {#each secretKinds as kind (kind)}
-                                <option value={kind}>{secretKindLabels[kind]}</option>
-                            {/each}
-                        </Select>
-                    {/snippet}
-                </FormField>
-                <label class="flex items-center gap-2 text-sm text-foreground" for={`${searchId}-favorites`}>
-                    <Checkbox id={`${searchId}-favorites`} checked={favoritesOnly} onCheckedChange={(checked) => onFavoritesOnlyChange?.(checked === true)} /> Favorites only
-                </label>
-                <FormField id={`${searchId}-sort`} label="Sort items">
-                    {#snippet children(control)}
-                        <Select {...control} value={sort} onchange={(e) => onSortChange?.(e.currentTarget.value as ItemSort)}>
-                            <option value="favorites">Favorites first, then name</option>
-                            <option value="nameAsc">Name (A–Z)</option>
-                            <option value="nameDesc">Name (Z–A)</option>
-                            <option value="updatedDesc">Recently updated</option>
-                            <option value="createdDesc">Recently created</option>
-                        </Select>
-                    {/snippet}
-                </FormField>
-                {#if results.length > 0}
-                    <Button variant="secondary" size="md" type="button" onclick={clearFilters}>Clear filters</Button>
-                {/if}
-                </fieldset>
-            </details>
-        {/if}
         {#if workflow.refreshing}
             <p role="status">Refreshing items…</p>
         {/if}
@@ -271,7 +242,6 @@ function navigate(action: () => void) {
                 <Alert tone="success">{workflow.notice}</Alert>
             {/if}
             {#if isExtension}<p role="status">{fillNotice}</p>{/if}
-            <FolderControls bind:this={folderControls} {workflow} {navigate} />
             {#if pendingDelete}
                 <Dialog title="Move to Trash?" open onclose={cancelDelete}>
                     <p class="text-foreground">Move {pendingDelete.name} to Trash? You can restore it later.</p>
@@ -294,9 +264,9 @@ function navigate(action: () => void) {
                 </div>
             {:else}
                 <p aria-live="polite" aria-atomic="true">{results.length} {results.length === 1 ? "item" : "items"} found.</p>
-                <ul aria-label="Items" class="@container flex list-none flex-col gap-2 p-0">
+                <ul aria-label="Items" class="@container m-0 flex list-none flex-col gap-2 p-0">
                     {#each results as value (value.id)}
-                        <li class="flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3 shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 @max-[15rem]:flex-col @max-[15rem]:items-stretch @max-[15rem]:gap-1">
+                        <li class="flex shrink-0 items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3 shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 @max-[15rem]:flex-col @max-[15rem]:items-stretch @max-[15rem]:gap-1">
                             <div class="min-w-0 flex-1">
                                 <Button variant="ghost" size="md" class="h-auto min-h-9 w-full justify-start whitespace-normal px-0 text-left font-medium" type="button" disabled={!workflow.canEdit} onclick={(event) => navigate(() => { detailTrigger = event.currentTarget; workflow.open(value.id); })}>
                                     <span class="min-w-0 wrap-anywhere">{#if value.favorite}<span aria-hidden="true">★ </span>{/if}{value.name}</span>
@@ -323,9 +293,10 @@ function navigate(action: () => void) {
                 </ul>
             {/if}
         {/if}
-    </Card>
+    </section>
 
     {#if detail}
+        <div class="min-h-0 min-w-0 overflow-y-auto overscroll-contain">
         {#key detail.id}
             <SecretDetail record={detail} canEdit={workflow.canEdit}
                 onedit={() => navigate(() => goto(resolve(`/vault/edit/${detail.id}`)))} onclose={closeDetails}>
@@ -348,6 +319,8 @@ function navigate(action: () => void) {
                 {/snippet}
             </SecretDetail>
         {/key}
+        </div>
     {/if}
 
+</div>
 </div>

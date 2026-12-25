@@ -20,7 +20,7 @@ let vaultData = $derived(vaultStateModule.vaultData);
 
 <div class="min-w-0">
 	<div class="grid w-full min-w-0  gap-6">
-		<PageHeader title="Settings" description="Manage vault protection, item export, and direct device sync." />
+		<PageHeader title="Settings" description="Manage vault protection and direct device sync." />
 		<Card><DeviceSettings /></Card>
 		<SyncServerSettings account={application} normalizeOrigin={normalizeNodeOrigin} signedIn={application.isSignedIn} showAdvanced={isExtension}>
 		  <SyncStatus />
@@ -36,15 +36,6 @@ let vaultData = $derived(vaultStateModule.vaultData);
 		{#if vaultData}
 			<Card title="Automatic lock">
 				<LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
-			</Card>
-
-			<Card title={isExtension ? "Vault options" : "Export"} description="Transfer items with Bitwarden JSON or CSV.">
-				<div class="flex flex-wrap gap-2">
-					{#if isExtension}
-						<a class={buttonVariants({ variant: "secondary" })} href={resolve("/vault/import")}>Import items</a>
-					{/if}
-					<a class={buttonVariants({ variant: "secondary" })} href={resolve("/settings/export")}>Export vault</a>
-				</div>
 			</Card>
 
 			<MemberManagement />

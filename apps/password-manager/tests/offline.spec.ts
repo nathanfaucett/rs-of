@@ -67,7 +67,7 @@ test("a logged-out user can unlock a local vault after an offline reload", async
     "page"
   );
   await navigation.getByRole("link", { name: "Settings", exact: true }).click();
-  await expect(page.getByRole("link", { name: "Sign in to sync" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
 });
 
 test("transfers Bitwarden JSON through the unlocked local vault", async ({ page, context }) => {
@@ -81,7 +81,11 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   await page.getByLabel("Master password", { exact: true }).fill(password);
   await page.getByLabel("Confirm password").fill(password);
   await page.getByRole("button", { name: "Create vault", exact: true }).click();
-  await page.getByRole("link", { name: "Import", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByText("Tools", { exact: true })
+    .click();
+  await page.getByRole("link", { name: "Import items", exact: true }).click();
 
   const input = page.getByLabel("Bitwarden file");
   const importButton = page.getByRole("button", { name: "Import items", exact: true });
@@ -90,7 +94,27 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
     folderId: folder.id,
     type: 1,
     name: "Imported login",
-    login: { username: "example", password: "synthetic-password" },
+    login: {
+      username: "example",
+      password: "synthetic-password",
+      fido2Credentials: [
+        {
+          credentialId: "f1a021a3-019c-4a16-8415-ddc6e8756e30",
+          keyType: "public-key",
+          keyAlgorithm: "ECDSA",
+          keyCurve: "P-256",
+          keyValue: "synthetic-passkey-private-material",
+          rpId: "example.test",
+          userHandle: "ZXhhbXBsZQ",
+          userName: "example",
+          counter: "0",
+          rpName: "Example",
+          userDisplayName: "Example User",
+          discoverable: "true",
+          creationDate: "2026-01-01T00:00:00.000Z",
+        },
+      ],
+    },
   };
   const typed = [
     { type: 3, name: "Imported card", card: { number: "0000000000000000", code: "001" } },
@@ -114,13 +138,25 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
     ]
   );
   await expect(
-    page.getByText("Invalid or unsupported Bitwarden data at item 2. No items were imported.")
+    page.getByText(
+      "Invalid or unsupported Bitwarden data at item 2 (card[unknown field]). No items were imported."
+    )
   ).toBeVisible();
   await upload([folder], [item, ...typed]);
   await expect(page.getByText("Import complete: 4 items, 1 folder.")).toBeVisible();
 
   await page.getByRole("link", { name: "Back to vault", exact: true }).click();
-  await page.getByRole("link", { name: "Import", exact: true }).click();
+  await page.getByRole("button", { name: item.name, exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).last().click();
+  const editedName = "Edited login with passkey";
+  await page.getByLabel("Name", { exact: true }).fill(editedName);
+  await page.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(page.getByRole("button", { name: editedName, exact: true })).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByText("Tools", { exact: true })
+    .click();
+  await page.getByRole("link", { name: "Import items", exact: true }).click();
   await page.getByLabel("Folder for unfiled items (optional)").selectOption({ label: folder.name });
   await page.getByLabel("File format").selectOption("csv");
   await page.getByLabel("Import from").selectOption("paste");
@@ -138,7 +174,10 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   await page.getByRole("button", { name: "Transfer vault", exact: true }).click();
   await page.getByLabel("Master password", { exact: true }).fill(password);
   await page.getByRole("button", { name: "Unlock", exact: true }).click();
-  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByText("Tools", { exact: true })
+    .click();
   await page.getByRole("link", { name: "Export vault", exact: true }).click();
   const exportPassword = page.getByLabel("Vault master password", { exact: true });
   const downloadButton = page.getByRole("button", { name: "Download unencrypted export" });
@@ -173,6 +212,7 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
     expect.arrayContaining([
       expect.objectContaining({
         ...item,
+        name: editedName,
         login: expect.objectContaining(item.login),
         folderId: exported.folders[0].id,
       }),
@@ -196,6 +236,7 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   for await (const chunk of await encrypted.createReadStream()) encryptedChunks.push(chunk);
   const encryptedFile = Buffer.concat(encryptedChunks);
   expect(encryptedFile.toString()).not.toContain("synthetic-password");
+  expect(encryptedFile.toString()).not.toContain("synthetic-passkey-private-material");
   expect(JSON.parse(encryptedFile.toString())).toMatchObject({
     encrypted: true,
     passwordProtected: true,
@@ -214,7 +255,11 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
     await destination.getByLabel("Master password", { exact: true }).fill(password);
     await destination.getByLabel("Confirm password").fill(password);
     await destination.getByRole("button", { name: "Create vault", exact: true }).click();
-    await destination.getByRole("link", { name: "Import", exact: true }).click();
+    await destination
+      .getByRole("navigation", { name: "Main navigation" })
+      .getByText("Tools", { exact: true })
+      .click();
+    await destination.getByRole("link", { name: "Import items", exact: true }).click();
     await destination.getByLabel("File format").selectOption("encrypted");
     await destination.getByLabel("Bitwarden file").setInputFiles({
       name: "bitwarden-encrypted.json",
@@ -232,10 +277,113 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
     await restore.click();
     await expect(destination.getByText("Import complete: 5 items, 1 folder.")).toBeVisible();
     await destination.getByRole("link", { name: "Back to vault", exact: true }).click();
-    for (const { name } of [item, ...typed]) {
+    for (const { name } of [{ name: editedName }, ...typed]) {
       await expect(destination.getByText(name, { exact: true }).first()).toBeVisible();
     }
   } finally {
     await clean.close();
+  }
+});
+
+test("scrolls vault items without moving search or filters", async ({ page }) => {
+  await page.goto("/");
+  await page.getByRole("button", { name: "Create new vault" }).click();
+  await page.getByLabel("Vault name").fill("Scrollable vault");
+  await page.getByLabel("Master password", { exact: true }).fill("synthetic-scroll-vault");
+  await page.getByLabel("Confirm password").fill("synthetic-scroll-vault");
+  await page.getByRole("button", { name: "Create vault", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Import items", exact: true })).toHaveCount(0);
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Export vault", exact: true })).toHaveCount(0);
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByText("Tools", { exact: true })
+    .click();
+  await expect(page.getByRole("link", { name: "Password generator", exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Import items", exact: true }).click();
+  await page.getByLabel("Bitwarden file").setInputFiles({
+    name: "notes.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        items: Array.from({ length: 30 }, (_, index) => ({
+          name: `Note ${index + 1}`,
+          type: 2,
+          secureNote: { type: 0 },
+        })),
+      })
+    ),
+  });
+  await page.getByRole("button", { name: "Import items", exact: true }).click();
+  await expect(page.getByText("Import complete: 30 items, 0 folders.")).toBeVisible();
+  await page.getByRole("link", { name: "Back to vault", exact: true }).click();
+
+  const folders = page.getByRole("region", { name: "Folders", exact: true });
+  await folders.getByRole("button", { name: "New folder" }).click();
+  await folders.getByLabel("Folder name").fill("Folder to edit");
+  await folders.getByRole("button", { name: "Save folder" }).click();
+  const folderMenu = folders.getByRole("button", { name: "Actions for Folder to edit" });
+  const rename = page.getByRole("menuitem", { name: "Rename folder" });
+  const folderRow = folders.getByRole("button", { name: "Folder to edit", exact: true });
+  const rowBounds = await folderRow.boundingBox();
+  await folderMenu.click();
+  await rename.click({ trial: true });
+  expect(await folderRow.boundingBox()).toEqual(rowBounds);
+  await page.getByRole("searchbox", { name: "Search items" }).click();
+  await expect(rename).toBeHidden();
+  await folderMenu.press("ArrowDown");
+  await expect(rename).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(rename).toBeHidden();
+  await expect(folderMenu).toBeFocused();
+  await folderMenu.click();
+  await rename.click();
+  const renameDialog = page.getByRole("dialog", { name: "Rename folder" });
+  await expect(renameDialog).toBeVisible();
+  await renameDialog.getByLabel("Folder name").fill("Renamed folder");
+  await renameDialog.getByRole("button", { name: "Save folder" }).click();
+  await expect(renameDialog).toBeHidden();
+  await folders.getByRole("button", { name: "Actions for Renamed folder" }).click();
+  await page.getByRole("menuitem", { name: "Delete folder", exact: true }).click();
+  const deleteDialog = page.getByRole("dialog", { name: "Delete folder" });
+  await expect(deleteDialog).toContainText("Renamed folder");
+  await deleteDialog.getByRole("button", { name: "Confirm folder delete" }).click();
+  await expect(deleteDialog).toBeHidden();
+  await expect(folders.getByRole("button", { name: "Renamed folder", exact: true })).toHaveCount(0);
+  await expect(folders.getByRole("button", { name: "All items", exact: true })).toHaveAttribute(
+    "aria-pressed",
+    "true"
+  );
+
+  const items = page.getByRole("list", { name: "Items", exact: true });
+  const results = page.getByRole("region", { name: "Vault results" });
+  const search = page.getByRole("searchbox", { name: "Search items", exact: true });
+  await expect(
+    page
+      .getByRole("complementary", { name: "Filters" })
+      .getByText("Folders are not nested. Folders can share a name.")
+  ).toBeVisible();
+  await expect(results.getByText("Folders are not nested.", { exact: false })).toHaveCount(0);
+  await expect(items.getByRole("listitem")).toHaveCount(30);
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 740 });
+    const filters =
+      width === 390
+        ? page.getByText("Filters and sort", { exact: true })
+        : page.getByText("All types", { exact: true }).filter({ visible: true });
+    await expect(filters).toBeInViewport();
+    await results.evaluate((region) => region.scrollTo(0, 0));
+    const before = await search.boundingBox();
+    const bounds = await results.boundingBox();
+    if (!bounds) throw new Error("Expected a visible item list");
+    await page.mouse.move(bounds.x + bounds.width / 2, bounds.y + 8);
+    await page.mouse.wheel(0, 450);
+    await expect.poll(() => results.evaluate((region) => region.scrollTop)).toBeGreaterThan(0);
+    const main = await page.getByRole("main").boundingBox();
+    if (!main) throw new Error("Expected a visible main region");
+    expect(bounds.y + bounds.height).toBeLessThanOrEqual(main.y + main.height);
+    expect(await page.getByRole("main").evaluate((region) => region.scrollTop)).toBe(0);
+    expect(await search.boundingBox()).toEqual(before);
+    await expect(filters).toBeInViewport();
   }
 });

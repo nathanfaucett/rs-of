@@ -80,9 +80,11 @@ test("creates, edits, reveals and filters typed vault items", async ({ page }) =
   }
 
   await page.setViewportSize({ width: 390, height: 844 });
-  await page.getByText(/^Filters and sort/).click();
+  const filters = page.getByRole("button", { name: "Filters and sort" });
   for (const { kind, name } of cases) {
-    await page.getByLabel("Item type", { exact: true }).selectOption(kind);
+    await filters.click();
+    await page.locator(`input[name="item-type"][value="${kind}"]`).check();
+    await filters.click();
     await expect(list.getByRole("listitem")).toHaveCount(1);
     await expect(list.getByRole("listitem")).toContainText(name);
   }

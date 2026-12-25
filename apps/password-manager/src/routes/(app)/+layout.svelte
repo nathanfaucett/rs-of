@@ -23,7 +23,9 @@
 	// Redirect to root if vault is locked and accessing protected route
 	$effect(() => {
 		const isProtected = page.route.id?.startsWith("/(app)/vault") ||
-			page.route.id === "/(app)/trash";
+			page.route.id === "/(app)/trash" ||
+						page.route.id === "/(app)/tools/import" ||
+						page.route.id === "/(app)/tools/export";
 		if (!isProtected) return;
 		// Don't redirect while loading - wait for vault to initialize
 		if (vaultStatus === "loading") return;
@@ -38,7 +40,7 @@
 </script>
 
 <NavSidebar>
-	<div class="mx-auto w-full max-w-5xl min-w-0">
+	<div class={["mx-auto w-full max-w-5xl min-w-0", page.route.id === "/(app)/vault" && "h-full"]}>
 		{@render children()}
 	</div>
 </NavSidebar>

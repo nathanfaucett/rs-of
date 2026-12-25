@@ -55,6 +55,21 @@ const common = {
     })
   ),
 };
+export const Fido2CredentialSchema = v.strictObject({
+  credentialId: nonblank,
+  keyType: nonblank,
+  keyAlgorithm: nonblank,
+  keyCurve: nonblank,
+  keyValue: nonblank,
+  rpId: nonblank,
+  userHandle: optionalText,
+  userName: optionalText,
+  counter: v.pipe(v.string(), v.regex(/^\d+$/)),
+  rpName: optionalText,
+  userDisplayName: optionalText,
+  discoverable: v.picklist(["true", "false"]),
+  creationDate: date,
+});
 export const LoginSchema = v.strictObject({
   ...common,
   kind: v.literal("login"),
@@ -62,6 +77,7 @@ export const LoginSchema = v.strictObject({
   username: optionalText,
   totp: optionalText,
   uris: v.optional(v.array(UriSchema), []),
+  fido2Credentials: v.optional(v.array(Fido2CredentialSchema)),
 });
 export const SecureNoteSchema = v.strictObject({
   ...common,

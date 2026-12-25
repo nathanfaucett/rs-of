@@ -1,6 +1,6 @@
 <script lang="ts">
-	import { KeyRound, Lock, Settings, Trash2, Vault } from "@lucide/svelte";
-	import { Button, Sidebar } from "@ofsdk/ui";
+	import { Download, KeyRound, Lock, Settings, Trash2, Upload, Vault, Wrench } from "@lucide/svelte";
+	import { Button, Sidebar, type SidebarItem } from "@ofsdk/ui";
 	import type { Snippet } from "svelte";
 	import { onMount } from "svelte";
 	import { resolve } from "$app/paths";
@@ -17,24 +17,25 @@
 	});
 
 	const vault = $derived(vaultStateModule.vaultData?.vault);
-	const destinations = [
-		{ href: "/vault", label: "Vault", icon: Vault },
-		{ href: "/generate", label: "Generate", icon: KeyRound },
-		{ href: "/trash", label: "Trash", icon: Trash2 },
-		{ href: "/settings", label: "Settings", icon: Settings },
-	] as const;
+	function active(href: string) {
+		return page.url.pathname === href || page.url.pathname.startsWith(`${href}/`);
+	}
 
-	const items = $derived(
-		destinations.map((destination) => ({
-			href: resolve(destination.href),
-			label: destination.label,
-			icon: destination.icon,
-			visible: Boolean(vault) || destination.href !== "/trash",
-			active:
-				page.url.pathname === resolve(destination.href) ||
-				page.url.pathname.startsWith(`${resolve(destination.href)}/`),
-		})),
-	);
+	const items = $derived<SidebarItem[]>([
+		{ href: resolve("/vault"), label: "Vault", icon: Vault, active: active(resolve("/vault")) },
+		{
+			label: "Tools",
+			icon: Wrench,
+			active: page.route.id?.startsWith("/(app)/tools/") ?? false,
+			children: [
+				{ href: resolve("/tools/generate"), label: "Password generator", icon: KeyRound, active: active(resolve("/tools/generate")) },
+				{ href: resolve("/tools/import"), label: "Import items", icon: Upload, active: active(resolve("/tools/import")), visible: Boolean(vault) },
+				{ href: resolve("/tools/export"), label: "Export vault", icon: Download, active: active(resolve("/tools/export")), visible: Boolean(vault) },
+			],
+		},
+		{ href: resolve("/trash"), label: "Trash", icon: Trash2, active: active(resolve("/trash")), visible: Boolean(vault) },
+		{ href: resolve("/settings"), label: "Settings", icon: Settings, active: active(resolve("/settings")) },
+	]);
 </script>
 
 {#snippet brand()}

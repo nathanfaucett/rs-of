@@ -175,10 +175,48 @@ it.each([
   "rejects unsupported data in a mixed file without including values in the error",
   (unsupported) => {
     expect(() => parseBitwardenJson(file([note, unsupported]))).toThrow(
-      /^Invalid or unsupported Bitwarden data at item 2\. No items were imported\.$/
+      /^Invalid or unsupported Bitwarden data at item 2 \(.+\)\. No items were imported\.$/
     );
   }
 );
+
+it("reports the failing field without exposing input values or unknown keys", () => {
+  const invalidUri = {
+    ...login,
+    login: { ...login.login, uris: [{ uri: "https://private.example", match: 99 }] },
+  };
+  expect(() => parseBitwardenJson(file([note, invalidUri]))).toThrow(
+    /^Invalid or unsupported Bitwarden data at item 2 \(login\.uris\[1\]\.match\)\. No items were imported\.$/
+  );
+  expect(() =>
+    parseBitwardenJson(file([{ ...login, login: { ...login.login, "secret-key-name": "secret" } }]))
+  ).toThrow(
+    /^Invalid or unsupported Bitwarden data at item 1 \(login\[unknown field\]\)\. No items were imported\.$/
+  );
+});
+
+it("preserves passkeys in JSON and rejects CSV export instead of dropping them", () => {
+  const fido2Credentials = [
+    {
+      credentialId: "synthetic-id",
+      keyType: "public-key",
+      keyAlgorithm: "ECDSA",
+      keyCurve: "P-256",
+      keyValue: "synthetic-key",
+      rpId: "example.test",
+      counter: "0",
+      discoverable: "false",
+      creationDate: date,
+    },
+  ];
+  const snapshot = parseBitwardenJson(
+    JSON.stringify({ items: [{ type: 1, name: "Passkey login", login: { fido2Credentials } }] })
+  );
+  expect(parseBitwardenJson(encodeBitwardenJson(snapshot)).items[0]).toMatchObject({
+    fido2Credentials,
+  });
+  expect(() => encodeBitwardenCsv(snapshot)).toThrow("CSV cannot keep passkeys");
+});
 
 it("rejects encrypted, malformed, and orphaned imports", () => {
   expect(() => parseBitwardenJson("{")).toThrow("not valid JSON");

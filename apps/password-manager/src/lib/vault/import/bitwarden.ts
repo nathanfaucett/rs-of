@@ -2,6 +2,7 @@ import * as v from "valibot";
 import { type ItemSnapshot, validateItemSnapshot } from "../folder";
 import {
   CardDetailsSchema,
+  Fido2CredentialSchema,
   FieldType,
   IdentityDetailsSchema,
   type Secret,
@@ -68,7 +69,7 @@ const itemSchema = v.variant("type", [
           })
         )
       ),
-      fido2Credentials: empty,
+      fido2Credentials: v.nullish(v.array(Fido2CredentialSchema)),
       httpAuthenticationEnabled: v.nullish(v.literal(false)),
     }),
   }),
@@ -115,8 +116,22 @@ function parseBitwardenData(data: unknown): ItemSnapshot {
       (section === "items" || section === "folders") && typeof entry === "number"
         ? ` at ${section === "items" ? "item" : "folder"} ${entry + 1}`
         : "";
+    if (!location) {
+      throw new BitwardenFormatError(
+        "Invalid or unsupported Bitwarden data. No items were imported."
+      );
+    }
+    // Valibot marks unknown keys with origin "key". Never include their names.
+    const field = path
+      ?.slice(2)
+      .map(({ key, origin }) =>
+        origin === "key" ? "[unknown field]" : typeof key === "number" ? `[${key + 1}]` : `.${key}`
+      )
+      .join("")
+      .replace(/^\./, "");
+    const detail = field ? ` (${field})` : "";
     throw new BitwardenFormatError(
-      `Invalid or unsupported Bitwarden data${location}. No items were imported.`
+      `Invalid or unsupported Bitwarden data${location}${detail}. No items were imported.`
     );
   }
   const folderIds = new Map<string, string>();
@@ -158,6 +173,9 @@ function parseBitwardenData(data: unknown): ItemSnapshot {
           username: item.login.username ?? null,
           secret: item.login.password ?? null,
           totp: item.login.totp ?? null,
+          fido2Credentials: item.login.fido2Credentials?.length
+            ? item.login.fido2Credentials
+            : undefined,
           uris: (item.login.uris ?? []).map(({ uri, match }) => ({
             uri,
             match: match == null ? null : matches[match],
@@ -191,6 +209,7 @@ function encodeItemDetails(item: Secret) {
           username: item.username ?? null,
           password: item.secret ?? null,
           totp: item.totp ?? null,
+          fido2Credentials: item.fido2Credentials,
           uris: item.uris.map(({ uri, match }) => ({
             uri,
             match: match == null ? null : matches.indexOf(match),
@@ -410,6 +429,7 @@ export function encodeBitwardenCsv({ folders, items }: ItemSnapshot): string {
     )
       fail("Bitwarden CSV cannot keep these custom fields without changing them.");
     const login = item.kind === "login" ? item : null;
+    if (login?.fido2Credentials?.length) fail("Bitwarden CSV cannot keep passkeys.");
     if (
       login?.uris.some(
         ({ uri, match }) =>

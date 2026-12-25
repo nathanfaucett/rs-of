@@ -1,17 +1,17 @@
 <script lang="ts">
-import { CreditCard, FolderKanban, Grid, HardDrive, IdCard, Key, KeyRound, Star, X } from "@lucide/svelte";
+import { CreditCard, Grid, HardDrive, IdCard, Key, KeyRound, Star, X } from "@lucide/svelte";
 import { Button, Card, Checkbox, FormField, Select } from "@ofsdk/ui";
 
-import type { ItemSort, ItemTypeFilter } from "$lib/vault/secrets/search";
+import type { Snippet } from "svelte";
+import type { ItemSort, ItemTypeFilter } from "../search";
 
 interface Props {
-	folders: { id: string; label: string }[];
+	folderActions: Snippet;
 	folderFilter: string;
 	searchText: string;
 	itemType: ItemTypeFilter;
 	favoritesOnly: boolean;
 	sort: ItemSort;
-	onFolderFilterChange: (id: string) => void;
 	onItemTypeChange: (v: ItemTypeFilter) => void;
 	onFavoritesOnlyChange: (v: boolean) => void;
 	onSortChange: (v: ItemSort) => void;
@@ -19,13 +19,12 @@ interface Props {
 }
 
 let {
-	folders,
+	folderActions,
 	folderFilter,
 	searchText,
 	itemType,
 	favoritesOnly,
 	sort,
-	onFolderFilterChange,
 	onItemTypeChange,
 	onFavoritesOnlyChange,
 	onSortChange,
@@ -53,16 +52,9 @@ const sortOptions = $derived([
 
 const hasActiveFilters = $derived(searchText || folderFilter !== "all" || itemType !== "all" || favoritesOnly || sort !== "favorites");
 
-const folderChoices = $derived([
-	{ id: "all", label: "All items" },
-	{ id: "unfiled", label: "Unfiled" },
-	...folders
-]);
-
 </script>
 
-<aside aria-label="Filters" class="hidden w-full min-w-0 lg:block">
-	<Card title="Filters">
+<Card title="Filters">
 		{#snippet actions()}
 			{#if hasActiveFilters}
 				<Button variant="ghost" size="sm" type="button" aria-label="Clear filters" onclick={onClearFilters}>
@@ -73,30 +65,7 @@ const folderChoices = $derived([
 		{/snippet}
 
 		<div class="flex flex-col gap-5">
-			<section aria-label="Folders" class="flex flex-col gap-1">
-				<h3 class="px-2 text-xs font-medium text-muted-foreground">Folders</h3>
-				<div class="flex max-h-48 flex-col gap-0.5 overflow-y-auto">
-					{#each folderChoices as folder (folder.id)}
-						<button
-							class="flex w-full items-center gap-2 rounded-lg px-2 py-1.5 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring text-foreground transition-colors hover:bg-accent hover:text-accent-foreground aria-pressed:bg-accent aria-pressed:text-accent-foreground"
-							type="button"
-							onclick={() => onFolderFilterChange(folder.id)}
-							aria-pressed={folderFilter === folder.id}
-						>
-							<span class="flex size-5 shrink-0 items-center justify-center text-muted-foreground">
-								<FolderKanban class="size-4" aria-hidden="true" />
-							</span>
-							<span class="min-w-0 flex-1 wrap-anywhere">{folder.label}</span>
-							{#if folderFilter === folder.id}
-								<span class="text-primary" aria-hidden="true">✓</span>
-							{/if}
-						</button>
-					{/each}
-					{#if folders.length === 0}
-						<p class="px-2 py-1 text-xs text-muted-foreground">No folders yet</p>
-					{/if}
-				</div>
-			</section>
+			{@render folderActions()}
 
 			<section aria-label="Item types" class="flex flex-col gap-1">
 				<h3 class="px-2 text-xs font-medium text-muted-foreground">Item types</h3>
@@ -147,5 +116,4 @@ const folderChoices = $derived([
 				{/snippet}
 			</FormField>
 		</div>
-	</Card>
-</aside>
+</Card>

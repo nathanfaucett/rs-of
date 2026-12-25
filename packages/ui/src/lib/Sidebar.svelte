@@ -1,8 +1,7 @@
 <script lang="ts" module>
     import type { Component, Snippet } from "svelte";
 
-    export interface SidebarItem {
-        href: string;
+    interface SidebarEntry {
         label: string;
         /** Shorter text for the mobile bottom bar. */
         mobileLabel?: string;
@@ -15,6 +14,12 @@
         /** Hide an item without changing the nav order. */
         visible?: boolean;
     }
+
+    interface SidebarLink extends SidebarEntry {
+        href: string;
+    }
+
+    export type SidebarItem = SidebarLink | (SidebarEntry & { children: SidebarLink[] });
 
     export interface SidebarProps {
         items: SidebarItem[];
@@ -41,6 +46,7 @@
 </script>
 
 <script lang="ts">
+    import ChevronDown from "@lucide/svelte/icons/chevron-down";
     import ChevronLeft from "@lucide/svelte/icons/chevron-left";
     import ChevronRight from "@lucide/svelte/icons/chevron-right";
     import { untrack } from "svelte";
@@ -86,6 +92,50 @@
         collapsed = !collapsed;
     }
 </script>
+
+{#snippet destination(item: SidebarItem, mobile: boolean)}
+    {@const iconOnly = !mobile && collapsed}
+    {@const control = cn(
+        "flex min-w-0 items-center rounded-lg font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        mobile ? "min-h-12 flex-col justify-center gap-1 px-3 text-xs" : "min-h-10 gap-3 px-3 text-sm",
+        iconOnly && "justify-center",
+        item.active ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground",
+    )}
+    {#snippet caption()}
+        <item.icon class={mobile ? "size-5 shrink-0" : "size-4 shrink-0"} aria-hidden="true" />
+        <span class={iconOnly ? "sr-only" : "truncate"}>{mobile ? (item.mobileLabel ?? item.label) : item.label}</span>
+    {/snippet}
+    {#if "children" in item}
+        <details class={cn("group/nav", mobile ? "relative" : !collapsed && "w-full")} open={!mobile && item.active}>
+            <summary class={cn(control, "cursor-pointer list-none [&::-webkit-details-marker]:hidden")} title={iconOnly ? item.label : undefined}>
+                {@render caption()}
+                {#if !mobile && !collapsed}
+                    <ChevronDown class="ml-auto size-4 shrink-0 group-open/nav:rotate-180" aria-hidden="true" />
+                {/if}
+            </summary>
+            <ul class={cn(
+                "m-0 list-none p-1",
+                mobile ? "absolute bottom-full left-0 z-20 mb-2 w-max rounded-lg border bg-card shadow-lg" : collapsed ? "" : "ml-5 border-l pl-2",
+            )}>
+                {#each item.children.filter((child) => child.visible !== false) as child (child.href)}
+                    <li>
+                        <a href={child.href} aria-current={child.active ? "page" : undefined}
+                            title={iconOnly ? child.label : undefined}
+                            class={cn("flex min-h-10 items-center gap-2 rounded-lg px-2 text-sm text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-primary/10 aria-[current=page]:text-primary", iconOnly && "justify-center")}
+                            onclick={(event) => { if (mobile) event.currentTarget.closest("details")?.removeAttribute("open"); }}>
+                            <child.icon class="size-4 shrink-0" aria-hidden="true" />
+                            <span class={iconOnly ? "sr-only" : undefined}>{child.label}</span>
+                        </a>
+                    </li>
+                {/each}
+            </ul>
+        </details>
+    {:else}
+        <a href={item.href} aria-current={item.active ? "page" : undefined} title={iconOnly ? item.label : undefined} class={control}>
+            {@render caption()}
+        </a>
+    {/if}
+{/snippet}
 
 <a
     class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-card focus:p-3"
@@ -134,28 +184,8 @@
                 class={cn("flex flex-col gap-1", collapsed && "items-center")}
                 aria-label={label}
             >
-                {#each shownItems as item (item.href)}
-                    {@const active = item.active}
-                    <a
-                        href={item.href}
-                        aria-current={active ? "page" : undefined}
-                        aria-label={collapsed ? item.label : undefined}
-                        title={collapsed ? item.label : undefined}
-                        class={cn(
-                            "group relative flex min-h-10 min-w-0 items-center gap-3 rounded-lg px-3 text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            collapsed && "justify-center",
-                            active
-                                ? "bg-primary/10 text-primary"
-                                : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                        )}
-                    >
-                        <item.icon class="size-4 shrink-0" aria-hidden="true" />
-                        {#if collapsed}
-                            <span class="sr-only">{item.label}</span>
-                        {:else}
-                            <span class="truncate">{item.label}</span>
-                        {/if}
-                    </a>
+                {#each shownItems as item (item.label)}
+                    {@render destination(item, false)}
                 {/each}
             </nav>
             {#if railSection}{@render railSection()}{/if}
@@ -241,23 +271,8 @@
                 )}
                 style="grid-template-columns: repeat({shownItems.length}, minmax(0, 1fr))"
             >
-                {#each shownItems as item (item.href)}
-                    {@const active = item.active}
-                    <a
-                        href={item.href}
-                        aria-current={active ? "page" : undefined}
-                        class={cn(
-                            "flex min-h-12 flex-col items-center justify-center gap-1 rounded-lg px-3 text-xs font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                            active
-                                ? "bg-primary/10 text-primary"
-                                : "text-muted-foreground hover:bg-accent hover:text-foreground",
-                        )}
-                    >
-                        <item.icon class="size-5 shrink-0" aria-hidden="true" />
-                        <span class="truncate">
-                            {item.mobileLabel ?? item.label}
-                        </span>
-                    </a>
+                {#each shownItems as item (item.label)}
+                    {@render destination(item, true)}
                 {/each}
             </nav>
         {/if}

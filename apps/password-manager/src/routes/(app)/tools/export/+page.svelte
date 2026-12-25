@@ -9,11 +9,8 @@ let vault = $derived(vaultStateModule.vaultData?.vault);
 <svelte:head><title>Export vault | Password Manager</title></svelte:head>
 
 <div class="grid gap-4">
-	<a class="w-fit underline" href={resolve("/settings")}>Back to settings</a>
+	<a class="w-fit underline" href={resolve("/vault")}>Back to vault</a>
 	{#if vault}
 		{#key vault}<BitwardenTransfer {vault} mode="export" />{/key}
-	{:else}
-		<p>Unlock a vault to export its items.</p>
-		<a class="w-fit underline" href={resolve("/")}>Back to vault selector</a>
 	{/if}
 </div>

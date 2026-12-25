@@ -20,6 +20,8 @@ export { checkboxGroupVariants, checkboxVariants } from "./checkbox-variants";
 export { default as DeviceSettings } from "./DeviceSettings.svelte";
 export type { DialogProps } from "./Dialog.svelte";
 export { default as Dialog } from "./Dialog.svelte";
+export type { DropdownMenuItem } from "./DropdownMenu.svelte";
+export { default as DropdownMenu } from "./DropdownMenu.svelte";
 export type {
   DeviceSettingsProps,
   DeviceSyncMode,

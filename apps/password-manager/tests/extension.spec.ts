@@ -182,7 +182,10 @@ test("transfers password-protected Bitwarden JSON between extension profiles", a
     await popup.getByLabel("Username", { exact: true }).fill("synthetic-user");
     await popup.getByRole("button", { name: "Create item" }).click();
     await expect(popup.getByText("Synthetic login", { exact: true }).first()).toBeVisible();
-    await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup
+      .getByRole("navigation", { name: "Main navigation" })
+      .getByText("Tools", { exact: true })
+      .click();
     await popup.getByRole("link", { name: "Export vault" }).click();
     await popup.getByLabel("File format").selectOption("encrypted");
     await popup.getByLabel("Vault master password").fill(masterPassword);
@@ -201,7 +204,10 @@ test("transfers password-protected Bitwarden JSON between extension profiles", a
   try {
     const { popup } = destination;
     await createVaultInPopup(popup, "Transfer destination");
-    await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup
+      .getByRole("navigation", { name: "Main navigation" })
+      .getByText("Tools", { exact: true })
+      .click();
     await popup.getByRole("link", { name: "Import items" }).click();
     await popup.getByLabel("File format").selectOption("encrypted");
     await popup.getByLabel("Bitwarden file").setInputFiles(exportPath);
@@ -684,7 +690,9 @@ test("the popup opens the full extension app in a tab", async ({
     await popup.getByRole("link", { name: "Open full app in a tab" }).click();
     const tab = await tabOpened;
     await expect(tab).toHaveURL(/\/vault$/);
-    await expect(tab.getByRole("link", { name: "Generate", exact: true })).toBeVisible();
+    await expect(
+      tab.getByRole("navigation", { name: "Main navigation" }).getByText("Tools", { exact: true })
+    ).toBeVisible();
     await expect(tab.getByRole("link", { name: "Open full app in a tab" })).toHaveCount(0);
   } finally {
     await context.close();
@@ -1253,7 +1261,11 @@ test("generator actions fill the selected field at the chosen length", async ({
   });
   try {
     await createVaultInPopup(popup, "Generator vault");
-    await popup.getByRole("link", { name: "Generate", exact: true }).click();
+    await popup
+      .getByRole("navigation", { name: "Main navigation" })
+      .getByText("Tools", { exact: true })
+      .click();
+    await popup.getByRole("link", { name: "Password generator", exact: true }).click();
     await popup.getByLabel("Length", { exact: true }).fill("27");
     await popup.getByRole("button", { name: "Use this length for browser fill" }).click();
     await expect(popup.getByText("Browser fill length saved.")).toBeVisible();
