@@ -62,7 +62,9 @@ It does not send requests to an ofdb service or create a local engine. Supported
 values are UUID, boolean, signed integer, floating point, text, binary, JSON,
 and null. PostgreSQL-specific types, including NUMERIC results from BIGINT sums,
 return `Unsupported` rather than silently narrowing values. Existing SQL-parser
-limits still apply; typed statements can express more than SQL-text translation.
+limits still apply. Typed statements can express more than SQL-text translation.
+PostgreSQL uses its table defaults for omitted values, including UUID keys.
+Supply UUID keys explicitly unless the PostgreSQL table has a default.
 
 Each transaction uses a dedicated serializable PostgreSQL connection. Reads use
 one snapshot from the first statement and see their own writes. Dropping the
@@ -86,8 +88,8 @@ Call `Client::migrate` to apply application schema changes. Connecting does not
 run migrations. The migration runner reads PostgreSQL catalog metadata and
 records each version in the same transaction as the application changes.
 Supported DDL includes creating and dropping tables and named indexes, and
-adding, dropping, or renaming one column or renaming one table per
-`ALTER TABLE` statement. An unsupported statement fails the migration. Existing
+adding one column per SQL-text `ALTER TABLE` statement. Typed statements also
+support dropping or renaming one column or renaming one table. An unsupported statement fails the migration. Existing
 PostgreSQL databases keep their data and must supply matching migration history
 to recognize prior migrations. There is no automatic import from embedded
 formats and no change to persisted formats or wire protocols.

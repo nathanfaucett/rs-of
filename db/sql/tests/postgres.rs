@@ -212,7 +212,7 @@ async fn postgres_migrations_are_explicit_and_transactional() {
         Migration::new(
             2,
             "add label",
-            "ALTER TABLE postgres_migration_entries ADD COLUMN label TEXT DEFAULT 'O''Brien'; ALTER TABLE postgres_migration_entries DROP COLUMN obsolete; CREATE INDEX postgres_migration_label ON postgres_migration_entries (label)",
+            "ALTER TABLE postgres_migration_entries ADD COLUMN label TEXT DEFAULT 'O''Brien'; CREATE INDEX postgres_migration_label ON postgres_migration_entries (label)",
         ),
     ];
     let failed = [
@@ -246,6 +246,16 @@ async fn postgres_migrations_are_explicit_and_transactional() {
         [] as [u32; 0],
     );
 
+    client
+        .execute(vec![ofdb_sql::Statement::DataDefinition(
+            ofdb_sql::DataDefinition::AlterTable {
+                table_name: "postgres_migration_entries".into(),
+                operations: vec![ofdb_sql::AlterTableOperation::DropColumn("obsolete".into())],
+                if_exists: false,
+            },
+        )])
+        .await
+        .expect("drop the obsolete column with typed DDL");
     let schema = client
         .schema(&["postgres_migration_entries"], None)
         .await

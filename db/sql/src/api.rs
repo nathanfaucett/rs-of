@@ -1,9 +1,10 @@
 #[cfg(feature = "macros")]
 pub use macros::FromRow;
 pub use query::{
-    DataDefinition, Query, QueryAggregate, QueryColumn, QueryDelete, QueryError, QueryErrorKind,
-    QueryExpr, QueryExprValue, QueryFrom, QueryInsert, QueryParams, QueryResult, QuerySelect,
-    QueryUpdate, QueryUpdateAssignment, Statement, TranslateError, Translator,
+    AlterTableOperation, DataDefinition, Query, QueryAggregate, QueryColumn, QueryDelete,
+    QueryError, QueryErrorKind, QueryExpr, QueryExprValue, QueryFrom, QueryInsert, QueryParams,
+    QueryResult, QuerySelect, QueryUpdate, QueryUpdateAssignment, Statement, TranslateError,
+    Translator,
 };
 pub use schema::{IndexSchema, SchemaSnapshot, TableSchema};
 #[cfg(feature = "server")]
