@@ -28,6 +28,7 @@ mod sync;
 mod transport;
 
 mod content;
+mod content_adapter;
 mod root;
 
 #[cfg(all(target_arch = "wasm32", feature = "browser"))]
@@ -37,6 +38,7 @@ pub mod browser_api;
 #[cfg(all(target_arch = "wasm32", feature = "browser"))]
 mod browser_sync;
 
+pub use content_adapter::{ContentAdapter, ContentRevision};
 pub use error::Error;
 pub use file_meta::{FileEntryMeta, FileKind, FileMeta};
 pub use ofdb_kv::{SyncConfig, SyncRole};

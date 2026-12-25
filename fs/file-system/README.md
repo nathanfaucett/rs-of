@@ -51,3 +51,20 @@ File Entry metadata requires `content_digest`: SHA-256 of the complete revision 
 Native and browser writes hash the exact staged bytes. Rename preserves the digest and checks any local copy it stages. Fetch, including Storage uploads, checks all staged bytes against the current File Entry before publication. A mismatch discards the stage, does not change metadata or replace retained bytes, and returns an integrity error. Metadata already synchronized before the transfer remains synchronized; its content stays unavailable until a valid fetch succeeds.
 
 The digest detects corruption and inconsistency between metadata and bytes. It does not authenticate an authorized metadata author who can change both, does not check every local read, and does not replace application encryption. The unreleased persisted schema and sync wire formats changed without migration or a legacy path.
+
+## External content adapters
+
+Native Rust and browser Rust/WASM can publish and fetch a current file revision
+through a caller-supplied content adapter. The adapter receives the file ID,
+revision ID, and expected digest. The caller selects the File System scope,
+authorizes each operation, and supplies a byte limit. The adapter enforces its
+transfer deadline and bounds downloads before buffering them. These operations
+buffer one bounded revision in memory.
+
+Publication requires a Full path and locally retained bytes that match the
+complete digest. Fetch checks the current revision and stages and verifies the
+complete response before retaining it. An explicit fetch can retain bytes for
+a Passthrough path, as a peer fetch can. It leaves the Residency rule unchanged.
+Metadata exchange continues independently and does not establish content
+availability. The adapter seam changes no persisted format or wire protocol.
+The TypeScript wrapper continues to use ordered peer transfers.

@@ -835,6 +835,7 @@ fn errno(error: Error) -> Errno {
             libc::EINVAL
         }
         Error::Io(error) => return Errno::from(error),
+        Error::ContentTooLarge => libc::EFBIG,
         Error::ContentUnavailable
         | Error::ContentIntegrity
         | Error::Offline

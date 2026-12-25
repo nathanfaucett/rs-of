@@ -33,9 +33,10 @@ impl From<Error> for JsValue {
             | Error::PermissionDenied
             | Error::Cancelled => "rejected",
             Error::PassthroughWrite | Error::UnsupportedSyncProtocolVersion(_) => "unsupported",
-            Error::InvalidReadLength | Error::InvalidScanLimit | Error::SyncFrameTooLarge => {
-                "limit-exceeded"
-            }
+            Error::InvalidReadLength
+            | Error::InvalidScanLimit
+            | Error::SyncFrameTooLarge
+            | Error::ContentTooLarge => "limit-exceeded",
             Error::Offline | Error::NoPeers | Error::NoReachableProvider => "connect",
             Error::InvalidSyncFrame(_) => "protocol",
             Error::ContentUnavailable
