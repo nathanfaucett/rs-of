@@ -1,7 +1,9 @@
+use std::env::{temp_dir, var_os};
+use std::fs::remove_file;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::{Child, Command, Stdio};
+use std::process::{Child, Command, Stdio, id};
 use std::thread::sleep;
 use std::time::Duration;
 
@@ -11,7 +13,7 @@ struct DatabaseFile(PathBuf);
 
 impl Drop for DatabaseFile {
     fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+        let _ = remove_file(&self.0);
     }
 }
 
@@ -25,16 +27,15 @@ impl Drop for Server {
 #[tokio::test]
 #[ignore = "requires OF_TEST_REDIS_CLI and local TCP sockets"]
 async fn redis_cli_uses_the_kv_subset() {
-    let cli = std::env::var_os("OF_TEST_REDIS_CLI").expect("set OF_TEST_REDIS_CLI");
+    let cli = var_os("OF_TEST_REDIS_CLI").expect("set OF_TEST_REDIS_CLI");
     let port = TcpListener::bind("127.0.0.1:0")
         .expect("reserve a local port")
         .local_addr()
         .expect("read the local port")
         .port()
         .to_string();
-    let database =
-        DatabaseFile(std::env::temp_dir().join(format!("ofdb-redis-{}.redb", std::process::id())));
-    let _ = std::fs::remove_file(&database.0);
+    let database = DatabaseFile(temp_dir().join(format!("ofdb-redis-{}.redb", id())));
+    let _ = remove_file(&database.0);
     {
         let db = ofdb_kv::Database::open(&database.0).expect("open the seed database");
         let client = db.client();
@@ -45,8 +46,8 @@ async fn redis_cli_uses_the_kv_subset() {
         client
             .set("integer", 7_i64, None)
             .await
-            .expect("seed a typed value");
-    }
+            .expect("seed a typed value")
+    };
     let mut server = start_server(&database.0, &port);
     let run = |commands: &str| {
         let mut child = Command::new(&cli)
@@ -72,7 +73,7 @@ async fn redis_cli_uses_the_kv_subset() {
         sleep(Duration::from_millis(20));
     }
     assert_eq!(run("PING\n"), "PONG\n");
-    check_commands(&run);
+    check_commands(run);
     check_request_limits(&port);
     drop(server);
 
@@ -176,6 +177,10 @@ fn check_request_limits(port: &str) {
     assert_eq!(replies, "+PONG\r\n".repeat(4096));
 }
 
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "commit consumes the transaction"
+)]
 async fn verify_persisted_values_and_seed_scan(database: &Path) {
     let db = ofdb_kv::Database::open(database).expect("reopen the Redis database");
     let client = db.client();
