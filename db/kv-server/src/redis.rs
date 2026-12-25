@@ -10,7 +10,7 @@ use tokio::net::{TcpListener, TcpStream};
 use tokio::task::JoinSet;
 use tokio::time::timeout;
 
-use crate::redis_command::{Command, error, execute, parse, simple};
+use crate::redis_command::{Command, error, execute, parse, pong, simple};
 use crate::redis_frame;
 use crate::server::{current_time_millis, storage_error_kind};
 
@@ -137,7 +137,7 @@ where
                 queue.commands.push(command);
                 simple("QUEUED")
             } else if let Command::Ping(message) = command {
-                crate::redis_command::pong(message)
+                pong(message)
             } else {
                 run(store, configure, vec![command], false).await
             }

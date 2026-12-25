@@ -323,7 +323,7 @@ pub fn status_from_error(error: impl Error + 'static) -> Status {
     Status::with_details(Code::Internal, message, Bytes::from(details))
 }
 
-pub fn storage_error_kind(error: &BTreeError) -> proto::ErrorKind {
+pub const fn storage_error_kind(error: &BTreeError) -> proto::ErrorKind {
     match error {
         BTreeError::InvalidDocument => proto::ErrorKind::InvalidDocument,
         BTreeError::TypeMismatch => proto::ErrorKind::TypeMismatch,

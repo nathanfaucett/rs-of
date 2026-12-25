@@ -61,7 +61,7 @@ fn parse_key(bytes: &[u8]) -> Result<String, &'static str> {
     }
     str::from_utf8(bytes)
         .map(str::to_owned)
-        .map_err(|_| "ERR keys must be UTF-8")
+        .map_err(|_invalid_utf8| "ERR keys must be UTF-8")
 }
 
 fn parse_expiry(unit: &[u8], ttl: &[u8]) -> Result<i64, &'static str> {

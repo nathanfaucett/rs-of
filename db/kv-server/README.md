@@ -51,3 +51,9 @@ can leave the commit outcome unknown. Disconnect discards an unexecuted queue.
 Other commands and options return an error. The subset excludes RESP3 negotiation,
 authentication, database selection, WATCH, Lua, clustering, eviction, Redis
 replication, and collection operations.
+
+Run the TCP acceptance test with a Redis CLI available on the test host.
+
+```sh
+OF_TEST_REDIS_CLI=redis-cli cargo test -p ofdb-kv-server-cli --test redis -- --ignored
+```

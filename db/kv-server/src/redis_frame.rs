@@ -35,7 +35,9 @@ pub async fn read(reader: &mut (impl AsyncBufRead + Unpin)) -> io::Result<Option
             return Err(invalid_frame());
         }
     }
-    let Some((Frame::Array(fields), consumed)) = decode(&wire).map_err(|_| invalid_frame())? else {
+    let Some((Frame::Array(fields), consumed)) =
+        decode(&wire).map_err(|_malformed| invalid_frame())?
+    else {
         return Err(invalid_frame());
     };
     if consumed != wire.len() {

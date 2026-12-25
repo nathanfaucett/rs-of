@@ -28,6 +28,8 @@ use btree::BTree;
 #[cfg(feature = "in-memory")]
 use btree::InMemoryBTree;
 use kv_store::KvStore;
+#[cfg(all(feature = "server", feature = "redb"))]
+use tokio::net::TcpListener;
 use uuid::Uuid;
 
 use value::Value;
@@ -543,6 +545,10 @@ impl Database {
             )
             .into());
         }
+        #[allow(
+            clippy::manual_let_else,
+            reason = "the match is exhaustive with either one or multiple backends"
+        )]
         let store = match &self.storage {
             Storage::Redb(store) => store,
             #[cfg(any(
@@ -555,7 +561,7 @@ impl Database {
                 );
             }
         };
-        let listener = tokio::net::TcpListener::bind(address).await?;
+        let listener = TcpListener::bind(address).await?;
         store
             .hosting(async {
                 let backend = store.hosting_backend().await?;
