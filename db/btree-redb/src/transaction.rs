@@ -201,16 +201,7 @@ impl NativeWriteTransaction {
     #[inline(never)]
     fn read_value<K: RedbKey, V: RedbValue>(&self, name: &str, key: &K) -> BTreeResult<Option<V>> {
         if let WriteBackend::Shared(transaction) = &self.backend {
-            let value = transaction.get::<K, V>(name, key)?;
-            if let Some(value) = &value {
-                self.read_budget.charge(
-                    K::as_bytes(key)
-                        .as_ref()
-                        .len()
-                        .saturating_add(V::as_bytes(value).as_ref().len()),
-                )?;
-            }
-            return Ok(value);
+            return transaction.get::<K, V>(name, key, &self.read_budget);
         }
         let Some(table) = self.open_existing_table::<K, V>(name)? else {
             return Ok(None);
@@ -364,6 +355,17 @@ where
             name: name.into(),
             _phantom_marker: PhantomData,
         }
+    }
+}
+
+impl<K, V> RedbBTreeTransaction<K, V> {
+    /// Sets the cumulative native read budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the budget has already been set.
+    pub const fn set_read_limits(&mut self, entries: usize, bytes: usize) -> BTreeResult<()> {
+        self.tx.read_budget.set(entries, bytes)
     }
 }
 

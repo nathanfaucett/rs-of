@@ -72,6 +72,17 @@ impl BTree<Vec<u8>, Vec<u8>> for RedbByteBTree {
 #[derive(Debug)]
 pub struct RedbByteBTreeTransaction(RedbBTreeTransaction<Bytes, Vec<u8>>);
 
+impl RedbByteBTreeTransaction {
+    /// Sets the cumulative native read budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the budget has already been set.
+    pub const fn set_read_limits(&mut self, entries: usize, bytes: usize) -> BTreeResult<()> {
+        self.0.set_read_limits(entries, bytes)
+    }
+}
+
 impl BTreeRead<Vec<u8>, Vec<u8>> for RedbByteBTreeTransaction {
     async fn get(&self, key: &Vec<u8>) -> BTreeResult<Option<Vec<u8>>> {
         self.0.get(&Bytes(key.clone())).await

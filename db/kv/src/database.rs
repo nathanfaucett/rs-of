@@ -521,6 +521,56 @@ impl Database {
         }
     }
 
+    /// Serves the Redis RESP2 subset for a redb database on a loopback TCP address.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsupported backend, a non-loopback address, listener failure,
+    /// or hosting failure.
+    #[cfg(all(feature = "server", feature = "redb"))]
+    pub async fn serve_redis(
+        &self,
+        address: SocketAddr,
+        shutdown: impl Future<Output = ()> + Send + 'static,
+    ) -> Result<(), Box<dyn StdError + Send + Sync>> {
+        const MAX_READ_ENTRIES: usize = 1024;
+        const MAX_READ_BYTES: usize = 8 * 1024 * 1024;
+
+        if !address.ip().is_loopback() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Redis requires a loopback address",
+            )
+            .into());
+        }
+        let store = match &self.storage {
+            Storage::Redb(store) => store,
+            #[cfg(any(
+                feature = "in-memory",
+                all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
+            ))]
+            _ => {
+                return Err(
+                    io::Error::new(io::ErrorKind::Unsupported, "Redis requires redb").into(),
+                );
+            }
+        };
+        let listener = tokio::net::TcpListener::bind(address).await?;
+        store
+            .hosting(async {
+                let backend = store.hosting_backend().await?;
+                let serving = kv_server::serve_redis(
+                    listener,
+                    backend.clone(),
+                    |tx| tx.set_read_limits(MAX_READ_ENTRIES, MAX_READ_BYTES),
+                    shutdown,
+                );
+                drop(backend);
+                serving.await.map_err(Into::into)
+            })
+            .await?
+    }
+
     #[cfg(all(feature = "server", unix))]
     /// Serves KV requests over a Unix socket until shutdown.
     ///

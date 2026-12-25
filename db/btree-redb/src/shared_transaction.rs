@@ -10,7 +10,7 @@ use redb::{ReadableDatabase, ReadableTable, TableDefinition, TableHandle};
 use std::{
     any::TypeId,
     collections::BTreeMap,
-    ops::RangeBounds,
+    ops::{Bound, RangeBounds},
     sync::{Arc, Mutex},
 };
 const VERSIONS: TableDefinition<&str, u64> = TableDefinition::new("ofdb.shared.versions");
@@ -108,13 +108,22 @@ impl SharedWriteTransaction {
         drop(tables);
         Ok(existed)
     }
-    pub fn get<K: RedbKey, V: RedbValue>(&self, name: &str, key: &K) -> BTreeResult<Option<V>> {
+    pub fn get<K: RedbKey, V: RedbValue>(
+        &self,
+        name: &str,
+        key: &K,
+        budget: &ReadBudget,
+    ) -> BTreeResult<Option<V>> {
         self.observe::<K, V>(name)?;
         let tables = self.tables.lock().expect("shared transaction tables lock");
         let table = tables.get(name).expect("observed table");
         let key_bytes = K::as_bytes(key);
+        let decode = |bytes: &[u8]| {
+            budget.charge(key_bytes.as_ref().len().saturating_add(bytes.len()))?;
+            Ok(V::from_bytes(bytes))
+        };
         if let Some(value) = table.writes.get(key_bytes.as_ref()) {
-            return Ok(value.as_ref().map(|bytes| V::from_bytes(bytes)));
+            return value.as_deref().map(decode).transpose();
         }
         if table.dropped {
             return Ok(None);
@@ -124,10 +133,11 @@ impl SharedWriteTransaction {
             .snapshot
             .open_table(TableDefinition::<Borrowed<Key<K>>, Borrowed<Value<V>>>::new(name))
         {
-            Ok(table) => Ok(table
-                .get(K::as_bytes(key).as_ref())
+            Ok(table) => table
+                .get(key_bytes.as_ref())
                 .map_err(BTreeError::custom)?
-                .map(|value| V::from_bytes(value.value()))),
+                .map(|value| decode(value.value()))
+                .transpose(),
             Err(redb::TableError::TableDoesNotExist(_)) => Ok(None),
             Err(error) => Err(BTreeError::custom(error)),
         }
@@ -148,13 +158,23 @@ impl SharedWriteTransaction {
                 .open_table(TableDefinition::<Borrowed<Key<K>>, Borrowed<Value<V>>>::new(name))
             {
                 Ok(table) => {
-                    for entry in table.iter().map_err(BTreeError::custom)? {
+                    let encode = |bound| match bound {
+                        Bound::Included(key) => Bound::Included(K::as_bytes(key).as_ref().to_vec()),
+                        Bound::Excluded(key) => Bound::Excluded(K::as_bytes(key).as_ref().to_vec()),
+                        Bound::Unbounded => Bound::Unbounded,
+                    };
+                    let start = encode(range.start_bound());
+                    let end = encode(range.end_bound());
+                    let rows = table
+                        .range::<&[u8]>((
+                            start.as_ref().map(Vec::as_slice),
+                            end.as_ref().map(Vec::as_slice),
+                        ))
+                        .map_err(BTreeError::custom)?;
+                    for entry in rows {
                         let (key, value) = entry.map_err(BTreeError::custom)?;
-                        let decoded = K::from_bytes(key.value());
-                        if range.contains(&decoded) {
-                            budget.charge(key.value().len().saturating_add(value.value().len()))?;
-                            entries.insert(decoded, V::from_bytes(value.value()));
-                        }
+                        budget.charge(key.value().len().saturating_add(value.value().len()))?;
+                        entries.insert(K::from_bytes(key.value()), V::from_bytes(value.value()));
                     }
                 }
                 Err(redb::TableError::TableDoesNotExist(_)) => {}

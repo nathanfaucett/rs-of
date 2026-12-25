@@ -1,6 +1,6 @@
 [package]
 name = "ofdb-kv-server"
-description = "gRPC server for ofdb KV stores"
+description = "gRPC and RESP2 servers for ofdb KV stores"
 version.workspace = true
 authors.workspace = true
 edition.workspace = true
@@ -21,11 +21,14 @@ kv-proto = { version = "0.1", path = "../kv-proto", package = "ofdb-kv-proto", d
 ] }
 
 # External dependencies
+redis-protocol = { version = "6.0", default-features = false, features = ["std", "resp2", "resp3"] }
 tokio = { version = "1.0", default-features = false, features = [
     "net",
     "rt",
     "macros",
     "sync",
+    "io-util",
+    "time",
 ] }
 tokio-stream = { version = "0.1", default-features = false, features = ["net"] }
 tonic = { version = "0.14", default-features = false, features = [
@@ -36,11 +39,11 @@ tonic = { version = "0.14", default-features = false, features = [
     "tls-ring",
 ] }
 
-[dev-dependencies]
-# Shared test values
+# Shared KV values
 value = { version = "0.1", path = "../value", package = "ofdb-value", default-features = false, features = [
 ] }
 
+[dev-dependencies]
 # Internal dependencies
 btree = { version = "0.1", path = "../btree", package = "ofdb-btree", default-features = false, features = [
     "in-memory",

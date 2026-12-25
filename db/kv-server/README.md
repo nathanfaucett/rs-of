@@ -1,0 +1,53 @@
+# Redis-compatible KV subset
+
+Run the standalone KV server in RESP2 mode on a trusted host.
+
+```sh
+cargo run -p ofdb-kv-server-cli -- --database kv.redb --address 127.0.0.1:6379 --redis
+redis-cli -h 127.0.0.1 -p 6379 SET greeting hello EX 60
+redis-cli -h 127.0.0.1 -p 6379 GET greeting
+```
+
+The listener accepts plaintext TCP on loopback only. All local clients can access
+the selected redb database. The CLI selects one protocol per process. Keep the
+database file in one process at a time. The adapter uses the existing KV value,
+expiry, generation, tombstone, and history formats. Existing KV files require no
+conversion.
+
+| Command | Behavior |
+| --- | --- |
+| `PING [message]` | Returns PONG or the message. |
+| `GET key` | Returns Blob or UTF-8 Text bytes. Missing and expired keys return null. Other KV values return `WRONGTYPE`. |
+| `SET key value [EX seconds\|PX milliseconds]` | Stores binary-safe Blob bytes. Replaces the entire value and clears any previous expiry unless an expiry is supplied. |
+| `DEL key [key ...]` | Tombstones visible keys of any type and returns their count. Missing, expired, and duplicate keys do not add to the count. |
+| `SCAN 0` | Returns cursor `0` and all visible UTF-8 keys in key order if the scan fits its budget. |
+| `MULTI`, `EXEC`, `DISCARD` | Queues supported commands, executes them in one KV transaction, or discards the queue. |
+
+The server applies expiry through the KV clock at the start of each command or
+batch. Expiry hides data without a tombstone. Explicit deletion and recreation
+use the KV generation rules.
+
+Command and argument errors during queueing cause `EXECABORT`. A command reply
+such as `WRONGTYPE` can appear in an otherwise committed EXEC array. A storage
+failure during execution rolls back the batch. Storage errors have the form
+`KVERR <KV error kind> storage operation failed`. A commit error or a lost reply
+can leave the commit outcome unknown. Disconnect discards an unexecuted queue.
+
+## Limits
+
+- 32 concurrent connections, 4,096 requests per connection, and 30 seconds to
+  read a request or write a response. At capacity the server closes new sockets.
+- Flat RESP2 arrays of 1 to 16 bulk strings. Up to 68 KiB per request, 64 KiB
+  per argument or GET value, and 1 KiB per UTF-8 key. Invalid or oversized frames
+  cause an error and close the connection.
+- Eight commands per transaction. Relative expiry must be positive and at most
+  30 days. Each execution admits at most 1,024 native read entries and 8 MiB of
+  encoded native reads. These budgets do not cap decompression, CPU time, or
+  process memory.
+- SCAN supports one complete pass of at most 128 KV generations, including
+  tombstones and expired generations. If the scan exceeds a limit it returns an
+  error. SCAN patterns, count hints, and continuation cursors are unavailable.
+
+Other commands and options return an error. The subset excludes RESP3 negotiation,
+authentication, database selection, WATCH, Lua, clustering, eviction, Redis
+replication, and collection operations.

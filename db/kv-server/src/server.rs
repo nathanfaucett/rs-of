@@ -315,19 +315,22 @@ pub fn current_time_millis() -> Result<i64, Status> {
 }
 
 pub fn status_from_error(error: impl Error + 'static) -> Status {
-    let kind = (&error as &dyn Error).downcast_ref::<BTreeError>().map_or(
-        proto::ErrorKind::Internal,
-        |error| match error {
-            BTreeError::InvalidDocument => proto::ErrorKind::InvalidDocument,
-            BTreeError::TypeMismatch => proto::ErrorKind::TypeMismatch,
-            BTreeError::Conflict => proto::ErrorKind::Conflict,
-            BTreeError::CommitFailed => proto::ErrorKind::CommitFailed,
-            BTreeError::RollbackFailed => proto::ErrorKind::RollbackFailed,
-            BTreeError::UnsupportedOperation => proto::ErrorKind::UnsupportedOperation,
-            BTreeError::Custom(_) => proto::ErrorKind::Storage,
-        },
-    );
+    let kind = (&error as &dyn Error)
+        .downcast_ref::<BTreeError>()
+        .map_or(proto::ErrorKind::Internal, storage_error_kind);
     let message = error.to_string();
     let details = proto::encode_error_details(kind, &message);
     Status::with_details(Code::Internal, message, Bytes::from(details))
+}
+
+pub fn storage_error_kind(error: &BTreeError) -> proto::ErrorKind {
+    match error {
+        BTreeError::InvalidDocument => proto::ErrorKind::InvalidDocument,
+        BTreeError::TypeMismatch => proto::ErrorKind::TypeMismatch,
+        BTreeError::Conflict => proto::ErrorKind::Conflict,
+        BTreeError::CommitFailed => proto::ErrorKind::CommitFailed,
+        BTreeError::RollbackFailed => proto::ErrorKind::RollbackFailed,
+        BTreeError::UnsupportedOperation => proto::ErrorKind::UnsupportedOperation,
+        BTreeError::Custom(_) => proto::ErrorKind::Storage,
+    }
 }

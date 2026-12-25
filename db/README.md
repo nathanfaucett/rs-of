@@ -38,6 +38,10 @@ Synchronization uses caller-supplied transport and authorization hooks. `ofdb` o
 
 Detailed invariants and protocol limits live in [database design](design.md).
 
+## Redis clients
+
+The standalone KV server offers a loopback [Redis RESP2 subset](kv-server/README.md) for redb databases.
+
 ## Development
 
 ```bash

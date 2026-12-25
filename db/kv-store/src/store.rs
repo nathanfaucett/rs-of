@@ -104,7 +104,20 @@ where
     ///
     /// Returns an error when the backend cannot begin a transaction.
     pub async fn transaction(&self) -> BTreeResult<KvTransaction<B::Transaction>> {
-        let inner = self.inner.transaction().await?;
+        self.transaction_with(|_| Ok(())).await
+    }
+
+    /// Starts a KV transaction with caller-supplied backend limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the backend cannot begin or configure the transaction.
+    pub async fn transaction_with(
+        &self,
+        configure: impl FnOnce(&mut B::Transaction) -> BTreeResult<()>,
+    ) -> BTreeResult<KvTransaction<B::Transaction>> {
+        let mut inner = self.inner.transaction().await?;
+        configure(&mut inner)?;
         Ok(KvTransaction {
             inner: AutomergeBTreeTransaction::new(
                 AutomergeChangeStore::new(inner),
@@ -213,17 +226,13 @@ where
         bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
         now: i64,
     ) -> BTreeResult<Vec<(String, Value)>> {
-        let documents = self.inner.range(bounds);
-        pin_mut!(documents);
-        let mut latest = BTreeMap::<String, (Uuid, AutoCommit)>::new();
-        while let Some(item) = documents.next().await {
-            let (id, document) = item?;
-            let (key, generation) = decode_document_id(&id)?;
-            latest.insert(key, (generation, document));
-        }
+        let latest = self
+            .latest_documents(bounds, usize::MAX)
+            .await?
+            .expect("an unlimited scan cannot exceed usize::MAX");
         latest
             .into_iter()
-            .try_fold(Vec::new(), |mut visible, (key, (_, document))| {
+            .try_fold(Vec::new(), |mut visible, (key, document)| {
                 let state = read_document(&document)?;
                 if !state.tombstone && state.expires_at.is_none_or(|expiry| now < expiry) {
                     visible.push((key, state.value.ok_or(BTreeError::InvalidDocument)?));
@@ -238,23 +247,55 @@ where
     ///
     /// Returns an error for storage or document decoding failure.
     pub async fn scan_all(&self, now: i64) -> BTreeResult<Vec<(String, Value)>> {
-        let documents = self.inner.range(..);
+        self.scan_bounds((Bound::Unbounded, Bound::Unbounded), now)
+            .await
+    }
+
+    /// Lists visible keys, or returns None if the scan exceeds its generation budget.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for storage or document decoding failure.
+    pub async fn scan_keys_bounded(
+        &self,
+        now: i64,
+        max_generations: usize,
+    ) -> BTreeResult<Option<Vec<String>>> {
+        let Some(latest) = self
+            .latest_documents((Bound::Unbounded, Bound::Unbounded), max_generations)
+            .await?
+        else {
+            return Ok(None);
+        };
+        let mut keys = Vec::new();
+        for (key, document) in latest {
+            let state = read_document(&document)?;
+            if !state.tombstone && state.expires_at.is_none_or(|expiry| now < expiry) {
+                keys.push(key);
+            }
+        }
+        Ok(Some(keys))
+    }
+
+    async fn latest_documents(
+        &self,
+        bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+        max_generations: usize,
+    ) -> BTreeResult<Option<BTreeMap<String, AutoCommit>>> {
+        let documents = self.inner.range(bounds);
         pin_mut!(documents);
-        let mut latest = BTreeMap::<String, (Uuid, AutoCommit)>::new();
+        let mut remaining = max_generations;
+        let mut latest = BTreeMap::new();
         while let Some(item) = documents.next().await {
             let (id, document) = item?;
-            let (key, generation) = decode_document_id(&id)?;
-            latest.insert(key, (generation, document));
+            let Some(next) = remaining.checked_sub(1) else {
+                return Ok(None);
+            };
+            remaining = next;
+            let (key, _) = decode_document_id(&id)?;
+            latest.insert(key, document);
         }
-        latest
-            .into_iter()
-            .try_fold(Vec::new(), |mut visible, (key, (_, document))| {
-                let state = read_document(&document)?;
-                if !state.tombstone && state.expires_at.is_none_or(|expiry| now < expiry) {
-                    visible.push((key, state.value.ok_or(BTreeError::InvalidDocument)?));
-                }
-                Ok(visible)
-            })
+        Ok(Some(latest))
     }
 
     /// Sets a value with an optional expiry.

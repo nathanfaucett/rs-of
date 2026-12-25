@@ -12,6 +12,10 @@ struct Args {
     #[arg(long, env = "OFDB_ADDR", default_value = "0.0.0.0:8080")]
     address: SocketAddr,
 
+    /// Serve the Redis RESP2 subset on a loopback address.
+    #[arg(long, conflicts_with_all = ["tls_cert", "tls_key", "tls_client_ca"])]
+    redis: bool,
+
     #[arg(long, env = "OFDB_TLS_CERT")]
     tls_cert: Option<PathBuf>,
 
@@ -29,13 +33,17 @@ async fn main() -> Result<(), Box<dyn Error + Send + Sync>> {
 
 async fn run(args: Args) -> Result<(), Box<dyn Error + Send + Sync>> {
     let database = Arc::new(ofdb_kv::Database::open(args.database)?);
+    let shutdown = async {
+        ctrl_c().await.expect("failed to listen for Ctrl-C");
+    };
+    if args.redis {
+        return database.serve_redis(args.address, shutdown).await;
+    }
     let identity = load_identity(args.tls_cert, args.tls_key)?;
     let client_ca = args.tls_client_ca.map(fs::read).transpose()?;
 
     database
-        .serve_tcp_with_client_ca(args.address, identity, client_ca, async {
-            ctrl_c().await.expect("failed to listen for Ctrl-C");
-        })
+        .serve_tcp_with_client_ca(args.address, identity, client_ca, shutdown)
         .await
 }
 
