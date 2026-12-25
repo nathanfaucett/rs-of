@@ -1,5 +1,6 @@
 import { openUserIdentity, type UserIdentity } from "../user-identity";
 import type { LockSettings } from "./lock";
+import { accountVault, bindAccountVault } from "./storage/account-vaults";
 import { localVaultDatabaseNames } from "./storage/local-databases";
 import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
 import { openVaultDatabase } from "./storage/shared-database";
@@ -28,6 +29,16 @@ export interface VaultSessionStatus {
   unlocked: VaultIdentity | null;
   lockSettings: LockSettings | null;
 }
+
+export type AccountCredential = (guard: () => void) => Promise<UserIdentity>;
+export type AccountLink = (
+  guard: () => void,
+  vault: VaultIdentity
+) => Promise<{
+  account: UserIdentity;
+  remoteName: string;
+  resourceId?: string;
+}>;
 
 export class VaultSession {
   private unlocked: {
@@ -112,8 +123,10 @@ export class VaultSession {
   async unlockVault(password: string, identity: VaultIdentity, request: string = this.generation) {
     this.requireGeneration(request);
     const local =
-      this.checkDeadline && (identity.subject ?? LOCAL_IDENTITY_SUBJECT) === LOCAL_IDENTITY_SUBJECT
-        ? await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password, false)
+      this.checkDeadline &&
+      ((identity.subject ?? LOCAL_IDENTITY_SUBJECT) === LOCAL_IDENTITY_SUBJECT ||
+        accountVault(identity.databaseName))
+        ? await openUserIdentity(identity.subject ?? LOCAL_IDENTITY_SUBJECT, password, false)
         : undefined;
     this.requireGeneration(request);
     return this.open(unlockVault(local ?? password, identity, false), request, local);
@@ -121,6 +134,40 @@ export class VaultSession {
 
   resumeExtensionVault(identity: VaultIdentity, key: string) {
     return this.open(resumeVault(identity, key, false), this.generation);
+  }
+
+  async createAccountVault(name: string, credential: AccountCredential) {
+    const request = this.generation;
+    const guard = () => this.requireGeneration(request);
+    const account = await credential(guard);
+    guard();
+    return this.open(createVaultHandle(account, name.trim(), guard, false), request, account);
+  }
+
+  async linkLocalVault(prepare: AccountLink) {
+    const current = this.unlocked;
+    if (!current || current.handle.subject !== LOCAL_IDENTITY_SUBJECT) {
+      throw new Error("Unlock a local vault before linking it.");
+    }
+    const request = this.generation;
+    const { databaseName } = current.identity;
+    return navigator.locks.request(`password-manager:link:${databaseName}`, async () => {
+      this.requireGeneration(request);
+      if (accountVault(databaseName)) throw new Error("This vault is already linked.");
+      const guard = () => this.requireGeneration(request);
+      const { account, remoteName, resourceId } = await prepare(guard, current.identity);
+      const subject = account.record.subject;
+      guard();
+      await current.handle.protectForAccount(account.record.publicKey, guard);
+      guard();
+      return this.open(
+        unlockVault(account, { ...current.identity, subject }, false),
+        request,
+        account,
+        current.settings,
+        () => bindAccountVault(databaseName, { subject, remoteName, resourceId })
+      );
+    });
   }
 
   async createLocalVault(name: string) {
@@ -150,7 +197,8 @@ export class VaultSession {
     opening: Promise<VaultHandle>,
     request: string,
     local?: UserIdentity,
-    currentSettings?: LockSettings
+    currentSettings?: LockSettings,
+    beforeActivate?: () => void
   ): Promise<VaultSessionStatus> {
     const handle = await opening;
     let activated = false;
@@ -159,6 +207,7 @@ export class VaultSession {
       await this.openCommitDatabases();
       const settings = currentSettings ?? (await handle.loadLockSettings());
       this.requireGeneration(request);
+      beforeActivate?.();
       this.localIdentity = local;
       this.activate(handle, settings);
       activated = true;

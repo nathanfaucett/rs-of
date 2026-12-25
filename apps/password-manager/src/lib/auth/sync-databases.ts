@@ -22,13 +22,17 @@ export async function syncDatabaseNames(): Promise<string[]> {
   return [...identity, ...(vaults.length > 0 ? vaults : [PRIMARY_VAULT_DATABASE_NAME])];
 }
 
-export async function openSyncDatabase(name: string) {
+export async function openSyncDatabase(name: string, ownedVault = false) {
   const identity = name.startsWith("password-manager-user-identity-");
   const database = await (identity ? openIdentityDatabase(name) : openVaultDatabase(name));
   return {
     database,
     records: identity ? userIdentityHistoryRecords : vaultHistoryRecords,
-    validate: identity ? validateIdentityDatabase : validateVaultDatabase,
+    validate: identity
+      ? validateIdentityDatabase
+      : ownedVault
+        ? validateOwnedVault
+        : validateVaultDatabase,
   };
 }
 
@@ -37,5 +41,16 @@ async function validateIdentityDatabase(
 ) {
   if (!(await database.isSchemaInitialized(USER_IDENTITY_SCHEMA))) {
     throw new Error("This database is not a Password Manager User identity.");
+  }
+}
+
+export async function validateOwnedVault(database: Awaited<ReturnType<typeof openVaultDatabase>>) {
+  await validateVaultDatabase(database);
+  const client = database.client();
+  try {
+    const rows = await client.execute("SELECT id FROM vaults LIMIT 2", () => true);
+    if (rows.length !== 1) throw new Error("An owned vault Resource must hold exactly one vault.");
+  } finally {
+    client.close();
   }
 }

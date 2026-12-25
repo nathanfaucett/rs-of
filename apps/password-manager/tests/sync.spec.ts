@@ -7,8 +7,10 @@ import {
   captureStorageIdentity,
   changedSecretCiphertext,
   createSignedInProfile,
+  createUser,
   createVaultAndRecords,
   editLoginPassword,
+  linkLocalVault,
   persistenceFiles,
   type RemoteSnapshot,
   readRemote,
@@ -38,7 +40,7 @@ function assertEncryptedSnapshot(snapshot: RemoteSnapshot, markers: string[]) {
     assertEnvelope(text(row, "ciphertext"), text(row, "nonce"));
   }
   // Every protected vault key row is one opaque RSA-2048 block: the server keeps no vault key.
-  expect(snapshot.protectedKeys).toHaveLength(1);
+  expect(snapshot.protectedKeys).toHaveLength(2);
   for (const row of snapshot.protectedKeys) {
     expect(Buffer.from(text(row, "ciphertext"), "base64").byteLength).toBe(256);
   }
@@ -121,6 +123,8 @@ test("Password Manager restores encrypted vault history after a production Node 
     await syncNode.start("ready");
     const persistenceBeforeSync = persistenceFingerprint(await persistenceFiles(syncNode.dataRoot));
     await signInFromPasswordManager(page, passwordManagerOrigin, adminName, adminPassword);
+    await unlockExistingVault(page, passwordManagerOrigin, vaultName, masterPassword);
+    await linkLocalVault(page, passwordManagerOrigin, masterPassword);
 
     await expect.poll(() => storageIdentity.subjectToken, { timeout: 30_000 }).toBeTruthy();
     let client = storageClient(page.context(), nodeOrigin, storageIdentity);
@@ -146,7 +150,6 @@ test("Password Manager restores encrypted vault history after a production Node 
       (snapshot) => snapshot.secrets.length >= 2,
       "Storage did not expose the uploaded vault"
     );
-    await unlockExistingVault(page, passwordManagerOrigin, vaultName, masterPassword);
     await expect(
       page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
     ).toBeVisible({
@@ -362,14 +365,21 @@ test("one owned vault exchanges locked history over both direct sync and Storage
       [initialPassword, noteBody]
     );
     await signInFromPasswordManager(owner, passwordManagerOrigin, adminName, adminPassword);
+    await unlockExistingVault(owner, passwordManagerOrigin, vaultName, masterPassword);
+    await linkLocalVault(owner, passwordManagerOrigin, masterPassword);
     await expect.poll(() => identity.subjectToken).toBeTruthy();
     const client = storageClient(owner.context(), nodeOrigin, identity);
     let resourceId: string | undefined;
     await expect
       .poll(
         async () => {
-          resourceId = (await client.findSqlDatabaseByCreationKey("password-manager"))?.id;
-          return resourceId;
+          try {
+            resourceId = (await client.findSqlDatabaseByCreationKey("password-manager"))?.id;
+            return resourceId;
+          } catch (cause) {
+            if (cause instanceof DatabaseOperationError && cause.status === 503) return;
+            throw cause;
+          }
         },
         { timeout: 30_000 }
       )
@@ -497,6 +507,192 @@ test("one owned vault exchanges locked history over both direct sync and Storage
         .filter(({ name }) => name === "password-manager")
         .map(({ id }) => id)
     ).toEqual([resourceId]);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
+  }
+});
+
+test("owned vaults require explicit linking and restore under one account unlock", async ({
+  browser,
+  page,
+  syncNode,
+}) => {
+  const user = "account-vault-owner";
+  const login = `login-${randomUUID()}`;
+  const master = `master-${randomUUID()}`;
+  const secret = `secret-${randomUUID()}`;
+  const note = `note-${randomUUID()}`;
+  const otherLogin = `other-${randomUUID()}`;
+  const newMaster = `new-master-${randomUUID()}`;
+  const wire: Buffer[] = [];
+  page.on("request", (request) => {
+    if (request.url().startsWith(nodeOrigin)) {
+      const body = request.postDataBuffer();
+      if (body) wire.push(body);
+    }
+  });
+  page.on("websocket", (socket) => {
+    if (socket.url().startsWith(nodeOrigin.replace(/^https/, "wss"))) {
+      socket.on("framesent", ({ payload }) => wire.push(Buffer.from(payload)));
+    }
+  });
+  const contexts: BrowserContext[] = [];
+  const identity = captureStorageIdentity(page, nodeOrigin, []);
+  try {
+    await setUpInstallation(page, managementOrigin, syncNode.dataRoot, user, login);
+    await createUser(page, managementOrigin, "Second user", "second-user@example.test", otherLogin);
+    const { vaultName, loginName } = await createVaultAndRecords(
+      page,
+      passwordManagerOrigin,
+      master,
+      [secret, note]
+    );
+    await signInFromPasswordManager(page, passwordManagerOrigin, user, login);
+    await expect.poll(() => identity.subjectToken).toBeTruthy();
+    const client = storageClient(page.context(), nodeOrigin, identity);
+    const currentSubject = async () => {
+      if (!identity.subjectToken) throw new Error("Expected a signed-in User token");
+      const response = await page.request.get(`${nodeOrigin}/idp/userinfo`, {
+        headers: { Authorization: `Bearer ${identity.subjectToken}` },
+      });
+      expect(response.ok()).toBe(true);
+      return (await response.json()).sub as string;
+    };
+    const firstSubject = await currentSubject();
+    await expect(page.getByRole("status", { name: "Account vaults ready" })).toBeVisible();
+    expect(await client.listDatabases()).toEqual([]);
+    await page.getByRole("button", { name: vaultName, exact: true }).click();
+    const originalId = (await page.getByText(/^Vault ID:/).textContent())?.match(
+      /Vault ID: ([0-9a-f-]+)\./
+    )?.[1];
+    expect(originalId).toBeTruthy();
+    await page.getByLabel("Master password", { exact: true }).fill(master);
+    await page.getByRole("button", { name: "Unlock", exact: true }).click();
+    await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`);
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByLabel("Account master password", { exact: true }).fill(master);
+    await page
+      .getByLabel("Confirm account master password", { exact: true })
+      .fill("wrong-confirmation");
+    await page.getByRole("button", { name: "Link vault to account", exact: true }).click();
+    await expect(page.getByText("The passwords do not match.", { exact: true })).toBeVisible();
+    expect(await client.listDatabases()).toEqual([]);
+    await page.getByRole("link", { name: "Vault", exact: true }).click();
+    await verifyLoginPassword(page, loginName, secret);
+    await page.getByRole("button", { name: "Close details", exact: true }).click();
+    await linkLocalVault(page, passwordManagerOrigin, master);
+    let primary: Awaited<ReturnType<typeof client.findSqlDatabaseByCreationKey>>;
+    await expect
+      .poll(async () => {
+        try {
+          primary = await client.findSqlDatabaseByCreationKey("password-manager");
+          return primary?.id;
+        } catch (cause) {
+          if (cause instanceof DatabaseOperationError && cause.status === 503) return;
+          throw cause;
+        }
+      })
+      .toBeTruthy();
+    await page.getByRole("button", { name: "Switch vault" }).click();
+    await page.getByRole("button", { name: "Create new vault" }).click();
+    await expect(page.getByLabel("Master password", { exact: true })).toHaveCount(0);
+    await page.getByLabel("Vault name").fill("Second account vault");
+    await page.getByRole("button", { name: "Create vault", exact: true }).click();
+    await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`);
+    await expect
+      .poll(async () => {
+        try {
+          return (await client.listDatabases()).length;
+        } catch (cause) {
+          if (cause instanceof DatabaseOperationError && cause.status === 503) return;
+          throw cause;
+        }
+      })
+      .toBe(3);
+    if (!primary) throw new Error("Expected the linked Resource");
+    const before = await waitForRemote(
+      client,
+      primary.id,
+      (snapshot) => snapshot.secrets.length === 2,
+      "Expected the linked vault history"
+    );
+    expect(before.vaults.map((row) => text(row, "id"))).toEqual([originalId]);
+    assertEncryptedSnapshot(before, [master, secret, note, loginName]);
+
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByLabel("Current account master password", { exact: true }).fill(master);
+    await page.getByLabel("New account master password", { exact: true }).fill(newMaster);
+    await page.getByLabel("Confirm new master password", { exact: true }).fill(newMaster);
+    await page.getByRole("button", { name: "Change master password", exact: true }).click();
+    await expect(page.getByText("Master password changed.", { exact: true })).toBeVisible();
+    await expect(
+      page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
+    ).toBeVisible();
+    expect(snapshotFingerprint(await readRemote(client, primary.id))).toBe(
+      snapshotFingerprint(before)
+    );
+    for (const marker of [master, newMaster, secret, note, loginName]) {
+      expect(wire.some((frame) => frame.includes(marker))).toBe(false);
+    }
+
+    const cleanContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    contexts.push(cleanContext);
+    const cleanPage = await cleanContext.newPage();
+    const socketUrl = `${nodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`;
+    await cleanContext.routeWebSocket(socketUrl, (socket) => void socket.close());
+    await signInFromPasswordManager(cleanPage, passwordManagerOrigin, user, login);
+    await expect(
+      cleanPage.getByRole("button", { name: "Create account vault", exact: true })
+    ).toBeDisabled();
+    await expect(cleanPage.getByRole("button", { name: "Retry account restore" })).toBeVisible({
+      timeout: 60_000,
+    });
+    expect(await client.listDatabases()).toHaveLength(3);
+    await cleanContext.unrouteAll();
+    await cleanContext.routeWebSocket(socketUrl, (socket) => socket.connectToServer());
+    await cleanPage.getByRole("button", { name: "Retry account restore" }).click();
+    await expect(cleanPage.getByRole("status", { name: "Account vaults ready" })).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(
+      cleanPage.getByRole("button", { name: "Second account vault", exact: true })
+    ).toBeVisible({ timeout: 60_000 });
+    await unlockExistingVault(cleanPage, passwordManagerOrigin, vaultName, newMaster);
+    await verifyLoginPassword(cleanPage, loginName, secret);
+    await cleanPage.getByRole("button", { name: "Switch vault" }).click();
+    await cleanPage.getByRole("button", { name: "Second account vault", exact: true }).click();
+    await expect(cleanPage).toHaveURL(`${passwordManagerOrigin}/vault`);
+
+    const nodeRequests = (url: URL) => url.origin === nodeOrigin;
+    await cleanContext.route(nodeRequests, (route) => route.abort());
+    await cleanPage.goto(passwordManagerOrigin);
+    await unlockExistingVault(cleanPage, passwordManagerOrigin, vaultName, newMaster);
+    await verifyLoginPassword(cleanPage, loginName, secret);
+    await cleanContext.unroute(nodeRequests);
+    await cleanPage.getByRole("button", { name: "Close details", exact: true }).click();
+    await page.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(page.getByRole("link", { name: "Back to vault selector" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeEnabled();
+    // Management hosts the consent UI and keeps its own login on a separate origin.
+    await page.goto(managementOrigin);
+    await page
+      .getByRole("button", { name: "Sign out", exact: true })
+      .filter({ visible: true })
+      .first()
+      .click();
+    await expect(page).toHaveURL(`${managementOrigin}/signin`);
+    await signInFromPasswordManager(
+      page,
+      passwordManagerOrigin,
+      "second-user@example.test",
+      otherLogin
+    );
+    await expect(page.getByRole("status", { name: "Account vaults ready" })).toBeVisible();
+    expect(await currentSubject()).not.toBe(firstSubject);
+    await expect(page.getByRole("button", { name: vaultName, exact: true })).toHaveCount(0);
+    await expect(
+      page.getByRole("button", { name: "Second account vault", exact: true })
+    ).toHaveCount(0);
   } finally {
     await Promise.all(contexts.map((context) => context.close()));
   }

@@ -5,6 +5,7 @@ import { type APIRequestContext, type Browser, expect, type Page } from "@playwr
 import {
   captureStorageIdentity,
   createVaultAndRecords,
+  linkLocalVault,
   setUpInstallation,
   signInFromPasswordManager,
   storageClient,
@@ -41,6 +42,13 @@ export async function setUpNativeVault(
     [loginSecret, noteSecret]
   );
   await signInFromPasswordManager(page, passwordManagerOrigin, username, password);
+  await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
+  await linkLocalVault(page, passwordManagerOrigin, master);
+  await page
+    .getByRole("button", { name: "Lock vault", exact: true })
+    .filter({ visible: true })
+    .click();
+  await expect(page).toHaveURL(passwordManagerOrigin);
   await expect.poll(() => identity.subjectToken).toBeTruthy();
   const storage = storageClient(page.context(), nodeOrigin, identity);
   let resource: Awaited<ReturnType<typeof storage.findSqlDatabaseByCreationKey>>;

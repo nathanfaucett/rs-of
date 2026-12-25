@@ -1,5 +1,6 @@
 import type { Client, Row } from "@ofsdk/sql";
 
+import { accountVault } from "./account-vaults";
 import { readSharedVaultBinding } from "./local-shared-vaults";
 import { dbParam, parseVaultRow, type VaultRow } from "./vault-format";
 
@@ -11,7 +12,7 @@ export interface VaultIdentity {
   databaseName: string;
   /**
    * The User identity that opens this vault with a password. A local choice, never synced.
-   * A vault this User owns opens with the local identity.
+   * Unlinked vaults use the local identity.
    */
   subject?: string;
 }
@@ -44,12 +45,10 @@ export class VaultRegistry {
         };
       }
     );
-    return Promise.all(
-      results.map(async (vault) => ({
-        ...vault,
-        subject: (await readSharedVaultBinding(databaseName))?.subject,
-      }))
-    );
+    if (results.length === 0) return results;
+    const owned = accountVault(databaseName);
+    const subject = owned ? owned.subject : (await readSharedVaultBinding(databaseName))?.subject;
+    return results.map((vault) => ({ ...vault, subject }));
   }
 
   /**

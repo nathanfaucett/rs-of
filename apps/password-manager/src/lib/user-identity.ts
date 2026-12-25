@@ -211,7 +211,8 @@ export async function writeUserIdentity(record: UserIdentityRecord): Promise<voi
 export function openUserIdentity(
   subject: string,
   password: string,
-  create = true
+  create = true,
+  guard?: () => void
 ): Promise<UserIdentity> {
   return withIdentityDatabase(subject, async (database) => {
     const existing = await readRecord(database, subject);
@@ -225,6 +226,7 @@ export function openUserIdentity(
     }
 
     if (!create) throw new Error("User identity not found on this device.");
+    guard?.();
     const pair = await crypto.subtle.generateKey(
       { ...RSA, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
       true,
@@ -253,6 +255,7 @@ export function openUserIdentity(
             ...dbParams(record.publicKey, record.ciphertext, record.nonce, record.createdAt),
           ]
         );
+        guard?.();
       });
       return { record, publicKey: pair.publicKey, privateKey };
     } finally {
@@ -264,7 +267,8 @@ export function openUserIdentity(
 export function changeUserIdentityPassword(
   subject: string,
   oldPassword: string,
-  newPassword: string
+  newPassword: string,
+  guard?: () => void
 ): Promise<void> {
   return withIdentityDatabase(subject, async (database) => {
     const existing = await readRecord(database, subject);
@@ -276,13 +280,22 @@ export function changeUserIdentityPassword(
       const { ciphertext, nonce } = await protectPrivateKey(record, newPassword, pkcs8);
       const client = database.client();
       try {
-        const updated = await client.execute(
-          `UPDATE user_identity SET ciphertext = ?, nonce = ?
+        const tx = await client.transaction();
+        try {
+          const updated = await tx.execute(
+            `UPDATE user_identity SET ciphertext = ?, nonce = ?
            WHERE subject = ? AND ciphertext = ? AND nonce = ? RETURNING subject`,
-          (row) => parseText(row, "subject"),
-          dbParams(ciphertext, nonce, subject, record.ciphertext, record.nonce)
-        );
-        if (updated.length !== 1) throw new Error("User identity changed. Retry password change.");
+            (row) => parseText(row, "subject"),
+            dbParams(ciphertext, nonce, subject, record.ciphertext, record.nonce)
+          );
+          if (updated.length !== 1)
+            throw new Error("User identity changed. Retry password change.");
+          guard?.();
+          await tx.commit();
+        } catch (cause) {
+          await tx.rollback();
+          throw cause;
+        }
       } finally {
         client.close();
       }

@@ -9,6 +9,7 @@ import {
   changedSecretCiphertext,
   createUser,
   createVaultAndRecords,
+  linkLocalVault,
   persistenceFiles,
   type RemoteSnapshot,
   readRemote,
@@ -254,6 +255,8 @@ test("two Users invite, claim, converge, deny, and revoke on one shared vault", 
       ownerUsername,
       ownerPassword
     );
+    await unlockExistingVault(ownerProfile.page, passwordManagerOrigin, vaultName, masterPassword);
+    await linkLocalVault(ownerProfile.page, passwordManagerOrigin, masterPassword);
     const ownerClient = await storageClientFor(ownerProfile);
     let resource: Awaited<ReturnType<typeof ownerClient.findSqlDatabaseByCreationKey>>;
     await expect
@@ -341,7 +344,6 @@ test("two Users invite, claim, converge, deny, and revoke on one shared vault", 
     const memberSubject = await readSubject(memberProfile);
     log("member subject", memberSubject);
 
-    await unlockExistingVault(ownerProfile.page, passwordManagerOrigin, vaultName, masterPassword);
     await ownerProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
     await expect(ownerProfile.page).toHaveURL(`${passwordManagerOrigin}/settings`);
     await ownerProfile.page.getByLabel("Lock after inactivity").selectOption("30");

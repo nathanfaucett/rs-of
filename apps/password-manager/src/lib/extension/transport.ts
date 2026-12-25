@@ -1,6 +1,11 @@
 import { isExtension } from "$lib/shared/runtime";
 import type { LockSettings } from "$lib/vault/lock";
-import { VaultSession, type VaultSessionStatus } from "$lib/vault/session";
+import {
+  type AccountCredential,
+  type AccountLink,
+  VaultSession,
+  type VaultSessionStatus,
+} from "$lib/vault/session";
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { VaultIdentity } from "$lib/vault/vault";
 import { listenToWorker, sendRequest, workerVaultHandle } from "./client";
@@ -19,6 +24,8 @@ export interface VaultTransport {
   refreshVaults(): Promise<VaultIdentity[]>;
   createVault(password: string, name: string): Promise<VaultSessionStatus>;
   unlockVault(password: string, identity: VaultIdentity): Promise<VaultSessionStatus>;
+  createAccountVault?(name: string, credential: AccountCredential): Promise<VaultSessionStatus>;
+  linkLocalVault?(prepare: AccountLink): Promise<VaultSessionStatus>;
   createLocalVault?(name: string): Promise<VaultSessionStatus>;
   selectLocalVault?(identity: VaultIdentity): Promise<VaultSessionStatus>;
   lockVault(): Promise<VaultSessionStatus>;
@@ -60,6 +67,14 @@ export function localVaultTransport(checkDeadline: () => void): VaultTransport {
     },
     async unlockVault(password, identity) {
       status = await session.unlockVault(password, identity);
+      return status;
+    },
+    async createAccountVault(name, credential) {
+      status = await session.createAccountVault(name, credential);
+      return status;
+    },
+    async linkLocalVault(credential) {
+      status = await session.linkLocalVault(credential);
       return status;
     },
     async createLocalVault(name) {
