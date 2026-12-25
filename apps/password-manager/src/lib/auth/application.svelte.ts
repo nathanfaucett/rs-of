@@ -293,11 +293,13 @@ async function trackDatabases() {
     ...pendingReleases.map(({ databaseName }) => databaseName),
   ]);
   for (const databaseName of names) {
-    if (busy.has(databaseName) || databaseName === mode?.databaseName) continue;
+    if (busy.has(databaseName)) continue;
+    const resourceId = sharedBindings.get(databaseName);
+    if (resourceId && databaseName === mode?.databaseName) continue;
     const next: Connection = {
       generation,
       databaseName,
-      resourceId: sharedBindings.get(databaseName),
+      resourceId,
     };
     connections.set(databaseName, next);
     statuses = { ...statuses, [databaseName]: "connecting" };
@@ -939,7 +941,7 @@ function aggregate(values: Record<string, string>): Status {
           : "idle";
 }
 
-/** A Room replaces Storage exchange for the selected database only. */
+/** Member vaults do not yet support concurrent direct and Storage exchange. */
 async function detachStorage(databaseName: string) {
   const stale = connections.get(databaseName);
   if (!stale) return;
@@ -981,11 +983,8 @@ async function allowDirect(roomId: string, createdHere?: true) {
 }
 
 async function bindRoom(roomId: string, databaseName: string, createdHere?: true) {
-  const offerLocalIdentity =
-    createdHere &&
-    !authenticated &&
-    !workerAuthenticated &&
-    !(await readSharedVaultBinding(databaseName));
+  const shared = await readSharedVaultBinding(databaseName);
+  const offerLocalIdentity = createdHere && !authenticated && !workerAuthenticated && !shared;
   await deviceRuntime();
   const database = await openVaultDatabase(databaseName);
   database.close();
@@ -996,7 +995,7 @@ async function bindRoom(roomId: string, databaseName: string, createdHere?: true
     ...(offerLocalIdentity ? { offerLocalIdentity: true } : {}),
   });
   if (isExtension) await sendRequest({ type: "sync:wake" });
-  else await detachStorage(databaseName);
+  else if (shared) await detachStorage(databaseName);
   await syncDirectSettings();
 }
 

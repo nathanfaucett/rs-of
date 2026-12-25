@@ -10,7 +10,7 @@
 <DeviceSettings
 	settingsPath={resolve("/settings")}
 	mode={application.syncMode}
-	authenticated={application.isSignedIn}
+	serverSyncNotice={application.isSignedIn ? "Vaults you own can sync with both your devices and the Sync Server." : undefined}
 	directStatus={application.directStatus}
 	directSession={application.directSession}
 	unifiedOrigin={env["PUBLIC_UNIFIED_ORIGIN"]}
