@@ -325,3 +325,179 @@ test("Password Manager restores encrypted vault history after a production Node 
     await Promise.all(contexts.map((context) => context.close().catch(() => {})));
   }
 });
+
+test("one owned vault exchanges locked history over both direct sync and Storage", async ({
+  browser,
+  page: owner,
+  syncNode,
+}) => {
+  const adminName = "dual-sync-owner";
+  const adminPassword = `admin-${randomUUID()}`;
+  const masterPassword = `master-${randomUUID()}`;
+  const initialPassword = `initial-${randomUUID()}`;
+  const directPassword = `direct-${randomUUID()}`;
+  const cloudPassword = `cloud-${randomUUID()}`;
+  const noteBody = `note-${randomUUID()}`;
+  const contexts: BrowserContext[] = [];
+  const selectionRequests: string[] = [];
+  const identity = captureStorageIdentity(owner, nodeOrigin, selectionRequests);
+  const storageSocket = `${nodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`;
+  let blockStorage = false;
+  let blocked = 0;
+  const routeStorage = (context: BrowserContext) =>
+    context.routeWebSocket(storageSocket, (socket) => {
+      if (blockStorage) {
+        blocked++;
+        void socket.close();
+      } else socket.connectToServer();
+    });
+
+  try {
+    await routeStorage(owner.context());
+    await setUpInstallation(owner, managementOrigin, syncNode.dataRoot, adminName, adminPassword);
+    const { vaultName, loginName, loginUsername, noteName } = await createVaultAndRecords(
+      owner,
+      passwordManagerOrigin,
+      masterPassword,
+      [initialPassword, noteBody]
+    );
+    await signInFromPasswordManager(owner, passwordManagerOrigin, adminName, adminPassword);
+    await expect.poll(() => identity.subjectToken).toBeTruthy();
+    const client = storageClient(owner.context(), nodeOrigin, identity);
+    let resourceId: string | undefined;
+    await expect
+      .poll(
+        async () => {
+          resourceId = (await client.findSqlDatabaseByCreationKey("password-manager"))?.id;
+          return resourceId;
+        },
+        { timeout: 30_000 }
+      )
+      .toBeTruthy();
+    if (!resourceId) throw new Error("Storage returned no vault Resource");
+    const initial = await waitForRemote(
+      client,
+      resourceId,
+      (snapshot) => snapshot.secrets.length === 2,
+      "Storage did not receive the owned vault"
+    );
+    const peer = await createSignedInProfile(
+      browser,
+      passwordManagerOrigin,
+      nodeOrigin,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await unlockExistingVault(peer.page, passwordManagerOrigin, vaultName, masterPassword);
+    await verifyLoginPassword(peer.page, loginName, initialPassword);
+    await peer.page.getByRole("button", { name: "Close details", exact: true }).click();
+
+    await owner.goto(`${passwordManagerOrigin}/settings`);
+    await peer.page.goto(`${passwordManagerOrigin}/settings`);
+    await owner.getByRole("button", { name: "Add a device" }).click();
+    const invitation = owner.getByLabel("Invitation link");
+    await expect(invitation).toBeVisible();
+    await peer.page.goto(await invitation.inputValue());
+    await owner.getByRole("button", { name: "Confirm device", exact: true }).click();
+    const directComplete = peer.page.getByText("Direct sync complete", { exact: true });
+    await expect(directComplete).toBeVisible({ timeout: 45_000 });
+
+    await routeStorage(peer.context);
+    blockStorage = true;
+    await peer.page.goto("about:blank");
+    await owner.goto(passwordManagerOrigin);
+    await unlockExistingVault(owner, passwordManagerOrigin, vaultName, masterPassword);
+    await editLoginPassword(owner, passwordManagerOrigin, loginName, directPassword);
+    await expect.poll(() => blocked).toBeGreaterThan(0);
+
+    // Start a fresh direct exchange with the receiver still locked.
+    await peer.page.goto(`${passwordManagerOrigin}/settings`);
+    await expect(peer.page.getByRole("link", { name: "Back to vault selector" })).toBeVisible();
+    await expect(directComplete).toBeVisible({ timeout: 45_000 });
+    expect(snapshotFingerprint(await readRemote(client, resourceId))).toBe(
+      snapshotFingerprint(initial)
+    );
+    await peer.page.goto(passwordManagerOrigin);
+    await unlockExistingVault(peer.page, passwordManagerOrigin, vaultName, masterPassword);
+    await verifyLoginPassword(peer.page, loginName, directPassword);
+    await expect(peer.page.getByRole("button", { name: loginName, exact: true })).toHaveCount(1);
+
+    await peer.page.getByRole("button", { name: "Close details", exact: true }).click();
+    await moveItemToTrash(peer.page, noteName);
+
+    // Deliver overlapping history from the paired replicas to the original Resource.
+    blockStorage = false;
+    await Promise.all(
+      [owner, peer.page].map((page) => page.evaluate(() => dispatchEvent(new Event("online"))))
+    );
+    const originalRows = new Map(
+      initial.secrets.map((row) => [text(row, "id"), text(row, "ciphertext")])
+    );
+    const uploaded = await waitForRemote(
+      client,
+      resourceId,
+      (snapshot) =>
+        snapshot.secrets.length === originalRows.size &&
+        snapshot.secrets.every((row) => {
+          const prior = originalRows.get(text(row, "id"));
+          return prior !== undefined && prior !== text(row, "ciphertext");
+        }),
+      "Storage did not receive history after reconnect"
+    );
+    assertEncryptedSnapshot(uploaded, [
+      masterPassword,
+      initialPassword,
+      directPassword,
+      loginName,
+      loginUsername,
+      noteName,
+      noteBody,
+    ]);
+    expect(uploaded.secrets).toHaveLength(2);
+    const serverOnly = await createSignedInProfile(
+      browser,
+      passwordManagerOrigin,
+      nodeOrigin,
+      adminName,
+      adminPassword,
+      selectionRequests,
+      contexts
+    );
+    await verifyMergedVault(
+      serverOnly.page,
+      vaultName,
+      masterPassword,
+      loginName,
+      directPassword,
+      noteName
+    );
+
+    await peer.context.close();
+    await serverOnly.page.goto(passwordManagerOrigin);
+    await unlockExistingVault(serverOnly.page, passwordManagerOrigin, vaultName, masterPassword);
+    await editLoginPassword(serverOnly.page, passwordManagerOrigin, loginName, cloudPassword);
+    await waitForRemote(
+      client,
+      resourceId,
+      (snapshot) => changedSecretCiphertext(uploaded, snapshot),
+      "Storage did not receive the server-only edit"
+    );
+    await owner.goto(`${passwordManagerOrigin}/settings`);
+    await expect(
+      owner.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
+    ).toBeVisible();
+    await owner.getByRole("link", { name: "Back to vault selector" }).click();
+    await unlockExistingVault(owner, passwordManagerOrigin, vaultName, masterPassword);
+    await verifyLoginPassword(owner, loginName, cloudPassword);
+    await expect(owner.getByRole("button", { name: loginName, exact: true })).toHaveCount(1);
+    expect(
+      (await client.listDatabases())
+        .filter(({ name }) => name === "password-manager")
+        .map(({ id }) => id)
+    ).toEqual([resourceId]);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close()));
+  }
+});

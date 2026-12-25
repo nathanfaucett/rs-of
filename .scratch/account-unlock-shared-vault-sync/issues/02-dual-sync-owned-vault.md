@@ -6,8 +6,10 @@
 
 **Status:** ready-for-agent
 
-- [ ] Pair two devices for the same owned vault. Direct sync is available without detaching that vault from Storage. Existing device pairing remains in use.
-- [ ] Block Storage exchange while direct peers are reachable. An edit reaches the peer directly, then reaches the original Storage Resource after Storage reconnects.
-- [ ] With the direct peer unavailable, a change can still reach the same local vault through Storage. No mode switch, second local vault, or second Resource is required.
-- [ ] When both paths deliver overlapping history or one exchange retries, the vault converges without duplicate items or lost edits. Both paths reuse existing history validation and guarded publication.
-- [ ] Browser acceptance exercises both paths on the same vault. It verifies that locked devices can receive encrypted history without giving either transport a password, vault key, or decrypted item.
+**Work status:** Resolved
+
+- [x] Pair two devices for the same owned vault. Direct sync is available without detaching that vault from Storage. Existing device pairing remains in use.
+- [x] Block Storage exchange while direct peers are reachable. An edit reaches the peer directly, then reaches the original Storage Resource after Storage reconnects.
+- [x] With the direct peer unavailable, a change can still reach the same local vault through Storage. No mode switch, second local vault, or second Resource is required.
+- [x] When both paths deliver overlapping history or one exchange retries, the vault converges without duplicate items or lost edits. Both paths reuse existing history validation and guarded publication.
+- [x] Browser acceptance exercises both paths on the same vault. It verifies that locked devices can receive encrypted history without giving either transport a password, vault key, or decrypted item.

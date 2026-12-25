@@ -119,9 +119,11 @@ async function exchange() {
     announce();
   }
   const room = await readVaultSyncMode();
-  if (room) await detach(room.databaseName);
+  const directOnly =
+    room && (await readSharedVaultBinding(room.databaseName)) ? room.databaseName : undefined;
+  if (directOnly) await detach(directOnly);
   for (const name of await syncDatabaseNames()) {
-    if (name === room?.databaseName) continue;
+    if (name === directOnly) continue;
     const existing = connections.get(name);
     if (existing) {
       existing.attachment.sync();

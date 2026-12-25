@@ -32,7 +32,7 @@ export function suggestedDeviceName(userAgent: string, maxTouchPoints: number): 
 export interface DeviceSettingsProps<Mode extends DeviceSyncMode> {
   settingsPath: string;
   mode?: Mode;
-  authenticated: boolean;
+  serverSyncNotice?: string;
   directStatus: DeviceSyncStatus;
   /** Live direct session, when one runs. Supplies Room presence for each device. */
   directSession?: DirectSyncSession;

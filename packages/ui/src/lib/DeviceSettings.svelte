@@ -43,7 +43,7 @@
     let {
         settingsPath,
         mode,
-        authenticated,
+        serverSyncNotice,
         directStatus,
         directSession,
         unifiedOrigin,
@@ -897,7 +897,7 @@
                 </Button>
                 {@render scanButton()}
             </div>
-            {#if authenticated}<p class="text-sm">Data you bind to this Room will stop syncing with the server.</p>{/if}
+            {#if serverSyncNotice}<p class="text-sm">{serverSyncNotice}</p>{/if}
         {/if}
         {#if starting || pairing}
             <Button

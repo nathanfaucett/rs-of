@@ -16,7 +16,7 @@
 <DeviceSettings
 	settingsPath={resolve("/settings")}
 	mode={application.syncMode}
-	authenticated={application.isAuthenticated}
+	serverSyncNotice={application.isAuthenticated ? "Data you bind to this Room will stop syncing with the server." : undefined}
 	directStatus={application.directStatus}
 	directSession={application.directSession}
 	unifiedOrigin={env["PUBLIC_UNIFIED_ORIGIN"]}

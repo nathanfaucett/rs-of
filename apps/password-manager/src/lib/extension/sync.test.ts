@@ -1,11 +1,12 @@
 import { afterEach, expect, test, vi } from "vitest";
 import { wakeSync } from "./sync";
 
-const { readRoom, databaseNames, attach, detach } = vi.hoisted(() => ({
+const { readRoom, databaseNames, attach, detach, sync } = vi.hoisted(() => ({
   readRoom: vi.fn(),
   databaseNames: vi.fn(),
   attach: vi.fn(),
   detach: vi.fn(),
+  sync: vi.fn(),
 }));
 
 vi.mock("@ofsdk/sdk", () => ({
@@ -29,11 +30,9 @@ vi.mock("$lib/auth/sync-databases", () => ({
   openSyncDatabase: async () => ({ database: { close: () => {} } }),
 }));
 
-test("wakes after the Room read coalesce and wait for a fresh reconciliation", async () => {
+test("a Room binding during a wake keeps the owned vault attached for the next wake", async () => {
   const firstRead = Promise.withResolvers<void>();
   const finishFirst = Promise.withResolvers<string[]>();
-  const detaching = Promise.withResolvers<void>();
-  const finishDetach = Promise.withResolvers<void>();
   vi.stubGlobal("chrome", {
     runtime: { id: "test", getURL: (path: string) => `chrome-extension://test/${path}` },
   });
@@ -44,11 +43,7 @@ test("wakes after the Room read coalesce and wait for a fresh reconciliation", a
       return finishFirst.promise;
     })
     .mockResolvedValue(["vault"]);
-  detach.mockImplementation(() => {
-    detaching.resolve();
-    return finishDetach.promise;
-  });
-  attach.mockReturnValue({ detach });
+  attach.mockReturnValue({ detach, sync });
 
   const first = wakeSync();
   await firstRead.promise;
@@ -59,17 +54,11 @@ test("wakes after the Room read coalesce and wait for a fresh reconciliation", a
   await first;
   expect(followUp).not.toBe(first);
 
-  let finished = false;
-  void followUp.then(() => {
-    finished = true;
-  });
-  await detaching.promise;
-  expect(finished).toBe(false);
-  finishDetach.resolve();
   await followUp;
   expect(readRoom).toHaveBeenCalledTimes(2);
   expect(attach).toHaveBeenCalledTimes(1);
-  expect(detach).toHaveBeenCalledTimes(1);
+  expect(detach).not.toHaveBeenCalled();
+  expect(sync).toHaveBeenCalledTimes(1);
 });
 
 afterEach(() => vi.unstubAllGlobals());

@@ -1129,7 +1129,7 @@ it("claims a re-invited grant for a vault this device already holds", async () =
   expect(vaultStateModule.vaultData?.vault.id).toBe(vault.vaultId);
 });
 
-it("binds the active vault to a Room without detaching the other vault or identity", async () => {
+it("keeps both owned vaults and the identity attached when binding a Room", async () => {
   const roomId = "a".repeat(64);
   const stop = vi.fn();
   vi.mocked(getBrowserPeerStore).mockResolvedValue({
@@ -1155,11 +1155,9 @@ it("binds the active vault to a Room without detaching the other vault or identi
     expect(application.syncMode).toEqual({ kind: "direct", roomId, databaseName });
     expect(application.syncStatuses[PRIMARY_VAULT_DATABASE_NAME]).toBeDefined();
     expect(application.syncStatuses[await userIdentityDatabaseName("local")]).toBeDefined();
-    for (const [index, [options]] of sdk.attachSqlDatabase.mock.calls.entries()) {
-      expect(sdk.attachments[index]?.detach).toHaveBeenCalledTimes(
-        options.database.storageName === databaseName ? 1 : 0
-      );
-    }
+    if (!databaseName) throw new Error("Expected the active vault database");
+    expect(application.syncStatuses[databaseName]).toBeDefined();
+    for (const attachment of sdk.attachments) expect(attachment.detach).not.toHaveBeenCalled();
   } finally {
     await releaseVaultSyncMode();
   }
