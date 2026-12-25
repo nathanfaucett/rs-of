@@ -426,7 +426,6 @@ async function trackDatabases(restoredNames?: string[]) {
   ]);
   for (const [databaseName, resourceId] of targets) {
     if (busy.has(databaseName)) continue;
-    if (sharedBindings.has(databaseName) && databaseName === mode?.databaseName) continue;
     const next: Connection = {
       generation,
       databaseName,
@@ -1109,19 +1108,6 @@ function aggregate(values: Record<string, string>): Status {
           : "idle";
 }
 
-/** Member vaults do not yet support concurrent direct and Storage exchange. */
-async function detachStorage(databaseName: string) {
-  const stale = connections.get(databaseName);
-  if (!stale) return;
-  connections.delete(databaseName);
-  const next = { ...statuses };
-  delete next[databaseName];
-  statuses = next;
-  pendingReleases.push(stale);
-  await release(stale);
-  pendingReleases = pendingReleases.filter((entry) => entry !== stale);
-}
-
 async function startNewChain(): Promise<string> {
   const databaseName = mode?.databaseName ?? (await selectedRoomDatabase());
   const store = await deviceRuntime();
@@ -1168,7 +1154,6 @@ async function bindRoom(roomId: string, databaseName: string, createdHere?: true
     ...(offerLocalIdentity ? { offerLocalIdentity: true } : {}),
   });
   if (isExtension) await sendRequest({ type: "sync:wake" });
-  else if (shared) await detachStorage(databaseName);
   await syncDirectSettings();
 }
 

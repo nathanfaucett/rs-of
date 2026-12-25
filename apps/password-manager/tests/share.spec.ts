@@ -72,9 +72,12 @@ async function bodyText(page: Page): Promise<string> {
 async function openProfile(browser: Browser, seed?: StoredClient): Promise<Profile> {
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   if (seed) {
-    await context.addInitScript((stored: StoredClient) => {
-      localStorage.setItem(stored.key, stored.value);
-    }, seed);
+    await context.addInitScript(
+      (stored) => {
+        if (location.origin === stored.origin) localStorage.setItem(stored.key, stored.value);
+      },
+      { ...seed, origin: passwordManagerOrigin }
+    );
   }
   const page = await context.newPage();
   const identity = captureStorageIdentity(page, nodeOrigin, []);
@@ -131,9 +134,13 @@ async function readSubject(profile: Profile): Promise<string> {
   return sub;
 }
 
-async function createSecureNote(page: Page, name: string, note: string) {
+async function openNewSecureNote(page: Page) {
   await page.getByRole("button", { name: "New item" }).click();
   await page.getByRole("menuitem", { name: "New secure note" }).click();
+  await expect(page.getByLabel("Name", { exact: true })).toBeVisible();
+}
+
+async function saveNewSecureNote(page: Page, name: string, note: string) {
   await page.getByLabel("Name", { exact: true }).fill(name);
   await page.getByLabel("Notes", { exact: true }).fill(note);
   await page.getByRole("button", { name: "Create item", exact: true }).click();
@@ -215,8 +222,8 @@ async function openSelectedVault(page: Page, name: string) {
   await selectVault(page, name);
 }
 
-test("two Users share one vault in their own unlock sessions", async ({ browser }) => {
-  test.setTimeout(420_000);
+test("two Users share one vault and sync it directly and through Storage", async ({ browser }) => {
+  test.setTimeout(600_000);
   const ownerPassword = `owner-signin-${randomUUID()}`;
   const memberPassword = `member-signin-${randomUUID()}`;
   const masterPassword = `vault-master-${randomUUID()}`;
@@ -342,7 +349,6 @@ test("two Users share one vault in their own unlock sessions", async ({ browser 
       });
       throw cause;
     }
-    await restored.context.close();
 
     log("member sign-in", "the member adopts the registered Client and consents only");
     member = await openProfile(browser, registeredClient);
@@ -437,7 +443,8 @@ test("two Users share one vault in their own unlock sessions", async ({ browser 
     await selectVault(memberProfile.page, vaultName);
 
     log("convergence", "both Users' edits converge after a wakeup");
-    await createSecureNote(memberProfile.page, memberNoteName, memberNoteMarker);
+    await openNewSecureNote(memberProfile.page);
+    await saveNewSecureNote(memberProfile.page, memberNoteName, memberNoteMarker);
     let afterMemberNote: RemoteSnapshot | undefined;
     await expect
       .poll(
@@ -498,6 +505,139 @@ test("two Users share one vault in their own unlock sessions", async ({ browser 
     );
     await openSelectedVault(memberProfile.page, memberVault);
 
+    await openSelectedVault(memberProfile.page, vaultName);
+    const first = ownerProfile.page;
+    const second = memberProfile.page;
+    const third = restored.page;
+    const settings = `${passwordManagerOrigin}/settings`;
+    for (const page of [first, second]) {
+      await page.getByRole("link", { name: "Settings", exact: true }).click();
+      await page.locator("summary").filter({ hasText: "Use a sync code instead" }).click();
+    }
+    await first.getByRole("button", { name: "Create a new room" }).click();
+    await expect(first.getByText("Device sync is on.")).toBeVisible();
+    await second.getByRole("button", { name: "I have a sync code" }).click();
+    await second.getByLabel("Sync code").fill(await first.getByLabel("Sync code").inputValue());
+    await second.getByRole("button", { name: "Join this room" }).click();
+    await expect(second.getByText("Device sync is on.")).toBeVisible();
+    await first.getByRole("button", { name: "Add a device" }).click();
+    await second.goto(await first.getByLabel("Invitation link").inputValue());
+    await first.getByRole("button", { name: "Confirm device" }).click();
+    const directComplete = second.getByText("Direct sync complete", { exact: true });
+    await expect(directComplete).toBeVisible({ timeout: 45_000 });
+
+    const storageSocket = `${nodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`;
+    const blockedStorage = new Set([memberProfile.context]);
+    let blockedOwner = 0;
+    await ownerProfile.context.routeWebSocket(storageSocket, (socket) => {
+      blockedOwner++;
+      void socket.close();
+    });
+    await memberProfile.context.routeWebSocket(storageSocket, (socket) => {
+      if (blockedStorage.has(memberProfile.context)) void socket.close();
+      else socket.connectToServer();
+    });
+    // Reload to discard any existing Storage connections and leave the receiving vault locked.
+    await second.goto("about:blank");
+    await first.goto(passwordManagerOrigin);
+    await unlockExistingVault(first, passwordManagerOrigin, vaultName, masterPassword);
+    const directNote = `Direct handoff ${randomUUID()}`;
+    const directBody = `direct-secret-${randomUUID()}`;
+    const beforeHandoff = await readRemote(ownerClient, resourceId);
+    await openNewSecureNote(first);
+    await saveNewSecureNote(first, directNote, directBody);
+    await expect.poll(() => blockedOwner).toBeGreaterThan(0);
+    await second.goto(settings);
+    await expect(second.getByRole("link", { name: "Back to vault selector" })).toBeVisible();
+    await expect(directComplete).toBeVisible({ timeout: 45_000 });
+    expect((await readRemote(ownerClient, resourceId)).secrets).toHaveLength(
+      beforeHandoff.secrets.length
+    );
+    await second.getByRole("link", { name: "Back to vault selector" }).click();
+    await unlockExistingVault(second, passwordManagerOrigin, vaultName, memberMasterPassword);
+    await verifySecureNoteEventually(second, directNote, directBody);
+    await expect(third.getByRole("button", { name: directNote, exact: true })).toHaveCount(0);
+
+    log("handoff", "only the member reconnects to Storage; the third profile has no Room");
+    await first.goto("about:blank");
+    blockedStorage.delete(memberProfile.context);
+    await second.evaluate(() => dispatchEvent(new Event("online")));
+    await expect
+      .poll(async () => (await readRemote(ownerClient, resourceId)).secrets.length, {
+        timeout: 60_000,
+      })
+      .toBe(beforeHandoff.secrets.length + 1);
+    await wake(third);
+    await verifySecureNoteEventually(third, directNote, directBody);
+
+    log(
+      "reverse handoff",
+      "Storage reaches the member, then direct sync reaches the blocked owner"
+    );
+    const reverseBody = `reverse-secret-${randomUUID()}`;
+    await editSecureNote(third, directNote, reverseBody);
+    await wake(second);
+    await verifySecureNoteEventually(second, directNote, reverseBody);
+    await second.goto("about:blank");
+    await Promise.all([first, second].map((page) => page.goto(settings)));
+    await expect(first.getByText("Direct sync complete", { exact: true })).toBeVisible({
+      timeout: 45_000,
+    });
+    await first.getByRole("link", { name: "Back to vault selector" }).click();
+    await unlockExistingVault(first, passwordManagerOrigin, vaultName, masterPassword);
+    await verifySecureNoteEventually(first, directNote, reverseBody);
+
+    await second.getByRole("link", { name: "Back to vault selector" }).click();
+    await unlockExistingVault(second, passwordManagerOrigin, vaultName, memberMasterPassword);
+
+    log("merge", "the two Users write offline and the three profiles converge");
+    const offlineNotes = [
+      [`Offline owner ${randomUUID()}`, `offline-owner-secret-${randomUUID()}`],
+      [`Offline member ${randomUUID()}`, `offline-member-secret-${randomUUID()}`],
+    ] as const;
+    await Promise.all([first, second].map(openNewSecureNote));
+    await first.context().setOffline(true);
+    await second.context().setOffline(true);
+    await saveNewSecureNote(first, ...offlineNotes[0]);
+    await saveNewSecureNote(second, ...offlineNotes[1]);
+    await expect(first.getByRole("button", { name: offlineNotes[1][0], exact: true })).toHaveCount(
+      0
+    );
+    await expect(second.getByRole("button", { name: offlineNotes[0][0], exact: true })).toHaveCount(
+      0
+    );
+    await Promise.all([first, second].map((page) => page.context().setOffline(false)));
+    await Promise.all([first, second].map((page) => page.goto(settings)));
+    for (const page of [first, second]) {
+      await expect(page.getByText("Direct sync complete", { exact: true })).toBeVisible({
+        timeout: 45_000,
+      });
+      await page.getByRole("link", { name: "Back to vault selector" }).click();
+      await unlockExistingVault(
+        page,
+        passwordManagerOrigin,
+        vaultName,
+        page === first ? masterPassword : memberMasterPassword
+      );
+    }
+    await expect
+      .poll(async () => (await readRemote(ownerClient, resourceId)).secrets.length, {
+        timeout: 60_000,
+      })
+      .toBe(beforeHandoff.secrets.length + 3);
+    await wake(third);
+    for (const page of [first, second, third]) {
+      for (const [name, body] of offlineNotes) {
+        await verifySecureNoteEventually(page, name, body);
+        await expect(page.getByRole("button", { name, exact: true })).toHaveCount(1);
+      }
+      await verifySecureNoteEventually(page, directNote, reverseBody);
+      await expect(page.getByRole("button", { name: directNote, exact: true })).toHaveCount(1);
+    }
+    expect((await ownerClient.findSqlDatabaseByCreationKey("password-manager"))?.id).toBe(
+      resourceId
+    );
+
     const snapshot = await readRemote(ownerClient, resourceId);
     for (const row of snapshot.secrets) assertEnvelope(text(row, "ciphertext"), text(row, "nonce"));
     const secrets = [
@@ -505,6 +645,9 @@ test("two Users share one vault in their own unlock sessions", async ({ browser 
       ownerNoteMarker,
       memberNoteMarker,
       convergedNoteMarker,
+      directBody,
+      reverseBody,
+      ...offlineNotes.map(([, body]) => body),
       masterPassword,
       memberMasterPassword,
       ownerPassword,
