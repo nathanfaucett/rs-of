@@ -8,6 +8,7 @@ import { PRIMARY_VAULT_DATABASE_NAME } from "./storage/vault-format";
 import {
   createVault as createVaultHandle,
   listVaults,
+  resumeVault,
   unlockVault,
   type VaultHandle,
 } from "./vault";
@@ -116,6 +117,10 @@ export class VaultSession {
         : undefined;
     this.requireGeneration(request);
     return this.open(unlockVault(local ?? password, identity, false), request, local);
+  }
+
+  resumeExtensionVault(identity: VaultIdentity, key: string) {
+    return this.open(resumeVault(identity, key, false), this.generation);
   }
 
   async createLocalVault(name: string) {

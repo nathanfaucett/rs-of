@@ -85,12 +85,12 @@ export function createInactivityLock(onlock: () => void, timeProvider: () => num
   }
 
   return {
-    start(settings: LockSettings) {
+    start(settings: LockSettings, resumeDeadline?: number) {
       duration = v.parse(LockSettingsSchema, settings).timeoutMinutes * 60_000;
       stop();
       if (duration === 0) return;
-      deadline = timeProvider() + duration;
-      schedule();
+      deadline = resumeDeadline ?? timeProvider() + duration;
+      if (!check()) schedule();
     },
     check,
     deadline: () => deadline,

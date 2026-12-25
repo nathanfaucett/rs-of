@@ -10,7 +10,7 @@ import {
 } from "./folder";
 import { decryptLockSettings, encryptLockSettings, type LockSettings } from "./lock";
 import { type Secret, SecretSchema } from "./secrets/secret";
-import { decrypt, encrypt, normalizeVaultName } from "./storage/crypto";
+import { decrypt, encrypt, normalizeVaultName, toBase64 } from "./storage/crypto";
 import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
 import {
   createVaultKey,
@@ -176,6 +176,13 @@ export class VaultHandle implements VaultHandleLike {
     );
     this.assertUnlocked(generation);
     return wrapped;
+  }
+
+  /** Key material for trusted extension session storage only. */
+  exportResumeKey(): string {
+    this.assertUnlocked();
+    if (!this.unlockedVaultKeyBytes) throw new Error("Vault is locked.");
+    return toBase64(this.unlockedVaultKeyBytes);
   }
 
   setDeadlineCheck(check: () => void): void {
@@ -637,24 +644,52 @@ export async function unlockEncryptedVault(
   for (const { ciphertext } of protectedKeys) {
     const vaultKey = await readProtectedVaultKey(row, privateKey, ciphertext);
     if (!vaultKey) continue;
-    try {
-      const key = await openVaultKey(vaultKey);
-      await readVaultRecords(database, id, key);
-      return new VaultHandle(
-        database,
-        id,
-        row.name,
-        key,
-        vaultKey,
-        row.createdAt,
-        subject,
-        databaseName,
-        watchCommits
-      );
-    } catch (error) {
-      vaultKey.fill(0);
-      throw error;
-    }
+    return openWithVaultKey(database, row, vaultKey, subject, databaseName, watchCommits);
   }
   throw new Error("No protected key for this User and vault.");
+}
+
+export async function resumeEncryptedVault(
+  database: VaultDatabase,
+  id: string,
+  subject: string,
+  databaseName: string,
+  vaultKey: Uint8Array<ArrayBuffer>,
+  watchCommits = true
+): Promise<VaultHandle> {
+  const [row] = await database.read(
+    "SELECT id, name, created_at, status FROM vaults WHERE id = ?",
+    database.parseMeta,
+    [id]
+  );
+  if (!row || vaultKey.length !== 32) throw new Error("Invalid vault resume capability.");
+  return openWithVaultKey(database, row, vaultKey, subject, databaseName, watchCommits);
+}
+
+async function openWithVaultKey(
+  database: VaultDatabase,
+  row: VaultRow,
+  vaultKey: Uint8Array<ArrayBuffer>,
+  subject: string,
+  databaseName: string,
+  watchCommits: boolean
+): Promise<VaultHandle> {
+  try {
+    const key = await openVaultKey(vaultKey);
+    await readVaultRecords(database, row.id, key);
+    return new VaultHandle(
+      database,
+      row.id,
+      row.name,
+      key,
+      vaultKey,
+      row.createdAt,
+      subject,
+      databaseName,
+      watchCommits
+    );
+  } catch (error) {
+    vaultKey.fill(0);
+    throw error;
+  }
 }

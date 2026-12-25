@@ -18,12 +18,12 @@ import {
   StaleSessionError,
 } from "./protocol";
 import { completeSignIn, signOut, startSignIn, syncState, wakeSync } from "./sync";
+import { readUnlock, type UnlockCapability, writeUnlock } from "./unlock-store";
 
 /**
  * The Manifest V3 background service worker of module type. It owns one vault
  * session for the extension origin, answers requests from the popup and the
- * content script, and reports commits to every extension surface. The session
- * lives in worker memory only, so it ends when the worker is evicted.
+ * content script, and reports commits to every extension surface.
  */
 const session = new VaultSession();
 type AutofillRequest = Extract<ExtensionRequest, { type: `autofill:${string}` }>;
@@ -55,6 +55,55 @@ function discardSave(tabId: number): void {
 const LockAlarm = "vault-inactivity";
 const GenerateCommand = "generate-password";
 const inactivity = createInactivityLock(() => void lockSession().catch(() => {}));
+let capability: UnlockCapability | null = null;
+let storageWrite = Promise.resolve();
+let restoring: UnlockCapability | undefined;
+let initialization: Promise<void> | undefined;
+
+function persistUnlock(value: UnlockCapability | null) {
+  capability = value;
+  // A queued activity write must never land after a subsequent lock clears it.
+  storageWrite = storageWrite.catch(() => {}).then(() => writeUnlock(value));
+  void storageWrite.catch(() => {});
+  return storageWrite;
+}
+
+async function activity() {
+  const previous = inactivity.deadline();
+  inactivity.activity();
+  const deadline = inactivity.deadline();
+  if (capability && deadline !== previous) {
+    scheduleLockAlarm();
+    await persistUnlock({ ...capability, deadline });
+  }
+}
+
+function initializeUnlock() {
+  initialization ??= restoreUnlock();
+  return initialization;
+}
+
+async function restoreUnlock() {
+  try {
+    const saved = await readUnlock();
+    if (!saved) return;
+    if (saved.deadline !== null && Date.now() >= saved.deadline) {
+      await persistUnlock(null);
+      return;
+    }
+    await session.start();
+    const identity = (await session.refreshVaults()).find(
+      (vault) => vault.id === saved.vaultId && vault.databaseName === saved.databaseName
+    );
+    if (!identity) throw new Error("Vault not found.");
+    restoring = saved;
+    await session.resumeExtensionVault(identity, saved.key);
+  } catch {
+    await lockSession();
+  } finally {
+    restoring = undefined;
+  }
+}
 
 function notifySessionChange() {
   void chrome.runtime.sendMessage({ type: "session:changed" }).catch(() => {});
@@ -62,7 +111,7 @@ function notifySessionChange() {
 
 function scheduleLockAlarm() {
   const deadline = inactivity.deadline();
-  // Chromium can delay this wakeup. Only the in-memory deadline authorizes a lock.
+  // Chromium can delay this wakeup. The deadline, not the alarm, controls access.
   void (
     deadline === null
       ? chrome.alarms.clear(LockAlarm)
@@ -70,8 +119,8 @@ function scheduleLockAlarm() {
   ).catch(() => {});
 }
 
-function startDeadline(settings: LockSettings | null) {
-  if (settings) inactivity.start(settings);
+function startDeadline(settings: LockSettings | null, deadline?: number) {
+  if (settings) inactivity.start(settings, deadline);
   else inactivity.stop();
   scheduleLockAlarm();
 }
@@ -95,8 +144,10 @@ function invalidateTabs() {
     .catch(() => {});
 }
 
-function lockSession() {
-  return session.lockVault();
+async function lockSession() {
+  const status = await session.lockVault();
+  await storageWrite;
+  return status;
 }
 
 type Tab = chrome.runtime.MessageSender["tab"];
@@ -141,7 +192,35 @@ export function startExtensionWorker(): void {
   // A commit in any local vault database refreshes the popup list and snapshot.
   session.subscribeToCommits(notifySessionChange);
   session.subscribeToSessionChanges((settings) => {
-    startDeadline(settings);
+    const handle = session.handle();
+    if (settings && handle) {
+      const saved = restoring;
+      if (
+        saved &&
+        (saved.subject !== handle.subject ||
+          (saved.deadline === null) !== (settings.timeoutMinutes === 0))
+      ) {
+        void lockSession().catch(() => {});
+        return;
+      }
+      handle.setDeadlineCheck(() => {
+        inactivity.check();
+      });
+      startDeadline(settings, saved?.deadline ?? undefined);
+      if (session.handle() !== handle) return;
+      if (saved) capability = saved;
+      else
+        persistUnlock({
+          vaultId: handle.id,
+          databaseName: handle.databaseName,
+          subject: handle.subject,
+          key: handle.exportResumeKey(),
+          deadline: inactivity.deadline(),
+        });
+    } else {
+      startDeadline(null);
+      persistUnlock(null);
+    }
     clearPendingSaves();
     notifySessionChange();
     invalidateTabs();
@@ -150,14 +229,13 @@ export function startExtensionWorker(): void {
   chrome.runtime.onStartup.addListener(() => void wakeSync());
   chrome.alarms.onAlarm.addListener(({ name }) => {
     void wakeSync();
-    if (!inactivity.check() && name === LockAlarm && inactivity.deadline() !== null) {
-      scheduleLockAlarm();
+    if (name === LockAlarm) {
+      void initializeUnlock()
+        .then(() => {
+          if (!inactivity.check() && inactivity.deadline() !== null) scheduleLockAlarm();
+        })
+        .catch(() => {});
     }
-  });
-  chrome.runtime.onSuspend.addListener(() => {
-    inactivity.stop();
-    clearPendingSaves();
-    session.dispose();
   });
   chrome.runtime.onInstalled.addListener(() => {
     inactivity.check();
@@ -169,31 +247,39 @@ export function startExtensionWorker(): void {
     });
   });
   chrome.commands.onCommand.addListener((command, tab) => {
-    inactivity.activity();
     if (command === "fill-menu" || command === GenerateCommand) {
-      void runPageAction(
-        tab,
-        (pageUrl) =>
-          command === "fill-menu"
-            ? { type: "page:menu", pageUrl }
-            : { type: "page:generate", pageUrl, target: "focused" },
-        true
-      ).catch(() => {});
+      void initializeUnlock()
+        .then(activity)
+        .then(() =>
+          runPageAction(
+            tab,
+            (pageUrl) =>
+              command === "fill-menu"
+                ? { type: "page:menu", pageUrl }
+                : { type: "page:generate", pageUrl, target: "focused" },
+            true
+          )
+        )
+        .catch(() => {});
     }
   });
   chrome.contextMenus.onClicked.addListener((info, tab) => {
-    inactivity.activity();
     if (
       info.menuItemId === GenerateCommand &&
       info.editable &&
       (info.frameId ?? 0) === 0 &&
       info.pageUrl === tab?.url
     ) {
-      void runPageAction(tab, (pageUrl) => ({
-        type: "page:generate",
-        pageUrl,
-        target: "context",
-      })).catch(() => {});
+      void initializeUnlock()
+        .then(activity)
+        .then(() =>
+          runPageAction(tab, (pageUrl) => ({
+            type: "page:generate",
+            pageUrl,
+            target: "context",
+          }))
+        )
+        .catch(() => {});
     }
   });
   chrome.tabs.onRemoved.addListener((tabId) => {
@@ -262,8 +348,15 @@ async function answer(message: unknown, sender: chrome.runtime.MessageSender) {
     return encodeFailure(error);
   }
   try {
+    await initializeUnlock();
+    inactivity.check();
     if (isAutofill(request)) {
+      const generation = session.currentGeneration();
       const response = await autofill(request, sender);
+      if (request.type === "autofill:fill") {
+        inactivity.check();
+        if (generation !== session.currentGeneration()) throw new Error(MessageRefusedError);
+      }
       if (request.type === "autofill:saveConfirm") void wakeSync();
       return response;
     }
@@ -327,11 +420,13 @@ async function autofill(
   }
 
   if (
+    request.type !== "autofill:fill" &&
+    request.type !== "autofill:saveConfirm" &&
     request.type !== "autofill:saveDiscard" &&
     request.type !== "autofill:saveResume" &&
     (request.type !== "autofill:matches" || request.fields)
   ) {
-    inactivity.activity();
+    await activity();
   }
 
   if (request.type === "autofill:saveDiscard" || request.type === "autofill:saveConfirm") {
@@ -375,6 +470,8 @@ async function autofill(
       new Date().toISOString()
     );
     if (!result.success) throw new Error(MessageRefusedError);
+    await checkSavePage(tabId, page, pending, sender.documentId);
+    await activity();
     await checkSavePage(tabId, page, pending, sender.documentId);
     discardSave(tabId);
     await pending.handle.encryptAndStore(
@@ -468,6 +565,8 @@ async function autofill(
     ? snapshot?.items.find(({ id }) => id === request.itemId)
     : undefined;
   if (item?.kind !== "login" || !item.secret) throw new Error(MessageRefusedError);
+  await activity();
+  await checkTab(tabId, page, handle);
   return respond(request.type, {
     credentials: {
       username: request.fields.username ? (item.username ?? null) : null,
@@ -571,7 +670,7 @@ async function operate(
       await completeSignIn(request.url);
       return respond(request.type, {});
     case "session:activity":
-      inactivity.activity();
+      await activity();
       return respond(request.type, { unlocked: session.handle() !== null });
     case "popup:matches": {
       const tab = await activeTab();
@@ -582,7 +681,7 @@ async function operate(
       });
     }
     case "popup:fill":
-      inactivity.activity();
+      await activity();
       await runPageAction(
         await activeTab(),
         (pageUrl) => {
@@ -601,6 +700,7 @@ async function operate(
       return respond(request.type, await session.status());
     case "vault:create": {
       const status = await session.createVault(request.password, request.name, generation);
+      await confirmActivation(status.generation);
       return respond(request.type, status);
     }
     case "vault:unlock": {
@@ -608,6 +708,7 @@ async function operate(
       const identity = vaults.find((vault) => vault.id === request.vaultId);
       if (!identity) throw new Error("Vault not found.");
       const status = await session.unlockVault(request.password, identity, generation);
+      await confirmActivation(status.generation);
       return respond(request.type, status);
     }
     case "vault:snapshot":
@@ -658,9 +759,12 @@ async function operate(
         settings: await requireBoundHandle(request.binding).loadLockSettings(),
       });
     case "vault:saveLockSettings": {
+      requireBoundHandle(request.binding);
       const confirmed = await session.saveLockSettings(request.settings);
-      if (confirmed) startDeadline(confirmed);
-      if (!confirmed) throw new Error(StaleSessionError);
+      if (!confirmed || !capability) throw new Error(StaleSessionError);
+      startDeadline(confirmed);
+      persistUnlock({ ...capability, deadline: inactivity.deadline() });
+      await confirmActivation(generation);
       return respond(request.type, { settings: confirmed, applied: true });
     }
     case "vault:rewrapMasterPassword":
@@ -673,6 +777,17 @@ async function operate(
       requireBoundHandle(request.binding).invalidateItemsCache();
       return respond(request.type, {});
   }
+}
+
+async function confirmActivation(generation: string) {
+  try {
+    await storageWrite;
+  } catch (error) {
+    if (generation === session.currentGeneration()) await lockSession();
+    throw error;
+  }
+  inactivity.check();
+  if (generation !== session.currentGeneration()) throw new Error(StaleSessionError);
 }
 
 function requireBoundHandle(binding: SessionBinding) {

@@ -2,10 +2,12 @@ import type { Client, Database } from "@ofsdk/sql";
 import { openUserIdentity, type UserIdentity } from "../user-identity";
 import {
   createEncryptedVault,
+  resumeEncryptedVault,
   unlockEncryptedVault,
   type VaultDatabase,
   type VaultHandle,
 } from "./encrypted-vault";
+import { fromBase64 } from "./storage/crypto";
 import { deleteLocalVaultDatabase, localVaultDatabaseNames } from "./storage/local-databases";
 import {
   forgetSharedVault,
@@ -134,18 +136,41 @@ export async function unlockVault(
   identity: VaultIdentity,
   watchCommits = true
 ): Promise<VaultHandle> {
+  return openExistingVault(identity, (database, subject) =>
+    unlockEncryptedVault(database, credential, identity.id, subject, identity.databaseName, watchCommits)
+  );
+}
+
+export function resumeVault(identity: VaultIdentity, key: string, watchCommits = true): Promise<VaultHandle> {
+  return openExistingVault(identity, async (database, subject) => {
+    const bytes = new Uint8Array(fromBase64(key));
+    try {
+      return await resumeEncryptedVault(
+        database,
+        identity.id,
+        subject,
+        identity.databaseName,
+        bytes
+      );
+    } catch (error) {
+      bytes.fill(0);
+      throw error;
+    }
+  });
+}
+
+async function openExistingVault(
+  identity: VaultIdentity,
+  open: (database: VaultDatabase, subject: string) => Promise<VaultHandle | null>
+): Promise<VaultHandle> {
   const database = await openVaultDatabase(identity.databaseName);
   let client: Client | undefined;
   try {
     if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) throw new Error("Vault not found");
     client = database.client();
-    const vault = await unlockEncryptedVault(
+    const vault = await open(
       localDatabase(client, true, undefined, database),
-      credential,
-      identity.id,
-      identity.subject ?? LOCAL_IDENTITY_SUBJECT,
-      identity.databaseName,
-      watchCommits
+      identity.subject ?? LOCAL_IDENTITY_SUBJECT
     );
     if (!vault) throw new Error("Vault not found");
     return vault;

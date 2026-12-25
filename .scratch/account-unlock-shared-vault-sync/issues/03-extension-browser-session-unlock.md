@@ -6,8 +6,10 @@
 
 **Status:** ready-for-agent
 
-- [ ] **Browser session** survives closing the popup and stopping the real Chromium extension worker. Reopening the popup in the same browser session does not prompt for the password.
-- [ ] Timed mode resumes after a worker restart before the deadline. If the deadline passed while the worker was stopped, the first secret request fails closed, even if an alarm was late. Passive status checks do not extend the deadline.
-- [ ] Manual lock and a full browser restart require the password again. A stale fill or save request cannot release credentials or restore an ended unlock.
-- [ ] The resume capability and deadline are kept in trusted `chrome.storage.session`, not in durable storage or content scripts. The extension does not retain the master password.
-- [ ] Extension acceptance exercises popup close, real worker stop, expiry, manual lock, and browser restart.
+**Work status:** Resolved
+
+- [x] **Browser session** survives closing the popup and stopping the real Chromium extension worker. Reopening the popup in the same browser session does not prompt for the password.
+- [x] Timed mode resumes after a worker restart before the deadline. If the deadline passed while the worker was stopped, the first secret request fails closed, even if an alarm was late. Passive status checks do not extend the deadline.
+- [x] Manual lock and a full browser restart require the password again. A stale fill or save request cannot release credentials or restore an ended unlock.
+- [x] The resume capability and deadline are kept in trusted `chrome.storage.session`, not in durable storage or content scripts. The extension does not retain the master password.
+- [x] Extension acceptance exercises popup close, real worker stop, expiry, manual lock, and browser restart.

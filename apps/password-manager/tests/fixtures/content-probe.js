@@ -5,6 +5,12 @@ const fields = {
 };
 const itemId = "00000000-0000-4000-8000-000000000000";
 void Promise.all([
+  Promise.resolve()
+    .then(() => chrome.storage.session.get("vault-unlock"))
+    .then(
+      () => false,
+      () => true
+    ),
   chrome.runtime.sendMessage({ type: "session:status" }),
   chrome.runtime.sendMessage({ type: "sync:status" }),
   chrome.runtime.sendMessage({ type: "sync:signout" }),
@@ -26,11 +32,13 @@ void Promise.all([
     password: "fixture-password",
   }),
 ]).then((answers) => {
+  const [sessionStorageRefused, ...messages] = answers;
   const [status, syncStatus, signout, wrongUrl, unknownItem, matches, wrongOrigin] =
-    /** @type {{ok?: boolean, type?: string, locked?: boolean, items?: unknown[]}[]} */ (answers);
+    /** @type {{ok?: boolean, type?: string, locked?: boolean, items?: unknown[]}[]} */ (messages);
   document.documentElement.setAttribute(
     "data-content-probe",
     JSON.stringify({
+      sessionStorageRefused,
       statusRefused: status?.ok === false,
       syncRefused: syncStatus?.ok === false && signout?.ok === false,
       wrongUrlRefused: wrongUrl?.ok === false,

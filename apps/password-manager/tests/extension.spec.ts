@@ -635,6 +635,7 @@ test("the worker limits top-frame content scripts to matching requests for their
       .not.toBeNull();
     const probe = await page.locator("html").getAttribute("data-content-probe");
     expect(JSON.parse(probe ?? "{}")).toEqual({
+      sessionStorageRefused: true,
       statusRefused: true,
       syncRefused: true,
       wrongUrlRefused: true,
@@ -1143,13 +1144,36 @@ test("the worker locks at the inactivity deadline and the fill menu asks to unlo
   }
 });
 
-test("worker termination ends a browser-session unlock without a wake alarm", async ({
+async function stopWorker(workers: Page, extensionId: string) {
+  await workers.goto("chrome://serviceworker-internals/");
+  await expect(
+    workers.getByText(`chrome-extension://${extensionId}/background.js`, { exact: true })
+  ).toBeVisible();
+  await workers.getByRole("button", { name: "Stop", exact: true }).click();
+  await expect(workers.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+}
+
+function readBoundSnapshot(popup: Page, binding: { generation: string; vaultId: string }) {
+  return popup.evaluate(
+    (binding) => chrome.runtime.sendMessage({ type: "vault:snapshot", binding }),
+    binding
+  );
+}
+
+test("browser-session unlock survives popup closure and real worker stop", async ({
   browserName: _browserName,
 }, testInfo) => {
   test.setTimeout(75_000);
-  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  const profile = testInfo.outputPath("profile");
+  const { context, popup, extensionId } = await launchExtension(profile);
   try {
     await createVaultInPopup(popup, "Eviction vault");
+    await popup.getByRole("link", { name: "New login" }).click();
+    await popup.getByLabel("Name", { exact: true }).fill("Resume account");
+    await popup.getByLabel("Password", { exact: true }).fill("resume-test-secret");
+    await popup.getByLabel("Confirm password", { exact: true }).fill("resume-test-secret");
+    await popup.getByRole("button", { name: "Create item" }).click();
+    await expect(popup.getByText("Resume account", { exact: true }).first()).toBeVisible();
     const stale = await sessionBinding(popup);
     await popup.getByRole("link", { name: "Settings", exact: true }).click();
     await popup.getByLabel("Lock after inactivity").selectOption("0");
@@ -1157,21 +1181,73 @@ test("worker termination ends a browser-session unlock without a wake alarm", as
     await expect(popup.getByText("Lock settings saved.")).toBeVisible();
     const worker = await backgroundWorker(context, extensionId);
     expect(await worker.evaluate(() => chrome.alarms.getAll())).toEqual([]);
+    await popup.close();
     const workers = await context.newPage();
-    await workers.goto("chrome://serviceworker-internals/");
-    await expect(
-      workers.getByText(`chrome-extension://${extensionId}/background.js`, { exact: true })
-    ).toBeVisible();
-    await workers.getByRole("button", { name: "Stop", exact: true }).click();
-    await expect(workers.getByRole("button", { name: "Start", exact: true })).toBeVisible();
-    await popup.goto(extensionUrl(extensionId));
-    await expect(popup.getByRole("button", { name: "Eviction vault", exact: true })).toBeVisible();
-    await unlockVaultInPopup(popup, "Eviction vault");
-    expect((await sessionBinding(popup)).generation).not.toBe(stale.generation);
-    expect(await createBoundFolder(popup, stale)).toEqual({
+    await stopWorker(workers, extensionId);
+    const { page: reopened } = await openExtensionPage(context, extensionId);
+    await expect(reopened).toHaveURL(/\/vault$/);
+    const resumed = await sessionBinding(reopened);
+    expect(resumed.generation).not.toBe(stale.generation);
+    expect(await readBoundSnapshot(reopened, resumed)).toMatchObject({
+      items: [{ name: "Resume account", secret: "resume-test-secret" }],
+    });
+    expect(await readBoundSnapshot(reopened, stale)).toEqual({
       ok: false,
       error: "Vault session changed.",
     });
+    await reopened.getByRole("button", { name: "Lock vault" }).click();
+    await expect(
+      reopened.getByRole("button", { name: "Eviction vault", exact: true })
+    ).toBeVisible();
+    await reopened.close();
+    await stopWorker(workers, extensionId);
+    const { page: locked } = await openExtensionPage(context, extensionId);
+    await expect(locked.getByRole("button", { name: "Eviction vault", exact: true })).toBeVisible();
+    expect(await readBoundSnapshot(locked, resumed)).toMatchObject({ ok: false });
+    // Close the whole browser with a live unlock, not after a manual lock.
+    await unlockVaultInPopup(locked, "Eviction vault");
+  } finally {
+    await context.close();
+  }
+  const restarted = await launchExtension(profile);
+  try {
+    await expect(
+      restarted.popup.getByRole("button", { name: "Eviction vault", exact: true })
+    ).toBeVisible();
+    await unlockVaultInPopup(restarted.popup, "Eviction vault");
+  } finally {
+    await restarted.context.close();
+  }
+});
+
+test("timed unlock resumes before the deadline but expires with the worker stopped", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(100_000);
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await createVaultInPopup(popup, "Timed restart vault");
+    await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup.getByLabel("Lock after inactivity").selectOption("1");
+    await popup.getByRole("button", { name: "Save lock settings" }).click();
+    await expect(popup.getByText("Lock settings saved.")).toBeVisible();
+    const workers = await context.newPage();
+    await stopWorker(workers, extensionId);
+    const resumed = await sessionBinding(popup);
+    expect(await readBoundSnapshot(popup, resumed)).toMatchObject({ type: "vault:snapshot" });
+    const worker = await backgroundWorker(context, extensionId);
+    // Suppress the wakeup so the first request must enforce the saved deadline itself.
+    await worker.evaluate(async () => {
+      for (const { name } of await chrome.alarms.getAll()) await chrome.alarms.clear(name);
+    });
+    await stopWorker(workers, extensionId);
+    await new Promise((resolve) => setTimeout(resolve, 61_000));
+    await expect(workers.getByRole("button", { name: "Start", exact: true })).toBeVisible();
+    expect(await readBoundSnapshot(popup, resumed)).toMatchObject({ ok: false });
+    await popup.goto(extensionUrl(extensionId));
+    await expect(
+      popup.getByRole("button", { name: "Timed restart vault", exact: true })
+    ).toBeVisible();
   } finally {
     await context.close();
   }
