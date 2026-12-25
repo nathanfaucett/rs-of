@@ -103,7 +103,10 @@ export function watchStorageFileSystem(
               const hasContent = await fileSystem.hasContent(path);
               if (!verifyAll && hasContent && confirmed.get(path) === revision) continue;
               await transfer(path, hasContent);
-              if ((await fileSystem.revision(path)) === revision && (await fileSystem.hasContent(path))) {
+              if (
+                (await fileSystem.revision(path)) === revision &&
+                (await fileSystem.hasContent(path))
+              ) {
                 confirmed.set(path, revision);
               }
             } catch (cause) {

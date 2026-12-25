@@ -228,10 +228,7 @@ export class SyncClient {
             grantedDirection: message.grantedDirection,
             backendReplicaId: message.backendReplicaId,
             sessionId: message.sessionId,
-            maxFrameBytes: Math.min(
-              message.maxFrameBytes + OWNER_FRAME_OVERHEAD,
-              MAX_FRAME_BYTES
-            ),
+            maxFrameBytes: Math.min(message.maxFrameBytes + OWNER_FRAME_OVERHEAD, MAX_FRAME_BYTES),
             maxSessionBytes:
               message.maxSessionBytes < MAX_SESSION_BYTES
                 ? message.maxSessionBytes
