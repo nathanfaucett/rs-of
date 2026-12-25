@@ -178,6 +178,21 @@ export class VaultHandle implements VaultHandleLike {
     return wrapped;
   }
 
+  async protectForAccount(publicKey: string, guard: () => void): Promise<void> {
+    const generation = this.currentGeneration();
+    const ciphertext = await this.wrapVaultKey(publicKey);
+    await this.write(generation, () =>
+      this.database.write(
+        "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
+        [crypto.randomUUID(), this.id, ciphertext],
+        () => {
+          this.assertUnlocked(generation);
+          guard();
+        }
+      )
+    );
+  }
+
   setDeadlineCheck(check: () => void): void {
     this.checkDeadline = check;
   }
@@ -541,7 +556,9 @@ export class VaultHandle implements VaultHandleLike {
     await this.database.verifyExists?.(this.id);
     this.assertUnlocked(generation);
     await this.write(generation, () =>
-      changeUserIdentityPassword(this.subject, currentPassword, newPassword)
+      changeUserIdentityPassword(this.subject, currentPassword, newPassword, () =>
+        this.assertUnlocked(generation)
+      )
     );
     this.assertUnlocked(generation);
   }
@@ -573,6 +590,7 @@ export async function createEncryptedVault(
   publicKey: CryptoKey,
   databaseName: string,
   guard?: () => void,
+  subject = LOCAL_IDENTITY_SUBJECT,
   watchCommits = true
 ): Promise<VaultHandle> {
   const vaultName = normalizeVaultName(name);
@@ -606,7 +624,7 @@ export async function createEncryptedVault(
     key,
     vaultKey,
     createdAt,
-    LOCAL_IDENTITY_SUBJECT,
+    subject,
     databaseName,
     watchCommits
   );

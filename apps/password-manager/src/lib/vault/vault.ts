@@ -6,6 +6,7 @@ import {
   type VaultDatabase,
   type VaultHandle,
 } from "./encrypted-vault";
+import { bindAccountVault, forgetAccountVault } from "./storage/account-vaults";
 import { deleteLocalVaultDatabase, localVaultDatabaseNames } from "./storage/local-databases";
 import {
   forgetSharedVault,
@@ -101,9 +102,12 @@ export async function createVault(
   watchCommits = true
 ): Promise<VaultHandle> {
   const id = crypto.randomUUID();
-  const databaseName = (await primaryVaultTaken())
-    ? vaultDatabaseName(id)
-    : PRIMARY_VAULT_DATABASE_NAME;
+  const subject =
+    typeof credential === "string" ? LOCAL_IDENTITY_SUBJECT : credential.record.subject;
+  const databaseName =
+    subject !== LOCAL_IDENTITY_SUBJECT || (await primaryVaultTaken())
+      ? vaultDatabaseName(id)
+      : PRIMARY_VAULT_DATABASE_NAME;
   const database = await openVaultDatabase(databaseName);
   const client = database.client();
   const vaultDatabase = localDatabase(client, true, database);
@@ -112,8 +116,10 @@ export async function createVault(
       typeof credential === "string"
         ? await openUserIdentity(LOCAL_IDENTITY_SUBJECT, credential)
         : credential;
-    if (identity.record.subject !== LOCAL_IDENTITY_SUBJECT)
-      throw new Error("Not a local identity.");
+    guard?.();
+    if (subject !== LOCAL_IDENTITY_SUBJECT) {
+      bindAccountVault(databaseName, { subject, remoteName: databaseName });
+    }
     return await createEncryptedVault(
       vaultDatabase,
       name,
@@ -121,6 +127,7 @@ export async function createVault(
       identity.publicKey,
       databaseName,
       guard,
+      subject,
       watchCommits
     );
   } catch (error) {
@@ -192,6 +199,7 @@ export async function deleteVault(id: string): Promise<void> {
   if (!databaseName) throw new Error(`Vault ${id} not found`);
   await forgetSharedVault(databaseName);
   await deleteLocalVaultDatabase(databaseName);
+  forgetAccountVault(databaseName);
 }
 
 export type { VaultHandle, VaultIdentity };

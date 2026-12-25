@@ -65,14 +65,23 @@ const OWNER_IDENTITY = {
   clientId: "password-manager-client",
 };
 
+const OWNER_SCOPE = JSON.stringify([
+  OWNER_IDENTITY.issuer,
+  OWNER_IDENTITY.application,
+  OWNER_IDENTITY.subject,
+]);
+
 /** The Storage grant routes, with the server's state machine, for the owner and the member side. */
 function createFakeStorage() {
   const rows = new Map<string, StoredGrant>();
   const vaultNames = new Map<string, { name: string; createdAt: string }>();
   let caller = OWNER_SUBJECT;
+  let ownsVault = false;
   const storage = {
+    listDatabases: async () => [],
+    ensureDatabase: async () => ({ id: RESOURCE_ID }),
     findSqlDatabaseByCreationKey: vi.fn(async (creationKey: string) =>
-      creationKey === PRIMARY_VAULT_DATABASE_NAME
+      ownsVault && creationKey === PRIMARY_VAULT_DATABASE_NAME
         ? { id: RESOURCE_ID, creationKey, name: creationKey }
         : undefined
     ),
@@ -97,6 +106,9 @@ function createFakeStorage() {
     listOwnedResourceGrants: vi.fn(async () => [...rows.values()].map((row) => ({ ...row }))),
     listResourceGrants: vi.fn(async () => [...rows.values()].map((row) => ({ ...row }))),
     executeSql: vi.fn(async () => ({ results: [] })),
+    markOwnedVaultAttached() {
+      ownsVault = true;
+    },
     async restoreSharedVault(database: Database) {
       const grant = memberRow(RESOURCE_ID);
       if (grant?.state !== "claimed") throw new Error("The grant was not claimed");
@@ -186,6 +198,7 @@ function createFakeStorage() {
         mock.mockClear();
       vaultNames.clear();
       caller = OWNER_SUBJECT;
+      ownsVault = false;
     },
   };
 
@@ -231,13 +244,15 @@ function createFakeSdk(storage: ReturnType<typeof createFakeStorage>) {
     },
     attachSqlDatabase: vi.fn(({ database, resourceId }: AttachOptions) => {
       const databaseName = database.storageName;
+      if (databaseName === PRIMARY_VAULT_DATABASE_NAME && !resourceId)
+        storage.markOwnedVaultAttached();
       if (resourceId && databaseName) {
         void storage.restoreSharedVault(database).then(
           () => reportSyncStatus?.({ databaseName, status: "synced" }),
           (error: Error) => reportSyncStatus?.({ databaseName, status: "error", error })
         );
       }
-      const attachment = { detach: vi.fn(() => detach()) };
+      const attachment = { detach: vi.fn(() => detach()), sync: vi.fn() };
       attachments.push(attachment);
       return attachment;
     }),
@@ -282,6 +297,9 @@ afterEach(async () => {
   await vaultStateModule.lockVault();
   vaultStateModule.dispose();
   await clearStorage();
+  for (const key of Object.keys(localStorage)) {
+    if (key.startsWith("password-manager:owned-vault:")) localStorage.removeItem(key);
+  }
   storage.reset();
   sdk.setDetach(async () => {});
   sdk.attachSqlDatabase.mockClear();
@@ -350,8 +368,20 @@ async function startSharedVault(password: string) {
   if (!active) throw new Error("Expected the vault to be unlocked");
   await active.vault.encryptAndStore(secureNote("Shared secret"));
   sdk.authenticate();
+  await linkTestVault(password, active.vault.id);
+  const linked = vaultStateModule.vaultData;
+  if (!linked) throw new Error("Expected the linked vault to be unlocked");
+  return linked.vault;
+}
+
+async function linkTestVault(password: string, vaultId: string) {
+  await vi.waitFor(() => expect(application.accountRestore).toBe("ready"));
+  const identity = (await listVaults()).find(({ id }) => id === vaultId);
+  if (!identity) throw new Error("Expected a local vault to link");
+  await vaultStateModule.unlockExistingVault(password, identity);
+  await application.linkLocalVault(password);
   await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledTimes(2));
-  return active.vault;
+  return { ...identity, subject: OWNER_SCOPE };
 }
 
 it("waits for sync detach and vault lock before sign-out completes without deleting local data", async () => {
@@ -363,21 +393,14 @@ it("waits for sync detach and vault lock before sign-out completes without delet
     const active = vaultStateModule.vaultData;
     if (!active) throw new Error("Expected the vault to be unlocked");
     await active.vault.encryptAndStore(secureNote("Retained local secret"));
-    const identity = {
-      id: active.vault.id,
-      label: "Encrypted vault" as const,
-      status: "ready" as const,
-      databaseName: PRIMARY_VAULT_DATABASE_NAME,
-    };
-
     await application.restore();
     expect(sdkBoundary.create).toHaveBeenCalledOnce();
 
     expect(sdk.subscribe).toHaveBeenCalledOnce();
     expect(sdk.restore).toHaveBeenCalledOnce();
     expect(application.isAuthenticated).toBe(true);
-    await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalled());
-    const identityDatabase = await userIdentityDatabaseName("local");
+    const identity = await linkTestVault("synthetic-signout-password", active.vault.id);
+    const identityDatabase = await userIdentityDatabaseName(OWNER_SCOPE);
     expect(application.syncStatuses[identityDatabase]).toBeDefined();
     expect(application.syncStatuses[PRIMARY_VAULT_DATABASE_NAME]).toBeDefined();
 
@@ -385,7 +408,9 @@ it("waits for sync detach and vault lock before sign-out completes without delet
     const signingOut = application.signout().then(() => {
       completed = true;
     });
-    await vi.waitFor(() => expect(sdk.attachments[0]?.detach).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(sdk.attachments.some(({ detach }) => detach.mock.calls.length === 1)).toBe(true)
+    );
 
     expect(completed).toBe(false);
     expect(vaultStateModule.vaultData).toBeNull();
@@ -436,7 +461,10 @@ it("locks the vault when the SDK cannot attach synchronization", async () => {
   sdk.attachSqlDatabase.mockImplementationOnce((_options: AttachOptions) => {
     throw new Error("Attachment failed");
   });
+  const id = vaultStateModule.vaultData?.vault.id;
+  if (!id) throw new Error("Expected the local vault");
   sdk.authenticate();
+  await linkTestVault("synthetic-attach-password", id);
   await vi.waitFor(() => expect(application.syncStatus).toBe("error"));
   expect(application.isAuthenticated).toBe(true);
   sdk.attachSqlDatabase.mockImplementation((options: AttachOptions) => attach(options));
@@ -450,15 +478,17 @@ it("locks the vault when the SDK cannot attach synchronization", async () => {
 it("keeps authenticated synchronization active after the vault locks", async () => {
   await vaultStateModule.init();
   await vaultStateModule.createVault("synthetic-locked-sync-password", "Locked sync vault");
-  await vaultStateModule.lockVault();
+  const id = vaultStateModule.vaultData?.vault.id;
+  if (!id) throw new Error("Expected the local vault");
   sdk.authenticate();
-  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalled());
+  await linkTestVault("synthetic-locked-sync-password", id);
+  await vaultStateModule.lockVault();
 
   expect(application.isAuthenticated).toBe(true);
   expect(vaultStateModule.state.status).toBe("select-vault");
   expect(sdk.attachments.every((attachment) => !attachment.detach.mock.calls.length)).toBe(true);
   if (!reportSyncStatus) throw new Error("Expected the SDK sync status callback");
-  const identityDatabase = await userIdentityDatabaseName("local");
+  const identityDatabase = await userIdentityDatabaseName(OWNER_SCOPE);
   reportSyncStatus({ status: "synced", databaseName: identityDatabase });
   reportSyncStatus({ status: "synced", databaseName: PRIMARY_VAULT_DATABASE_NAME });
   expect(application.syncStatus).toBe("synced");
@@ -482,7 +512,8 @@ it("unlocks and reads a local vault while authenticated and offline without netw
   await vaultStateModule.lockVault();
 
   sdk.authenticate();
-  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledTimes(2));
+  await vi.waitFor(() => expect(application.accountRestore).toBe("ready"));
+  expect(sdk.attachSqlDatabase).not.toHaveBeenCalled();
   expect(application.isAuthenticated).toBe(true);
 
   const onlineDescriptor = Object.getOwnPropertyDescriptor(navigator, "onLine");
@@ -518,15 +549,8 @@ it("retries a transient detach failure after locking and retaining local data", 
   const active = vaultStateModule.vaultData;
   if (!active) throw new Error("Expected the new vault to be unlocked");
   await active.vault.encryptAndStore(secureNote("Retained after detach failure"));
-  const identity = {
-    id: active.vault.id,
-    label: "Encrypted vault" as const,
-    status: "ready" as const,
-    databaseName: PRIMARY_VAULT_DATABASE_NAME,
-  };
-
   sdk.authenticate();
-  await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledTimes(2));
+  const identity = await linkTestVault(password, active.vault.id);
   let fail = true;
   sdk.setDetach(async () => {
     if (fail) {
@@ -551,8 +575,10 @@ it("retries a transient detach failure after locking and retaining local data", 
   );
 
   await application.signout();
-  // The identity release failed first, so only that attachment detaches again.
-  expect(sdk.attachments.map((attachment) => attachment.detach.mock.calls.length)).toEqual([2, 1]);
+  // Only the attachment whose first release failed detaches again.
+  expect(sdk.attachments.map((attachment) => attachment.detach.mock.calls.length).sort()).toEqual([
+    1, 2,
+  ]);
   expect(application.logoutError).toBeNull();
   expect(vaultStateModule.vaultData).toBeNull();
   const unlockedAgain = await vaultStateModule.unlockExistingVault(password, identity);
@@ -663,8 +689,9 @@ it("does not wrap a ready or claimed grant again", async () => {
   dispatchWake("focus");
   await vi.waitFor(() => expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(1));
 
+  const reads = storage.listOwnedResourceGrants.mock.calls.length;
   dispatchVisibility();
-  await vi.waitFor(() => expect(storage.listOwnedResourceGrants).toHaveBeenCalledTimes(4));
+  await vi.waitFor(() => expect(storage.listOwnedResourceGrants).toHaveBeenCalledTimes(reads + 1));
   expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(1);
 
   storage.claimGrant(MEMBER_SUBJECT);
@@ -766,7 +793,7 @@ it("keeps the member list while the vault is locked and wraps only while it is u
 
   await vaultStateModule.lockVault();
   dispatchWake("focus");
-  await vi.waitFor(() => expect(storage.listOwnedResourceGrants).toHaveBeenCalledTimes(3));
+  await vi.waitFor(() => expect(application.members[0]?.state).toBe("keyed"));
 
   expect(application.members).toEqual([
     { subject: MEMBER_SUBJECT, role: "read-only", state: "keyed" },
@@ -1143,9 +1170,11 @@ it("keeps both owned vaults and the identity attached when binding a Room", asyn
   const password = "synthetic-room-vault-password";
   await vaultStateModule.init();
   await vaultStateModule.createVault(password, "Primary vault");
+  const id = vaultStateModule.vaultData?.vault.id;
+  if (!id) throw new Error("Expected a local vault to link");
   sdk.authenticate();
-  await vi.waitFor(() => expect(sdk.attachments).toHaveLength(2));
-  await vaultStateModule.createVault(password, "Room vault");
+  await linkTestVault(password, id);
+  await vaultStateModule.switchLocalVault("Room vault");
   const databaseName = vaultStateModule.vaultData?.vault.databaseName;
   expect(databaseName).not.toEqual(PRIMARY_VAULT_DATABASE_NAME);
   await application.refreshVaultSync();
@@ -1154,7 +1183,7 @@ it("keeps both owned vaults and the identity attached when binding a Room", asyn
     await application.allowDirect(roomId);
     expect(application.syncMode).toEqual({ kind: "direct", roomId, databaseName });
     expect(application.syncStatuses[PRIMARY_VAULT_DATABASE_NAME]).toBeDefined();
-    expect(application.syncStatuses[await userIdentityDatabaseName("local")]).toBeDefined();
+    expect(application.syncStatuses[await userIdentityDatabaseName(OWNER_SCOPE)]).toBeDefined();
     if (!databaseName) throw new Error("Expected the active vault database");
     expect(application.syncStatuses[databaseName]).toBeDefined();
     for (const attachment of sdk.attachments) expect(attachment.detach).not.toHaveBeenCalled();

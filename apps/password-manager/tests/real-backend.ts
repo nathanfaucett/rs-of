@@ -425,3 +425,14 @@ export async function waitForRemote(
   if (!latest) throw new Error(`${outcome}: Storage returned no Resource`);
   return latest;
 }
+
+export async function linkLocalVault(page: Page, origin: string, password: string) {
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  const link = page.getByRole("button", { name: "Link vault to account", exact: true });
+  await expect(link).toBeEnabled();
+  await page.getByLabel("Account master password", { exact: true }).fill(password);
+  const confirmation = page.getByLabel("Confirm account master password", { exact: true });
+  if (await confirmation.isVisible()) await confirmation.fill(password);
+  await link.click();
+  await expect(page).toHaveURL(`${origin}/vault`);
+}

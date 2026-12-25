@@ -3,6 +3,8 @@ import { resolve } from "$app/paths";
 import { type VaultSessionStatus, vaultTransport } from "$lib/extension/transport";
 import { isExtension } from "$lib/shared/runtime";
 import { createInactivityLock, DEFAULT_LOCK_SETTINGS, type LockSettings } from "$lib/vault/lock";
+import type { AccountCredential, AccountLink } from "$lib/vault/session";
+import { accountVault } from "$lib/vault/storage/account-vaults";
 import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { VaultIdentity } from "$lib/vault/vault";
@@ -17,7 +19,8 @@ type VaultState =
       status: "unlocked";
       vault: VaultHandleLike;
       generation: string;
-      local: boolean;
+      switchable: boolean;
+      subject: string;
       lockSettings: LockSettings;
       inactivity: ReturnType<typeof createInactivityLock>;
     };
@@ -35,13 +38,14 @@ const transport = vaultTransport(() => {
 });
 
 function canSwitchVaults() {
-  return !isExtension && vaultState.status === "unlocked" && vaultState.local;
+  return !isExtension && vaultState.status === "unlocked" && vaultState.switchable;
 }
 
 function getVaultData() {
   if (vaultState.status === "unlocked") {
     return {
       vault: vaultState.vault,
+      subject: vaultState.subject,
       lockSettings: vaultState.lockSettings,
       inactivity: vaultState.inactivity,
     };
@@ -75,11 +79,64 @@ function activate(status: VaultSessionStatus, keepSession = false) {
     status: "unlocked",
     vault,
     generation: status.generation,
-    local: (status.unlocked.subject ?? LOCAL_IDENTITY_SUBJECT) === LOCAL_IDENTITY_SUBJECT,
+    subject: status.unlocked.subject ?? LOCAL_IDENTITY_SUBJECT,
+    switchable:
+      isLocal(status.unlocked) || (!isExtension && !!accountVault(status.unlocked.databaseName)),
     lockSettings: settings,
     inactivity,
   };
   if (!isExtension && !previous) inactivity.start(settings);
+}
+
+let account = $state.raw<{ scope: string; subject: string }>();
+
+type VaultOwner = Pick<VaultIdentity, "databaseName" | "subject">;
+
+function isLocal(identity: VaultOwner) {
+  return (identity.subject ?? LOCAL_IDENTITY_SUBJECT) === LOCAL_IDENTITY_SUBJECT;
+}
+
+function canOpenVault(identity: VaultOwner) {
+  return (
+    isExtension ||
+    !account ||
+    isLocal(identity) ||
+    identity.subject === (accountVault(identity.databaseName) ? account.scope : account.subject)
+  );
+}
+
+async function setAccount(next?: { scope: string; subject: string }) {
+  if (next?.scope === account?.scope) return;
+  const previous = account;
+  account = next;
+  const current = vaultState;
+  // Late verification of the same account must not cancel an offline unlock.
+  if (
+    previous ||
+    (current.status === "unlock-vault" && !canOpenVault(current.identity)) ||
+    (current.status === "unlocked" &&
+      !canOpenVault({
+        databaseName: current.vault.databaseName,
+        subject: current.subject,
+      }))
+  ) {
+    await showVaultSelector();
+  }
+}
+
+async function createAccountVault(name: string, credential: AccountCredential) {
+  watchSessionCommits();
+  const status = await transport.createAccountVault?.(name, credential);
+  if (!status) throw new Error("Account vault creation is not available.");
+  activate(status);
+  await goto(resolve("/vault"));
+}
+
+async function linkLocalVault(prepare: AccountLink) {
+  const status = await transport.linkLocalVault?.(prepare);
+  if (!status) throw new Error("Account linking is not available.");
+  activate(status, true);
+  await goto(resolve("/vault"));
 }
 
 async function createVault(password: string, name: string) {
@@ -91,6 +148,7 @@ async function createVault(password: string, name: string) {
 
 async function unlockExistingVault(password: string, identity: VaultIdentity) {
   watchSessionCommits();
+  if (!canOpenVault(identity)) throw new Error("This vault belongs to another account.");
   const status = await transport.unlockVault(password, identity);
   activate(status);
   await goto(resolve("/vault"));
@@ -98,6 +156,13 @@ async function unlockExistingVault(password: string, identity: VaultIdentity) {
 
 async function switchLocalVault(target: string | VaultIdentity) {
   if (!canSwitchVaults()) throw new Error("Unlock Password Manager first.");
+  if (
+    typeof target !== "string" &&
+    (!canOpenVault(target) ||
+      (target.subject ?? LOCAL_IDENTITY_SUBJECT) !== getVaultData()?.subject)
+  ) {
+    throw new Error("This vault uses a different identity.");
+  }
   const owner = session;
   const status = await (typeof target === "string"
     ? transport.createLocalVault?.(target)
@@ -249,7 +314,12 @@ export const vaultStateModule = {
     return getVaultData();
   },
   createVault,
+  createAccountVault,
+  linkLocalVault,
   canSwitchVaults,
+  canOpenVault,
+  setAccount,
+  refreshVaultSelector,
   switchLocalVault,
   unlockExistingVault,
   saveLockSettings,

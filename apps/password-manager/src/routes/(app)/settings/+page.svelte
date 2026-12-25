@@ -8,8 +8,11 @@ import { normalizeNodeOrigin } from "$lib/auth/node-origin";
 import DeviceSettings from "$lib/devices/DeviceSettings.svelte";
 import { isExtension } from "$lib/shared/runtime";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import AccountVaultSettings from "$lib/vault/components/AccountVaultSettings.svelte";
 import MemberManagement from "$lib/vault/components/MemberManagement.svelte";
 import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
+
+import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 
 import LockSettingsControl from "$lib/vault/LockSettings.svelte";
 
@@ -38,7 +41,14 @@ let vaultData = $derived(vaultStateModule.vaultData);
 				<LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
 			</Card>
 
-			<MemberManagement />
+			{#if !isExtension}
+				{#key vaultData.vault}
+					<AccountVaultSettings vault={vaultData.vault} subject={vaultData.subject} />
+				{/key}
+			{/if}
+			{#if isExtension || vaultData.subject !== LOCAL_IDENTITY_SUBJECT}
+				<MemberManagement />
+			{/if}
 
 			<Card title="Session" description="Lock the vault now. You will need your master password to unlock it again.">
 				<Button variant="danger" size="md" class="w-fit items-center gap-2" type="button" onclick={() => void vaultStateModule.lockVault()}>
