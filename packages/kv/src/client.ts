@@ -1,7 +1,7 @@
 import { KvError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
 import { Transaction } from "./transaction.js";
-import type { KvValue } from "./value.js";
+import { expiryMillis, type KvValue } from "./value.js";
 import type { WasmKvClient } from "./wasm.js";
 
 /** One KV entry returned by scan operations. */
@@ -38,7 +38,10 @@ export class Client {
     try {
       const encoded = JSON.stringify(value);
       if (expiresAt === undefined) await this.handle.run((wasm) => wasm.set(key, encoded));
-      else await this.handle.run((wasm) => wasm.set_with_expiry(key, encoded, BigInt(expiresAt)));
+      else
+        await this.handle.run((wasm) =>
+          wasm.set_with_expiry(key, encoded, expiryMillis(expiresAt))
+        );
     } catch (error) {
       throw wrapError(error, KvError);
     }

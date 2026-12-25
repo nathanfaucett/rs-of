@@ -31,6 +31,19 @@ cargo run -p ofdb-kv --features in-memory --example in_memory
 
 A standalone write commits as one local transaction. Standalone reads and scans use one read transaction each. Operations inside a client transaction share one transaction and become durable together on commit. Remote calls outside a transaction are independent; a lost write response does not prove that the operation failed. Dropping an uncommitted remote transaction rolls it back when the server observes stream closure.
 
+Deleting an existing key records a tombstone. Setting the key again starts a new
+generation, so a replica's edits to the old generation cannot replace the
+recreated value. Expired values are hidden from reads and scans. Expiry does
+not write a tombstone or schedule work.
+
+A failed commit consumes the transaction. A commit rejected as
+`ErrorKind::Conflict` publishes none of its writes. Open a fresh transaction and
+read the current state before retrying. The in-memory backend reads current
+committed values and rejects pending writes if another transaction committed
+writes since it began. A dedicated Redb database serializes writers at
+transaction admission. Shared Redb and browser IndexedDB can reject stale
+writes at commit.
+
 Create an embedded client with `Database::client()`. It shares storage with the database and remains usable after the database handle is dropped. `Database::open(path)` uses the `ofdb-kv` Redb table; `Database::open_with_table(path, name)` selects a table for existing Redb integrations. A remote client connects eagerly with `Client::connect` or `Client::connect_unix`. `Client::with_deadline(Duration)` configures a deadline for embedded or remote queries; no deadline is set by default. Configured native embedded deadlines require a Tokio runtime with time enabled; browser deadlines use platform timers. A timeout does not prove rollback or guarantee interruption of blocking storage work.
 
 The breaking value-format change uses a new persisted-document version and a new gRPC service name. Existing database documents and old clients are rejected; there is no migration path. Errors use the facade's `Error` and `ErrorKind` types; they do not expose Tonic statuses. Local storage errors and remote server responses retain KV categories through structured error details, not message parsing. Timeout and transport failures remain distinct from query failures. A lost write response does not prove that the write failed.
@@ -45,16 +58,17 @@ Browser adapters can own `Rc`; no Tokio runtime or automatic replication task
 is required. The [TypeScript wrapper](../../packages/kv/README.md#browser-synchronization)
 exposes the same checked exchange over caller-supplied byte frames.
 
-`sync_changes()` observes shared clients and incoming commits from this opened
-backend. Publication follows native IndexedDB transaction completion, including
+`sync_changes()` observes durable changes from handles for the same database
+in the same Wasm runtime, including incoming history. Publication follows native IndexedDB transaction completion, including
 when an issued commit's caller stops polling. Cancellation before issue discards
 staging; cancellation after issue does **not** prove rollback. A small independent
 completion observer remains until persistence finishes; it does not run replication.
 Rollback, failure, read-only/net byte no-op commits and known replay stay silent.
 
-Subscriptions do **not** automatically observe independent opens, other tabs, or
-remote-only writes. Arrange caller-owned remote wakeups; use a fresh subscription
-or explicit broad reconciliation after reconnects or possible external-write gaps.
+Subscriptions do **not** automatically observe writes from a separate Wasm
+runtime, such as another tab or worker, or remote-only writes. Reads in a fresh transaction can see
+committed external writes. Arrange caller-owned wakeups and run explicit broad
+reconciliation after reconnects or possible external-write gaps.
 Selected work narrows logical inventories, **not physical reads**: every IndexedDB
 transaction currently materializes the entire committed database snapshot, with
 O(database-size) read/memory cost. Origin scoping, quota, eviction and user-cleared

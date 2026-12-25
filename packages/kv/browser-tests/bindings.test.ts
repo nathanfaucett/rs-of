@@ -24,7 +24,7 @@ test("generated module exports KV bindings without SQL", async ({ page }, testIn
 
 test("KV committed changes exclude rejected writes", async ({ page }, testInfo) => {
   const result = await page.evaluate(async (entry) => {
-    const { Database } = (await import(entry)) as typeof import("../src/index.js");
+    const { Database, Error: KvError } = (await import(entry)) as typeof import("../src/index.js");
     const database = await Database.open("kv-commits");
     const client = database.client();
     const staleDatabase = await Database.open("kv-commits");
@@ -32,13 +32,19 @@ test("KV committed changes exclude rejected writes", async ({ page }, testInfo) 
     const subscription = staleDatabase.syncChanges();
     try {
       await client.set("flag", "initial");
+      (await subscription.nextEvent())?.free();
       const staleTransaction = await staleClient.transaction();
       await staleTransaction.set("flag", "rejected");
       await client.set("flag", "durable");
-      const commitRejected = await staleTransaction.commit().then(
-        () => false,
-        () => true
-      );
+      const peerEvent = await subscription.nextEvent();
+      const observedPeerCommit = peerEvent !== undefined;
+      peerEvent?.free();
+      await staleTransaction.set("uncommitted", true);
+      const commitError = await staleTransaction.commit().catch((error) => {
+        if (!(error instanceof KvError)) throw error;
+        return error.kind;
+      });
+      const retained = await staleClient.scanAll();
       const noRejectedEvent = (await subscription.nextEvent()) === undefined;
       await staleClient.set("flag", "accepted");
       const acceptedEvent = await subscription.nextEvent();
@@ -46,17 +52,19 @@ test("KV committed changes exclude rejected writes", async ({ page }, testInfo) 
       await staleClient.set("flag", "latest");
       const laterEvent = await subscription.nextEvent();
       const laterValue = await staleClient.get("flag");
-      const acceptedBytes = Array.from(acceptedEvent?.blob ?? []);
-      const laterBytes = Array.from(laterEvent?.blob ?? []);
+      const notifiedAccepted = acceptedEvent !== undefined;
+      const notifiedLater = laterEvent !== undefined;
       acceptedEvent?.free();
       laterEvent?.free();
       return {
-        commitRejected,
+        commitError,
+        retained,
+        observedPeerCommit,
         noRejectedEvent,
         acceptedValue,
         laterValue,
-        acceptedBytes,
-        laterBytes,
+        notifiedAccepted,
+        notifiedLater,
       };
     } finally {
       subscription.close();
@@ -67,13 +75,14 @@ test("KV committed changes exclude rejected writes", async ({ page }, testInfo) 
     }
   }, testInfo.project.metadata.entry as string);
 
+  expect(result.observedPeerCommit).toBe(true);
   expect(result.noRejectedEvent).toBe(true);
-  expect(result.commitRejected).toBe(true);
+  expect(result.commitError).toBe("rejected");
+  expect(result.retained).toEqual([{ key: "flag", value: "durable" }]);
   expect(result.acceptedValue).toBe("accepted");
   expect(result.laterValue).toBe("latest");
-  expect(result.laterBytes).not.toEqual(result.acceptedBytes);
-  expect(result.acceptedBytes.length).toBeGreaterThan(0);
-  expect(result.laterBytes.length).toBeGreaterThan(0);
+  expect(result.notifiedAccepted).toBe(true);
+  expect(result.notifiedLater).toBe(true);
 });
 
 test("closing an idle subscription settles its wait without a commit", async ({
@@ -119,4 +128,52 @@ test("closing an idle subscription settles its wait without a commit", async ({
     woke: true,
     gotEvent: true,
   });
+});
+
+test("another tab's writes are readable without a local notification", async ({
+  page,
+  context,
+}, testInfo) => {
+  const entry = testInfo.project.metadata.entry as string;
+  const writer = await context.newPage();
+  try {
+    await writer.goto("/package.json");
+    await page.evaluate(async (entry) => {
+      const { Database } = (await import(entry)) as typeof import("../src/index.js");
+      const database = await Database.open("cross-tab");
+      const client = database.client();
+      const subscription = database.syncChanges();
+      const read = async () => {
+        try {
+          const value = await client.get("external");
+          const event = await subscription.nextEvent();
+          const notified = event !== undefined;
+          event?.free();
+          return { value, notified };
+        } finally {
+          subscription.close();
+          client.close();
+          database.close();
+        }
+      };
+      Object.assign(window, { read });
+    }, entry);
+    await writer.evaluate(async (entry) => {
+      const { Database } = (await import(entry)) as typeof import("../src/index.js");
+      const database = await Database.open("cross-tab");
+      const client = database.client();
+      try {
+        await client.set("external", true);
+      } finally {
+        client.close();
+        database.close();
+      }
+    }, entry);
+    const result = await page.evaluate(() =>
+      (window as unknown as { read(): Promise<unknown> }).read()
+    );
+    expect(result).toEqual({ value: true, notified: false });
+  } finally {
+    await writer.close();
+  }
 });

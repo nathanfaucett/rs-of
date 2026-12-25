@@ -72,6 +72,11 @@ impl Database {
         self.changes.subscribe()
     }
 
+    /// Shares this runtime's signal for durable commits to this database.
+    pub fn change_signal(&self) -> ChangeSignal {
+        self.changes.as_ref().clone()
+    }
+
     /// Calls `inspect` before writers can change the observed commit revision.
     /// No write or asynchronous work can run inside this callback.
     /// # Errors

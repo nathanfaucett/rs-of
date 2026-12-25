@@ -130,8 +130,8 @@ impl Database {
     /// `ChangeSubscription::events` returns a stream of committed changes.
     /// Merge with a SQL subscription to reconcile both stores in one callback.
     /// Dropping the stream cancels its in-flight work. Returns Unsupported for memory.
-    /// `IndexedDB` subscriptions observe this opened backend and its shared clients,
-    /// not other tabs/opens. External-write gaps require broad recovery.
+    /// `IndexedDB` subscriptions observe commits within the same Wasm runtime.
+    /// Writes from other tabs or workers require caller-owned reconciliation.
     #[cfg(feature = "sync")]
     /// Subscribes to committed changes for synchronization.
     ///
@@ -174,10 +174,10 @@ impl Database {
     #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
     pub async fn open_indexeddb(name: &str) -> Result<Self, Error> {
         let database = btree_indexeddb::Database::open(name, "kv").await?;
+        #[cfg(feature = "sync")]
+        let changes = Some(database.change_signal());
         let tree = btree_indexeddb::ByteBTree::new(database, "ofdb-kv");
         let store = KvStore::new(tree, uuid_timestamp);
-        #[cfg(feature = "sync")]
-        let changes = Some(store.change_signal().clone());
         Ok(Self {
             storage: Storage::IndexedDb(store),
             #[cfg(feature = "sync")]
@@ -189,7 +189,7 @@ impl Database {
 
     #[cfg(feature = "in-memory")]
     pub fn in_memory() -> Self {
-        let store = KvStore::new(InMemoryBTree::new(), uuid_timestamp);
+        let store = KvStore::new(InMemoryBTree::with_conflict_detection(), uuid_timestamp);
         #[cfg(feature = "sync")]
         let changes = Some(store.change_signal().clone());
         Self {

@@ -35,9 +35,18 @@ await transaction.commit();
 ```
 
 `KvValue` is plain JSON, not a tagged SQL cell. `set` accepts an optional expiry timestamp in
-Unix epoch milliseconds. After `commit()` or `rollback()`, all operations on that
+Unix epoch milliseconds as a safe integer. After `commit()` or `rollback()`, all operations on that
 transaction fail with `kind: "rejected"`. An overlapping transaction operation
 also fails with `kind: "rejected"`.
+
+Reads and scans hide expired and deleted values. A write after deletion starts a
+new generation. A stale write transaction fails commit with `kind: "rejected"`
+and publishes none of its writes. Start a fresh transaction before retrying.
+
+A commit that returns `kind: "timeout"` has an uncertain outcome. The browser can
+finish a commit after the caller's deadline. When this happens, subscribers to
+the same database in this Wasm runtime can still receive the committed change. Read the
+committed state before retrying.
 
 ## Browser synchronization
 
@@ -54,9 +63,11 @@ cancelled transports to release any pending receive; committed batches are not r
 back. `syncChanges()` observes local durable commits, including incoming history.
 Read each event with `nextEvent()` or wait for one with `waitForChanges()`.
 Call `close()` to release the subscription. A pending `waitForChanges()` returns
-`false` when closed. Free each event after reading it. The subscription does not
-notify for remote-only writes or start another session. The Storage SQL
-WebSocket is not a KV transport.
+`false` when closed. Events indicate committed changes. Read values through the client. Free each event after reading it. The subscription does not
+notify for writes from other Wasm runtimes, such as another tab or worker, or
+for writes that occur only on a remote peer. Callers schedule another session. After a possible missed write, run an
+explicit exchange to reconcile the full database. A fresh transaction can read
+externally committed values. The Storage SQL WebSocket is not a KV transport.
 
 An approved SDK `PeerConnection` already satisfies `SyncTransport`. Pass it as
 `database.synchronizeHistory(connection, connection.role)`. The app selects the

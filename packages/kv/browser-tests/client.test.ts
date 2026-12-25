@@ -1,3 +1,5 @@
+import { fileURLToPath } from "node:url";
+
 import { expect, test } from "@playwright/test";
 
 test("clients preserve JSON, deadlines, expiry, scans and explicit transactions", async ({
@@ -20,18 +22,25 @@ test("clients preserve JSON, deadlines, expiry, scans and explicit transactions"
     const discarded = await clone.transaction();
     await discarded.delete("settings:a");
     await discarded.rollback();
-    let wrappedError = false;
+    const expired = (await client.get("settings:expired")) === undefined;
+    await clone.delete("settings:b");
+    const deleted = (await clone.get("settings:b")) === undefined;
+    await clone.set("settings:b", "recreated");
+    let errorKind: string | undefined;
     try {
       await clone.set("settings:invalid", null, 1.5);
     } catch (error) {
-      wrappedError = error instanceof KvError;
+      if (!(error instanceof KvError)) throw error;
+      errorKind = error.kind;
     }
     return {
       staged,
       hidden,
       prefix: await clone.scanPrefix("settings:"),
       range: await clone.scan("settings:b", "settings:c"),
-      wrappedError,
+      expired,
+      deleted,
+      errorKind,
     };
   }, entry);
   expect(result).toEqual({
@@ -39,10 +48,12 @@ test("clients preserve JSON, deadlines, expiry, scans and explicit transactions"
     hidden: true,
     prefix: [
       { key: "settings:a", value: { list: [null, true, 1.5, "YWJj"] } },
-      { key: "settings:b", value: "staged" },
+      { key: "settings:b", value: "recreated" },
     ],
-    range: [{ key: "settings:b", value: "staged" }],
-    wrappedError: true,
+    range: [{ key: "settings:b", value: "recreated" }],
+    expired: true,
+    deleted: true,
+    errorKind: "validation",
   });
 });
 
@@ -151,4 +162,61 @@ test("KV wrapper classifies invalid deadlines and busy or consumed transactions"
     }
   }, testInfo.project.metadata.entry as string);
   expect(result).toEqual({ deadline: "validation", busy: "rejected", consumed: "rejected" });
+});
+
+test("an issued commit can persist and notify after the caller's deadline", async ({
+  page,
+}, testInfo) => {
+  await page.route("**/kv-deadline-fixture.js", (route) =>
+    route.fulfill({
+      path: fileURLToPath(
+        new URL("../../sql/browser-tests/fixtures/deadline_helpers.js", import.meta.url)
+      ),
+      contentType: "text/javascript",
+    })
+  );
+  await page.goto("/package.json");
+  const result = await page.evaluate(async (entry) => {
+    const { Database, Error: KvError } = (await import(entry)) as typeof import("../src/index.js");
+    const fixture = "/kv-deadline-fixture.js";
+    const { holdNextCompletion } = (await import(
+      fixture
+    )) as typeof import("../../sql/browser-tests/fixtures/deadline_helpers.js");
+    const db = await Database.open("issued-commit");
+    const client = db.client();
+    const timed = client.withDeadline(500n);
+    const subscription = db.syncChanges();
+    const tx = await timed.transaction();
+    await tx.set("key", "durable");
+    const hold = holdNextCompletion("readwrite");
+    try {
+      const pending = tx.commit().catch((error) => {
+        if (!(error instanceof KvError)) throw error;
+        return error.kind;
+      });
+      await hold.completed;
+      const errorKind = await pending;
+      hold.release();
+      const reopened = await Database.open("issued-commit");
+      const reader = reopened.client();
+      try {
+        const value = await reader.get("key");
+        const event = await subscription.nextEvent();
+        const notified = event !== undefined;
+        event?.free();
+        return { errorKind, notified, value };
+      } finally {
+        reader.close();
+        reopened.close();
+      }
+    } finally {
+      hold.release();
+      tx.close();
+      subscription.close();
+      timed.close();
+      client.close();
+      db.close();
+    }
+  }, testInfo.project.metadata.entry as string);
+  expect(result).toEqual({ errorKind: "timeout", notified: true, value: "durable" });
 });

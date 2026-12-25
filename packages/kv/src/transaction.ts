@@ -1,7 +1,7 @@
 import type { Entry } from "./client.js";
 import { KvError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
-import type { KvValue } from "./value.js";
+import { expiryMillis, type KvValue } from "./value.js";
 import type { WasmKvTransaction } from "./wasm.js";
 
 /** KV transaction — holds operations until commit or rollback. */
@@ -32,7 +32,7 @@ export class Transaction {
       if (expiresAt === undefined) await this.handle.run((wasm) => wasm.set(key, encoded), true);
       else
         await this.handle.run(
-          (wasm) => wasm.set_with_expiry(key, encoded, BigInt(expiresAt)),
+          (wasm) => wasm.set_with_expiry(key, encoded, expiryMillis(expiresAt)),
           true
         );
     } catch (error) {

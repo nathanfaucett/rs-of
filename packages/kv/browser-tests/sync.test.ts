@@ -5,7 +5,7 @@ test.beforeEach(async ({ page }) => {
   await page.goto("/package.json");
 });
 
-test("exchanges offline writes and deletions between IndexedDB replicas", async ({
+test("exchanges offline writes, tombstones and recreated keys between replicas", async ({
   page,
 }, testInfo) => {
   const entry = testInfo.project.metadata.entry as string;
@@ -56,6 +56,7 @@ test("exchanges offline writes and deletions between IndexedDB replicas", async 
     }
 
     await a.set("left-only", "one");
+    await a.set("recreated", "old generation");
     await b.set("right-only", "two");
     let failed: string | undefined;
     try {
@@ -78,6 +79,9 @@ test("exchanges offline writes and deletions between IndexedDB replicas", async 
     const initial = [await b.get("left-only"), await a.get("right-only")];
 
     await a.delete("left-only");
+    await a.delete("recreated");
+    await a.set("recreated", "new generation");
+    await b.set("recreated", "offline edit to old generation");
     await b.set("right-only", "edited");
     await exchange();
     return { failed, initial };
@@ -95,13 +99,14 @@ test("exchanges offline writes and deletions between IndexedDB replicas", async 
         return {
           deleted: (await client.get("left-only")) === undefined,
           current: await client.get("right-only"),
+          recreated: await client.get("recreated"),
         };
       })
     );
   }, entry);
   expect(persisted).toEqual([
-    { deleted: true, current: "edited" },
-    { deleted: true, current: "edited" },
+    { deleted: true, current: "edited", recreated: "new generation" },
+    { deleted: true, current: "edited", recreated: "new generation" },
   ]);
 });
 
