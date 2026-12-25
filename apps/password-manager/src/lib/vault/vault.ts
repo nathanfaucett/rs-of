@@ -1,5 +1,5 @@
 import type { Client, Database } from "@ofsdk/sql";
-import { openUserIdentity } from "../user-identity";
+import { openUserIdentity, type UserIdentity } from "../user-identity";
 import {
   createEncryptedVault,
   unlockEncryptedVault,
@@ -32,12 +32,13 @@ export function localDatabase(
 ): VaultDatabase {
   let schemaInitialized = initializeWithDatabase === undefined;
   const commitDatabase = commitSource ?? initializeWithDatabase;
-  async function writeBatch(statements: { sql: string; params: string[] }[]) {
+  async function writeBatch(statements: { sql: string; params: string[] }[], guard?: () => void) {
     if (!schemaInitialized && initializeWithDatabase) {
       await initializeWithDatabase.withSchemaTransaction(VAULT_SCHEMA, async (transaction) => {
         for (const { sql, params } of statements) {
           await transaction.executeRaw(sql, dbParams(...params));
         }
+        guard?.();
       });
       schemaInitialized = true;
       return;
@@ -45,6 +46,7 @@ export function localDatabase(
     const tx = await client.transaction();
     try {
       for (const { sql, params } of statements) await tx.executeRaw(sql, dbParams(...params));
+      guard?.();
       await tx.commit();
     } catch (error) {
       await tx.rollback();
@@ -54,7 +56,7 @@ export function localDatabase(
 
   return {
     read: (sql, parse, params) => client.execute(sql, parse, dbParams(...params)),
-    write: (sql, params) => writeBatch([{ sql, params }]),
+    write: (sql, params, guard) => writeBatch([{ sql, params }], guard),
     writeBatch,
     parseMeta: parseVaultRow,
     encryptedRows: sharedEncryptedRows,
@@ -93,8 +95,9 @@ async function primaryVaultTaken(): Promise<boolean> {
 }
 
 export async function createVault(
-  password: string,
+  credential: string | UserIdentity,
   name: string,
+  guard?: () => void,
   watchCommits = true
 ): Promise<VaultHandle> {
   const id = crypto.randomUUID();
@@ -105,8 +108,21 @@ export async function createVault(
   const client = database.client();
   const vaultDatabase = localDatabase(client, true, database);
   try {
-    const { publicKey } = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password);
-    return await createEncryptedVault(vaultDatabase, name, id, publicKey, databaseName, watchCommits);
+    const identity =
+      typeof credential === "string"
+        ? await openUserIdentity(LOCAL_IDENTITY_SUBJECT, credential)
+        : credential;
+    if (identity.record.subject !== LOCAL_IDENTITY_SUBJECT)
+      throw new Error("Not a local identity.");
+    return await createEncryptedVault(
+      vaultDatabase,
+      name,
+      id,
+      identity.publicKey,
+      databaseName,
+      guard,
+      watchCommits
+    );
   } catch (error) {
     await vaultDatabase.close();
     throw error;
@@ -114,18 +130,18 @@ export async function createVault(
 }
 
 export async function unlockVault(
-  password: string,
+  credential: string | UserIdentity,
   identity: VaultIdentity,
   watchCommits = true
 ): Promise<VaultHandle> {
   const database = await openVaultDatabase(identity.databaseName);
-  if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) throw new Error("Vault not found");
   let client: Client | undefined;
   try {
+    if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) throw new Error("Vault not found");
     client = database.client();
     const vault = await unlockEncryptedVault(
       localDatabase(client, true, undefined, database),
-      password,
+      credential,
       identity.id,
       identity.subject ?? LOCAL_IDENTITY_SUBJECT,
       identity.databaseName,

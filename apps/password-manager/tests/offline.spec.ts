@@ -387,3 +387,92 @@ test("scrolls vault items without moving search or filters", async ({ page }) =>
     await expect(filters).toBeInViewport();
   }
 });
+
+test("one offline unlock opens two local vaults until the session locks", async ({
+  page,
+  context,
+}) => {
+  const password = "synthetic-local-profile-master";
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const masterPassword = page.getByLabel("Master password", { exact: true });
+  async function addNote(name: string) {
+    await button("New item").click();
+    await page.getByRole("menuitem", { name: "New secure note" }).click();
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+    await button("Create item").click();
+    await expect(button(name)).toBeVisible();
+  }
+
+  await page.clock.install();
+  await page.goto("/");
+  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await context.setOffline(true);
+  await button("Create new vault").click();
+  await page.getByLabel("Vault name").fill("Personal vault");
+  await masterPassword.fill(password);
+  await page.getByLabel("Confirm password").fill(password);
+  await button("Create vault").click();
+  await addNote("Personal note");
+
+  await button("Switch vault").click();
+  await button("Create new vault").click();
+  await page.getByLabel("Vault name").fill("Work vault");
+  await expect(masterPassword).toHaveCount(0);
+  await button("Create vault").click();
+  await addNote("Work note");
+  await expect(button("Personal note")).toHaveCount(0);
+
+  await button("Switch vault").click();
+  await button("Personal vault").click();
+  await expect(button("Personal note")).toBeVisible();
+  await expect(button("Work note")).toHaveCount(0);
+  await button("New item").click();
+  await page.getByRole("menuitem", { name: "New secure note" }).click();
+  await page.getByLabel("Notes", { exact: true }).fill("Unsaved secret draft");
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Uncommitted note");
+  await page.evaluate(() => {
+    const encrypt = crypto.subtle.encrypt.bind(crypto.subtle);
+    let release: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    window.addEventListener("release-test-encryption", () => release(), { once: true });
+    crypto.subtle.encrypt = async (...args) => {
+      document.documentElement.dataset["testEncrypting"] = "true";
+      await pending;
+      crypto.subtle.encrypt = encrypt;
+      return encrypt(...args);
+    };
+  });
+  await button("Create item").click();
+  await expect(page.locator("html")).toHaveAttribute("data-test-encrypting", "true");
+  await button("Lock vault").last().click();
+  await page.evaluate(() => window.dispatchEvent(new Event("release-test-encryption")));
+  await expect(page).toHaveURL("/");
+  await expect(page.getByLabel("Notes", { exact: true })).toHaveCount(0);
+  await button("Work vault").click();
+  await expect(masterPassword).toBeVisible();
+  await masterPassword.fill(password);
+  await button("Unlock").click();
+  await expect(button("Work note")).toBeVisible();
+
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  await expect(page).toHaveURL("/");
+  await button("Personal vault").click();
+  await expect(masterPassword).toBeVisible();
+  await masterPassword.fill(password);
+  await button("Unlock").click();
+  await expect(button("Personal note")).toBeVisible();
+  await expect(button("Uncommitted note")).toHaveCount(0);
+  await page.clock.fastForward(240_000);
+  // Programmatic navigation and status checks must not count as user activity.
+  await button("Switch vault").dispatchEvent("click");
+  await button("Work vault").dispatchEvent("click");
+  await expect(button("Work note")).toBeVisible();
+  await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+  await page.clock.fastForward(60_000);
+  await expect(page).toHaveURL("/");
+  await expect(button("Work note")).toHaveCount(0);
+  await button("Personal vault").click();
+  await expect(masterPassword).toBeVisible();
+});

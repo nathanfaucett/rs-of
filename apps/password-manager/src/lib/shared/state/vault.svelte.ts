@@ -3,6 +3,7 @@ import { resolve } from "$app/paths";
 import { type VaultSessionStatus, vaultTransport } from "$lib/extension/transport";
 import { isExtension } from "$lib/shared/runtime";
 import { createInactivityLock, DEFAULT_LOCK_SETTINGS, type LockSettings } from "$lib/vault/lock";
+import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { VaultIdentity } from "$lib/vault/vault";
 
@@ -16,6 +17,7 @@ type VaultState =
       status: "unlocked";
       vault: VaultHandleLike;
       generation: string;
+      local: boolean;
       lockSettings: LockSettings;
       inactivity: ReturnType<typeof createInactivityLock>;
     };
@@ -28,7 +30,13 @@ const vaultRetirementListeners = new Set<(vault: VaultHandleLike) => void>();
 let selector: Promise<void> | null = null;
 let initialization: Promise<void> | undefined;
 let stopSessionCommits: (() => void) | undefined;
-const transport = vaultTransport();
+const transport = vaultTransport(() => {
+  if (getVaultData()?.inactivity.check()) throw new Error("The session is locked.");
+});
+
+function canSwitchVaults() {
+  return !isExtension && vaultState.status === "unlocked" && vaultState.local;
+}
 
 function getVaultData() {
   if (vaultState.status === "unlocked") {
@@ -50,25 +58,28 @@ function retireVault() {
   for (const listener of vaultRetirementListeners) listener(previous.vault);
 }
 
-function activate(status: VaultSessionStatus) {
-  retireVault();
+function activate(status: VaultSessionStatus, keepSession = false) {
+  const previous = keepSession ? getVaultData() : null;
+  if (!previous) retireVault();
   const vault = transport.handle();
   const settings = status.lockSettings ?? DEFAULT_LOCK_SETTINGS;
   if (!status.unlocked || !vault || transport.status().generation !== status.generation) {
     throw new Error("The vault did not unlock.");
   }
-  const owner = ++session;
-  const inactivity = createInactivityLock(() => {
-    if (session === owner && vaultState.status === "unlocked") void lockVault();
-  });
+  const inactivity = previous?.inactivity ?? createInactivityLock(() => void lockVault());
+  ++session;
+  if (previous) {
+    for (const listener of vaultRetirementListeners) listener(previous.vault);
+  }
   vaultState = {
     status: "unlocked",
     vault,
     generation: status.generation,
+    local: (status.unlocked.subject ?? LOCAL_IDENTITY_SUBJECT) === LOCAL_IDENTITY_SUBJECT,
     lockSettings: settings,
     inactivity,
   };
-  if (!isExtension) inactivity.start(settings);
+  if (!isExtension && !previous) inactivity.start(settings);
 }
 
 async function createVault(password: string, name: string) {
@@ -82,6 +93,17 @@ async function unlockExistingVault(password: string, identity: VaultIdentity) {
   watchSessionCommits();
   const status = await transport.unlockVault(password, identity);
   activate(status);
+  await goto(resolve("/vault"));
+}
+
+async function switchLocalVault(target: string | VaultIdentity) {
+  if (!canSwitchVaults()) throw new Error("Unlock Password Manager first.");
+  const owner = session;
+  const status = await (typeof target === "string"
+    ? transport.createLocalVault?.(target)
+    : transport.selectLocalVault?.(target));
+  if (!status || owner !== session || !canSwitchVaults()) throw new Error("The session changed.");
+  activate(status, true);
   await goto(resolve("/vault"));
 }
 
@@ -210,6 +232,7 @@ function dispose() {
   stopSessionCommits = undefined;
   commitListeners.clear();
   vaultRetirementListeners.clear();
+  retireVault();
   transport.dispose();
   initialization = undefined;
   vaultState = { status: "loading" };
@@ -226,6 +249,8 @@ export const vaultStateModule = {
     return getVaultData();
   },
   createVault,
+  canSwitchVaults,
+  switchLocalVault,
   unlockExistingVault,
   saveLockSettings,
   lockVault,

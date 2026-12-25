@@ -6,6 +6,7 @@ This Svelte application demonstrates the platform's north-star workflow. It is i
 
 - Vaults use the browser `@ofsdk/sql` package and IndexedDB.
 - Core local vault operations do not require an IdP account or Storage service.
+- In the web app, unlock one local vault, then use **Switch vault** to open or create other local vaults without entering the password again. Items stay in their own vaults. **Lock vault**, inactivity expiry, or a page reload locks all local vaults. Switching vaults does not restart the inactivity timer. This does not unlock joined shared vaults or change Chrome extension unlock.
 - Search and filters work together. Select an item name to view its details, move it to an existing folder, or choose **Edit**. Details appear beside the list on desktop and below it on narrow screens. Login details show password history. **Launch** opens a valid HTTP or HTTPS website in a new tab.
 - Use **Vault**, **Generate**, **Trash**, and **Settings** in the desktop sidebar or mobile bottom bar. **Generate** makes a password without an unlocked vault and keeps nothing. Lock the vault from the sidebar or mobile header. Sign in to sync from Settings when the database is not bound to direct sync.
 

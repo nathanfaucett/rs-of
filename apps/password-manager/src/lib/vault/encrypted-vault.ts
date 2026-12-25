@@ -1,6 +1,6 @@
 import type { RowParser } from "@ofsdk/sql";
 import * as v from "valibot";
-import { changeUserIdentityPassword, openUserIdentity } from "../user-identity";
+import { changeUserIdentityPassword, openUserIdentity, type UserIdentity } from "../user-identity";
 import {
   type Folder,
   FolderSchema,
@@ -35,8 +35,8 @@ interface VaultWrite {
 
 export interface VaultDatabase {
   read<T>(sql: string, parse: RowParser<T>, params: string[]): Promise<T[]>;
-  write(sql: string, params: string[]): Promise<void>;
-  writeBatch(statements: VaultWrite[]): Promise<void>;
+  write(sql: string, params: string[], guard?: () => void): Promise<void>;
+  writeBatch(statements: VaultWrite[], guard?: () => void): Promise<void>;
   parseMeta: RowParser<VaultRow>;
   encryptedRows: EncryptedRowParsers;
   verifyExists?(id: string): Promise<void>;
@@ -111,6 +111,7 @@ export class VaultHandle implements VaultHandleLike {
   private stopCommitListener: (() => void) | undefined;
   private readonly invalidateAfterWrite: boolean;
   private lockGeneration = 0;
+  private checkDeadline: (() => void) | undefined;
   private closePromise: Promise<void> | undefined;
   private readonly pendingWrites = new Set<Promise<void>>();
   /** The vault key bytes, kept only while the vault is unlocked, for wrapping to a member. */
@@ -167,14 +168,22 @@ export class VaultHandle implements VaultHandleLike {
     this.assertUnlocked();
     const vaultKey = this.unlockedVaultKeyBytes;
     if (!vaultKey) throw new Error("Vault is locked.");
-    return wrapVaultKeyToMember(
+    const generation = this.lockGeneration;
+    const wrapped = await wrapVaultKeyToMember(
       { id: this.vaultId, createdAt: this.vaultCreatedAt },
       memberPublicKey,
       vaultKey
     );
+    this.assertUnlocked(generation);
+    return wrapped;
+  }
+
+  setDeadlineCheck(check: () => void): void {
+    this.checkDeadline = check;
   }
 
   private assertUnlocked(generation?: number): void {
+    this.checkDeadline?.();
     if (
       this.unlockedVaultKey === undefined ||
       (generation !== undefined && generation !== this.lockGeneration)
@@ -362,7 +371,9 @@ export class VaultHandle implements VaultHandleLike {
         params: [id, this.id],
       });
     }
-    await this.write(generation, () => this.database.writeBatch(statements));
+    await this.write(generation, () =>
+      this.database.writeBatch(statements, () => this.assertUnlocked(generation))
+    );
     this.assertUnlocked(generation);
     if (this.invalidateAfterWrite) this.invalidateSnapshot();
   }
@@ -443,7 +454,9 @@ export class VaultHandle implements VaultHandleLike {
       item.updatedAt
     );
     this.assertUnlocked(generation);
-    await this.write(generation, () => this.database.write(sql, params));
+    await this.write(generation, () =>
+      this.database.write(sql, params, () => this.assertUnlocked(generation))
+    );
     this.assertUnlocked(generation);
     if (this.invalidateAfterWrite) this.invalidateSnapshot();
     return item;
@@ -484,7 +497,8 @@ export class VaultHandle implements VaultHandleLike {
       this.database.write(
         `INSERT INTO lock_settings (vault_id, ciphertext, nonce, updated_at) VALUES (?, ?, ?, ?)
          ON CONFLICT(vault_id) DO UPDATE SET ciphertext = excluded.ciphertext, nonce = excluded.nonce, updated_at = excluded.updated_at`,
-        [this.id, encrypted.ciphertext, encrypted.nonce, new Date().toISOString()]
+        [this.id, encrypted.ciphertext, encrypted.nonce, new Date().toISOString()],
+        () => this.assertUnlocked(generation)
       )
     );
     this.assertUnlocked(generation);
@@ -539,6 +553,7 @@ export class VaultHandle implements VaultHandleLike {
     this.stopCommitListener = undefined;
     this.invalidateSnapshot();
     this.unlockedVaultKey = undefined;
+    this.checkDeadline = undefined;
     this.unlockedVaultKeyBytes?.fill(0);
     this.unlockedVaultKeyBytes = undefined;
     this.unlockedName = undefined;
@@ -557,6 +572,7 @@ export async function createEncryptedVault(
   id: string,
   publicKey: CryptoKey,
   databaseName: string,
+  guard?: () => void,
   watchCommits = true
 ): Promise<VaultHandle> {
   const vaultName = normalizeVaultName(name);
@@ -564,16 +580,25 @@ export async function createEncryptedVault(
   const vaultKey = createVaultKey();
   const ciphertext = await protectVaultKey({ id, createdAt }, publicKey, vaultKey);
   const key = await openVaultKey(vaultKey);
-  await database.writeBatch([
-    {
-      sql: "INSERT INTO vaults (id, name, created_at, status) VALUES (?, ?, ?, 'ready')",
-      params: [id, vaultName, createdAt],
-    },
-    {
-      sql: "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
-      params: [crypto.randomUUID(), id, ciphertext],
-    },
-  ]);
+  try {
+    guard?.();
+    await database.writeBatch(
+      [
+        {
+          sql: "INSERT INTO vaults (id, name, created_at, status) VALUES (?, ?, ?, 'ready')",
+          params: [id, vaultName, createdAt],
+        },
+        {
+          sql: "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
+          params: [crypto.randomUUID(), id, ciphertext],
+        },
+      ],
+      guard
+    );
+  } catch (error) {
+    vaultKey.fill(0);
+    throw error;
+  }
   return new VaultHandle(
     database,
     id,
@@ -589,7 +614,7 @@ export async function createEncryptedVault(
 
 export async function unlockEncryptedVault(
   database: VaultDatabase,
-  password: string,
+  credential: string | UserIdentity,
   id: string,
   subject = LOCAL_IDENTITY_SUBJECT,
   databaseName = PRIMARY_VAULT_DATABASE_NAME,
@@ -602,7 +627,12 @@ export async function unlockEncryptedVault(
   );
   if (!row) return null;
 
-  const { privateKey } = await openUserIdentity(subject, password, false);
+  const identity =
+    typeof credential === "string"
+      ? await openUserIdentity(subject, credential, false)
+      : credential;
+  if (identity.record.subject !== subject) throw new Error("Vault identity does not match.");
+  const { privateKey } = identity;
   const protectedKeys = await readVaultProtectedKeys(database, id);
   for (const { ciphertext } of protectedKeys) {
     const vaultKey = await readProtectedVaultKey(row, privateKey, ciphertext);

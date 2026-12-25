@@ -22,8 +22,9 @@ function checkInactivity() {
 }
 
 function recordActivity(event: Event) {
+    if (!event.isTrusted) return;
     if (isExtension) {
-        if (event.isTrusted) void vaultStateModule.checkSession(true)?.catch(() => {});
+        void vaultStateModule.checkSession(true)?.catch(() => {});
     } else vaultStateModule.vaultData?.inactivity.activity();
 }
 

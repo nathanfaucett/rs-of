@@ -19,6 +19,8 @@ export interface VaultTransport {
   refreshVaults(): Promise<VaultIdentity[]>;
   createVault(password: string, name: string): Promise<VaultSessionStatus>;
   unlockVault(password: string, identity: VaultIdentity): Promise<VaultSessionStatus>;
+  createLocalVault?(name: string): Promise<VaultSessionStatus>;
+  selectLocalVault?(identity: VaultIdentity): Promise<VaultSessionStatus>;
   lockVault(): Promise<VaultSessionStatus>;
   /** Confirmed lock settings, or null when this page no longer owns the session. */
   saveLockSettings(settings: LockSettings): Promise<LockSettings | null>;
@@ -33,8 +35,8 @@ export interface VaultTransport {
 export type { VaultSessionStatus };
 
 /** The session of this page, for the web application, which has no worker. */
-export function localVaultTransport(): VaultTransport {
-  const session = new VaultSession();
+export function localVaultTransport(checkDeadline: () => void): VaultTransport {
+  const session = new VaultSession(checkDeadline);
   let status: VaultSessionStatus = {
     generation: "",
     vaults: [],
@@ -58,6 +60,14 @@ export function localVaultTransport(): VaultTransport {
     },
     async unlockVault(password, identity) {
       status = await session.unlockVault(password, identity);
+      return status;
+    },
+    async createLocalVault(name) {
+      status = await session.createLocalVault(name);
+      return status;
+    },
+    async selectLocalVault(identity) {
+      status = await session.selectLocalVault(identity);
       return status;
     },
     async lockVault() {
@@ -192,6 +202,6 @@ export function workerVaultTransport(): VaultTransport {
 }
 
 /** The transport of this page: the worker inside the extension, the page elsewhere. */
-export function vaultTransport(): VaultTransport {
-  return isExtension ? workerVaultTransport() : localVaultTransport();
+export function vaultTransport(checkDeadline: () => void): VaultTransport {
+  return isExtension ? workerVaultTransport() : localVaultTransport(checkDeadline);
 }

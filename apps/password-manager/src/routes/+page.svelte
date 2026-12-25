@@ -5,10 +5,12 @@ import { Alert, Button, buttonVariants, Card, FormField, Input, Page, PageHeader
 import { isRedirect } from "@sveltejs/kit";
 import { onMount } from "svelte";
 import { resolve } from "$app/paths";
+import { page } from "$app/state";
 import { application } from "$lib/auth/application.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SharedVaultInvites from "$lib/vault/components/SharedVaultInvites.svelte";
 import { generatePassword } from "$lib/vault/secrets/generate-password";
+import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 import type { VaultIdentity } from "$lib/vault/vault";
 
 const minimumPasswordLength = 8;
@@ -18,9 +20,19 @@ let showPassword = $state(false);
 let vaultName = $state("");
 let error = $state("");
 let busy = $state(false);
+let localVaults = $state<VaultIdentity[]>([]);
+let creatingLocal = $state(false);
+const switchable = $derived(page.url.searchParams.has("switch") && vaultStateModule.canSwitchVaults());
+const creating = $derived(vaultStateModule.state.status === "create-vault" || (switchable && creatingLocal));
 
 onMount(() => {
-    if (vaultStateModule.state.status === "unlocked") {
+    if (switchable) {
+        void vaultStateModule.refreshVaults().then((vaults) => {
+            localVaults = vaults.filter((vault) => (vault.subject ?? LOCAL_IDENTITY_SUBJECT) === LOCAL_IDENTITY_SUBJECT);
+        }).catch((cause: unknown) => {
+            error = cause instanceof Error ? cause.message : "Failed to load vaults.";
+        });
+    } else if (vaultStateModule.state.status === "unlocked") {
         void vaultStateModule.lockVault();
     } else {
         void vaultStateModule.init();
@@ -34,22 +46,23 @@ async function createVault() {
         error = "Vault name is required.";
         return;
     }
-    if (!password) {
+    if (!switchable && !password) {
         error = "Password is required.";
         return;
     }
-    if (password !== confirmPassword) {
+    if (!switchable && password !== confirmPassword) {
         error = "Passwords do not match.";
         return;
     }
-    if (password.length < minimumPasswordLength) {
+    if (!switchable && password.length < minimumPasswordLength) {
         error = `Password must be at least ${minimumPasswordLength} characters.`;
         return;
     }
     busy = true;
     const pwd = password;
     try {
-        await vaultStateModule.createVault(pwd, vaultName.trim());
+        if (switchable) await vaultStateModule.switchLocalVault(vaultName.trim());
+        else await vaultStateModule.createVault(pwd, vaultName.trim());
         void application.refreshVaultSync();
         password = "";
         confirmPassword = "";
@@ -83,6 +96,19 @@ async function unlockVault() {
     }
 }
 
+async function selectLocalVault(identity: VaultIdentity) {
+    if (busy) return;
+    busy = true;
+    error = "";
+    try {
+        await vaultStateModule.switchLocalVault(identity);
+    } catch (cause) {
+        error = cause instanceof Error ? cause.message : "Failed to open vault.";
+    } finally {
+        busy = false;
+    }
+}
+
 function selectVault(identity: VaultIdentity) {
     showPassword = false;
     error = "";
@@ -103,10 +129,11 @@ function showCreateVault() {
     password = "";
     confirmPassword = "";
     vaultName = "";
-    vaultStateModule.state = { status: "create-vault" };
+    if (switchable) creatingLocal = true;
+    else vaultStateModule.state = { status: "create-vault" };
 }
 
-const title = $derived(vaultStateModule.state.status === "create-vault" ? "Create vault | Password Manager"
+const title = $derived(creating ? "Create vault | Password Manager"
     : vaultStateModule.state.status === "unlock-vault" ? "Unlock vault | Password Manager"
     : "Password Manager");
 </script>
@@ -145,10 +172,29 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                 </div>
             </Card>
         </Page>
-    {:else if vaultStateModule.state.status === "create-vault"}
+    {:else if switchable && !creating}
+        <Page width="narrow">
+            <PageHeader title="Switch vault" />
+            {#if error}<Alert tone="danger">{error}</Alert>{/if}
+            <Card title="Your local vaults">
+                <div class="grid gap-3">
+                    {#each localVaults as identity (identity.id)}
+                        <Button variant="secondary" type="button" disabled={busy} onclick={() => void selectLocalVault(identity)}>
+                            {identity.label}
+                            {#if localVaults.some((other) => other.id !== identity.id && other.label === identity.label)}
+                                <span class="text-xs text-muted-foreground">ID: {identity.id}</span>
+                            {/if}
+                        </Button>
+                    {/each}
+                    <Button variant="primary" type="button" disabled={busy} onclick={showCreateVault}>Create new vault</Button>
+                    <Button variant="secondary" type="button" onclick={() => void vaultStateModule.lockVault()}>Lock vault</Button>
+                </div>
+            </Card>
+        </Page>
+    {:else if creating}
         <Page width="narrow">
             <PageHeader
-                title="Create your vault"
+                title={switchable ? "Create a local vault" : "Create your vault"}
                 description="Your passwords are stored locally, encrypted with your master password. Keep your master password safe. It cannot be reset."
             />
             <Card>
@@ -168,6 +214,7 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                             />
                         {/snippet}
                     </FormField>
+                    {#if !switchable}
                     <FormField id="password" label="Master password" description={`Use at least ${minimumPasswordLength} characters.`} required>
                         {#snippet children(control)}
                             <div class="flex gap-2">
@@ -220,14 +267,23 @@ const title = $derived(vaultStateModule.state.status === "create-vault" ? "Creat
                             </div>
                         {/snippet}
                     </FormField>
+                    {/if}
                     <div class="flex flex-wrap gap-2">
+                        {#if !switchable}
                         <Button variant="secondary" size="md" class="flex items-center gap-2" type="button" disabled={busy} onclick={generateMasterPassword}>
                             <WandSparkles class="size-4" aria-hidden="true" />
                             Generate password
                         </Button>
-                        <Button variant="secondary" size="md" type="button" disabled={busy} onclick={vaultStateModule.showVaultSelector}>
+                        {/if}
+                        <Button variant="secondary" size="md" type="button" disabled={busy} onclick={() => {
+                            if (switchable) creatingLocal = false;
+                            else void vaultStateModule.showVaultSelector();
+                        }}>
                             Cancel
                         </Button>
+                        {#if switchable}
+                            <Button variant="secondary" type="button" onclick={() => void vaultStateModule.lockVault()}>Lock vault</Button>
+                        {/if}
                         <Button variant="primary" size="md" type="submit" disabled={busy}>
                             {busy ? "Creating…" : "Create vault"}
                         </Button>

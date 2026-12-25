@@ -1,8 +1,9 @@
 <script lang="ts">
-	import { Download, KeyRound, Lock, Settings, Trash2, Upload, Vault, Wrench } from "@lucide/svelte";
+	import { ArrowLeftRight, Download, KeyRound, Lock, Settings, Trash2, Upload, Vault, Wrench } from "@lucide/svelte";
 	import { Button, Sidebar, type SidebarItem } from "@ofsdk/ui";
 	import type { Snippet } from "svelte";
 	import { onMount } from "svelte";
+	import { goto } from "$app/navigation";
 	import { resolve } from "$app/paths";
 	import { page } from "$app/state";
 	import { vaultStateModule } from "$lib/shared/state/vault.svelte";
@@ -53,10 +54,21 @@
 	</a>
 {/snippet}
 
+{#snippet switchVault(iconOnly: boolean)}
+	{#if vaultStateModule.canSwitchVaults()}
+		<Button variant="secondary" size={iconOnly ? "icon" : "md"} class={iconOnly ? "" : "w-full"}
+			type="button" aria-label="Switch vault" onclick={() => void goto(`${resolve("/")}?switch`)}>
+			<ArrowLeftRight class="size-4 shrink-0" aria-hidden="true" />
+			{#if !iconOnly}<span data-rail-text>Switch vault</span>{/if}
+		</Button>
+	{/if}
+{/snippet}
+
 {#snippet footer()}
 	<SyncStatus />
 	{#if vault}
-		<div class="p-3">
+		<div class="grid gap-2 p-3">
+			{@render switchVault(false)}
 			<Button
 				variant="secondary"
 				class="w-full"
@@ -70,6 +82,7 @@
 {/snippet}
 
 {#snippet headerActions()}
+	{@render switchVault(true)}
 	{#if vault}
 		<Button
 			variant="secondary"

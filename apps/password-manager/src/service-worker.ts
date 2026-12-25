@@ -47,9 +47,13 @@ worker.addEventListener("activate", (event) => {
 worker.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== worker.location.origin) return;
+  const vaultPath = `${base}/vault`;
   const path =
     event.request.mode === "navigate" &&
-    (url.pathname === shell || url.pathname === `${base}/index.html`)
+    (url.pathname === shell ||
+      url.pathname === `${base}/index.html` ||
+      url.pathname === vaultPath ||
+      url.pathname.startsWith(`${vaultPath}/`))
       ? shell
       : url.pathname;
   if (!assets.includes(path)) return;

@@ -1,5 +1,7 @@
+import { openUserIdentity, type UserIdentity } from "../user-identity";
 import type { LockSettings } from "./lock";
 import { localVaultDatabaseNames } from "./storage/local-databases";
+import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
 import { openVaultDatabase } from "./storage/shared-database";
 import type { VaultIdentity } from "./storage/VaultRegistry";
 import { PRIMARY_VAULT_DATABASE_NAME } from "./storage/vault-format";
@@ -12,7 +14,7 @@ import {
 
 /**
  * The vault session owns every local vault database of one realm: the vault list,
- * the unlocked vault handle and its key, and the decrypted item snapshot.
+ * the unlocked identity, the active vault handle, and its decrypted item snapshot.
  *
  * The extension background service worker keeps one session. A browser page keeps
  * its own. The session never navigates and never reads page state, so both realms
@@ -32,12 +34,19 @@ export class VaultSession {
     handle: VaultHandle;
     settings: LockSettings;
   } | null = null;
+  private localIdentity: UserIdentity | undefined;
   private generation = crypto.randomUUID();
   private sessionListeners = new Set<(settings: LockSettings | null) => void>();
   private commitListeners = new Set<() => void>();
   private commitDatabases = new Map<string, Awaited<ReturnType<typeof openVaultDatabase>>>();
   private stopCommitListeners: Array<() => void> = [];
   private initialization: Promise<void> | undefined;
+
+  private readonly checkDeadline: (() => void) | undefined;
+
+  constructor(checkDeadline?: () => void) {
+    this.checkDeadline = checkDeadline;
+  }
 
   /** Opens the commit watchers and reads the vault list. Repeated calls share one start. */
   start(): Promise<void> {
@@ -86,40 +95,66 @@ export class VaultSession {
     return listVaults();
   }
 
-  async createVault(
-    password: string,
-    name: string,
-    request: string = this.generation
-  ): Promise<VaultSessionStatus> {
+  async createVault(password: string, name: string, request: string = this.generation) {
     this.requireGeneration(request);
-    const handle = await createVaultHandle(password, name.trim(), false);
-    let activated = false;
-    try {
-      await this.openCommitDatabases();
-      this.requireGeneration(request);
-      const settings = await handle.loadLockSettings();
-      this.requireGeneration(request);
-      this.activate(handle, settings);
-      activated = true;
-    } finally {
-      if (!activated) await handle.close();
-    }
-    return this.activationStatus();
+    const local = this.checkDeadline
+      ? await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password)
+      : undefined;
+    this.requireGeneration(request);
+    return this.open(
+      createVaultHandle(local ?? password, name.trim(), () => this.requireGeneration(request), false),
+      request,
+      local
+    );
   }
 
-  async unlockVault(
-    password: string,
-    identity: VaultIdentity,
-    request: string = this.generation
-  ): Promise<VaultSessionStatus> {
+  async unlockVault(password: string, identity: VaultIdentity, request: string = this.generation) {
     this.requireGeneration(request);
-    const handle = await unlockVault(password, identity, false);
+    const local =
+      this.checkDeadline && (identity.subject ?? LOCAL_IDENTITY_SUBJECT) === LOCAL_IDENTITY_SUBJECT
+        ? await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password, false)
+        : undefined;
+    this.requireGeneration(request);
+    return this.open(unlockVault(local ?? password, identity, false), request, local);
+  }
+
+  async createLocalVault(name: string) {
+    const request = this.generation;
+    const local = this.requireLocalIdentity();
+    return this.open(
+      createVaultHandle(local, name.trim(), () => this.requireGeneration(request), false),
+      request,
+      local,
+      this.unlocked?.settings
+    );
+  }
+
+  async selectLocalVault(identity: VaultIdentity) {
+    const request = this.generation;
+    const local = this.requireLocalIdentity();
+    return this.open(unlockVault(local, identity, false), request, local, this.unlocked?.settings);
+  }
+
+  private requireLocalIdentity(): UserIdentity {
+    this.checkDeadline?.();
+    if (!this.localIdentity) throw new Error("Unlock Password Manager first.");
+    return this.localIdentity;
+  }
+
+  private async open(
+    opening: Promise<VaultHandle>,
+    request: string,
+    local?: UserIdentity,
+    currentSettings?: LockSettings
+  ): Promise<VaultSessionStatus> {
+    const handle = await opening;
     let activated = false;
     try {
+      this.requireGeneration(request);
       await this.openCommitDatabases();
+      const settings = currentSettings ?? (await handle.loadLockSettings());
       this.requireGeneration(request);
-      const settings = await handle.loadLockSettings();
-      this.requireGeneration(request);
+      this.localIdentity = local;
       this.activate(handle, settings);
       activated = true;
     } finally {
@@ -130,6 +165,7 @@ export class VaultSession {
 
   /** Retires the unlocked vault and reads the vault list again. */
   async lockVault(): Promise<VaultSessionStatus> {
+    this.localIdentity = undefined;
     this.retire();
     this.changeGeneration(null);
     return this.status();
@@ -153,6 +189,7 @@ export class VaultSession {
 
   dispose(): void {
     this.generation = crypto.randomUUID();
+    this.localIdentity = undefined;
     this.retire();
     for (const stop of this.stopCommitListeners) stop();
     this.stopCommitListeners = [];
@@ -165,6 +202,7 @@ export class VaultSession {
   private activate(handle: VaultHandle, settings: LockSettings) {
     this.retire();
     const identity = vaultIdentityOf(handle);
+    if (this.checkDeadline) handle.setDeadlineCheck(this.checkDeadline);
     this.unlocked = { identity, handle, settings };
     this.changeGeneration(settings);
   }
@@ -177,6 +215,7 @@ export class VaultSession {
   }
 
   private requireGeneration(request: string) {
+    this.checkDeadline?.();
     if (request !== this.generation) throw new Error("Vault session changed.");
   }
 
