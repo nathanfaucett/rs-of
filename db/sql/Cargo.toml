@@ -60,6 +60,7 @@ postgres = [
     "dep:serde_json",
     "dep:tokio",
     "tokio/rt",
+    "uuid/v7",
     "value/serde_json",
     "std",
 ]

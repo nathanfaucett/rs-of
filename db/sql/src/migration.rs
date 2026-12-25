@@ -134,28 +134,6 @@ impl StdError for MigrationError {
     }
 }
 
-#[cfg(any(
-    feature = "in-memory",
-    feature = "redb",
-    feature = "indexeddb",
-    feature = "remote",
-    feature = "sync"
-))]
-fn now_millis() -> i64 {
-    platform::unix_millis()
-}
-
-#[cfg(not(any(
-    feature = "in-memory",
-    feature = "redb",
-    feature = "indexeddb",
-    feature = "remote",
-    feature = "sync"
-)))]
-fn now_millis() -> i64 {
-    0
-}
-
 struct Planned {
     fingerprint: Vec<u8>,
 }
@@ -255,33 +233,8 @@ async fn read_history(
     planned: &[Planned],
 ) -> Result<(bool, usize), MigrationError> {
     let context = |source| MigrationError::new(None, MigrationPhase::History, source);
-    let tables = tx
-        .execute_sql(
-            "SELECT name FROM tables WHERE name = '_ofdb_migrations'",
-            None,
-        )
-        .await
-        .map_err(context)?;
-    let tables = tables.first().ok_or_else(|| {
-        context(Error::new(
-            ErrorKind::Protocol,
-            "missing migration table result",
-        ))
-    })?;
-    if tables.rows.is_empty() {
+    if !history_table_exists(tx).await? {
         return Ok((false, 0));
-    }
-    // Equivalent catalog definitions can keep separate Logical Rows after reconciliation.
-    let fields = tx.execute_sql("SELECT DISTINCT name, type, default, primary_key, position FROM table_fields WHERE table = '_ofdb_migrations' ORDER BY position", None).await.map_err(context)?;
-    let expected = expected_history_fields();
-    let fields = fields.first().ok_or_else(|| {
-        context(Error::new(
-            ErrorKind::Protocol,
-            "missing migration fields result",
-        ))
-    })?;
-    if tables.rows.len() != 1 || fields.rows != expected {
-        return Err(MigrationError::invalid(None, MigrationPhase::History));
     }
     let history = tx
         .execute_sql(
@@ -326,6 +279,69 @@ async fn read_history(
         }
     }
     Ok((true, history.rows.len()))
+}
+
+async fn history_table_exists(tx: &mut Transaction) -> Result<bool, MigrationError> {
+    let context = |source| MigrationError::new(None, MigrationPhase::History, source);
+    #[cfg(feature = "postgres")]
+    if let Some(snapshot) = tx
+        .postgres_table_schema("_ofdb_migrations")
+        .await
+        .map_err(context)?
+    {
+        let Some(table) = snapshot.tables.first() else {
+            return Ok(false);
+        };
+        let fields: Vec<_> = table
+            .columns
+            .iter()
+            .enumerate()
+            .map(|(position, column)| {
+                Row::new(vec![
+                    Value::from(column.name.as_str()),
+                    Value::Type(column.r#type),
+                    column.default.clone(),
+                    Value::Bool(column.primary_key),
+                    Value::Integer(
+                        i64::try_from(position).expect("PostgreSQL column position fits i64"),
+                    ),
+                ])
+            })
+            .collect();
+        if fields != expected_history_fields() {
+            return Err(MigrationError::invalid(None, MigrationPhase::History));
+        }
+        return Ok(true);
+    }
+    let tables = tx
+        .execute_sql(
+            "SELECT name FROM tables WHERE name = '_ofdb_migrations'",
+            None,
+        )
+        .await
+        .map_err(context)?;
+    let tables = tables.first().ok_or_else(|| {
+        context(Error::new(
+            ErrorKind::Protocol,
+            "missing migration table result",
+        ))
+    })?;
+    if tables.rows.is_empty() {
+        return Ok(false);
+    }
+    // Equivalent catalog definitions can keep separate Logical Rows after reconciliation.
+    let fields = tx.execute_sql("SELECT DISTINCT name, type, default, primary_key, position FROM table_fields WHERE table = '_ofdb_migrations' ORDER BY position", None).await.map_err(context)?;
+    let expected = expected_history_fields();
+    let fields = fields.first().ok_or_else(|| {
+        context(Error::new(
+            ErrorKind::Protocol,
+            "missing migration fields result",
+        ))
+    })?;
+    if tables.rows.len() != 1 || fields.rows != expected {
+        return Err(MigrationError::invalid(None, MigrationPhase::History));
+    }
+    Ok(true)
 }
 
 fn expected_history_fields() -> Vec<Row> {
@@ -382,11 +398,11 @@ async fn apply(
             .await
             .map_err(|source| context(MigrationPhase::History, source))?;
     }
-    let start = now_millis();
+    let start = platform::unix_millis();
     tx.execute_sql(&migration.sql, None)
         .await
         .map_err(|source| context(MigrationPhase::Execute, source))?;
-    let execution_time = now_millis().saturating_sub(start);
+    let execution_time = platform::unix_millis().saturating_sub(start);
     // Migration SQL must not change runner-owned history.
     let history = read_history(tx, &migrations[..applied], &planned[..applied])
         .await
@@ -397,15 +413,27 @@ async fn apply(
             MigrationPhase::Record,
         ));
     }
-    let params = QueryParams::Positional(vec![
+    let params = vec![
         Value::Integer(i64::from(migration.version)),
         Value::from(migration.description.as_str()),
         Value::Blob(planned[applied].fingerprint.clone()),
         Value::Integer(execution_time),
-    ]);
+    ];
+    #[cfg(feature = "postgres")]
+    if tx.is_postgres() {
+        let mut params = params;
+        params.push(Value::Uuid(crate::Uuid::now_v7()));
+        tx.execute_sql(
+            "INSERT INTO _ofdb_migrations (version, description, fingerprint, execution_time, id) VALUES ($1, $2, $3, $4, $5)",
+            Some(&QueryParams::Positional(params)),
+        )
+        .await
+        .map_err(|source| context(MigrationPhase::Record, source))?;
+        return Ok(());
+    }
     tx.execute_sql(
         "INSERT INTO _ofdb_migrations (version, description, fingerprint, execution_time) VALUES ($1, $2, $3, $4)",
-        Some(&params),
+        Some(&QueryParams::Positional(params)),
     )
     .await
     .map_err(|source| context(MigrationPhase::Record, source))?;

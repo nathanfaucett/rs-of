@@ -1,10 +1,11 @@
 use std::fmt::Write;
 
 use query::{
-    DataDefinition, Query, QueryAggregate, QueryColumn, QueryCountTarget, QueryExpr,
-    QueryExprValue, QueryHavingCountOperator, QueryInsertValue, QueryInsertValues, QueryJoinKind,
-    QuerySelect, QuerySortDirection, Statement,
+    AlterTableOperation, DataDefinition, Query, QueryAggregate, QueryColumn, QueryCountTarget,
+    QueryExpr, QueryExprValue, QueryHavingCountOperator, QueryInsertValue, QueryInsertValues,
+    QueryJoinKind, QuerySelect, QuerySortDirection, Statement,
 };
+use schema::ColumnSchema;
 use value::{Value, ValueType};
 
 use crate::{QueryError, QueryErrorKind};
@@ -206,34 +207,30 @@ impl PostgresStatement {
     }
 
     fn insert_values(&mut self, insert: &QueryInsertValues) -> Result<String, QueryError> {
-        // DEFAULT VALUES remains unsupported by this adapter.
-        if insert.rows.is_empty()
-            || (insert.columns.is_empty()
-                && matches!(insert.rows.as_slice(), [row] if row.is_empty()))
-        {
+        if insert.rows.is_empty() {
             return Err(unsupported("empty INSERT"));
         }
-        let mut rows = Vec::new();
-        for row in &insert.rows {
-            let values = row
-                .iter()
-                .map(|value| match value {
-                    QueryInsertValue::Value(value) => self.bind(value),
-                    QueryInsertValue::Default => Ok("DEFAULT".into()),
-                })
-                .collect::<Result<Vec<_>, _>>()?;
-            rows.push(format!("({})", values.join(", ")));
+        let mut sql = format!("INSERT INTO {}", ident(&insert.table));
+        if insert.columns.is_empty() && matches!(insert.rows.as_slice(), [row] if row.is_empty()) {
+            sql.push_str(" DEFAULT VALUES");
+        } else {
+            if !insert.columns.is_empty() {
+                write!(sql, " ({})", names_sql(&insert.columns))
+                    .expect("writing to String cannot fail");
+            }
+            let mut rows = Vec::new();
+            for row in &insert.rows {
+                let values = row
+                    .iter()
+                    .map(|value| match value {
+                        QueryInsertValue::Value(value) => self.bind(value),
+                        QueryInsertValue::Default => Ok("DEFAULT".into()),
+                    })
+                    .collect::<Result<Vec<_>, _>>()?;
+                rows.push(format!("({})", values.join(", ")));
+            }
+            write!(sql, " VALUES {}", rows.join(", ")).expect("writing to String cannot fail");
         }
-        let mut sql = format!(
-            "INSERT INTO {}{} VALUES {}",
-            ident(&insert.table),
-            if insert.columns.is_empty() {
-                String::new()
-            } else {
-                format!(" ({})", names_sql(&insert.columns))
-            },
-            rows.join(", ")
-        );
         if let Some(target) = &insert.on_conflict_do_nothing {
             sql.push_str(" ON CONFLICT");
             if !target.is_empty() {
@@ -341,22 +338,7 @@ impl PostgresStatement {
                 let mut columns = Vec::new();
                 let mut keys = Vec::new();
                 for column in &schema.columns {
-                    let kind = match column.r#type {
-                        ValueType::Uuid => "UUID",
-                        ValueType::Bool => "BOOLEAN",
-                        ValueType::Integer => "BIGINT",
-                        ValueType::Float => "DOUBLE PRECISION",
-                        ValueType::Text => "TEXT",
-                        ValueType::Blob => "BYTEA",
-                        ValueType::Json => "JSONB",
-                        _ => return Err(unsupported("column type")),
-                    };
-                    let mut sql = format!("{} {kind}", ident(&column.name));
-                    if column.default != Value::Null {
-                        write!(sql, " DEFAULT {}", default_sql(&column.default)?)
-                            .expect("writing to String cannot fail");
-                    }
-                    columns.push(sql);
+                    columns.push(column_definition(column)?);
                     if column.primary_key {
                         keys.push(column.name.clone());
                     }
@@ -369,6 +351,33 @@ impl PostgresStatement {
                     if *if_not_exists { "IF NOT EXISTS " } else { "" },
                     ident(&schema.name),
                     columns.join(", ")
+                ))
+            }
+            DataDefinition::AlterTable {
+                table_name,
+                operations,
+                if_exists,
+            } => {
+                let [operation] = operations.as_slice() else {
+                    return Err(unsupported("multiple ALTER TABLE operations"));
+                };
+                let operation = match operation {
+                    AlterTableOperation::AddColumn(column) if !column.primary_key => {
+                        format!("ADD COLUMN {}", column_definition(column)?)
+                    }
+                    AlterTableOperation::DropColumn(name) => format!("DROP COLUMN {}", ident(name)),
+                    AlterTableOperation::RenameColumn { old_name, new_name } => {
+                        format!("RENAME COLUMN {} TO {}", ident(old_name), ident(new_name))
+                    }
+                    AlterTableOperation::RenameTable { new_name } => {
+                        format!("RENAME TO {}", ident(new_name))
+                    }
+                    _ => return Err(unsupported("ALTER TABLE operation")),
+                };
+                Ok(format!(
+                    "ALTER TABLE {}{} {operation}",
+                    if *if_exists { "IF EXISTS " } else { "" },
+                    ident(table_name)
                 ))
             }
             DataDefinition::CreateIndexUnresolved {
@@ -406,7 +415,7 @@ impl PostgresStatement {
     }
 }
 
-fn ident(name: &str) -> String {
+pub fn ident(name: &str) -> String {
     format!("\"{}\"", name.replace('"', "\"\""))
 }
 fn column_sql(column: &QueryColumn) -> String {
@@ -445,6 +454,25 @@ fn returning_columns(sql: &mut String, columns: Option<&[QueryColumn]>) {
         write!(sql, " RETURNING {}", columns_sql(columns)).expect("writing to String cannot fail");
     }
 }
+fn column_definition(column: &ColumnSchema) -> Result<String, QueryError> {
+    let kind = match column.r#type {
+        ValueType::Uuid => "UUID",
+        ValueType::Bool => "BOOLEAN",
+        ValueType::Integer => "BIGINT",
+        ValueType::Float => "DOUBLE PRECISION",
+        ValueType::Text => "TEXT",
+        ValueType::Blob => "BYTEA",
+        ValueType::Json => "JSONB",
+        _ => return Err(unsupported("column type")),
+    };
+    let mut sql = format!("{} {kind}", ident(&column.name));
+    if column.default != Value::Null {
+        write!(sql, " DEFAULT {}", default_sql(&column.default)?)
+            .expect("writing to String cannot fail");
+    }
+    Ok(sql)
+}
+
 fn default_sql(value: &Value) -> Result<String, QueryError> {
     match value {
         Value::Bool(value) => Ok(if *value { "TRUE" } else { "FALSE" }.into()),

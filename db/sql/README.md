@@ -25,7 +25,7 @@ Run `cargo doc -p ofdb-sql --no-deps --open` to see the Rustdoc guide to
 queries, hosting, sync sessions, and publication. Add the features you use to
 include their API reference.
 
-Neither handle has a default request deadline. `Client::with_deadline(Duration)` applies to embedded and remote queries. A configured native embedded deadline requires a Tokio runtime with time enabled; browser deadlines use platform timers; an untimed embedded query does not require one. A timeout does not prove rollback or guarantee interruption of blocking storage work.
+Neither handle has a default request deadline. `Client::with_deadline(Duration)` applies to embedded, remote, and PostgreSQL queries. A configured native embedded deadline requires a Tokio runtime with time enabled; browser deadlines use platform timers; an untimed embedded query does not require one. A timeout does not prove rollback or guarantee interruption of blocking storage work.
 
 `serve_tcp` and `serve_unix` borrow the embedded database and serve a shared engine clone. The caller owns the database handle and shutdown future. The serving future owns the bound listener until shutdown. The caller owns Unix socket path cleanup. Sync is a separate explicit operation. An interrupted session can leave already-applied batches committed; run sync again to reconcile. SQL transactions use `Client::transaction()` for embedded and remote access. A remote transaction holds one server-side engine transaction across calls; dropping its handle rolls it back. Each execute batch is atomic within the transaction. Commit applies the transaction as one engine operation; rollback discards it. Remote calls do not share a transaction unless they use the same transaction handle.
 
@@ -64,28 +64,41 @@ and null. PostgreSQL-specific types, including NUMERIC results from BIGINT sums,
 return `Unsupported` rather than silently narrowing values. Existing SQL-parser
 limits still apply; typed statements can express more than SQL-text translation.
 
-Each transaction uses a dedicated serializable PostgreSQL connection. Dropping
-it closes the connection and rolls back uncommitted work. A failed statement,
-translation, or cancelled execution prevents later commit. Each client batch is
-one transaction. Serialization failures require caller-owned retries. CRDT
-conflict reads validate keys and return empty results; conflict resolution and
-native read limits return `Unsupported`. This backend has no sync or host handle.
+Each transaction uses a dedicated serializable PostgreSQL connection. Reads use
+one snapshot from the first statement and see their own writes. Dropping the
+transaction closes its connection and rolls back uncommitted work. A failed
+statement, failed translation, or cancelled execution prevents later commit.
+PostgreSQL reports serialization failures as `Rejected`. The caller owns any
+retry of the complete transaction.
 
-Connection settings require explicit `sslmode=disable`. The current driver has no
-TLS support; use a private Unix socket or trusted TLS tunnel. Set `connect_timeout`
-in the settings and `Client::with_deadline` for operation deadlines. A lost commit
-response can have an unknown durable outcome. Connection construction does not
-apply an application schema.
+Each client batch uses one transaction. Deadlines return `Timeout`. A lost
+commit response or a deadline during commit sets `commit_outcome_unknown()`,
+including for client batches. Check committed state before retrying.
+CRDT conflict reads validate keys and return empty results. Conflict resolution
+and native read limits return `Unsupported`. PostgreSQL is a query backend with
+no CRDT history, offline synchronization, or hosting handle.
 
-Run the live test against a disposable PostgreSQL database:
+Connection settings require explicit `sslmode=disable`. Use a private Unix
+socket or a trusted TLS tunnel. Set `connect_timeout` in the connection settings
+and `Client::with_deadline` for operation deadlines.
+
+Call `Client::migrate` to apply application schema changes. Connecting does not
+run migrations. The migration runner reads PostgreSQL catalog metadata and
+records each version in the same transaction as the application changes.
+Supported DDL includes creating and dropping tables and named indexes, and
+adding, dropping, or renaming one column or renaming one table per
+`ALTER TABLE` statement. An unsupported statement fails the migration. Existing
+PostgreSQL databases keep their data and must supply matching migration history
+to recognize prior migrations. There is no automatic import from embedded
+formats and no change to persisted formats or wire protocols.
+
+Run the live tests against a disposable PostgreSQL database with a private Unix
+socket. The tests reset fixture tables, including `_ofdb_migrations`.
 
 ```sh
-OF_TEST_POSTGRES_URL='host=127.0.0.1 dbname=of_test user=of sslmode=disable connect_timeout=5' \
+OF_TEST_POSTGRES_URL='host=/path/to/socket dbname=of_test user=of sslmode=disable connect_timeout=5' \
   cargo test -p ofdb-sql --no-default-features --features postgres,sql --test postgres -- --include-ignored
 ```
-
-The test creates a table inside rollback-only transactions and checks value
-conversion, failed commits, translation failures, and rollback on drop.
 
 ## Explicit application migrations
 

@@ -423,6 +423,31 @@ impl Transaction {
             .await
     }
 
+    #[cfg(all(feature = "postgres", feature = "sql"))]
+    pub(crate) const fn is_postgres(&self) -> bool {
+        matches!(self.backend, TransactionBackend::Postgres(_))
+    }
+
+    #[cfg(all(feature = "postgres", feature = "sql"))]
+    pub(crate) async fn postgres_table_schema(
+        &self,
+        table: &str,
+    ) -> Result<Option<schema::SchemaSnapshot>, QueryError> {
+        match &self.backend {
+            TransactionBackend::Postgres(transaction) => Self::run(
+                self.request_deadline,
+                transaction.schema(&[table], Some(&[])),
+            )
+            .await
+            .map(Some),
+            #[allow(
+                unreachable_patterns,
+                reason = "backend variants depend on enabled features"
+            )]
+            _ => Ok(None),
+        }
+    }
+
     /// Commits the transaction.
     ///
     /// # Errors
@@ -809,10 +834,28 @@ impl Client {
         }
     }
 
+    async fn run_statement_batch<T>(
+        &self,
+        operation: impl AsyncFnOnce(&mut bool) -> Result<T, QueryError>,
+    ) -> Result<T, QueryError> {
+        let mut committing = false;
+        let result = self.run(operation(&mut committing)).await;
+        result.map_err(|error| {
+            if committing && error.kind == QueryErrorKind::Timeout {
+                error.with_unknown_commit_outcome()
+            } else {
+                error
+            }
+        })
+    }
+
     async fn execute_untimed(
         &self,
         statements: Vec<Statement>,
+        committing: &mut bool,
     ) -> Result<Vec<QueryResult>, QueryError> {
+        #[cfg(not(feature = "postgres"))]
+        let _ = committing;
         if statements.is_empty() {
             return Err(QueryError::new(
                 QueryErrorKind::Validation,
@@ -827,7 +870,7 @@ impl Client {
             ))]
             Backend::Embedded(database) => database.query_execute_untimed(statements).await,
             #[cfg(feature = "postgres")]
-            Backend::Postgres(client) => client.execute(statements).await,
+            Backend::Postgres(client) => client.execute(statements, committing).await,
             #[cfg(feature = "remote")]
             Backend::Remote(client) => client.execute(statements).await,
         }
@@ -842,7 +885,10 @@ impl Client {
         &self,
         statements: Vec<Statement>,
     ) -> Result<Vec<QueryResult>, QueryError> {
-        self.run(self.execute_untimed(statements)).await
+        self.run_statement_batch(async |committing| {
+            self.execute_untimed(statements, committing).await
+        })
+        .await
     }
 
     /// Translates and executes one SQL string.
@@ -855,7 +901,9 @@ impl Client {
         query: &str,
         translator: &T,
     ) -> Result<Vec<QueryResult>, QueryError> {
-        self.run(async {
+        self.run_statement_batch(async |committing| {
+            #[cfg(not(any(feature = "remote", feature = "postgres")))]
+            let _ = committing;
             match &self.backend {
                 #[cfg(any(
                     feature = "redb",
@@ -879,7 +927,7 @@ impl Client {
                             format!("Translate error: {error}"),
                         )
                     })?;
-                    self.execute_untimed(statements).await
+                    self.execute_untimed(statements, committing).await
                 }
             }
         })
@@ -897,7 +945,9 @@ impl Client {
         params: Option<&QueryParams>,
         translator: &T,
     ) -> Result<Vec<QueryResult>, QueryError> {
-        self.run(async {
+        self.run_statement_batch(async |committing| {
+            #[cfg(not(any(feature = "remote", feature = "postgres")))]
+            let _ = committing;
             match &self.backend {
                 #[cfg(any(
                     feature = "redb",
@@ -924,7 +974,7 @@ impl Client {
                                 format!("Translate error: {error}"),
                             )
                         })?;
-                    self.execute_untimed(statements).await
+                    self.execute_untimed(statements, committing).await
                 }
             }
         })
@@ -945,7 +995,9 @@ impl Client {
         query: &str,
         translator: &T,
     ) -> Result<Vec<U>, QueryError> {
-        self.run(async {
+        self.run_statement_batch(async |committing| {
+            #[cfg(not(any(feature = "remote", feature = "postgres")))]
+            let _ = committing;
             match &self.backend {
                 #[cfg(any(
                     feature = "redb",
@@ -962,7 +1014,7 @@ impl Client {
                 )]
                 _ => {
                     let mut results = self
-                        .translate_and_execute_untimed(query, translator)
+                        .translate_and_execute_untimed(query, translator, committing)
                         .await?;
                     if results.len() != 1 {
                         return Err(QueryError::new(
@@ -988,6 +1040,7 @@ impl Client {
         &self,
         query: &str,
         translator: &T,
+        committing: &mut bool,
     ) -> Result<Vec<QueryResult>, QueryError> {
         let statements = translator.translate(query).await.map_err(|error| {
             QueryError::new(
@@ -995,7 +1048,7 @@ impl Client {
                 format!("Translate error: {error}"),
             )
         })?;
-        self.execute_untimed(statements).await
+        self.execute_untimed(statements, committing).await
     }
 
     #[cfg(feature = "sql")]

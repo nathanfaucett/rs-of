@@ -6,11 +6,15 @@ use tokio::task::JoinHandle;
 use tokio_postgres::{
     Config, NoTls,
     config::SslMode,
+    error::SqlState,
     types::{ToSql, Type},
 };
 use value::{Row, Value, ValueType};
 
-use crate::{PostgresStatement, postgres_statement::unsupported};
+use crate::{
+    PostgresStatement,
+    postgres_statement::{ident, unsupported},
+};
 
 #[derive(Clone)]
 pub struct PostgresBackend {
@@ -72,10 +76,16 @@ impl PostgresBackend {
     pub async fn execute(
         &self,
         statements: Vec<Statement>,
+        committing: &mut bool,
     ) -> Result<Vec<QueryResult>, QueryError> {
         let mut transaction = self.transaction().await?;
         let result = transaction.execute(statements).await?;
-        transaction.commit().await?;
+        *committing = true;
+        transaction
+            .commit()
+            .await
+            .map_err(QueryError::with_unknown_commit_outcome)?;
+        *committing = false;
         Ok(result)
     }
 }
@@ -119,7 +129,7 @@ impl PostgresTransaction {
         if keys.is_empty() {
             return Ok(());
         }
-        let table = format!("\"{}\"", table.replace('"', "\"\""));
+        let table = ident(table);
         let columns = self.client.query(
             "SELECT a.atttypid FROM pg_index i CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, position) JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum WHERE i.indrelid = to_regclass($1) AND i.indisprimary ORDER BY k.position",
             &[&table],
@@ -144,7 +154,7 @@ impl PostgresTransaction {
         Ok(())
     }
 
-    async fn schema(
+    pub async fn schema(
         &self,
         tables: &[&str],
         indices: Option<&[&str]>,
@@ -201,9 +211,10 @@ impl PostgresTransaction {
     }
 
     async fn table_schema(&self, table: &str) -> Result<TableSchema, QueryError> {
+        let relation = ident(table);
         let rows = self.client.query(
             "SELECT a.attname, a.atttypid, pg_get_expr(d.adbin, d.adrelid), EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = a.attrelid AND i.indisprimary AND a.attnum = ANY(i.indkey)) FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum WHERE a.attrelid = to_regclass($1) AND a.attnum > 0 AND NOT a.attisdropped ORDER BY a.attnum",
-            &[&table],
+            &[&relation],
         ).await.map_err(error)?;
         if rows.is_empty() {
             return Err(QueryError::new(
@@ -234,16 +245,17 @@ impl PostgresTransaction {
     }
 
     async fn index_names(&self, table: &str) -> Result<Vec<String>, QueryError> {
+        let relation = ident(table);
         let rows = self.client.query(
             "SELECT ic.relname FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid WHERE i.indrelid = to_regclass($1) AND ic.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) ORDER BY ic.relname",
-            &[&table],
+            &[&relation],
         ).await.map_err(error)?;
         Ok(rows.into_iter().map(|row| row.get(0)).collect())
     }
 
     async fn index_schema(&self, index: &str) -> Result<IndexSchema, QueryError> {
         let rows = self.client.query(
-            "SELECT t.relname, i.indisunique, k.attnum FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, position) WHERE ic.relname = $1 AND ic.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) ORDER BY k.position",
+            "SELECT t.relname, i.indisunique, CASE WHEN k.attnum > 0 THEN (SELECT count(*) FROM pg_attribute a WHERE a.attrelid = i.indrelid AND a.attnum > 0 AND a.attnum < k.attnum AND NOT a.attisdropped) END FROM pg_index i JOIN pg_class ic ON ic.oid = i.indexrelid JOIN pg_class t ON t.oid = i.indrelid CROSS JOIN LATERAL unnest(i.indkey) WITH ORDINALITY k(attnum, position) WHERE ic.relname = $1 AND ic.relnamespace = (SELECT oid FROM pg_namespace WHERE nspname = current_schema()) ORDER BY k.position",
             &[&index],
         ).await.map_err(error)?;
         let Some(first) = rows.first() else {
@@ -257,13 +269,12 @@ impl PostgresTransaction {
         let column_indices = rows
             .into_iter()
             .map(|row| {
-                let position: i16 = row.get(2);
-                u32::try_from(position - 1).map_err(|_error| {
-                    QueryError::new(
-                        QueryErrorKind::Unsupported,
-                        "PostgreSQL expression indexes are unsupported",
-                    )
-                })
+                let position: Option<i64> = row.get(2);
+                position
+                    .map(|position| {
+                        u32::try_from(position).expect("PostgreSQL column position fits u32")
+                    })
+                    .ok_or_else(|| unsupported("expression and system-column indexes"))
             })
             .collect::<Result<Vec<_>, _>>()?;
         Ok(IndexSchema {
@@ -290,6 +301,9 @@ impl PostgresTransaction {
         for statement in statements {
             let compiled = PostgresStatement::translate(&statement)?;
             let prepared = self.client.prepare(&compiled.sql).await.map_err(error)?;
+            for column in prepared.columns() {
+                value_type(column.type_().oid())?;
+            }
             let params = parameters(&compiled.params, prepared.params())?;
             let refs = params
                 .iter()
@@ -344,22 +358,32 @@ fn default_value(sql: Option<String>, kind: ValueType) -> Result<Value, QueryErr
     let Some(sql) = sql else {
         return Ok(Value::Null);
     };
-    let literal = sql
-        .split_once('\'')
-        .map_or(sql.as_str(), |(_, rest)| rest)
-        .split('\'')
-        .next()
-        .unwrap_or_default();
+    let quoted = sql
+        .strip_prefix('\'')
+        .and_then(|rest| rest.rsplit_once('\''));
+    let literal = quoted.map_or(sql.as_str(), |(literal, _)| literal);
     match kind {
         ValueType::Integer => literal
             .parse::<i64>()
             .map(Value::Integer)
             .map_err(|_error| unsupported("integer column default")),
-        ValueType::Bool => match literal.to_ascii_lowercase().as_str() {
+        ValueType::Float => literal
+            .parse::<f64>()
+            .map(Value::Float)
+            .map_err(|_error| unsupported("floating-point column default")),
+        ValueType::Bool => match literal {
             "true" => Ok(Value::Bool(true)),
             "false" => Ok(Value::Bool(false)),
             _ => Err(unsupported("Boolean column default")),
         },
+        ValueType::Text
+            if quoted.is_some_and(|(_, cast)| {
+                matches!(cast, "::text" | "::character varying" | "::bpchar")
+                    && literal.split("''").all(|part| !part.contains('\''))
+            }) =>
+        {
+            Ok(Value::Text(literal.replace("''", "'")))
+        }
         _ => Err(unsupported("column default")),
     }
 }
@@ -385,6 +409,7 @@ fn parameters(values: &[Value], types: &[Type]) -> Result<Vec<Parameter>, QueryE
     reason = "PostgreSQL FLOAT4 parameters require f32 values"
 )]
 fn parameter(value: &Value, kind: &Type) -> Result<Parameter, QueryError> {
+    value_type(kind.oid())?;
     let invalid = || {
         QueryError::new(
             QueryErrorKind::Validation,
@@ -471,10 +496,10 @@ fn decode_row(row: &tokio_postgres::Row) -> Result<Row, QueryError> {
     reason = "map_err supplies owned PostgreSQL errors"
 )]
 fn error(error: tokio_postgres::Error) -> QueryError {
-    let kind = if error.as_db_error().is_some() {
-        QueryErrorKind::Rejected
-    } else {
-        QueryErrorKind::Transport
+    let kind = match error.code() {
+        Some(&SqlState::FEATURE_NOT_SUPPORTED) => QueryErrorKind::Unsupported,
+        Some(_) => QueryErrorKind::Rejected,
+        None => QueryErrorKind::Transport,
     };
     QueryError::new(kind, error.to_string())
 }
