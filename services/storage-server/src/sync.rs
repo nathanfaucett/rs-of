@@ -527,6 +527,10 @@ async fn handle_socket(socket: WebSocket, state: Arc<SyncState>) {
         if let Err(reason) = attach_and_sync(&mut wire, &state).await {
             let _ = wire.send(SyncMessage::Abort(reason)).await;
         }
+        // Give the peer a WebSocket close handshake after the final protocol frame.
+        if wire.socket.send(Message::Close(None)).await.is_ok() {
+            let _ = timeout(Duration::from_secs(1), wire.socket.recv()).await;
+        }
     })
     .await;
 }
