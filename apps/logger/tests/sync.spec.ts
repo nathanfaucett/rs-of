@@ -477,7 +477,7 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     await page.waitForLoadState("networkidle").catch(() => {});
     return (
       (await page
-        .getByRole("status", { name: /Cloud backup:/ })
+        .getByRole("status", { name: /Cloud sync:/ })
         .first()
         .getAttribute("aria-label")
         .catch(() => "unavailable")) ?? "unavailable"
@@ -501,7 +501,7 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
       "Storage did not expose the uploaded Logger database"
     );
     await expect(
-      page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
+      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
     ).toBeVisible({
       timeout: 30_000,
     });
@@ -538,13 +538,13 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     await page.waitForLoadState("networkidle");
     try {
       await expect(
-        page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
+        page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
       ).toBeVisible({
         timeout: 60_000,
       });
     } catch (cause) {
       const status = await page
-        .getByRole("status", { name: /Cloud backup:/ })
+        .getByRole("status", { name: /Cloud sync:/ })
         .first()
         .getAttribute("aria-label")
         .catch(() => "unavailable");
@@ -1265,7 +1265,7 @@ test("Logger synchronizes number units and choice history with independent offli
     );
     expect(uploaded.fields.some((field) => text(field, "label") === "Mood")).toBe(true);
     await expect(
-      page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
+      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
     ).toBeVisible({
       timeout: 120_000,
     });
@@ -1411,7 +1411,7 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
     await other.bringToFront();
     await other.evaluate(() => window.dispatchEvent(new Event("online")));
     await expect(
-      other.getByRole("status", { name: "Cloud backup: Local only" }).first()
+      other.getByRole("status", { name: "Cloud sync: Local only" }).first()
     ).toBeVisible();
     expect(sessions).toHaveLength(count);
 
@@ -1430,7 +1430,7 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
       await current.bringToFront();
       await current.evaluate(() => window.dispatchEvent(new Event("online")));
       await expect(
-        current.getByRole("status", { name: "Cloud backup: Local only" }).first()
+        current.getByRole("status", { name: "Cloud sync: Local only" }).first()
       ).toBeVisible();
     }
     await page.waitForTimeout(1500);

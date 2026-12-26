@@ -2,7 +2,7 @@
 
 **What to build:** Bring remote SQL edits into an open idle browser through an authorized, low-cost SDK wakeup. See the [spec](../spec.md).
 
-**Blocked by:** [01: Named browser SQL capacity](../../database-sync-capacity/issues/01-named-browser-sql-capacity.md)
+**Blocked by:** None (can start immediately)
 
 **Status:** ready-for-agent
 

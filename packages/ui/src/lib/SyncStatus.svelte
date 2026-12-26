@@ -6,7 +6,7 @@
     export interface SyncStatusProps {
         /** Device-to-device Room exchange status. */
         direct: SyncChannelStatus;
-        /** Signed-in Storage backup status. */
+        /** Signed-in Storage sync status. */
         cloud: SyncChannelStatus;
         /** True when this profile is bound to a Room. */
         directActive?: boolean;
@@ -62,10 +62,10 @@
             title: `Direct sync: ${text(direct, directActive ? "Waiting for devices" : "Not used")}`,
         },
         {
-            label: "Cloud backup",
+            label: "Cloud sync",
             status: cloud,
             idleIcon: Cloud,
-            title: `Cloud backup: ${text(cloud, cloudActive ? "Waiting for the server" : "Local only")}`,
+            title: `Cloud sync: ${text(cloud, cloudActive ? "Waiting for the server" : "Local only")}`,
         },
     ]);
 </script>

@@ -1,6 +1,6 @@
 # Unified development Node
 
-Use the [default Portless workflow](../../README.md#local-backend). Both setup choices require Unix and run on the same local HTTPS origin. The browser and Rust must trust the Portless CA. Unified setup uses the private embedded key store and does not require an OS credential-store prompt. Protect the data root and its backups: the database contains private keys and service credentials.
+Use the [default Portless workflow](../../README.md#local-backend). Both setup choices require Unix and run on the same local HTTPS origin. The browser and Rust must trust the Portless CA. Unified setup uses the private embedded key store and does not require an OS credential-store prompt. The Node data root contains private keys and service credentials. Keep any ZIP archive of the server setup private and include the configured Replica root if it is outside the data root.
 
 ## Set up and restart
 

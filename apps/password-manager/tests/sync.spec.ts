@@ -149,7 +149,7 @@ test("Password Manager restores encrypted vault history after a production Node 
       "Storage did not expose the uploaded vault"
     );
     await expect(
-      page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
+      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
     ).toBeVisible({
       timeout: 30_000,
     });
@@ -195,7 +195,7 @@ test("Password Manager restores encrypted vault history after a production Node 
       "The later Password Manager edit did not change remote ciphertext"
     );
     await expect(
-      page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
+      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
     ).toBeVisible();
     expect(onlineEdit.resourceId).toBe(resourceId);
     assertEncryptedSnapshot(onlineEdit, privateMarkers);
@@ -494,7 +494,7 @@ test("one owned vault exchanges locked history over both direct sync and Storage
     );
     await owner.goto(`${passwordManagerOrigin}/settings`);
     await expect(
-      owner.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
+      owner.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
     ).toBeVisible();
     await owner.getByRole("link", { name: "Back to vault selector" }).click();
     await unlockExistingVault(owner, passwordManagerOrigin, vaultName, masterPassword);
@@ -623,7 +623,7 @@ test("owned vaults require explicit linking and restore under one account unlock
     await page.getByRole("button", { name: "Change master password", exact: true }).click();
     await expect(page.getByText("Master password changed.", { exact: true })).toBeVisible();
     await expect(
-      page.getByRole("status", { name: "Cloud backup: Synced", exact: true }).first()
+      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
     ).toBeVisible();
     expect(snapshotFingerprint(await readRemote(client, primary.id))).toBe(
       snapshotFingerprint(before)

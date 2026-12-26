@@ -20,7 +20,7 @@ Show one cloud status for records and images. Show **Synced** only after both re
 
 - Logger owns the combination because Logger knows which attachments its data requires. Reuse the existing SQL and filesystem status callbacks and the shared status control. Label setup failures as well as transfer failures.
 - Reset both inputs when the account or sync mode changes. Ignore callbacks from retired attachments. Keep view refresh separate from completion status.
-- Keep direct sync controls and cloud sign-in in their existing locations. Explain that a completed round describes recorded sync progress. Use the backup procedure for recovery from loss.
+- Keep direct sync controls and cloud sign-in in their existing locations. Explain that a completed round describes recorded sync progress.
 - No public API, wire, or persisted format change is required.
 
 ## Testing Decisions
@@ -30,7 +30,7 @@ Show one cloud status for records and images. Show **Synced** only after both re
 
 ## Out of Scope
 
-Atomic publication across Resources, a new status dashboard, and backup.
+Atomic publication across Resources and a new status dashboard.
 
 ## Further Notes
 

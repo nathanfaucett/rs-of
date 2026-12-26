@@ -33,4 +33,4 @@ Background delivery while the app is closed, direct-peer scheduling, a durable b
 
 ## Further Notes
 
-Advances [M2](../../docs/goal.md#m2--single-node-encrypted-synchronization) and [M4](../../docs/goal.md#m4--additional-resource-and-client-support). Use the [Logger status contract](../logger-sync-status/spec.md). Qualify idle cost with [database capacity](../database-sync-capacity/spec.md) and [filesystem efficiency](../filesystem-sync-efficiency/spec.md) before enabling default wakeups.
+Advances [M2](../../docs/goal.md#m2--single-node-encrypted-synchronization) and [M4](../../docs/goal.md#m4--additional-resource-and-client-support). Use the [Logger status contract](../logger-sync-status/spec.md). Qualify idle cost with [filesystem efficiency](../filesystem-sync-efficiency/spec.md) before enabling default wakeups.

@@ -336,7 +336,7 @@ export async function waitForReceivingWriteSession({
   receiver: Page;
   sockets: string[];
 }) {
-  const synced = receiver.getByLabel("Cloud backup: Synced", { exact: true });
+  const synced = receiver.getByLabel("Cloud sync: Synced", { exact: true });
   await expect(synced).toBeVisible();
   const joinedSocket = `${joinedNodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`;
   const countJoinedSockets = () => sockets.filter((url) => url === joinedSocket).length;
