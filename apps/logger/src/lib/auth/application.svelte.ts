@@ -10,6 +10,7 @@ import {
   NodeSetupRequiredError,
   type PeerConnection,
   type PeerStoreSettings,
+  type SqlNamedSyncStatus,
   startDirectSyncSession,
   watchFileSystemSync,
 } from "@ofsdk/sdk";
@@ -50,7 +51,25 @@ let startup: Promise<void> | undefined;
 let cloudGeneration: number | undefined;
 let cloudDatabase: string | undefined;
 let authenticated = $state(false);
-let status = $state<Status>("idle");
+type CloudStatus = SqlNamedSyncStatus["status"];
+let recordStatus = $state<CloudStatus>("idle");
+let imageStatus = $state<CloudStatus>("idle");
+const syncError = $derived(
+  recordStatus === "error"
+    ? imageStatus === "error"
+      ? "Records and images need sync"
+      : "Records need sync"
+    : imageStatus === "error"
+      ? "Images need sync"
+      : undefined
+);
+const syncStatus = $derived.by<CloudStatus>(() => {
+  if (syncError) return "error";
+  if (recordStatus === "syncing" || imageStatus === "syncing") return "syncing";
+  if (recordStatus === "connecting" || imageStatus === "connecting") return "connecting";
+  if (recordStatus === "synced" && imageStatus === "synced") return "synced";
+  return "idle";
+});
 let imageRevision = $state(0);
 let error = $state<string | null>(null);
 let logoutError = $state<string | null>(null);
@@ -78,7 +97,7 @@ function getSdk() {
     name: "Logger",
     onSyncStatus(next) {
       if (cloudDatabase !== next.databaseName) return;
-      status = next.status;
+      recordStatus = next.status;
       if (next.status === "error") console.warn("Logger record sync failed", next.error.message);
     },
   })
@@ -109,9 +128,11 @@ function untilStopped(signal: AbortSignal): Promise<void> {
 async function runStorage(signal: AbortSignal) {
   if (!authenticated || !sdkPromise) return;
   const sdk = await sdkPromise;
+  signal.throwIfAborted();
   let records: Attachment | undefined;
   let images: ReturnType<ApplicationSdk["attachFileSystem"]> | undefined;
-  status = "connecting";
+  recordStatus = "connecting";
+  imageStatus = "connecting";
   try {
     const store = await loggerState.start();
     signal.throwIfAborted();
@@ -126,22 +147,31 @@ async function runStorage(signal: AbortSignal) {
       signal.throwIfAborted();
       images = sdk.attachFileSystem({
         fileSystem,
+        onStatus(next) {
+          if (signal.aborted) return;
+          imageStatus = next.status;
+          if (next.status === "error") console.warn("Logger image sync failed", next.error.message);
+        },
         onSync() {
           if (!signal.aborted) imageRevision += 1;
         },
       });
     } catch (cause) {
-      console.warn("Logger image sync is unavailable", cause);
+      if (!signal.aborted) {
+        imageStatus = "error";
+        console.warn("Logger image sync is unavailable", cause);
+      }
     }
     await untilStopped(signal);
-  } catch {
-    if (!signal.aborted) status = "error";
+  } catch (cause) {
+    if (!signal.aborted) {
+      recordStatus = "error";
+      imageStatus = "idle";
+      console.warn("Logger record sync is unavailable", cause);
+    }
   } finally {
     cloudDatabase = undefined;
     await Promise.allSettled([records?.detach(), images?.detach()]);
-    if (signal.aborted) {
-      status = "idle";
-    }
   }
 }
 
@@ -163,6 +193,9 @@ async function loadSyncMode() {
 }
 
 function retryRoom() {
+  cloudDatabase = undefined;
+  recordStatus = "idle";
+  imageStatus = "idle";
   roomRun?.abort();
   const run = new AbortController();
   roomRun = run;
@@ -372,7 +405,10 @@ export const application = {
     return authenticated;
   },
   get syncStatus() {
-    return status;
+    return syncStatus;
+  },
+  get syncError() {
+    return syncError;
   },
   get imageRevision() {
     return imageRevision;

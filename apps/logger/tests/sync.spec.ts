@@ -817,6 +817,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     await page.close();
 
     const download = Promise.withResolvers<void>();
+    let downloadBlocked = false;
     const photoProfile = await createSignedInProfile(
       browser,
       adminName,
@@ -829,6 +830,7 @@ test("Logger restores a photo after the source browser closes and merges offline
           (route) => {
             const server = route.connectToServer();
             server.onMessage(async (frame) => {
+              downloadBlocked = true;
               await download.promise;
               route.send(frame);
             });
@@ -841,11 +843,23 @@ test("Logger restores a photo after the source browser closes and merges offline
       await expect(
         photoProfile.page.getByText("Image content pending or unavailable")
       ).toBeVisible();
+      await expect.poll(() => downloadBlocked).toBe(true);
+      await expect(
+        photoProfile.page.getByRole("status", { name: "Cloud sync: Syncing…", exact: true }).first()
+      ).toBeVisible();
     } finally {
       download.resolve();
     }
     await expect(restoredImage).toBeVisible({ timeout: 60_000 });
-    expect(await digest(restoredImage)).toEqual(sourceDigest);
+    await restoredImage.click();
+    const details = photoProfile.page.getByRole("dialog");
+    const openedImage = details.getByRole("img", { name: "Attachment", exact: true });
+    await expect(openedImage).toBeVisible();
+    expect(await digest(openedImage)).toEqual(sourceDigest);
+    await details.getByRole("button", { name: "Close" }).click();
+    await expect(
+      photoProfile.page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+    ).toBeVisible();
     const summaryGroup = photoProfile.page.locator("section").filter({
       has: photoProfile.page.getByRole("heading", { name: /Jun 15, 2026/ }),
     });

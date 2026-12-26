@@ -10,6 +10,7 @@
 	{compact}
 	direct={application.directStatus}
 	cloud={application.syncStatus}
+	cloudError={application.syncError}
 	directActive={direct}
 	cloudActive={!direct && application.isAuthenticated}
 />

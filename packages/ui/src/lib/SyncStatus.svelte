@@ -8,6 +8,8 @@
         direct: SyncChannelStatus;
         /** Signed-in Storage sync status. */
         cloud: SyncChannelStatus;
+        /** Optional text for the cloud error state. */
+        cloudError?: string;
         /** True when this profile is bound to a Room. */
         directActive?: boolean;
         /** True when this profile is signed in to a Sync Server. */
@@ -27,6 +29,7 @@
     const {
         direct,
         cloud,
+        cloudError,
         directActive = false,
         cloudActive = false,
         compact = false,
@@ -65,7 +68,7 @@
             label: "Cloud sync",
             status: cloud,
             idleIcon: Cloud,
-            title: `Cloud sync: ${text(cloud, cloudActive ? "Waiting for the server" : "Local only")}`,
+            title: `Cloud sync: ${cloud === "error" && cloudError ? cloudError : text(cloud, cloudActive ? "Waiting for the server" : "Local only")}`,
         },
     ]);
 </script>
