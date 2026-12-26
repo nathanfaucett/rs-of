@@ -40,10 +40,19 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await page.getByLabel("Master password", { exact: true }).fill(password);
   await page.getByLabel("Confirm password").fill(password);
   await page.getByRole("button", { name: "Show confirmation password" }).click();
-  await expect(page.getByLabel("Confirm password", { exact: true })).toHaveAttribute("type", "text");
-  await expect(page.getByLabel("Master password", { exact: true })).toHaveAttribute("type", "password");
+  await expect(page.getByLabel("Confirm password", { exact: true })).toHaveAttribute(
+    "type",
+    "text"
+  );
+  await expect(page.getByLabel("Master password", { exact: true })).toHaveAttribute(
+    "type",
+    "password"
+  );
   await page.getByRole("button", { name: "Hide confirmation password" }).click();
-  await expect(page.getByLabel("Confirm password", { exact: true })).toHaveAttribute("type", "password");
+  await expect(page.getByLabel("Confirm password", { exact: true })).toHaveAttribute(
+    "type",
+    "password"
+  );
   await page.getByRole("button", { name: "Create vault", exact: true }).click();
 
   await page.getByRole("button", { name: "New item", exact: true }).click();

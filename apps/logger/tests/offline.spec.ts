@@ -149,9 +149,7 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
     mimeType: "image/png",
     buffer: png,
   });
-  await expect(page.getByRole("alert")).toHaveText(
-    "At most 1 image for this field."
-  );
+  await expect(page.getByRole("alert")).toHaveText("At most 1 image for this field.");
   // The kept photo keeps its preview; the caption is already shown as its name.
   await expect(page.getByRole("img", { name: "Lunch salad" })).toBeVisible();
   await expect(page.getByLabel("Image caption")).toHaveValue("Lunch salad");
