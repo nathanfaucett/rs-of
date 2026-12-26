@@ -25,6 +25,8 @@
 //! - With `server` and an embedded backend, serve queries with `serve_tcp`,
 //!   `serve_tcp_with_tls`, `serve_tcp_with_mtls`, or `serve_unix` on Unix. Serving
 //!   queries does not start synchronization.
+//! - With `postgres-wire`, use `Database::serve_postgres_wire` for the loopback
+//!   PostgreSQL simple query subset.
 //! - On Redb, use `fence_history_sync` to stop history synchronization for the handle,
 //!   `retire_and_remove` to retire and remove its database, and `remove_retired` to
 //!   retry removal of a retired file.

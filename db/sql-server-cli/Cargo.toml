@@ -21,6 +21,7 @@ default = []
 # Internal dependencies
 ofdb-sql = { version = "0.1", package = "ofdb-sql", path = "../sql", default-features = false, features = [
     "redb",
+    "postgres-wire",
     "server",
 ] }
 
@@ -36,6 +37,7 @@ clap = { version = "4.5", default-features = false, features = [
 
 tokio = { version = "1.0", default-features = false, features = [
     "rt-multi-thread",
+    "net",
     "macros",
     "signal",
 ] }

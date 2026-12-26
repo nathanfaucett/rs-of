@@ -1,7 +1,7 @@
 use std::{error::Error as StdError, fs, io, net::SocketAddr, path::PathBuf, sync::Arc};
 
 use clap::Parser;
-use tokio::signal;
+use tokio::{net::TcpListener, signal};
 
 #[derive(Debug, Parser)]
 #[command(about = "Run an ofdb SQL database server")]
@@ -11,6 +11,10 @@ struct Args {
 
     #[arg(long, env = "OFDB_ADDR", default_value = "0.0.0.0:8081")]
     address: SocketAddr,
+
+    /// Serve PostgreSQL simple queries on this loopback address.
+    #[arg(long, conflicts_with_all = ["address", "tls_cert", "tls_key", "tls_client_ca"])]
+    postgres_wire: Option<SocketAddr>,
 
     #[arg(long, env = "OFDB_TLS_CERT")]
     tls_cert: Option<PathBuf>,
@@ -28,15 +32,23 @@ async fn main() -> Result<(), Box<dyn StdError + Send + Sync>> {
 }
 
 async fn run(args: Args) -> Result<(), Box<dyn StdError + Send + Sync>> {
-    let database = Arc::new(ofdb_sql::Database::open(args.database)?);
+    let database = ofdb_sql::Database::open(args.database)?;
+    if let Some(address) = args.postgres_wire {
+        let listener = TcpListener::bind(address).await?;
+        database.serve_postgres_wire(listener, shutdown()).await?;
+        return Ok(());
+    }
+    let database = Arc::new(database);
     let identity = load_identity(args.tls_cert, args.tls_key)?;
     let client_ca = load_client_ca(args.tls_client_ca, identity.is_some())?;
 
     database
-        .serve_tcp_with_mtls(args.address, identity, client_ca, async {
-            signal::ctrl_c().await.expect("failed to listen for Ctrl-C");
-        })
+        .serve_tcp_with_mtls(args.address, identity, client_ca, shutdown())
         .await
+}
+
+async fn shutdown() {
+    signal::ctrl_c().await.expect("failed to listen for Ctrl-C");
 }
 
 fn load_identity(

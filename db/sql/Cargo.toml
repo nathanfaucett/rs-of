@@ -64,6 +64,18 @@ postgres = [
     "value/serde_json",
     "std",
 ]
+postgres-wire = [
+    "redb",
+    "sql",
+    "dep:pgwire",
+    "dep:bytes",
+    "dep:sqlparser",
+    "dep:tokio",
+    "tokio/io-util",
+    "tokio/net",
+    "tokio/rt",
+    "tokio/macros",
+]
 remote = ["dep:platform", "dep:client", "client/unix", "dep:tokio", "std"]
 server = ["dep:sql-server", "std"]
 native-stage = ["validated-history"]
@@ -113,6 +125,9 @@ tokio-postgres = { version = "0.7", default-features = false, features = [
 ], optional = true }
 
 # External dependencies
+bytes = { version = "1.0", default-features = false, features = ["std"], optional = true }
+pgwire = { version = "0.44", default-features = false, optional = true }
+sqlparser = { version = "0.62", default-features = false, features = ["std"], optional = true }
 btree = { version = "0.1", package = "ofdb-btree", path = "../btree", default-features = false, features = [
     "std",
 ], optional = true }
@@ -123,6 +138,7 @@ tokio = { version = "1.0", default-features = false, features = [
 uuid = { version = "1.29", default-features = false, features = [] }
 
 [dev-dependencies]
+tokio-postgres = { version = "0.7", default-features = false, features = ["runtime"] }
 # Internal test dependencies
 btree = { version = "0.1", package = "ofdb-btree", path = "../btree", default-features = false, features = [
     "std",

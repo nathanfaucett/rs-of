@@ -37,6 +37,9 @@ use sql_server::EngineExecutor;
 
 use value::{FromRow, Row, Value};
 
+#[cfg(feature = "postgres-wire")]
+mod postgres_wire;
+
 // Keep concrete engine conflict futures out of the caller's poll frame during construction.
 #[cfg(any(
     feature = "redb",
