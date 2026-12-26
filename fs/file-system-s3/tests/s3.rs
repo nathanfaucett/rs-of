@@ -56,7 +56,7 @@ async fn stores_distinct_revisions_and_retries_without_replacing_content() {
 
 #[tokio::test]
 #[ignore = "requires a disposable S3-compatible bucket configured through AWS environment variables"]
-async fn filesystem_rejects_a_corrupt_object_without_replacing_retained_content() {
+async fn reopened_filesystem_fetches_current_revision_and_rejects_corrupt_content() {
     use file_system::{FileSystem, OperationControl, Residency};
 
     let root = tempfile::tempdir().expect("replica directory");
@@ -88,6 +88,26 @@ async fn filesystem_rejects_a_corrupt_object_without_replacing_retained_content(
             .expect("bytes"),
         "correct"
     );
+    fs.set_residency("", Residency::Passthrough)
+        .await
+        .expect("evict local bytes before closing");
+    drop(fs);
+
+    let fs = FileSystem::open_existing_with_residency(root.path(), 1_u8, Residency::Full)
+        .await
+        .expect("reopen persisted metadata");
+    assert_eq!(
+        fs.revision("document").await.expect("retained revision"),
+        revision
+    );
+    fs.fetch_content("document", revision, &adapter, 7, &control, 2)
+        .await
+        .expect("restore exactly the retained revision from S3");
+    assert_eq!(
+        fs.read("document").await.expect("restored bytes"),
+        b"correct"
+    );
+
     store
         .put(&key, Bytes::from_static(b"corrupt").into())
         .await

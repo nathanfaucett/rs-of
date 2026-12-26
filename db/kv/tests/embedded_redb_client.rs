@@ -43,7 +43,8 @@ fn existing_named_table_transactions_reopen_without_conversion() {
         client.delete("ab").await.expect("tombstone");
     });
     block_on(async {
-        let database = Database::open_with_table(&path, "kv").expect("open existing table");
+        let database =
+            Database::open_existing_with_table(&path, "kv").expect("open existing table");
         assert_eq!(
             database.client().get("a").await.expect("persisted"),
             Some(Value::Integer(42))
@@ -54,7 +55,7 @@ fn existing_named_table_transactions_reopen_without_conversion() {
         Database::open(&path).is_err(),
         "missing default table must not replace kv"
     );
-    Database::open_with_table(&path, "missing").unwrap_err();
+    Database::open_existing_with_table(&path, "missing").unwrap_err();
 }
 
 #[test]
@@ -62,6 +63,8 @@ fn existing_open_does_not_create_a_missing_database() {
     let directory = tempfile::tempdir().expect("temporary directory");
     let path = directory.path().join("missing.redb");
     Database::open_existing(&path).expect_err("existing-only open rejects a missing file");
+    Database::open_existing_with_table(&path, "kv")
+        .expect_err("existing-only named open rejects a missing file");
     assert!(!path.exists());
 }
 

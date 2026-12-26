@@ -16,7 +16,7 @@ use std::collections::{BTreeMap, btree_map::Entry as Binding};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc};
 
-use ofdb_kv::{SyncConfig, SyncError, SyncRole, SyncTransport, Value};
+use ofdb_kv::{SyncConfig, SyncError, SyncRole, SyncTransport, Value, history::Message};
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 
 use crate::{
@@ -253,7 +253,7 @@ where
         }
     }
 
-    fn validate_message(&self, message: &ofdb_kv::history::Message) -> Result<(), Error> {
+    fn validate_message(&self, message: &Message) -> Result<(), Error> {
         validate_retirement_history(message)
     }
 }
@@ -264,6 +264,7 @@ where
 /// # Errors
 ///
 /// Returns an error for denied operations, cancellation, incompatible frames, or storage failure.
+#[allow(clippy::too_many_lines, reason = "one checked metadata exchange")]
 pub async fn exchange_ordered_metadata<PeerId, F>(
     fs: &FileSystem<PeerId>,
     peer: PeerId,

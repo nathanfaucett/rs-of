@@ -261,6 +261,19 @@ impl Database {
         Self::open_native(path, table.as_ref(), !path.exists())
     }
 
+    /// Opens an existing durable KV database with a specific table without creating it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database or table is missing, retired, or incompatible.
+    #[cfg(feature = "redb")]
+    pub fn open_existing_with_table(
+        path: impl AsRef<Path>,
+        table: impl AsRef<str>,
+    ) -> Result<Self, Error> {
+        Self::open_native(path.as_ref(), table.as_ref(), false)
+    }
+
     #[cfg(feature = "redb")]
     #[allow(
         clippy::map_err_ignore,

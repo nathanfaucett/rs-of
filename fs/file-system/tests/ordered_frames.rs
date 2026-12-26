@@ -378,7 +378,7 @@ async fn metadata_exchange_charges_frames_to_the_same_session() {
         ..SyncConfig::default()
     };
     let version = file_system::FILESYSTEM_SYNC_PROTOCOL_VERSION;
-    let (_, result) = timeout(Duration::from_secs(10), async {
+    let ((), result) = Box::pin(timeout(Duration::from_secs(10), async {
         tokio::join!(
             async {
                 peer.send(vec![version, 0, 5]).await.expect("send hello");
@@ -399,7 +399,7 @@ async fn metadata_exchange_charges_frames_to_the_same_session() {
                 config
             )
         )
-    })
+    }))
     .await
     .expect("exchange completes");
     assert!(

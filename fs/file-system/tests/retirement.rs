@@ -657,3 +657,71 @@ async fn native_process_lease_blocks_cleanup_until_owner_releases() {
     drop(catalog);
     fs::remove_dir_all(root).expect("cleanup");
 }
+
+#[cfg(unix)]
+#[tokio::test]
+async fn live_replica_rejects_replacement_directory_on_reopen_and_removal() {
+    use file_system::FileSystem;
+
+    let directory = env::temp_dir().join(format!("offs-replacement-{}", Uuid::now_v7()));
+    let root = directory.join("replica");
+    let saved = directory.join("saved");
+    let replacement = directory.join("replacement");
+    let original = FileSystem::open(&root, 1_u8).await.expect("open Replica");
+    original
+        .set_residency("", Residency::Full)
+        .await
+        .expect("Full");
+    original
+        .write("file", b"original")
+        .await
+        .expect("write original");
+
+    let other = FileSystem::open(&replacement, 2_u8)
+        .await
+        .expect("open replacement");
+    other
+        .set_residency("", Residency::Full)
+        .await
+        .expect("Full");
+    other
+        .write("file", b"replacement")
+        .await
+        .expect("write replacement");
+    drop(other);
+    fs::rename(&root, &saved).expect("move original");
+    fs::rename(&replacement, &root).expect("install replacement");
+
+    assert!(matches!(
+        FileSystem::open_existing(&root, 1_u8).await,
+        Err(Error::Io(_))
+    ));
+    assert!(matches!(
+        original.write("new", b"stale").await,
+        Err(Error::Io(_))
+    ));
+    assert!(matches!(
+        FileSystem::<u8>::remove_replica(&root).await,
+        Err(Error::Io(_))
+    ));
+
+    fs::rename(&root, &replacement).expect("move intact replacement back");
+    fs::rename(&saved, &root).expect("restore original");
+    FileSystem::<u8>::remove_replica(&root)
+        .await
+        .expect("retry removal");
+    assert!(matches!(
+        original.read("file").await,
+        Err(Error::PermissionDenied)
+    ));
+
+    let other = FileSystem::open_existing(&replacement, 2_u8)
+        .await
+        .expect("reopen replacement");
+    assert_eq!(
+        other.read("file").await.expect("intact replacement"),
+        b"replacement"
+    );
+    drop(other);
+    fs::remove_dir_all(directory).expect("cleanup");
+}

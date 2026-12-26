@@ -5,6 +5,9 @@ use std::{
     sync::Arc,
 };
 
+#[cfg(unix)]
+use std::os::unix::fs::MetadataExt;
+
 use bytes::Bytes;
 use ofdb_kv::Database;
 use ofdb_platform::BoxFuture;
@@ -24,6 +27,8 @@ struct NativeRoot {
     root: PathBuf,
     marker: PathBuf,
     lease: Option<File>,
+    #[cfg(unix)]
+    directory: Option<File>,
 }
 
 impl NativeRoot {
@@ -36,6 +41,8 @@ impl NativeRoot {
             root,
             marker,
             lease: None,
+            #[cfg(unix)]
+            directory: None,
         }
     }
 
@@ -55,10 +62,42 @@ impl NativeRoot {
         self.lease = Some(lease);
         Ok(())
     }
+
+    #[cfg(unix)]
+    fn check_identity(&self) -> Result<(), Error> {
+        if let Some(directory) = &self.directory {
+            let original = directory.metadata()?;
+            let current = fs::symlink_metadata(&self.root)?;
+            if !current.is_dir()
+                || (current.dev(), current.ino()) != (original.dev(), original.ino())
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "filesystem directory changed while owned",
+                )
+                .into());
+            }
+        }
+        Ok(())
+    }
+
+    #[cfg(not(unix))]
+    fn check_identity(&self) -> Result<(), Error> {
+        Ok(())
+    }
+
+    #[cfg(unix)]
+    fn release_identity(&mut self) {
+        self.directory = None;
+    }
+
+    #[cfg(not(unix))]
+    fn release_identity(&mut self) {}
 }
 
 impl Root for NativeRoot {
     fn check_available(&self) -> Result<(), Error> {
+        self.check_identity()?;
         if self.root.canonicalize()? != self.root {
             return Err(Error::InvalidPath);
         }
@@ -68,7 +107,15 @@ impl Root for NativeRoot {
     }
 
     fn prepare(&mut self) -> BoxFuture<'_, Result<(), Error>> {
-        Box::pin(async { self.acquire_lease() })
+        Box::pin(async {
+            self.acquire_lease()?;
+            self.check_identity()?;
+            #[cfg(unix)]
+            if self.directory.is_none() && check_type(&self.root, true, true)? {
+                self.directory = Some(File::open(&self.root)?);
+            }
+            Ok(())
+        })
     }
 
     fn retired(&self) -> BoxFuture<'_, Result<bool, Error>> {
@@ -92,11 +139,13 @@ impl Root for NativeRoot {
     fn remove(&mut self) -> BoxFuture<'_, Result<(), Error>> {
         Box::pin(async move {
             self.acquire_lease()?;
+            self.check_identity()?;
             match fs::remove_dir_all(&self.root) {
                 Ok(()) => {}
                 Err(error) if error.kind() == io::ErrorKind::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
+            self.release_identity();
             File::open(self.root.parent().expect("root parent"))?.sync_all()?;
             self.lease = None;
             Ok(())
@@ -254,19 +303,20 @@ async fn open_inner(
     copy.observe_retirement().await?;
     copy.check()?;
     if copy.storage_is_open() {
+        copy.check_available()?;
         return Ok(copy);
     }
     let mut native_root = copy.try_root()?;
     copy.check()?;
     native_root.prepare().await?;
     copy.check()?;
-    drop(native_root);
     let mut storage = copy.try_storage()?;
     copy.check()?;
     if storage.is_none() {
         if create {
             create_directory(&root)?;
             create_directory(&content_root)?;
+            native_root.prepare().await?;
         }
         let database = Database::open_with_table(metadata, "metadata")
             .map_err(|error| Error::Metadata(error.to_string()))?;
@@ -282,6 +332,7 @@ async fn open_inner(
         });
     }
     drop(storage);
+    drop(native_root);
     Ok(copy)
 }
 

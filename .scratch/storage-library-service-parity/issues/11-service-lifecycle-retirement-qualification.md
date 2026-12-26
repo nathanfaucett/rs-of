@@ -6,8 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] Retirement and removal fence live handles and reject unsafe live owners through public lifecycle operations.
-- [ ] Reopen existing resources without creating missing resources or silently initializing a stale replacement.
-- [ ] Reopen removes abandoned staging and unreferenced revisions while preserving content referenced by current metadata.
-- [ ] Ordinary delete and permanent retirement remain separate public behavior.
-- [ ] Real restart and cleanup acceptance covers SQL, KV, filesystem metadata, and filesystem content adapters.
+- [x] Retirement and removal fence live handles and reject unsafe live owners through public lifecycle operations.
+- [x] Reopen existing resources without creating missing resources or silently initializing a stale replacement.
+- [x] Reopen removes abandoned staging and unreferenced revisions while preserving content referenced by current metadata.
+- [x] Ordinary delete and permanent retirement remain separate public behavior.
+- [x] Real restart and cleanup acceptance covers SQL, KV, filesystem metadata, and filesystem content adapters.

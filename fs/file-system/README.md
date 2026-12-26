@@ -42,6 +42,8 @@ Native publication syncs staged bytes, renames the stage, then syncs the file-ID
 
 On a fresh open, both stores hold the Replica's exclusive lease while removing abandoned stages and published revisions that no current File Entry references. This also removes superseded revisions. Content referenced by current metadata is kept, regardless of Residency. A shared open on an already active Replica does not run cleanup.
 
+On Unix, a live native Replica keeps the identity of its directory. If the path points to a different directory, existing handles reject access, reopen fails, and retirement cannot remove the replacement. Restore the original directory before you retry removal.
+
 Native process-exit tests cover interruption before file sync and after publication but before metadata commit. Browser tests cover unpublished and unreferenced OPFS files on reopen and a failed publication move. These tests do not certify power-loss durability or guarantee recovery from storage corruption. The persisted metadata and wire formats are unchanged by publication and cleanup.
 
 ## Content integrity
