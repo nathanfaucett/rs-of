@@ -7,6 +7,14 @@ import { PRIMARY_VAULT_DATABASE_NAME } from "$lib/vault/storage/vault-format";
 import { clearStorage } from "../../../test/utils";
 import { vaultStateModule } from "./vault.svelte";
 
+async function unlockTestVault(
+  password: string,
+  identity: Parameters<typeof vaultStateModule.selectVault>[0]
+) {
+  if (!vaultStateModule.profileUnlocked) await vaultStateModule.unlockProfile(password);
+  await vaultStateModule.selectVault(identity);
+}
+
 vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("$env/dynamic/public", () => ({ env: {} }));
 
@@ -29,7 +37,8 @@ function unlockedVault() {
 beforeEach(async () => {
   vi.useFakeTimers({ toFake: ["Date"] });
   vi.setSystemTime(0);
-  await vaultStateModule.createVault(password, "Test vault");
+  await vaultStateModule.setupMasterPassword(password);
+  await vaultStateModule.createVault("Test vault");
 });
 
 afterEach(async () => {
@@ -91,8 +100,8 @@ test("a save interrupted by lock returns false without restoring the unlocked st
   await vaultStateModule.lockVault();
 
   await expect(save).resolves.toBe(false);
-  expect(vaultStateModule.state.status).toBe("select-vault");
-  await vaultStateModule.unlockExistingVault(password, {
+  expect(vaultStateModule.state.status).toBe("locked");
+  await unlockTestVault(password, {
     id: vault.id,
     label: "Test vault",
     status: "ready",
@@ -127,7 +136,7 @@ test("a save from a closed session cannot apply after unlocking again", async ()
 
   const save = vaultStateModule.saveLockSettings({ timeoutMinutes: 1 });
   await vaultStateModule.lockVault();
-  await vaultStateModule.unlockExistingVault(password, {
+  await unlockTestVault(password, {
     id: vault.id,
     label: "Encrypted vault",
     status: "ready",
@@ -146,7 +155,7 @@ test("returning to the selector closes the vault and stops its deadline", async 
 
   await vaultStateModule.showVaultSelector();
 
-  expect(vaultStateModule.state.status).toBe("select-vault");
+  expect(vaultStateModule.state.status).toBe("locked");
   expect(close).toHaveBeenCalledOnce();
   vi.setSystemTime(300_001);
   expect(inactivity.check()).toBe(false);

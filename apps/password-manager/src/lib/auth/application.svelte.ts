@@ -172,7 +172,9 @@ function getSdk() {
       syncErrors = nextErrors;
       if (next.status === "synced" || next.status === "idle" || next.status === "error") {
         joinExchanges.get(next.databaseName)?.();
-        if (identityResource?.name === next.databaseName) void finishIdentityRestore();
+        if (identityResource?.name === next.databaseName) {
+          void finishIdentityRestore().catch(() => {});
+        }
         void vaultStateModule.refreshVaultSelector().catch(() => {});
       }
     },
@@ -180,6 +182,7 @@ function getSdk() {
     .then((sdk) => {
       sdk.subscribe((session) => {
         const wasAuthenticated = authenticated;
+        const previousScope = accountScope;
         sessionSubject = session.identity?.subject;
         authenticated = session.status === "authenticated";
         if (authenticated && wasAuthenticated && session.generation === generation) return;
@@ -187,6 +190,7 @@ function getSdk() {
         const identity = authenticated ? session.identity : undefined;
         accountScope =
           identity && JSON.stringify([identity.issuer, identity.application, identity.subject]);
+        const accountChanged = previousScope !== undefined && previousScope !== accountScope;
         accountRestore = "checking";
         catalogLoaded = false;
         mayCreateAccountIdentity = false;
@@ -196,12 +200,12 @@ function getSdk() {
         members = undefined;
         memberError = null;
         inviteError = null;
-        void vaultStateModule.setAccount(accountScope);
+        void vaultStateModule.setAccount(accountScope).catch(() => {});
         if (connections.size > 0) pendingReleases.push(...[...connections.values()]);
         connections.clear();
         statuses = {};
         syncErrors = {};
-        if (pendingReleases.length > 0 || (wasAuthenticated && !authenticated)) {
+        if (pendingReleases.length > 0 || accountChanged) {
           sessionCleanup = (async () => {
             try {
               // One failed release must not strand the other attachments' detach.
@@ -216,7 +220,7 @@ function getSdk() {
               }
               if (failure) throw failure;
             } finally {
-              await vaultStateModule.showVaultSelector();
+              if (accountChanged) await vaultStateModule.showVaultSelector();
             }
           })();
           void sessionCleanup.catch((cause: unknown) => {
@@ -313,6 +317,7 @@ function restoreAccountVaults() {
     if (cachedIdentity || mayCreateAccountIdentity) accountRestore = "ready";
     else if (!remoteIdentity) accountRestore = "error";
     await trackDatabases([...localNames]);
+    await vaultStateModule.refreshVaultSelector();
     if (retry && generation === current) {
       for (const connection of connections.values()) connection.attachment?.sync();
     }
@@ -331,10 +336,13 @@ async function finishIdentityRestore() {
   const current = generation;
   if (!scope || !identityResource || accountRestore === "ready") return;
   const exists = await readUserIdentity(scope).catch(() => undefined);
-  if (generation === current && accountScope === scope) accountRestore = exists ? "ready" : "error";
+  if (generation === current && accountScope === scope) {
+    accountRestore = exists ? "ready" : "error";
+    await vaultStateModule.refreshVaultSelector();
+  }
 }
 
-async function openAccountIdentity(password: string, requireSession: () => void) {
+async function openAccountIdentity(password: CryptoKey, requireSession: () => void) {
   const scope = accountScope;
   const current = generation;
   if (!scope || accountRestore !== "ready")
@@ -579,6 +587,7 @@ async function syncDirectVault(
     database?.close();
   }
   publishDirectStatus();
+  if (owner === "synced") void vaultStateModule.refreshVaultSelector().catch(() => {});
 }
 
 const MAX_SUBJECT_LENGTH = 255;
@@ -724,7 +733,7 @@ async function acceptInvites() {
     guard();
     invites = claimedInvites(listed, claimed).map(toInviteView);
     inviteError = null;
-    if (joined) await vaultStateModule.switchLocalVault(joined);
+    if (joined) await vaultStateModule.selectVault(joined);
   } catch (cause) {
     if (scope === accountScope) inviteFailure(cause);
   }
@@ -939,21 +948,16 @@ export const application = {
   get syncMode() {
     return mode;
   },
-  get accountNeedsPasswordSetup() {
-    return mayCreateAccountIdentity;
-  },
   get accountRestore() {
     return accountRestore;
   },
   restoreAccountVaults,
-  async createAccountVault(password: string, name: string) {
-    await vaultStateModule.createAccountVault(name, (guard) =>
-      openAccountIdentity(password, guard)
-    );
+  async createAccountVault(name: string) {
+    await vaultStateModule.createAccountVault(name, openAccountIdentity);
     await refreshVaultSync();
   },
-  async linkLocalVault(password: string) {
-    await vaultStateModule.linkLocalVault(async (guard, vault) => {
+  async linkLocalVault() {
+    await vaultStateModule.linkLocalVault(async (password, guard, vault) => {
       const account = await openAccountIdentity(password, guard);
       const storage = await memberStorage();
       // A different device can already have linked a local primary vault for this account.
@@ -968,6 +972,10 @@ export const application = {
       guard();
       return { account, remoteName, resourceId: id };
     });
+    await refreshVaultSync();
+  },
+  async changeMasterPassword(current: string, next: string) {
+    await vaultStateModule.changeMasterPassword(current, next);
     await refreshVaultSync();
   },
   get subject() {

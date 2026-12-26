@@ -30,6 +30,7 @@ import {
   passwordManagerOrigin,
   shareDataRoot,
 } from "./share-test-config.js";
+import { createNamedVault, setUpMasterPassword } from "./vault-flow.js";
 
 type StoredClient = { key: string; value: string; clientId: string };
 
@@ -276,7 +277,7 @@ test("two Users share one vault and sync it directly and through Storage", async
       ownerPassword
     );
     await unlockExistingVault(ownerProfile.page, passwordManagerOrigin, vaultName, masterPassword);
-    await linkLocalVault(ownerProfile.page, passwordManagerOrigin, masterPassword);
+    await linkLocalVault(ownerProfile.page, passwordManagerOrigin);
     const ownerClient = await storageClientFor(ownerProfile);
     let resource: Awaited<ReturnType<typeof ownerClient.findSqlDatabaseByCreationKey>>;
     await expect
@@ -373,21 +374,14 @@ test("two Users share one vault and sync it directly and through Storage", async
 
     await ownerProfile.page.getByRole("link", { name: "Vault", exact: true }).click();
     await switchVault(ownerProfile.page);
-    await ownerProfile.page.getByRole("button", { name: "Create new vault" }).click();
-    await ownerProfile.page.getByLabel("Vault name").fill(privateVault);
-    await ownerProfile.page.getByRole("button", { name: "Create vault", exact: true }).click();
+    await createNamedVault(ownerProfile.page, privateVault, "account");
     await expect(ownerProfile.page).toHaveURL(`${passwordManagerOrigin}/vault`);
     await expect.poll(async () => (await ownerClient.listDatabases()).length).toBe(3);
     await openSelectedVault(ownerProfile.page, vaultName);
     await ownerProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
 
-    await memberProfile.page.getByRole("button", { name: "Create account vault" }).click();
-    await memberProfile.page.getByLabel("Vault name").fill(memberVault);
-    await memberProfile.page
-      .getByLabel("Master password", { exact: true })
-      .fill(memberMasterPassword);
-    await memberProfile.page.getByLabel("Confirm password").fill(memberMasterPassword);
-    await memberProfile.page.getByRole("button", { name: "Create vault", exact: true }).click();
+    await setUpMasterPassword(memberProfile.page, memberMasterPassword);
+    await createNamedVault(memberProfile.page, memberVault, "account");
     await expect(memberProfile.page).toHaveURL(`${passwordManagerOrigin}/vault`);
 
     // Seed a generic Storage grant that predates the new invitation flow.
@@ -493,7 +487,9 @@ test("two Users share one vault and sync it directly and through Storage", async
       .getByRole("button", { name: "Lock vault", exact: true })
       .filter({ visible: true })
       .click();
-    await expect(memberProfile.page.getByRole("heading", { name: "Your vaults" })).toBeVisible();
+    await expect(
+      memberProfile.page.getByRole("heading", { name: "Unlock Password Manager" })
+    ).toBeVisible();
     await expect(
       memberProfile.page.getByRole("button", { name: noteName, exact: true })
     ).toHaveCount(0);

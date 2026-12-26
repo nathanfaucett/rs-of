@@ -1,6 +1,16 @@
-import { openUserIdentity, type UserIdentity } from "../user-identity";
-import type { LockSettings } from "./lock";
+import {
+  exportIdentityResumeKey,
+  IdentityPasswordError,
+  listUserIdentitySubjects,
+  openUserIdentity,
+  prepareIdentityPasswordChange,
+  readUserIdentity,
+  resumeUserIdentity,
+  type UserIdentity,
+} from "../user-identity";
+import { type LockSettings, loadLockPolicy, saveLockPolicy } from "./lock";
 import { accountVault, bindAccountVault } from "./storage/account-vaults";
+import { importPassword, normalizeVaultName } from "./storage/crypto";
 import { localVaultDatabaseNames } from "./storage/local-databases";
 import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
 import { openWrappedVaultKey } from "./storage/protected-vault-key";
@@ -26,14 +36,24 @@ import {
 export interface VaultSessionStatus {
   generation: string;
   unlockId?: string;
+  hasMasterPassword: boolean;
+  profileUnlocked: boolean;
+  accountConflict?: boolean;
   vaults: VaultIdentity[];
   /** The unlocked vault identity, or null while the session holds no unlocked key. */
   unlocked: VaultIdentity | null;
   lockSettings: LockSettings | null;
 }
 
-export type AccountCredential = (guard: () => void) => Promise<UserIdentity>;
+export const MINIMUM_MASTER_PASSWORD_LENGTH = 8;
+export const ACCOUNT_PASSWORD_CONFLICT =
+  "This account uses a different master password. Change this profile’s master password to match, or use a clean browser profile.";
+
+const profileLock = "password-manager:profile-identity";
+
+export type AccountCredential = (password: CryptoKey, guard: () => void) => Promise<UserIdentity>;
 export type AccountLink = (
+  password: CryptoKey,
   guard: () => void,
   vault: VaultIdentity
 ) => Promise<{
@@ -46,20 +66,33 @@ export class VaultSession {
   private unlocked: {
     identity: VaultIdentity;
     handle: VaultHandle;
-    settings: LockSettings;
   } | null = null;
-  private localIdentity: UserIdentity | undefined;
+  private profile:
+    | {
+        identity: UserIdentity;
+        password?: CryptoKey;
+        resumeKey?: string;
+        settings: LockSettings;
+        identities: Map<string, UserIdentity>;
+        conflictingAccounts: Set<string>;
+      }
+    | undefined;
+  private accountScope?: string;
   private generation = crypto.randomUUID();
-  private sessionListeners = new Set<(settings: LockSettings | null) => void>();
+  private sessionListeners = new Set<
+    (settings: LockSettings | null, profileUnlocked: boolean) => void
+  >();
   private commitListeners = new Set<() => void>();
   private commitDatabases = new Map<string, Awaited<ReturnType<typeof openVaultDatabase>>>();
   private stopCommitListeners: Array<() => void> = [];
   private initialization: Promise<void> | undefined;
 
-  private readonly checkDeadline: (() => void) | undefined;
+  private readonly checkDeadline?: () => void;
+  private readonly extension: boolean;
 
-  constructor(checkDeadline?: () => void) {
+  constructor(checkDeadline?: () => void, extension = false) {
     this.checkDeadline = checkDeadline;
+    this.extension = extension;
   }
 
   /** Opens the commit watchers and reads the vault list. Repeated calls share one start. */
@@ -82,12 +115,26 @@ export class VaultSession {
    */
   async status(): Promise<VaultSessionStatus> {
     const vaults = await this.refreshVaults();
-    const unlocked = this.unlocked;
+    const request = this.generation;
+    const hasMasterPassword =
+      this.profile !== undefined ||
+      (await readUserIdentity(LOCAL_IDENTITY_SUBJECT)) !== undefined ||
+      (!this.extension && (await this.identitySubjects()).length > 0);
+    const scope = this.accountScope;
+    if (scope && this.profile && request === this.generation) {
+      await this.inspectAccount(scope, request).catch(() => {});
+    }
+    const { profile, unlocked } = this;
+    const accountConflict =
+      profile && this.accountScope ? profile.conflictingAccounts.has(this.accountScope) : false;
     return {
       generation: this.generation,
       vaults,
+      hasMasterPassword: hasMasterPassword || profile !== undefined,
+      profileUnlocked: profile !== undefined,
+      ...(accountConflict ? { accountConflict: true } : {}),
       unlocked: unlocked ? unlocked.identity : null,
-      lockSettings: unlocked ? unlocked.settings : null,
+      lockSettings: profile?.settings ?? null,
     };
   }
 
@@ -100,7 +147,9 @@ export class VaultSession {
     return this.generation;
   }
 
-  subscribeToSessionChanges(listener: (settings: LockSettings | null) => void): void {
+  subscribeToSessionChanges(
+    listener: (settings: LockSettings | null, profileUnlocked: boolean) => void
+  ): void {
     this.sessionListeners.add(listener);
   }
 
@@ -109,39 +158,200 @@ export class VaultSession {
     return listVaults();
   }
 
-  async createVault(password: string, name: string, request: string = this.generation) {
+  private async identitySubjects(): Promise<string[]> {
+    if (!this.extension) return listUserIdentitySubjects();
+    return (await readUserIdentity(LOCAL_IDENTITY_SUBJECT)) ? [LOCAL_IDENTITY_SUBJECT] : [];
+  }
+
+  setAccountScope(scope?: string) {
+    this.accountScope = scope;
+  }
+
+  async setupMasterPassword(password: string, request: string = this.generation) {
+    validateNewPassword(password);
+    return navigator.locks.request(profileLock, async () => {
+      this.requireGeneration(request);
+      if (this.profile || (await this.identitySubjects()).length > 0) {
+        throw new Error("A master password already exists. Unlock Password Manager.");
+      }
+      const material = await importPassword(password);
+      const identity = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, material, true, () =>
+        this.requireGeneration(request)
+      );
+      return this.openProfile(identity, request, material);
+    });
+  }
+
+  async unlockProfile(password: string, request: string = this.generation) {
     this.requireGeneration(request);
-    const local = this.checkDeadline
-      ? await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password)
-      : undefined;
+    if (!password) throw new Error("Master password is required.");
+    if (this.profile) throw new Error("Password Manager is already unlocked.");
+    return navigator.locks.request(profileLock, async () => {
+      this.requireGeneration(request);
+      const local = await readUserIdentity(LOCAL_IDENTITY_SUBJECT);
+      const subjects = local ? [LOCAL_IDENTITY_SUBJECT] : await this.identitySubjects();
+      const subject = subjects.includes(LOCAL_IDENTITY_SUBJECT)
+        ? LOCAL_IDENTITY_SUBJECT
+        : this.accountScope && subjects.includes(this.accountScope)
+          ? this.accountScope
+          : subjects[0];
+      if (!subject) throw new Error("Create a master password first.");
+      const material = await importPassword(password);
+      const identity = await openUserIdentity(subject, material, false);
+      return this.openProfile(identity, request, material);
+    });
+  }
+
+  private async openProfile(
+    identity: UserIdentity,
+    request: string,
+    password?: CryptoKey,
+    resumeKey?: string
+  ) {
+    const settings = await loadLockPolicy(identity.record.subject);
+    if (this.extension && password) {
+      resumeKey = await exportIdentityResumeKey(identity.record, password);
+    }
     this.requireGeneration(request);
-    return this.open(
-      createVaultHandle(
-        local ?? password,
-        name.trim(),
-        () => this.requireGeneration(request),
-        false
-      ),
-      request,
-      local
-    );
+    this.profile = {
+      identity,
+      password: this.extension ? undefined : password,
+      resumeKey,
+      settings,
+      identities: new Map([[identity.record.subject, identity]]),
+      conflictingAccounts: new Set(),
+    };
+    this.changeGeneration();
+    return this.activationStatus();
+  }
+
+  exportExtensionProfileKey(): string {
+    const key = this.requireProfile().resumeKey;
+    if (!key) throw new Error("The extension session cannot resume.");
+    return key;
+  }
+
+  async resumeExtensionProfile(key: string, active?: { identity: VaultIdentity; key: string }) {
+    const request = this.generation;
+    const identity = await resumeUserIdentity(LOCAL_IDENTITY_SUBJECT, key);
+    const status = await this.openProfile(identity, request, undefined, key);
+    if (!active) return status;
+    if ((active.identity.subject ?? LOCAL_IDENTITY_SUBJECT) !== LOCAL_IDENTITY_SUBJECT) {
+      throw new Error("This vault belongs to another identity.");
+    }
+    return this.open(resumeVault(active.identity, active.key, false), status.generation);
+  }
+
+  async createVault(name: string, request: string = this.generation) {
+    const label = normalizeVaultName(name);
+    const guard = () => this.requireGeneration(request);
+    guard();
+    const profile = this.requireProfile();
+    let local = profile.identities.get(LOCAL_IDENTITY_SUBJECT);
+    if (!local) {
+      local = await navigator.locks.request(profileLock, async () => {
+        const password = await this.verifiedPassword(guard);
+        const existing = await readUserIdentity(LOCAL_IDENTITY_SUBJECT);
+        if (!existing) await saveLockPolicy(LOCAL_IDENTITY_SUBJECT, profile.settings, guard);
+        return openUserIdentity(LOCAL_IDENTITY_SUBJECT, password, true, guard);
+      });
+      guard();
+      profile.identities.set(LOCAL_IDENTITY_SUBJECT, local);
+    }
+    return this.open(createVaultHandle(local, label, guard, false), request);
+  }
+
+  async selectVault(identity: VaultIdentity, request: string = this.generation) {
+    this.requireGeneration(request);
+    const subject = identity.subject ?? LOCAL_IDENTITY_SUBJECT;
+    if (this.accountScope && subject !== this.accountScope && subject !== LOCAL_IDENTITY_SUBJECT) {
+      throw new Error("This vault belongs to another account.");
+    }
+    const owner = await this.identityFor(subject, request);
+    this.requireGeneration(request);
+    return this.open(unlockVault(owner, identity, false), request);
+  }
+
+  private async inspectAccount(scope: string, request: string) {
+    const profile = this.requireProfile();
+    if (profile.identities.has(scope) || profile.conflictingAccounts.has(scope)) return;
+    if (!(await readUserIdentity(scope)) || request !== this.generation) return;
+    try {
+      await this.identityFor(scope, request);
+    } catch (cause) {
+      if (request === this.generation && !profile.conflictingAccounts.has(scope)) throw cause;
+    }
+  }
+
+  private async identityFor(subject: string, request: string) {
+    const profile = this.requireProfile();
+    const identity = profile.identities.get(subject);
+    if (identity) return identity;
+    if (profile.conflictingAccounts.has(subject)) throw new Error(ACCOUNT_PASSWORD_CONFLICT);
+    if (!profile.password) throw new Error("This vault belongs to another identity.");
+    try {
+      const opened = await openUserIdentity(subject, profile.password, false);
+      this.requireGeneration(request);
+      profile.identities.set(subject, opened);
+      return opened;
+    } catch (cause) {
+      if (!(cause instanceof IdentityPasswordError) || subject === LOCAL_IDENTITY_SUBJECT)
+        throw cause;
+      this.requireGeneration(request);
+      profile.conflictingAccounts.add(subject);
+      throw new Error(ACCOUNT_PASSWORD_CONFLICT, { cause });
+    }
+  }
+
+  private async verifiedPassword(guard: () => void) {
+    guard();
+    const { identity, password } = this.requireProfile();
+    if (!password) throw new Error("Unlock Password Manager first.");
+    const verified = await openUserIdentity(identity.record.subject, password, false);
+    guard();
+    if (verified.record.publicKey !== identity.record.publicKey) {
+      throw new Error("The profile identity changed. Lock and unlock Password Manager.");
+    }
+    return password;
+  }
+
+  private async useAccount<T>(
+    prepare: (password: CryptoKey, guard: () => void) => Promise<T>,
+    identityOf: (result: T) => UserIdentity,
+    guard: () => void
+  ) {
+    return navigator.locks.request(profileLock, async () => {
+      const password = await this.verifiedPassword(guard);
+      const profile = this.requireProfile();
+      try {
+        const result = await prepare(password, guard);
+        guard();
+        const account = identityOf(result);
+        profile.identities.set(account.record.subject, account);
+        return result;
+      } catch (cause) {
+        if (!(cause instanceof IdentityPasswordError)) throw cause;
+        guard();
+        if (this.accountScope) profile.conflictingAccounts.add(this.accountScope);
+        throw new Error(ACCOUNT_PASSWORD_CONFLICT, { cause });
+      }
+    });
   }
 
   captureAccountIdentity(scope: string) {
     const generation = this.generation;
     const guard = () => this.requireGeneration(generation);
     guard();
-    const { record } = this.requireLocalIdentity();
-    if (record.subject !== scope) throw new Error("Unlock an account vault first.");
+    const account = this.requireProfile().identities.get(scope);
+    if (!account || this.unlocked?.handle.subject !== scope) {
+      throw new Error("Unlock an account vault first.");
+    }
     return {
-      publicKey: record.publicKey,
+      publicKey: account.record.publicKey,
       guard,
       openVaultId: async (ciphertext: string) => {
         guard();
-        const wrapped = await openWrappedVaultKey(
-          this.requireLocalIdentity().privateKey,
-          ciphertext
-        );
+        const wrapped = await openWrappedVaultKey(account.privateKey, ciphertext);
         wrapped?.vaultKey.fill(0);
         guard();
         return wrapped?.id;
@@ -149,25 +359,13 @@ export class VaultSession {
     };
   }
 
-  async unlockVault(password: string, identity: VaultIdentity, request: string = this.generation) {
-    this.requireGeneration(request);
-    const local = this.checkDeadline
-      ? await openUserIdentity(identity.subject ?? LOCAL_IDENTITY_SUBJECT, password, false)
-      : undefined;
-    this.requireGeneration(request);
-    return this.open(unlockVault(local ?? password, identity, false), request, local);
-  }
-
-  resumeExtensionVault(identity: VaultIdentity, key: string) {
-    return this.open(resumeVault(identity, key, false), this.generation);
-  }
-
   async createAccountVault(name: string, credential: AccountCredential) {
+    const label = normalizeVaultName(name);
     const request = this.generation;
     const guard = () => this.requireGeneration(request);
-    const account = await credential(guard);
+    const account = await this.useAccount(credential, (identity) => identity, guard);
     guard();
-    return this.open(createVaultHandle(account, name.trim(), guard, false), request, account);
+    return this.open(createVaultHandle(account, label, guard, false), request);
   }
 
   async linkLocalVault(prepare: AccountLink) {
@@ -181,49 +379,76 @@ export class VaultSession {
       this.requireGeneration(request);
       if (accountVault(databaseName)) throw new Error("This vault is already linked.");
       const guard = () => this.requireGeneration(request);
-      const { account, remoteName, resourceId } = await prepare(guard, current.identity);
+      const { account, remoteName, resourceId } = await this.useAccount(
+        (password, check) => prepare(password, check, current.identity),
+        (prepared) => prepared.account,
+        guard
+      );
       const subject = account.record.subject;
       guard();
       await current.handle.protectForAccount(account.record.publicKey, guard);
       guard();
-      return this.open(
-        unlockVault(account, { ...current.identity, subject }, false),
-        request,
-        account,
-        undefined,
-        () => bindAccountVault(databaseName, { subject, remoteName, resourceId })
+      return this.open(unlockVault(account, { ...current.identity, subject }, false), request, () =>
+        bindAccountVault(databaseName, { subject, remoteName, resourceId })
       );
     });
   }
 
-  async createLocalVault(name: string) {
-    const request = this.generation;
-    const local = this.requireLocalIdentity();
-    return this.open(
-      createVaultHandle(local, name.trim(), () => this.requireGeneration(request), false),
-      request,
-      local,
-      this.unlocked?.settings
-    );
-  }
-
-  async selectLocalVault(identity: VaultIdentity) {
-    const request = this.generation;
-    const local = this.requireLocalIdentity();
-    return this.open(unlockVault(local, identity, false), request, local, this.unlocked?.settings);
-  }
-
-  private requireLocalIdentity(): UserIdentity {
+  private requireProfile() {
     this.checkDeadline?.();
-    if (!this.localIdentity) throw new Error("Unlock Password Manager first.");
-    return this.localIdentity;
+    if (!this.profile) throw new Error("Unlock Password Manager first.");
+    return this.profile;
+  }
+
+  async changeMasterPassword(current: string, next: string) {
+    validateNewPassword(next);
+    const request = this.generation;
+    const guard = () => this.requireGeneration(request);
+    const profile = this.requireProfile();
+    return navigator.locks.request(profileLock, async () => {
+      guard();
+      const anchor = profile.identity.record.subject;
+      const oldPassword = await importPassword(current);
+      const newPassword = await importPassword(next);
+      const primary = await prepareIdentityPasswordChange(anchor, oldPassword, newPassword);
+      const subjects = (await this.identitySubjects()).filter((subject) => subject !== anchor);
+      const changes = await Promise.all(
+        subjects.map(async (subject) => {
+          try {
+            return await prepareIdentityPasswordChange(subject, oldPassword, newPassword, true);
+          } catch (cause) {
+            if (!(cause instanceof IdentityPasswordError)) throw cause;
+            throw new Error(ACCOUNT_PASSWORD_CONFLICT, { cause });
+          }
+        })
+      );
+      guard();
+      // Commit the profile anchor last so a retry can finish with the same two passwords.
+      try {
+        for (const change of changes) await change?.(guard);
+        await primary?.(guard);
+      } catch (cause) {
+        throw new Error("Password change was interrupted. Retry with the same two passwords.", {
+          cause,
+        });
+      }
+      guard();
+      profile.identity = await openUserIdentity(anchor, newPassword, false);
+      guard();
+      if (this.extension) {
+        profile.resumeKey = await exportIdentityResumeKey(profile.identity.record, newPassword);
+        guard();
+      } else {
+        profile.password = newPassword;
+      }
+      profile.conflictingAccounts.clear();
+      return this.activationStatus();
+    });
   }
 
   private async open(
     opening: Promise<VaultHandle>,
     request: string,
-    local?: UserIdentity,
-    currentSettings?: LockSettings,
     beforeActivate?: () => void
   ): Promise<VaultSessionStatus> {
     const handle = await opening;
@@ -231,11 +456,10 @@ export class VaultSession {
     try {
       this.requireGeneration(request);
       await this.openCommitDatabases();
-      const settings = currentSettings ?? (await handle.loadLockSettings());
       this.requireGeneration(request);
+      this.requireProfile();
       beforeActivate?.();
-      this.localIdentity = local;
-      this.activate(handle, settings);
+      this.activate(handle);
       activated = true;
     } finally {
       if (!activated) await handle.close();
@@ -245,20 +469,27 @@ export class VaultSession {
 
   /** Retires the unlocked vault and reads the vault list again. */
   async lockVault(): Promise<VaultSessionStatus> {
-    this.localIdentity = undefined;
+    this.profile = undefined;
     this.retire();
-    this.changeGeneration(null);
+    this.changeGeneration();
     return this.status();
   }
 
   /** Confirms and saves new lock settings. A superseded save returns null. */
   async saveLockSettings(settings: LockSettings): Promise<LockSettings | null> {
-    const current = this.unlocked;
-    if (!current) return null;
+    const profile = this.profile;
+    if (!profile) return null;
     const request = this.generation;
-    const confirmed = await current.handle.saveLockSettings(settings);
-    if (request !== this.generation || this.unlocked !== current) return null;
-    current.settings = confirmed;
+    const subject = profile.identity.record.subject;
+    const handle = this.unlocked?.handle;
+    const confirmed =
+      handle?.subject === subject
+        ? await handle.saveLockSettings(settings)
+        : await saveLockPolicy(subject, settings, () => this.requireGeneration(request)).then(
+            () => settings
+          );
+    if (request !== this.generation || this.profile !== profile) return null;
+    profile.settings = confirmed;
     return confirmed;
   }
 
@@ -269,7 +500,7 @@ export class VaultSession {
 
   dispose(): void {
     this.generation = crypto.randomUUID();
-    this.localIdentity = undefined;
+    this.profile = undefined;
     this.retire();
     for (const stop of this.stopCommitListeners) stop();
     this.stopCommitListeners = [];
@@ -279,12 +510,12 @@ export class VaultSession {
     this.commitListeners.clear();
   }
 
-  private activate(handle: VaultHandle, settings: LockSettings) {
+  private activate(handle: VaultHandle) {
     this.retire();
     const identity = vaultIdentityOf(handle);
     if (this.checkDeadline) handle.setDeadlineCheck(this.checkDeadline);
-    this.unlocked = { identity, handle, settings };
-    this.changeGeneration(settings);
+    this.unlocked = { identity, handle };
+    this.changeGeneration();
   }
 
   private async activationStatus() {
@@ -299,9 +530,10 @@ export class VaultSession {
     if (request !== this.generation) throw new Error("Vault session changed.");
   }
 
-  private changeGeneration(settings: LockSettings | null) {
+  private changeGeneration() {
     this.generation = crypto.randomUUID();
-    for (const listener of this.sessionListeners) listener(settings);
+    for (const listener of this.sessionListeners)
+      listener(this.profile?.settings ?? null, this.profile !== undefined);
   }
 
   private retire() {
@@ -326,6 +558,14 @@ export class VaultSession {
   private afterCommit() {
     this.unlocked?.handle.invalidateItemsCache();
     for (const listener of this.commitListeners) listener();
+  }
+}
+
+function validateNewPassword(password: string) {
+  if (password.length < MINIMUM_MASTER_PASSWORD_LENGTH) {
+    throw new Error(
+      `Use at least ${MINIMUM_MASTER_PASSWORD_LENGTH} characters for the master password.`
+    );
   }
 }
 

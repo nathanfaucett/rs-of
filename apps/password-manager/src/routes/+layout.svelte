@@ -17,15 +17,12 @@ let { children }: LayoutProps = $props();
 const isPopup = isExtension && new URLSearchParams(location.search).has("popup");
 
 function checkInactivity() {
-    if (isExtension) void vaultStateModule.checkSession()?.catch(() => {});
-    else vaultStateModule.vaultData?.inactivity.check();
+    void vaultStateModule.checkSession()?.catch(() => {});
 }
 
 function recordActivity(event: Event) {
     if (!event.isTrusted) return;
-    if (isExtension) {
-        void vaultStateModule.checkSession(true)?.catch(() => {});
-    } else vaultStateModule.vaultData?.inactivity.activity();
+    void vaultStateModule.checkSession(true)?.catch(() => {});
 }
 
 onMount(() => {

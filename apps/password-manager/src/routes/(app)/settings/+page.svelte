@@ -34,16 +34,14 @@ let vaultData = $derived(vaultStateModule.vaultData);
 		    {/each}
 		  {/if}
 		</SyncServerSettings>
+		{#if vaultStateModule.profileUnlocked && (!isExtension || vaultData)}
+			<AccountVaultSettings subject={vaultData?.subject} />
+		{/if}
 		{#if vaultData}
 			<Card title="Automatic lock">
 				<LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
 			</Card>
 
-			{#if !isExtension}
-				{#key vaultData.vault}
-					<AccountVaultSettings vault={vaultData.vault} subject={vaultData.subject} />
-				{/key}
-			{/if}
 			{#if isExtension || accountVault(vaultData.vault.databaseName)}
 				<MemberManagement />
 			{/if}

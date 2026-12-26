@@ -38,7 +38,8 @@ it("authenticates an empty vault after close and reopen", async () => {
 it("confirms the master password without changing the active vault session", async () => {
   const session = new VaultSession();
   try {
-    const started = await session.createVault("master-password", "Confirmation vault");
+    await session.setupMasterPassword("master-password");
+    const started = await session.createVault("Confirmation vault");
     const handle = session.handle();
     assert(handle);
     const onCommit = vi.fn();
@@ -69,7 +70,8 @@ it("confirms the master password without changing the active vault session", asy
 it("invalidates and notifies once for a committed write owned by the session watcher", async () => {
   const session = new VaultSession();
   try {
-    await session.createVault("master-password", "Single commit watcher");
+    await session.setupMasterPassword("master-password");
+    await session.createVault("Single commit watcher");
     const handle = session.handle();
     assert(handle);
     const invalidate = vi.spyOn(handle, "invalidateItemsCache");

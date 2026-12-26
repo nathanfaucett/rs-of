@@ -2,6 +2,8 @@
 
 Status: needs-triage
 
+Work status: Implemented, pending real-server acceptance
+
 Spec: `../spec.md`
 
 ## User outcome

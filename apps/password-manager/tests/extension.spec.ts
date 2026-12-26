@@ -4,6 +4,7 @@ import { createServer } from "node:http";
 import { join } from "node:path";
 import { env } from "node:process";
 import { expect, type Page, test } from "@playwright/test";
+import type { ExtensionResponse } from "../src/lib/extension/protocol.js";
 import {
   backgroundWorker,
   builtExtensionPath,
@@ -18,32 +19,46 @@ import { startFixtureServer, strictContentSecurityPolicy } from "./fixture-serve
 
 const masterPassword = "extension-test-master";
 
-/** Creates a vault in the popup and opens the unlocked vault page. */
+async function setUpMasterPassword(popup: Page): Promise<void> {
+  await popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
+  await popup.getByLabel("Confirm master password", { exact: true }).fill(masterPassword);
+  await popup.getByRole("button", { name: "Create master password", exact: true }).click();
+  await expect(popup.getByRole("button", { name: "Create new vault" })).toBeVisible();
+}
+
 async function createVaultInPopup(popup: Page, name: string): Promise<void> {
+  await setUpMasterPassword(popup);
   await popup.getByRole("button", { name: "Create new vault" }).click();
   await popup.getByLabel("Vault name").fill(name);
-  await popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
-  await popup.getByLabel("Confirm password", { exact: true }).fill(masterPassword);
+  await expect(popup.getByLabel("Master password", { exact: true })).toHaveCount(0);
   await popup.getByRole("button", { name: "Create vault", exact: true }).click();
   await expect(popup).toHaveURL(/\/vault$/, { timeout: 60000 });
 }
 
-/** Unlocks the named vault from the selector, the way a popup reopen does. */
 async function unlockVaultInPopup(popup: Page, name: string): Promise<void> {
-  await popup.getByRole("button", { name, exact: true }).click();
   await popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
   await popup.getByRole("button", { name: "Unlock", exact: true }).click();
+  await popup.getByRole("button", { name, exact: true }).click();
   await expect(popup).toHaveURL(/\/vault$/, { timeout: 60000 });
 }
 
-test("the extension page renders the vault selector without offline setup errors", async ({
+test("the extension page requires master password setup without offline setup errors", async ({
   browserName: _browserName,
 }, testInfo) => {
   const { context, popup, extensionId, errors } = await launchExtension(
     testInfo.outputPath("profile")
   );
   try {
-    await expect(popup.getByRole("button", { name: "Create new vault" })).toBeVisible();
+    await expect(popup.getByRole("heading", { name: "Create master password" })).toBeVisible();
+    await expect(popup.getByRole("button", { name: "Create new vault" })).toHaveCount(0);
+    expect(
+      await popup.evaluate(() =>
+        chrome.runtime.sendMessage({
+          type: "vault:create",
+          name: "Before setup",
+        })
+      )
+    ).toMatchObject({ ok: false });
     await expect(popup.getByText("Offline setup failed", { exact: false })).toHaveCount(0);
     expect(await popup.evaluate(() => location.protocol)).toBe("chrome-extension:");
     expect(popup.url()).toBe(extensionUrl(extensionId));
@@ -132,7 +147,16 @@ test("an unpacked extension update preserves vault items and the lock setting", 
   const previous = await launchExtension(profile, { extensionPath });
   try {
     expect(await previous.popup.evaluate(() => chrome.runtime.getManifest().version)).toBe("0.0.0");
-    await createVaultInPopup(previous.popup, "Update vault");
+    if (oldBuild) {
+      await previous.popup.getByRole("button", { name: "Create new vault" }).click();
+      await previous.popup.getByLabel("Vault name").fill("Update vault");
+      await previous.popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
+      await previous.popup.getByLabel("Confirm password", { exact: true }).fill(masterPassword);
+      await previous.popup.getByRole("button", { name: "Create vault", exact: true }).click();
+      await expect(previous.popup).toHaveURL(/\/vault$/, { timeout: 60_000 });
+    } else {
+      await createVaultInPopup(previous.popup, "Update vault");
+    }
     await previous.popup.getByRole("link", { name: "New login" }).click();
     await previous.popup.getByLabel("Name", { exact: true }).fill("Retained login");
     await previous.popup.getByLabel("Username", { exact: true }).fill("retained-user");
@@ -252,7 +276,7 @@ test("the inline autofill icon opens the extension to unlock", async ({
       page.keyboard.press("Enter"),
     ]);
     await expect(unlock).toHaveURL(new URL("index.html", extensionUrl(extensionId)).href);
-    await expect(unlock.getByRole("button", { name: "Locked test vault" })).toBeVisible();
+    await expect(unlock.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
     await unlock.setViewportSize({ width: 800, height: 700 });
     await expect(unlock.locator("html")).toHaveCSS("width", "800px");
     await expect(unlock.locator("html")).toHaveCSS("height", "700px");
@@ -312,13 +336,7 @@ test("a vault can be created, used, and unlocked in the extension", async ({
     testInfo.outputPath("profile")
   );
   try {
-    const password = "extension-test-master";
-    await popup.getByRole("button", { name: "Create new vault" }).click();
-    await popup.getByLabel("Vault name").fill("Extension vault");
-    await popup.getByLabel("Master password", { exact: true }).fill(password);
-    await popup.getByLabel("Confirm password", { exact: true }).fill(password);
-    await popup.getByRole("button", { name: "Create vault", exact: true }).click();
-    await expect(popup).toHaveURL(/\/vault$/, { timeout: 60000 });
+    await createVaultInPopup(popup, "Extension vault");
     await expect(popup.getByRole("link", { name: "New login" })).toBeVisible({ timeout: 30000 });
 
     // Client-side routing works from the extension page.
@@ -330,10 +348,12 @@ test("a vault can be created, used, and unlocked in the extension", async ({
     // Extension pages have no SPA fallback server: reloading a client-side
     // route fails, so re-enter through index.html (as the popup always does).
     await popup.goto(extensionUrl(extensionId));
-    await popup.getByRole("button", { name: "Extension vault", exact: true }).click();
-    await popup.getByLabel("Master password", { exact: true }).fill(password);
-    await popup.getByRole("button", { name: "Unlock", exact: true }).click();
-    await expect(popup).toHaveURL(/\/vault$/, { timeout: 60000 });
+    const wrong = await popup.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "vault:unlock", password: "wrong-password" })
+    );
+    expect(wrong).toMatchObject({ ok: false, error: expect.stringContaining("Wrong password") });
+    await expect(popup.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
+    await unlockVaultInPopup(popup, "Extension vault");
     expect(errors).toEqual([]);
   } finally {
     await context.close();
@@ -449,13 +469,13 @@ test("a vault created in the popup survives a popup close and reopen", async ({
   const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
   try {
     await createVaultInPopup(popup, "Survives close");
-    // Lock the vault in the worker, so the reopen starts from the selector.
+    // Lock the profile so the next popup asks for the master password.
     await popup.getByRole("complementary").getByRole("button", { name: "Lock vault" }).click();
-    await expect(popup.getByRole("button", { name: "Survives close", exact: true })).toBeVisible();
+    await expect(popup.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
     await popup.close();
     const reopened = await openExtensionPage(context, extensionId);
     await expect(
-      reopened.page.getByRole("button", { name: "Survives close", exact: true })
+      reopened.page.getByRole("heading", { name: "Unlock Password Manager" })
     ).toBeVisible({
       timeout: 30000,
     });
@@ -542,7 +562,7 @@ function createBoundFolder(page: Page, binding: Awaited<ReturnType<typeof sessio
   );
 }
 
-test("a second window retires its vault view when the same vault is unlocked again", async ({
+test("a second window cannot use a stale vault binding after a vault switch", async ({
   browserName: _browserName,
 }, testInfo) => {
   test.setTimeout(120_000);
@@ -558,21 +578,12 @@ test("a second window retires its vault view when the same vault is unlocked aga
     ]);
     await expect(other).toHaveURL(/\/vault$/);
     const stale = await sessionBinding(other);
-    // Re-unlock directly so the other window observes a generation change, not an intermediate lock.
-    const reopened = await popup.evaluate(
-      ({ password, vaultId }) =>
-        chrome.runtime.sendMessage({
-          type: "vault:unlock",
-          password,
-          vaultId,
-        }),
-      { password: masterPassword, vaultId: stale.vaultId }
-    );
-    expect(reopened).toMatchObject({ type: "vault:unlock", unlocked: { id: stale.vaultId } });
+    await popup.evaluate(async (vaultId) => {
+      await chrome.runtime.sendMessage({ type: "vault:create", name: "Second vault" });
+      return chrome.runtime.sendMessage({ type: "vault:select", vaultId });
+    }, stale.vaultId);
     const current = await sessionBinding(popup);
     expect(current.generation).not.toBe(stale.generation);
-    await expect(other.getByRole("button", { name: "Shared vault", exact: true })).toBeVisible();
-    await expect(other.getByRole("link", { name: "New login" })).toHaveCount(0);
     const failure = { ok: false, error: "Vault session changed." };
     expect(await createBoundFolder(other, stale)).toEqual(failure);
     expect(
@@ -586,12 +597,12 @@ test("a second window retires its vault view when the same vault is unlocked aga
       folder: { name: "Bound folder" },
     });
     const [interrupted, locked] = await other.evaluate(
-      ({ password, vaultId }) =>
+      (vaultId) =>
         Promise.all([
-          chrome.runtime.sendMessage({ type: "vault:unlock", password, vaultId }),
+          chrome.runtime.sendMessage({ type: "vault:select", vaultId }),
           chrome.runtime.sendMessage({ type: "vault:lock" }),
         ]),
-      { password: masterPassword, vaultId: current.vaultId }
+      current.vaultId
     );
     expect(interrupted).toEqual(failure);
     expect(locked).toMatchObject({ type: "vault:lock", unlocked: null });
@@ -706,7 +717,7 @@ test("a second extension page opens in the same context", async ({
   const { context, extensionId } = await launchExtension(testInfo.outputPath("profile"));
   try {
     const { page, errors } = await openExtensionPage(context, extensionId);
-    await expect(page.getByRole("button", { name: "Create new vault" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Create master password" })).toBeVisible();
     expect(errors).toEqual([]);
   } finally {
     await context.close();
@@ -1130,7 +1141,7 @@ test("the worker locks at the inactivity deadline and the fill menu asks to unlo
     const started = Date.now();
     await expect.poll(status, { intervals: [10_000], timeout: 72_000 }).toBe(false);
     console.log(`Timed lock observed after ${Date.now() - started} ms (10 s polling)`);
-    await expect(popup.getByRole("button", { name: "Timed vault", exact: true })).toBeVisible();
+    await expect(popup.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
     await page.bringToFront();
     await page.locator("of-password-manager-fill").press("Enter");
     await expect
@@ -1152,6 +1163,72 @@ async function stopWorker(workers: Page, extensionId: string) {
   await workers.getByRole("button", { name: "Stop", exact: true }).click();
   await expect(workers.getByRole("button", { name: "Start", exact: true })).toBeVisible();
 }
+
+test("a profile resumes before a vault is selected and switches vaults without a password", async ({
+  browserName: _browserName,
+}, testInfo) => {
+  test.setTimeout(120_000);
+  const { context, popup, extensionId } = await launchExtension(testInfo.outputPath("profile"));
+  try {
+    await setUpMasterPassword(popup);
+    await popup.close();
+    const workers = await context.newPage();
+    await stopWorker(workers, extensionId);
+    const { page: reopened } = await openExtensionPage(context, extensionId);
+    await expect(reopened.getByRole("button", { name: "Create new vault" })).toBeVisible();
+    await expect(reopened.getByLabel("Master password", { exact: true })).toHaveCount(0);
+
+    const result = await reopened.evaluate(async () => {
+      type Status = Extract<ExtensionResponse, { type: "session:status" }>;
+      type Activation = Status & { unlocked: NonNullable<Status["unlocked"]> };
+      const status = async () =>
+        (await chrome.runtime.sendMessage({ type: "session:status" })) as Status;
+      const getDeadline = async () =>
+        (await chrome.alarms.getAll()).find(({ name }) => name === "vault-inactivity")
+          ?.scheduledTime;
+      const initial = await status();
+      const initialDeadline = await getDeadline();
+      const first = (await chrome.runtime.sendMessage({
+        type: "vault:create",
+        name: "First",
+      })) as Activation;
+      const second = (await chrome.runtime.sendMessage({
+        type: "vault:create",
+        name: "Second",
+      })) as Activation;
+      const selected = (await chrome.runtime.sendMessage({
+        type: "vault:select",
+        vaultId: first.unlocked.id,
+      })) as Activation;
+      const current = await status();
+      return {
+        initial,
+        first,
+        second,
+        selected,
+        current,
+        initialDeadline,
+        finalDeadline: await getDeadline(),
+      };
+    });
+    expect(result.initial).toMatchObject({ profileUnlocked: true, unlocked: null });
+    expect(result.second.unlocked.label).toBe("Second");
+    expect(result.selected.unlocked.label).toBe("First");
+    expect(result.initial.unlockId).toEqual(expect.any(String));
+    expect(result.current.unlockId).toBe(result.initial.unlockId);
+    expect(result.initialDeadline).toEqual(expect.any(Number));
+    expect(result.finalDeadline).toBe(result.initialDeadline);
+    expect(result.current.generation).not.toBe(result.first.generation);
+    expect(
+      await readBoundSnapshot(reopened, {
+        generation: result.first.generation,
+        vaultId: result.first.unlocked.id,
+      })
+    ).toEqual({ ok: false, error: "Vault session changed." });
+  } finally {
+    await context.close();
+  }
+});
 
 function readBoundSnapshot(popup: Page, binding: { generation: string; vaultId: string }) {
   return popup.evaluate(
@@ -1207,13 +1284,11 @@ test("browser-session unlock survives popup closure and real worker stop", async
       openTab.getByText("Saved after worker restart", { exact: true }).first()
     ).toBeVisible();
     await reopened.getByRole("button", { name: "Lock vault" }).click();
-    await expect(
-      reopened.getByRole("button", { name: "Eviction vault", exact: true })
-    ).toBeVisible();
+    await expect(reopened.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
     await reopened.close();
     await stopWorker(workers, extensionId);
     const { page: locked } = await openExtensionPage(context, extensionId);
-    await expect(locked.getByRole("button", { name: "Eviction vault", exact: true })).toBeVisible();
+    await expect(locked.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
     expect(await readBoundSnapshot(locked, resumed)).toMatchObject({ ok: false });
     // Close the whole browser with a live unlock, not after a manual lock.
     await unlockVaultInPopup(locked, "Eviction vault");
@@ -1223,7 +1298,7 @@ test("browser-session unlock survives popup closure and real worker stop", async
   const restarted = await launchExtension(profile);
   try {
     await expect(
-      restarted.popup.getByRole("button", { name: "Eviction vault", exact: true })
+      restarted.popup.getByRole("heading", { name: "Unlock Password Manager" })
     ).toBeVisible();
     await unlockVaultInPopup(restarted.popup, "Eviction vault");
   } finally {
@@ -1256,9 +1331,7 @@ test("timed unlock resumes before the deadline but expires with the worker stopp
     await expect(workers.getByRole("button", { name: "Start", exact: true })).toBeVisible();
     expect(await readBoundSnapshot(popup, resumed)).toMatchObject({ ok: false });
     await popup.goto(extensionUrl(extensionId));
-    await expect(
-      popup.getByRole("button", { name: "Timed restart vault", exact: true })
-    ).toBeVisible();
+    await expect(popup.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
   } finally {
     await context.close();
   }
@@ -1357,7 +1430,7 @@ test("generator actions fill the selected field at the chosen length", async ({
     await popup.getByRole("button", { name: "Use this length for browser fill" }).click();
     await expect(popup.getByText("Browser fill length saved.")).toBeVisible();
     await popup.getByRole("complementary").getByRole("button", { name: "Lock vault" }).click();
-    await expect(popup.getByRole("button", { name: "Generator vault", exact: true })).toBeVisible();
+    await expect(popup.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
     const { page } = await openFixturePage(context, fixtures.origin, "/login");
     await expect(page.locator("of-password-manager-fill")).toBeVisible();
     const password = page.getByLabel("Password", { exact: true });

@@ -4,6 +4,7 @@ import { join } from "node:path";
 import { StorageClient } from "@ofsdk/storage-client";
 import type { APIRequestContext, Browser, BrowserContext, Page } from "@playwright/test";
 import { expect } from "@playwright/test";
+import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-flow.js";
 
 export type CapturedStorageIdentity = {
   clientId?: string;
@@ -218,8 +219,10 @@ export async function signInFromPasswordManager(
   usernameValue: string,
   passwordValue: string
 ) {
-  // Sync sign-in lives in Settings; the vault selector only links there.
-  if (new URL(page.url()).pathname !== "/settings") await page.goto(`${origin}/settings`);
+  if (page.url() !== `${origin}/settings`) {
+    await page.goto(origin);
+    await page.getByRole("link", { name: "Sync and device settings" }).click();
+  }
   await page.getByRole("button", { name: "Sign in to sync" }).click();
   await page.waitForURL((url) => url.origin !== origin, { timeout: 60_000 });
 
@@ -289,11 +292,8 @@ export async function createVaultAndRecords(
   const loginUsername = `vault-user-${randomUUID()}`;
 
   await page.goto(origin);
-  await page.getByRole("button", { name: "Create new vault" }).click();
-  await page.getByLabel("Vault name").fill(vaultName);
-  await page.getByLabel("Master password", { exact: true }).fill(masterPassword);
-  await page.getByLabel("Confirm password").fill(masterPassword);
-  await page.getByRole("button", { name: "Create vault", exact: true }).click();
+  await setUpMasterPassword(page, masterPassword);
+  await createNamedVault(page, vaultName);
   await expect(page).toHaveURL(new URL("/vault", origin).href);
 
   await page.getByRole("button", { name: "New item" }).click();
@@ -340,10 +340,10 @@ export async function unlockExistingVault(
   masterPassword: string
 ) {
   const vault = page.getByRole("button", { name: vaultName, exact: true });
-  await expect(vault).toHaveCount(1, { timeout: 60_000 });
-  await vault.click();
-  await page.getByLabel("Master password", { exact: true }).fill(masterPassword);
-  await page.getByRole("button", { name: "Unlock", exact: true }).click();
+  const unlock = page.getByRole("heading", { name: "Unlock Password Manager" });
+  await expect(unlock.or(vault)).toBeVisible({ timeout: 60_000 });
+  if (await unlock.isVisible()) await unlockProfile(page, masterPassword);
+  await vault.click({ timeout: 60_000 });
   await expect(page).toHaveURL(new URL("/vault", origin).href);
 }
 
@@ -423,13 +423,13 @@ export async function waitForRemote(
   return latest;
 }
 
-export async function linkLocalVault(page: Page, origin: string, password: string) {
+export async function linkLocalVault(page: Page, origin: string) {
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   const link = page.getByRole("button", { name: "Link vault to account", exact: true });
   await expect(link).toBeEnabled();
-  await page.getByLabel("Account master password", { exact: true }).fill(password);
-  const confirmation = page.getByLabel("Confirm account master password", { exact: true });
-  if (await confirmation.isVisible()) await confirmation.fill(password);
+  await expect(
+    page.locator("form").filter({ has: link }).locator('input[type="password"]')
+  ).toHaveCount(0);
   await link.click();
   await expect(page).toHaveURL(`${origin}/vault`);
 }

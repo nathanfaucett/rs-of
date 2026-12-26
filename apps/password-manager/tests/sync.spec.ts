@@ -26,6 +26,7 @@ import {
 } from "./real-backend.js";
 import { test } from "./sync-node.js";
 import { managementOrigin, nodeOrigin, passwordManagerOrigin } from "./sync-test-config.js";
+import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-flow.js";
 
 function assertEncryptedSnapshot(snapshot: RemoteSnapshot, markers: string[]) {
   expect(snapshot.vaults).toHaveLength(1);
@@ -121,7 +122,7 @@ test("Password Manager restores encrypted vault history after a production Node 
     const persistenceBeforeSync = persistenceFingerprint(await persistenceFiles(syncNode.dataRoot));
     await signInFromPasswordManager(page, passwordManagerOrigin, adminName, adminPassword);
     await unlockExistingVault(page, passwordManagerOrigin, vaultName, masterPassword);
-    await linkLocalVault(page, passwordManagerOrigin, masterPassword);
+    await linkLocalVault(page, passwordManagerOrigin);
 
     await expect.poll(() => storageIdentity.subjectToken, { timeout: 30_000 }).toBeTruthy();
     let client = storageClient(page.context(), nodeOrigin, storageIdentity);
@@ -363,7 +364,7 @@ test("one owned vault exchanges locked history over both direct sync and Storage
     );
     await signInFromPasswordManager(owner, passwordManagerOrigin, adminName, adminPassword);
     await unlockExistingVault(owner, passwordManagerOrigin, vaultName, masterPassword);
-    await linkLocalVault(owner, passwordManagerOrigin, masterPassword);
+    await linkLocalVault(owner, passwordManagerOrigin);
     await expect.poll(() => identity.subjectToken).toBeTruthy();
     const client = storageClient(owner.context(), nodeOrigin, identity);
     let resourceId: string | undefined;
@@ -558,26 +559,10 @@ test("owned vaults require explicit linking and restore under one account unlock
     const firstSubject = await currentSubject();
     await expect(page.getByRole("status", { name: "Account vaults ready" })).toBeVisible();
     expect(await client.listDatabases()).toEqual([]);
-    await page.getByRole("button", { name: vaultName, exact: true }).click();
-    const originalId = (await page.getByText(/^Vault ID:/).textContent())?.match(
-      /Vault ID: ([0-9a-f-]+)\./
-    )?.[1];
-    expect(originalId).toBeTruthy();
-    await page.getByLabel("Master password", { exact: true }).fill(master);
-    await page.getByRole("button", { name: "Unlock", exact: true }).click();
-    await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`);
-    await page.getByRole("link", { name: "Settings", exact: true }).click();
-    await page.getByLabel("Account master password", { exact: true }).fill(master);
-    await page
-      .getByLabel("Confirm account master password", { exact: true })
-      .fill("wrong-confirmation");
-    await page.getByRole("button", { name: "Link vault to account", exact: true }).click();
-    await expect(page.getByText("The passwords do not match.", { exact: true })).toBeVisible();
-    expect(await client.listDatabases()).toEqual([]);
-    await page.getByRole("link", { name: "Vault", exact: true }).click();
+    await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
     await verifyLoginPassword(page, loginName, secret);
     await page.getByRole("button", { name: "Close details", exact: true }).click();
-    await linkLocalVault(page, passwordManagerOrigin, master);
+    await linkLocalVault(page, passwordManagerOrigin);
     let primary: Awaited<ReturnType<typeof client.findSqlDatabaseByCreationKey>>;
     await expect
       .poll(async () => {
@@ -591,11 +576,26 @@ test("owned vaults require explicit linking and restore under one account unlock
       })
       .toBeTruthy();
     await page.getByRole("button", { name: "Switch vault" }).click();
-    await page.getByRole("button", { name: "Create new vault" }).click();
-    await expect(page.getByLabel("Master password", { exact: true })).toHaveCount(0);
-    await page.getByLabel("Vault name").fill("Second account vault");
-    await page.getByRole("button", { name: "Create vault", exact: true }).click();
+    await createNamedVault(page, "Second account vault", "account");
     await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`);
+    await page.getByRole("button", { name: "Switch vault" }).click();
+    await createNamedVault(page, "Local-only vault");
+    await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`);
+
+    await page.getByRole("button", { name: "Lock vault", exact: true }).last().click();
+    await expect(page.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
+    await expect(
+      page.getByRole("button", {
+        name: /^(Local-only vault|Second account vault|Create new vault|Create account vault)$/,
+      })
+    ).toHaveCount(0);
+    await unlockProfile(page, master);
+    await page.getByRole("button", { name: "Local-only vault", exact: true }).click();
+    await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`);
+    await page.getByRole("button", { name: "Switch vault" }).click();
+    await page.getByRole("button", { name: "Second account vault", exact: true }).click();
+    await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`);
+    await expect(page.getByLabel("Master password", { exact: true })).toHaveCount(0);
     await expect
       .poll(async () => {
         try {
@@ -613,12 +613,12 @@ test("owned vaults require explicit linking and restore under one account unlock
       (snapshot) => snapshot.secrets.length === 2,
       "Expected the linked vault history"
     );
-    expect(before.vaults.map((row) => text(row, "id"))).toEqual([originalId]);
+    expect(before.vaults.map((row) => text(row, "name"))).toEqual([vaultName]);
     assertEncryptedSnapshot(before, [master, secret, note, loginName]);
 
     await page.getByRole("link", { name: "Settings", exact: true }).click();
-    await page.getByLabel("Current account master password", { exact: true }).fill(master);
-    await page.getByLabel("New account master password", { exact: true }).fill(newMaster);
+    await page.getByLabel("Current master password", { exact: true }).fill(master);
+    await page.getByLabel("New master password", { exact: true }).fill(newMaster);
     await page.getByLabel("Confirm new master password", { exact: true }).fill(newMaster);
     await page.getByRole("button", { name: "Change master password", exact: true }).click();
     await expect(page.getByText("Master password changed.", { exact: true })).toBeVisible();
@@ -637,10 +637,12 @@ test("owned vaults require explicit linking and restore under one account unlock
     const cleanPage = await cleanContext.newPage();
     const socketUrl = `${nodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`;
     await cleanContext.routeWebSocket(socketUrl, (socket) => void socket.close());
+    await cleanPage.goto(passwordManagerOrigin);
+    await expect(cleanPage.getByRole("heading", { name: "Create master password" })).toBeVisible();
     await signInFromPasswordManager(cleanPage, passwordManagerOrigin, user, login);
     await expect(
       cleanPage.getByRole("button", { name: "Create account vault", exact: true })
-    ).toBeDisabled();
+    ).toHaveCount(0);
     await expect(cleanPage.getByRole("button", { name: "Retry account restore" })).toBeVisible({
       timeout: 60_000,
     });
@@ -651,14 +653,34 @@ test("owned vaults require explicit linking and restore under one account unlock
     await expect(cleanPage.getByRole("status", { name: "Account vaults ready" })).toBeVisible({
       timeout: 60_000,
     });
-    await expect(
-      cleanPage.getByRole("button", { name: "Second account vault", exact: true })
-    ).toBeVisible({ timeout: 60_000 });
+    await unlockProfile(cleanPage, master);
+    await expect(cleanPage.getByRole("alert").filter({ hasText: /password/i })).toBeVisible();
     await unlockExistingVault(cleanPage, passwordManagerOrigin, vaultName, newMaster);
     await verifyLoginPassword(cleanPage, loginName, secret);
     await cleanPage.getByRole("button", { name: "Switch vault" }).click();
     await cleanPage.getByRole("button", { name: "Second account vault", exact: true }).click();
     await expect(cleanPage).toHaveURL(`${passwordManagerOrigin}/vault`);
+
+    const conflictContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    contexts.push(conflictContext);
+    const conflictPage = await conflictContext.newPage();
+    const differentMaster = `different-master-${randomUUID()}`;
+    await conflictPage.goto(passwordManagerOrigin);
+    await setUpMasterPassword(conflictPage, differentMaster);
+    await createNamedVault(conflictPage, "Conflict profile vault");
+    await expect(conflictPage).toHaveURL(`${passwordManagerOrigin}/vault`);
+    await signInFromPasswordManager(conflictPage, passwordManagerOrigin, user, login);
+    await unlockProfile(conflictPage, differentMaster);
+    await expect(
+      conflictPage.getByRole("alert").filter({
+        hasText:
+          "This account uses a different master password. Change this profile’s master password to match, or use a clean browser profile.",
+      })
+    ).toBeVisible();
+    await expect(conflictPage.getByRole("button", { name: vaultName, exact: true })).toHaveCount(0);
+    await conflictPage.getByRole("button", { name: "Conflict profile vault", exact: true }).click();
+    await expect(conflictPage).toHaveURL(`${passwordManagerOrigin}/vault`);
+    expect(await client.listDatabases()).toHaveLength(3);
 
     const nodeRequests = (url: URL) => url.origin === nodeOrigin;
     await cleanContext.route(nodeRequests, (route) => route.abort());
@@ -686,6 +708,9 @@ test("owned vaults require explicit linking and restore under one account unlock
     );
     await expect(page.getByRole("status", { name: "Account vaults ready" })).toBeVisible();
     expect(await currentSubject()).not.toBe(firstSubject);
+    await unlockProfile(page, newMaster);
+    await expect(page.getByRole("heading", { name: "Your vaults" })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Local-only vault", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: vaultName, exact: true })).toHaveCount(0);
     await expect(
       page.getByRole("button", { name: "Second account vault", exact: true })

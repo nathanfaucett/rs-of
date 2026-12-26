@@ -1,12 +1,10 @@
 import { expect, test } from "@playwright/test";
+import { createNamedVault, setUpMasterPassword } from "./vault-flow.js";
 
 test("creates, edits, reveals and filters typed vault items", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Create new vault" }).click();
-  await page.getByLabel("Vault name").fill("Typed items vault");
-  await page.getByLabel("Master password", { exact: true }).fill("synthetic-master-password");
-  await page.getByLabel("Confirm password").fill("synthetic-master-password");
-  await page.getByRole("button", { name: "Create vault", exact: true }).click();
+  await setUpMasterPassword(page, "synthetic-master-password");
+  await createNamedVault(page, "Typed items vault");
 
   const cases = [
     { kind: "card", label: "Card", name: "Test card", field: "Card number", value: "00001234" },

@@ -1,5 +1,6 @@
 import { expect, type Page, test } from "@playwright/test";
 import { extensionUrl, launchExtension } from "./extension-harness.js";
+import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-flow.js";
 
 const { DEVICES_SIGNAL_PORT = "4182" } = process.env;
 const server = `ws://127.0.0.1:${DEVICES_SIGNAL_PORT}`;
@@ -316,7 +317,7 @@ devices(
       });
       expect(await page.evaluate(() => Reflect.get(window, "pairingTest").rtc)).toBeGreaterThan(0);
       await page.goto("/");
-      await expect(page.getByRole("button", { name: "Create new vault" })).toBeVisible();
+      await expect(page.getByRole("heading", { name: "Create master password" })).toBeVisible();
       await expect(page.getByText("Existing vaults")).toBeHidden();
     }
     const reopened = await second.context().newPage();
@@ -558,9 +559,8 @@ devices(
 
 async function openVault(page: Page, name: string, password: string, home = "/") {
   await page.goto(home);
+  await unlockProfile(page, password);
   await page.getByRole("button", { name, exact: true }).click();
-  await page.getByLabel("Master password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Unlock", exact: true }).click();
   await expect(page.getByRole("button", { name: "New item" })).toBeVisible();
 }
 
@@ -579,15 +579,12 @@ devices(
     test.setTimeout(120_000);
     const password = "synthetic vault password";
     await first.goto("/");
-    await first.getByRole("button", { name: "Create new vault" }).click();
-    await first.getByLabel("Vault name").fill("Direct vault");
-    await first.getByLabel("Master password", { exact: true }).fill(password);
-    await first.getByLabel("Confirm password").fill(password);
-    await first.getByRole("button", { name: "Create vault", exact: true }).click();
+    await setUpMasterPassword(first, password);
+    await createNamedVault(first, "Direct vault");
     await addNote(first, "Original note");
     // The lock control lives in the navigation sidebar, outside the route navigation.
     await first.getByRole("button", { name: "Lock vault", exact: true }).click();
-    await expect(first.getByRole("button", { name: "Direct vault", exact: true })).toBeVisible();
+    await expect(first.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
     const roomSockets = [observeRooms(first), observeRooms(second)];
     await settings(first);
     await settings(second);
@@ -670,15 +667,12 @@ test("extension profiles sync a vault directly through a Room", async ({
     try {
       const source = first.popup;
       const target = second.popup;
-      await source.getByRole("button", { name: "Create new vault" }).click();
-      await source.getByLabel("Vault name").fill(vault);
-      await source.getByLabel("Master password", { exact: true }).fill(password);
-      await source.getByLabel("Confirm password").fill(password);
-      await source.getByRole("button", { name: "Create vault", exact: true }).click();
+      await setUpMasterPassword(source, password);
+      await createNamedVault(source, vault);
       await addNote(source, note);
       await source.getByRole("button", { name: "Lock vault", exact: true }).click();
-      await expect(source.getByRole("button", { name: vault, exact: true })).toBeVisible();
-      await expect(target.getByRole("button", { name: "Create new vault" })).toBeVisible();
+      await expect(source.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
+      await expect(target.getByRole("heading", { name: "Create master password" })).toBeVisible();
       await expect(target.getByRole("button", { name: vault, exact: true })).toHaveCount(0);
 
       for (const page of [source, target]) {
@@ -727,11 +721,8 @@ devices(
   "a retained vault without provenance stays local and cannot bind to a Room",
   async ({ first }) => {
     await first.goto("/");
-    await first.getByRole("button", { name: "Create new vault" }).click();
-    await first.getByLabel("Vault name").fill("Retained vault");
-    await first.getByLabel("Master password", { exact: true }).fill("retained vault password");
-    await first.getByLabel("Confirm password").fill("retained vault password");
-    await first.getByRole("button", { name: "Create vault", exact: true }).click();
+    await setUpMasterPassword(first, "retained vault password");
+    await createNamedVault(first, "Retained vault");
     await expect(first.getByRole("button", { name: "New item" })).toBeVisible();
     // Model a pre-feature profile: retain SQL history but omit the new provenance record.
     await first.evaluate(

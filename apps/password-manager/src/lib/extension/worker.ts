@@ -1,6 +1,7 @@
 import { createInactivityLock, type LockSettings } from "$lib/vault/lock";
 import { constructSecret, createSecretDraft } from "$lib/vault/secrets/secret-draft";
-import { VaultSession } from "$lib/vault/session";
+import { VaultSession, type VaultSessionStatus } from "$lib/vault/session";
+import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 import type { ItemSnapshot, VaultHandleLike } from "$lib/vault/types";
 import { matchAutofillItems, webUrl } from "./autofill-match";
 import {
@@ -25,7 +26,6 @@ import { readUnlock, type UnlockCapability, writeUnlock } from "./unlock-store";
  * session for the extension origin, answers requests from the popup and the
  * content script, and reports commits to every extension surface.
  */
-const session = new VaultSession();
 type AutofillRequest = Extract<ExtensionRequest, { type: `autofill:${string}` }>;
 type PendingSave = {
   token: string | null;
@@ -55,6 +55,7 @@ function discardSave(tabId: number): void {
 const LockAlarm = "vault-inactivity";
 const GenerateCommand = "generate-password";
 const inactivity = createInactivityLock(() => void lockSession().catch(() => {}));
+const session = new VaultSession(() => inactivity.check(), true);
 let capability: UnlockCapability | null = null;
 let storageWrite = Promise.resolve();
 let restoring: UnlockCapability | undefined;
@@ -92,12 +93,19 @@ async function restoreUnlock() {
       return;
     }
     await session.start();
-    const identity = (await session.refreshVaults()).find(
-      (vault) => vault.id === saved.vaultId && vault.databaseName === saved.databaseName
-    );
-    if (!identity) throw new Error("Vault not found.");
+    const active = saved.active;
+    const identity =
+      active &&
+      (await session.refreshVaults()).find(
+        (vault) => vault.id === active.vaultId && vault.databaseName === active.databaseName
+      );
+    if (active && !identity) throw new Error("Vault not found.");
     restoring = saved;
-    await session.resumeExtensionVault(identity, saved.key);
+    const status = await session.resumeExtensionProfile(
+      saved.profileKey,
+      identity && active ? { identity, key: active.key } : undefined
+    );
+    await confirmActivation(status.generation);
   } catch {
     await lockSession();
   } finally {
@@ -191,31 +199,30 @@ async function runPageAction(
 export function startExtensionWorker(): void {
   // A commit in any local vault database refreshes the popup list and snapshot.
   session.subscribeToCommits(notifySessionChange);
-  session.subscribeToSessionChanges((settings) => {
-    const handle = session.handle();
-    if (settings && handle) {
-      const saved = restoring;
+  session.subscribeToSessionChanges((settings, profileUnlocked) => {
+    if (profileUnlocked && settings) {
+      const handle = session.handle();
+      const previous = restoring ?? capability;
       if (
-        saved &&
-        (saved.subject !== handle.subject ||
-          (saved.deadline === null) !== (settings.timeoutMinutes === 0))
+        (handle && handle.subject !== LOCAL_IDENTITY_SUBJECT) ||
+        (previous && (previous.deadline === null) !== (settings.timeoutMinutes === 0))
       ) {
         void lockSession().catch(() => {});
         return;
       }
-      handle.setDeadlineCheck(() => {
-        inactivity.check();
-      });
-      startDeadline(settings, saved?.deadline ?? undefined);
-      if (session.handle() !== handle) return;
-      if (saved) capability = saved;
+      const generation = session.currentGeneration();
+      startDeadline(settings, previous?.deadline ?? undefined);
+      if (session.currentGeneration() !== generation) return;
+      if (restoring) capability = restoring;
       else
         persistUnlock({
-          unlockId: crypto.randomUUID(),
-          vaultId: handle.id,
-          databaseName: handle.databaseName,
-          subject: handle.subject,
-          key: handle.exportResumeKey(),
+          unlockId: previous?.unlockId ?? crypto.randomUUID(),
+          profileKey: session.exportExtensionProfileKey(),
+          active: handle && {
+            vaultId: handle.id,
+            databaseName: handle.databaseName,
+            key: handle.exportResumeKey(),
+          },
           deadline: inactivity.deadline(),
         });
     } else {
@@ -369,11 +376,15 @@ async function answer(message: unknown, sender: chrome.runtime.MessageSender) {
     ) {
       throw new Error(MessageRefusedError);
     }
-    if ("binding" in request) requireBoundHandle(request.binding);
+    if ("binding" in request && "vaultId" in request.binding) requireBoundHandle(request.binding);
     const response = await operate(request);
     inactivity.check();
-    if ("binding" in request) requireBoundHandle(request.binding);
-    if (!request.type.startsWith("sync:") && request.type !== "vault:confirmMasterPassword") {
+    if ("binding" in request && "vaultId" in request.binding) requireBoundHandle(request.binding);
+    if (
+      !request.type.startsWith("sync:") &&
+      request.type !== "session:status" &&
+      request.type !== "vault:confirmMasterPassword"
+    ) {
       void wakeSync();
     }
     return response;
@@ -671,7 +682,11 @@ async function operate(
       await completeSignIn(request.url);
       return respond(request.type, {});
     case "session:activity":
+      if (!capability || request.binding.generation !== session.currentGeneration()) {
+        throw new Error(StaleSessionError);
+      }
       await activity();
+      await confirmActivation(request.binding.generation);
       return respond(request.type, { unlocked: session.handle() !== null });
     case "popup:matches": {
       const tab = await activeTab();
@@ -699,20 +714,28 @@ async function operate(
       return respond(request.type, {});
     case "session:status": {
       const status = await session.status();
-      return respond(request.type, { ...status, unlockId: capability?.unlockId });
+      return status.profileUnlocked
+        ? activationResponse(request.type, status)
+        : respond(request.type, status);
     }
-    case "vault:create": {
-      const status = await session.createVault(request.password, request.name, generation);
-      await confirmActivation(status.generation);
-      return respond(request.type, status);
-    }
-    case "vault:unlock": {
-      const vaults = await session.refreshVaults();
-      const identity = vaults.find((vault) => vault.id === request.vaultId);
+    case "vault:setup":
+      return activationResponse(
+        request.type,
+        await session.setupMasterPassword(request.password, generation)
+      );
+    case "vault:unlock":
+      return activationResponse(
+        request.type,
+        await session.unlockProfile(request.password, generation)
+      );
+    case "vault:create":
+      return activationResponse(request.type, await session.createVault(request.name, generation));
+    case "vault:select": {
+      const identity = (await session.refreshVaults()).find(
+        (vault) => vault.id === request.vaultId
+      );
       if (!identity) throw new Error("Vault not found.");
-      const status = await session.unlockVault(request.password, identity, generation);
-      await confirmActivation(status.generation);
-      return respond(request.type, status);
+      return activationResponse(request.type, await session.selectVault(identity, generation));
     }
     case "vault:snapshot":
       return respond(request.type, await requireBoundHandle(request.binding).readItems());
@@ -771,15 +794,22 @@ async function operate(
       return respond(request.type, { settings: confirmed, applied: true });
     }
     case "vault:rewrapMasterPassword":
-      await requireBoundHandle(request.binding).rewrapMasterPassword(
-        request.currentPassword,
-        request.newPassword
-      );
+      requireBoundHandle(request.binding);
+      await session.changeMasterPassword(request.currentPassword, request.newPassword);
+      if (!capability || generation !== session.currentGeneration())
+        throw new Error(StaleSessionError);
+      await persistUnlock({ ...capability, profileKey: session.exportExtensionProfileKey() });
       return respond(request.type, {});
     case "vault:invalidateItemsCache":
       requireBoundHandle(request.binding).invalidateItemsCache();
       return respond(request.type, {});
   }
+}
+
+async function activationResponse(type: ExtensionRequest["type"], status: VaultSessionStatus) {
+  await confirmActivation(status.generation);
+  if (!capability) throw new Error(StaleSessionError);
+  return respond(type, { ...status, unlockId: capability.unlockId });
 }
 
 async function confirmActivation(generation: string) {

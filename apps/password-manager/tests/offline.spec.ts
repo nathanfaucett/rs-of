@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-flow.js";
 
 test("signed-out startup reports readiness, not a reconnect", async ({ page, context }) => {
   await page.goto("/");
@@ -21,7 +22,7 @@ test("signed-out startup reports a service worker registration failure", async (
   });
   await page.goto("/");
   await expect(page.getByText(/^Local storage is denied/)).toBeVisible();
-  await expect(page.getByRole("button", { name: "Create new vault" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Create master password" })).toBeVisible();
 });
 
 test("a logged-out user can unlock a local vault after an offline reload", async ({
@@ -35,25 +36,22 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
   await expect(page.getByRole("link", { name: "Sync and device settings" })).toBeVisible();
-  await page.getByRole("button", { name: "Create new vault" }).click();
-  await page.getByLabel("Vault name").fill("Offline vault");
-  await page.getByLabel("Master password", { exact: true }).fill(password);
-  await page.getByLabel("Confirm password").fill(password);
+  await expect(page.getByRole("heading", { name: "Create master password" })).toBeVisible();
+  await expect(
+    page.getByRole("button", { name: /^(Create new vault|Create account vault)$/ })
+  ).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Your vaults" })).toHaveCount(0);
   await page.getByRole("button", { name: "Show confirmation password" }).click();
-  await expect(page.getByLabel("Confirm password", { exact: true })).toHaveAttribute(
-    "type",
-    "text"
-  );
+  const confirmation = page.getByLabel("Confirm master password", { exact: true });
+  await expect(confirmation).toHaveAttribute("type", "text");
   await expect(page.getByLabel("Master password", { exact: true })).toHaveAttribute(
     "type",
     "password"
   );
   await page.getByRole("button", { name: "Hide confirmation password" }).click();
-  await expect(page.getByLabel("Confirm password", { exact: true })).toHaveAttribute(
-    "type",
-    "password"
-  );
-  await page.getByRole("button", { name: "Create vault", exact: true }).click();
+  await expect(confirmation).toHaveAttribute("type", "password");
+  await setUpMasterPassword(page, password);
+  await createNamedVault(page, "Offline vault");
 
   await page.getByRole("button", { name: "New item", exact: true }).click();
   await page.getByRole("menuitem", { name: "New secure note" }).click();
@@ -67,10 +65,8 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page.getByRole("link", { name: "Sync and device settings" })).toBeVisible();
   await expect(page.getByText("Offline note", { exact: true })).toBeHidden();
+  await unlockProfile(page, password);
   await page.getByRole("button", { name: "Offline vault", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Unlock vault: Offline vault" })).toBeVisible();
-  await page.getByLabel("Master password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Unlock", exact: true }).click();
   await page.getByRole("button", { name: "Offline note", exact: true }).click();
   await page.getByRole("button", { name: "Show Notes", exact: true }).click();
   await expect(page.getByText("Saved without a network", { exact: true })).toBeVisible();
@@ -90,11 +86,8 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   await page.goto("/");
   await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
   await context.setOffline(true);
-  await page.getByRole("button", { name: "Create new vault" }).click();
-  await page.getByLabel("Vault name").fill("Transfer vault");
-  await page.getByLabel("Master password", { exact: true }).fill(password);
-  await page.getByLabel("Confirm password").fill(password);
-  await page.getByRole("button", { name: "Create vault", exact: true }).click();
+  await setUpMasterPassword(page, password);
+  await createNamedVault(page, "Transfer vault");
   await page
     .getByRole("navigation", { name: "Main navigation" })
     .getByText("Tools", { exact: true })
@@ -185,9 +178,8 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
 
   await page.getByRole("button", { name: "Lock vault" }).last().click();
   await expect(page).toHaveURL("/");
+  await unlockProfile(page, password);
   await page.getByRole("button", { name: "Transfer vault", exact: true }).click();
-  await page.getByLabel("Master password", { exact: true }).fill(password);
-  await page.getByRole("button", { name: "Unlock", exact: true }).click();
   await page
     .getByRole("navigation", { name: "Main navigation" })
     .getByText("Tools", { exact: true })
@@ -264,11 +256,8 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
     await destination.goto(new URL("/", page.url()).href);
     await expect(destination.getByText("Offline ready", { exact: true })).toBeVisible();
     await clean.setOffline(true);
-    await destination.getByRole("button", { name: "Create new vault" }).click();
-    await destination.getByLabel("Vault name").fill("Clean recovery vault");
-    await destination.getByLabel("Master password", { exact: true }).fill(password);
-    await destination.getByLabel("Confirm password").fill(password);
-    await destination.getByRole("button", { name: "Create vault", exact: true }).click();
+    await setUpMasterPassword(destination, password);
+    await createNamedVault(destination, "Clean recovery vault");
     await destination
       .getByRole("navigation", { name: "Main navigation" })
       .getByText("Tools", { exact: true })
@@ -301,11 +290,8 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
 
 test("scrolls vault items without moving search or filters", async ({ page }) => {
   await page.goto("/");
-  await page.getByRole("button", { name: "Create new vault" }).click();
-  await page.getByLabel("Vault name").fill("Scrollable vault");
-  await page.getByLabel("Master password", { exact: true }).fill("synthetic-scroll-vault");
-  await page.getByLabel("Confirm password").fill("synthetic-scroll-vault");
-  await page.getByRole("button", { name: "Create vault", exact: true }).click();
+  await setUpMasterPassword(page, "synthetic-scroll-vault");
+  await createNamedVault(page, "Scrollable vault");
   await expect(page.getByRole("link", { name: "Import items", exact: true })).toHaveCount(0);
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   await expect(page.getByRole("link", { name: "Export vault", exact: true })).toHaveCount(0);
@@ -421,18 +407,12 @@ test("one offline unlock opens two local vaults until the session locks", async 
   await page.goto("/");
   await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
   await context.setOffline(true);
-  await button("Create new vault").click();
-  await page.getByLabel("Vault name").fill("Personal vault");
-  await masterPassword.fill(password);
-  await page.getByLabel("Confirm password").fill(password);
-  await button("Create vault").click();
+  await setUpMasterPassword(page, password);
+  await createNamedVault(page, "Personal vault");
   await addNote("Personal note");
 
   await button("Switch vault").click();
-  await button("Create new vault").click();
-  await page.getByLabel("Vault name").fill("Work vault");
-  await expect(masterPassword).toHaveCount(0);
-  await button("Create vault").click();
+  await createNamedVault(page, "Work vault");
   await addNote("Work note");
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   await page.getByLabel("Lock after inactivity").selectOption("1");
@@ -468,18 +448,16 @@ test("one offline unlock opens two local vaults until the session locks", async 
   await page.evaluate(() => window.dispatchEvent(new Event("release-test-encryption")));
   await expect(page).toHaveURL("/");
   await expect(page.getByLabel("Notes", { exact: true })).toHaveCount(0);
+  await expect(button("Work vault")).toHaveCount(0);
+  await unlockProfile(page, password);
   await button("Work vault").click();
-  await expect(masterPassword).toBeVisible();
-  await masterPassword.fill(password);
-  await button("Unlock").click();
   await expect(button("Work note")).toBeVisible();
 
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page).toHaveURL("/");
+  await expect(button("Personal vault")).toHaveCount(0);
+  await unlockProfile(page, password);
   await button("Personal vault").click();
-  await expect(masterPassword).toBeVisible();
-  await masterPassword.fill(password);
-  await button("Unlock").click();
   await expect(button("Personal note")).toBeVisible();
   await expect(button("Uncommitted note")).toHaveCount(0);
   await page.clock.fastForward(45_000);
@@ -491,6 +469,6 @@ test("one offline unlock opens two local vaults until the session locks", async 
   await page.clock.fastForward(15_000);
   await expect(page).toHaveURL("/");
   await expect(button("Work note")).toHaveCount(0);
-  await button("Personal vault").click();
+  await expect(button("Personal vault")).toHaveCount(0);
   await expect(masterPassword).toBeVisible();
 });

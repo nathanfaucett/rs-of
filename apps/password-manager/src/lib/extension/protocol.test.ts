@@ -61,11 +61,17 @@ const validRequests: Array<{ name: string; message: unknown }> = [
   { name: "popup fill", message: { type: "popup:fill", binding, itemId: secretId } },
   {
     name: "vault create",
-    message: { type: "vault:create", password: "master password", name: "Local vault" },
+    message: { type: "vault:create", name: "Local vault" },
   },
   {
     name: "vault unlock",
-    message: { type: "vault:unlock", password: "master password", vaultId },
+    message: { type: "vault:unlock", password: "master password" },
+  },
+  { name: "vault setup", message: { type: "vault:setup", password: "master password" } },
+  { name: "vault select", message: { type: "vault:select", vaultId } },
+  {
+    name: "profile activity",
+    message: { type: "session:activity", binding: { generation: secretId } },
   },
   { name: "vault lock", message: { type: "vault:lock" } },
   { name: "vault snapshot", message: { type: "vault:snapshot", binding } },
@@ -162,12 +168,24 @@ const refusedRequests: Array<{ name: string; message: unknown }> = [
   { name: "unknown type", message: { type: "vault:signIn" } },
   { name: "unknown kind", message: { type: "session:restore" } },
   { name: "retired type", message: { type: "vault:deleteVault", id: vaultId } },
-  { name: "missing password", message: { type: "vault:unlock", vaultId } },
-  { name: "empty password", message: { type: "vault:unlock", password: "", vaultId } },
-  { name: "wrong password type", message: { type: "vault:unlock", password: 5, vaultId } },
+  {
+    name: "vault creation carrying a password",
+    message: { type: "vault:create", name: "Local vault", password: "master password" },
+  },
+  {
+    name: "vault selection carrying a password",
+    message: { type: "vault:select", vaultId, password: "master password" },
+  },
+  {
+    name: "profile unlock carrying a vault ID",
+    message: { type: "vault:unlock", vaultId, password: "master password" },
+  },
+  { name: "missing password", message: { type: "vault:unlock" } },
+  { name: "empty password", message: { type: "vault:unlock", password: "" } },
+  { name: "wrong password type", message: { type: "vault:unlock", password: 5 } },
   {
     name: "wrong identifier form",
-    message: { type: "vault:unlock", password: "master", vaultId: "1" },
+    message: { type: "vault:select", vaultId: "1" },
   },
   {
     name: "wrong lock setting",
@@ -255,6 +273,8 @@ describe("response messages", () => {
       message: {
         type: "session:status",
         generation: secretId,
+        hasMasterPassword: true,
+        profileUnlocked: false,
         vaults: [
           { id: vaultId, label: "Local vault", status: "ready", databaseName: "password-manager" },
         ],
@@ -295,6 +315,8 @@ describe("response messages", () => {
       message: {
         type: "vault:lock",
         generation: secretId,
+        hasMasterPassword: true,
+        profileUnlocked: false,
         vaults: [],
         unlocked: null,
         lockSettings: null,

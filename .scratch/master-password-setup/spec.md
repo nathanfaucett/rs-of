@@ -31,10 +31,10 @@ The result is unclear and wrong for the product intent:
 
 ### Target model
 
-- One master password per browser profile. It protects one User identity key pair.
+- One master password per browser profile. It protects the local identity and the retained account identities. Each identity keeps its own envelope and salt.
 - The password wraps only the identity private key. Vault keys stay random and are protected to identity public keys. The vault format does not change.
 - Setup gate: when the profile has no identity, the app shows a "Create master password" screen with password, confirm, and the generator. Vault actions are unavailable until setup completes. Setup creates the identity under the local subject and leaves it unlocked.
-- Vault creation never prompts for a password. Local, account, and extension creation use the unlocked identity. The create form asks for a name only.
+- Vault creation never prompts for a password. Local, account, and extension creation use the unlocked profile. The create form asks for a name only.
 - One unlock prompt: the lock screen asks for the master password once. Unlocking opens the identity; the selector then lists every vault the profile can open and switching needs no re-entry.
 - Account identity uses the same password. When the app first creates the account identity for a subject, it verifies the candidate password against the profile identity before writing the account record. The account record uses its own salt; the password string is the same.
 - Conflict rule: if a restored account identity does not open with the profile master password, the app shows an explicit conflict message and does not merge or prompt twice. The User resolves it by changing the profile master password to match the account or by using a clean profile. This case exists only when a profile meets an account set up elsewhere with a different password.
@@ -51,7 +51,7 @@ The result is unclear and wrong for the product intent:
 
 ### Compatibility
 
-Persisted data keeps its format: identity envelopes, protected vault-key rows, and vault databases stay as they are. This is a flow and contract change, not a data-format change. No migration is required. The account identity creation key and Storage behavior stay unchanged.
+Persisted data keeps its format: identity envelopes, protected vault-key rows, and vault databases stay as they are. This is a flow and contract change, not a data-format change. No migration is required. The account identity creation key and Storage behavior stay unchanged. The retired extension session capability is discarded on upgrade. The extension can unlock existing vaults with their master password.
 
 ## Acceptance Checks
 

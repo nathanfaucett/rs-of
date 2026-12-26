@@ -2,6 +2,8 @@
 
 Status: needs-triage
 
+Work status: Resolved
+
 Spec: `../spec.md`
 
 ## User outcome

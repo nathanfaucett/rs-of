@@ -3,10 +3,14 @@ import * as v from "valibot";
 const UnlockKey = "vault-unlock";
 const Capability = v.strictObject({
   unlockId: v.string(),
-  vaultId: v.string(),
-  databaseName: v.string(),
-  subject: v.string(),
-  key: v.string(),
+  profileKey: v.string(),
+  active: v.nullable(
+    v.strictObject({
+      vaultId: v.string(),
+      databaseName: v.string(),
+      key: v.string(),
+    })
+  ),
   deadline: v.nullable(v.pipe(v.number(), v.safeInteger())),
 });
 export type UnlockCapability = v.InferOutput<typeof Capability>;

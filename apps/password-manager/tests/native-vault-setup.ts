@@ -43,7 +43,7 @@ export async function setUpNativeVault(
   );
   await signInFromPasswordManager(page, passwordManagerOrigin, username, password);
   await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
-  await linkLocalVault(page, passwordManagerOrigin, master);
+  await linkLocalVault(page, passwordManagerOrigin);
   await page
     .getByRole("button", { name: "Lock vault", exact: true })
     .filter({ visible: true })

@@ -11,6 +11,7 @@ import {
   seed,
   seedProfile,
 } from "./bitwarden-cli";
+import { createNamedVault, setUpMasterPassword } from "./vault-flow.js";
 
 const mode = process.env["OF_BW_MODE"];
 const password = "synthetic-of-transfer-master";
@@ -29,11 +30,8 @@ async function transfer(
   format: "csv" | "json" | "encrypted"
 ) {
   const encrypted = format === "encrypted";
-  await page.getByRole("button", { name: "Create new vault" }).click();
-  await page.getByLabel("Vault name").fill("Synthetic transfer vault");
-  await page.getByLabel("Master password", { exact: true }).fill(password);
-  await page.getByLabel("Confirm password").fill(password);
-  await page.getByRole("button", { name: "Create vault", exact: true }).click();
+  await setUpMasterPassword(page, password);
+  await createNamedVault(page, "Synthetic transfer vault");
   await page
     .getByRole("navigation", { name: "Main navigation" })
     .getByText("Tools", { exact: true })

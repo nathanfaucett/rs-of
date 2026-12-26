@@ -33,6 +33,14 @@ const sdkBoundary = vi.hoisted(() => ({ create: vi.fn() }));
 
 // Mocking only the exports used at runtime: importOriginal deadlocks the
 // browser module runner and the suite never finishes.
+async function unlockTestVault(
+  password: string,
+  identity: Parameters<typeof vaultStateModule.selectVault>[0]
+) {
+  if (!vaultStateModule.profileUnlocked) await vaultStateModule.unlockProfile(password);
+  await vaultStateModule.selectVault(identity);
+}
+
 vi.mock("@ofsdk/sdk", () => ({
   checkNodeHealth: vi.fn(async () => {}),
   createBrowserApplicationSdk: sdkBoundary.create,
@@ -372,7 +380,8 @@ async function readOwnerVaultKey(password: string, vaultId: string) {
 
 async function startSharedVault(password: string) {
   await vaultStateModule.init();
-  await vaultStateModule.createVault(password, "Shared vault");
+  await vaultStateModule.setupMasterPassword(password);
+  await vaultStateModule.createVault("Shared vault");
   const active = vaultStateModule.vaultData;
   if (!active) throw new Error("Expected the vault to be unlocked");
   await active.vault.encryptAndStore(secureNote("Shared secret"));
@@ -387,8 +396,8 @@ async function linkTestVault(password: string, vaultId: string) {
   await vi.waitFor(() => expect(application.accountRestore).toBe("ready"));
   const identity = (await listVaults()).find(({ id }) => id === vaultId);
   if (!identity) throw new Error("Expected a local vault to link");
-  await vaultStateModule.unlockExistingVault(password, identity);
-  await application.linkLocalVault(password);
+  await unlockTestVault(password, identity);
+  await application.linkLocalVault();
   await vi.waitFor(() => expect(sdk.attachSqlDatabase).toHaveBeenCalledTimes(2));
   return { ...identity, subject: OWNER_SCOPE };
 }
@@ -398,7 +407,8 @@ it("waits for sync detach and vault lock before sign-out completes without delet
   sdk.setDetach(() => pendingDetach.promise);
   try {
     await vaultStateModule.init();
-    await vaultStateModule.createVault("synthetic-signout-password", "Retained local vault");
+    await vaultStateModule.setupMasterPassword("synthetic-signout-password");
+    await vaultStateModule.createVault("Retained local vault");
     const active = vaultStateModule.vaultData;
     if (!active) throw new Error("Expected the vault to be unlocked");
     await active.vault.encryptAndStore(secureNote("Retained local secret"));
@@ -427,9 +437,9 @@ it("waits for sync detach and vault lock before sign-out completes without delet
     pendingDetach.resolve(undefined);
     await signingOut;
 
-    expect(vaultStateModule.state.status).toBe("select-vault");
+    expect(vaultStateModule.state.status).toBe("locked");
     expect(vaultStateModule.vaultData).toBeNull();
-    await vaultStateModule.unlockExistingVault("synthetic-signout-password", identity);
+    await unlockTestVault("synthetic-signout-password", identity);
     const reopened = vaultStateModule.vaultData;
     if (!reopened) throw new Error("Expected the retained vault to unlock");
     const [secret] = await reopened.vault.loadSecrets();
@@ -440,9 +450,40 @@ it("waits for sync detach and vault lock before sign-out completes without delet
   }
 });
 
+it("repairs an account password conflict while keeping the local vault key", async () => {
+  const localPassword = "synthetic-profile-password";
+  const accountPassword = "synthetic-restored-password";
+  await application.restore();
+  await vaultStateModule.setupMasterPassword(localPassword);
+  await vaultStateModule.createVault("Local vault");
+  const local = (await listVaults())[0];
+  if (!local) throw new Error("Expected the local vault");
+  await vaultStateModule.vaultData?.vault.encryptAndStore(secureNote("Local item"));
+  const account = await openUserIdentity(OWNER_SCOPE, accountPassword);
+  sdk.authenticate();
+  await vi.waitFor(() => expect(vaultStateModule.accountConflict).toBe(true), { timeout: 10_000 });
+
+  await expect(application.createAccountVault("Conflicting vault")).rejects.toThrow(
+    "This account uses a different master password."
+  );
+  expect((await listVaults()).map(({ label }) => label)).toEqual(["Local vault"]);
+  await application.changeMasterPassword(localPassword, accountPassword);
+  expect(vaultStateModule.accountConflict).toBe(false);
+  await application.createAccountVault("Account vault");
+  await vaultStateModule.lockVault();
+  await expect(vaultStateModule.unlockProfile(localPassword)).rejects.toThrow("Wrong password");
+  await vaultStateModule.unlockProfile(accountPassword);
+  await vaultStateModule.selectVault(local);
+  expect(await vaultStateModule.vaultData?.vault.loadSecrets()).toHaveLength(1);
+  expect((await openUserIdentity(OWNER_SCOPE, accountPassword, false)).record.publicKey).toBe(
+    account.record.publicKey
+  );
+});
+
 it("locks a logged-out local vault when sign-out has no sync attachment", async () => {
   await vaultStateModule.init();
-  await vaultStateModule.createVault("synthetic-local-password", "Local vault");
+  await vaultStateModule.setupMasterPassword("synthetic-local-password");
+  await vaultStateModule.createVault("Local vault");
   const active = vaultStateModule.vaultData;
   if (!active) throw new Error("Expected the local vault to be unlocked");
   const identity = {
@@ -456,15 +497,16 @@ it("locks a logged-out local vault when sign-out has no sync attachment", async 
   expect(sdk.attachments).toHaveLength(0);
   await application.signout();
 
-  expect(vaultStateModule.state.status).toBe("select-vault");
+  expect(vaultStateModule.state.status).toBe("locked");
   expect(vaultStateModule.vaultData).toBeNull();
-  await vaultStateModule.unlockExistingVault("synthetic-local-password", identity);
+  await unlockTestVault("synthetic-local-password", identity);
   expect(vaultStateModule.vaultData?.vault.name).toBe("Local vault");
 });
 
 it("locks the vault when the SDK cannot attach synchronization", async () => {
   await vaultStateModule.init();
-  await vaultStateModule.createVault("synthetic-attach-password", "Failed attachment vault");
+  await vaultStateModule.setupMasterPassword("synthetic-attach-password");
+  await vaultStateModule.createVault("Failed attachment vault");
   const attach = sdk.attachSqlDatabase.getMockImplementation();
   if (!attach) throw new Error("Expected the attachment mock");
   sdk.attachSqlDatabase.mockImplementationOnce((_options: AttachOptions) => {
@@ -480,13 +522,14 @@ it("locks the vault when the SDK cannot attach synchronization", async () => {
 
   await application.signout();
 
-  expect(vaultStateModule.state.status).toBe("select-vault");
+  expect(vaultStateModule.state.status).toBe("locked");
   expect(vaultStateModule.vaultData).toBeNull();
 });
 
 it("keeps authenticated synchronization active after the vault locks", async () => {
   await vaultStateModule.init();
-  await vaultStateModule.createVault("synthetic-locked-sync-password", "Locked sync vault");
+  await vaultStateModule.setupMasterPassword("synthetic-locked-sync-password");
+  await vaultStateModule.createVault("Locked sync vault");
   const id = vaultStateModule.vaultData?.vault.id;
   if (!id) throw new Error("Expected the local vault");
   sdk.authenticate();
@@ -494,7 +537,7 @@ it("keeps authenticated synchronization active after the vault locks", async () 
   await vaultStateModule.lockVault();
 
   expect(application.isAuthenticated).toBe(true);
-  expect(vaultStateModule.state.status).toBe("select-vault");
+  expect(vaultStateModule.state.status).toBe("locked");
   expect(sdk.attachments.every((attachment) => !attachment.detach.mock.calls.length)).toBe(true);
   if (!reportSyncStatus) throw new Error("Expected the SDK sync status callback");
   const identityDatabase = await userIdentityDatabaseName(OWNER_SCOPE);
@@ -508,7 +551,8 @@ it("keeps authenticated synchronization active after the vault locks", async () 
 it("unlocks and reads a local vault while authenticated and offline without network requests", async () => {
   const password = "synthetic-authenticated-offline-password";
   await vaultStateModule.init();
-  await vaultStateModule.createVault(password, "Authenticated offline vault");
+  await vaultStateModule.setupMasterPassword(password);
+  await vaultStateModule.createVault("Authenticated offline vault");
   const active = vaultStateModule.vaultData;
   if (!active) throw new Error("Expected the new vault to be unlocked");
   await active.vault.encryptAndStore(secureNote("Authenticated offline secret"));
@@ -533,7 +577,7 @@ it("unlocks and reads a local vault while authenticated and offline without netw
   vi.stubGlobal("fetch", fetchRequests);
   try {
     expect(navigator.onLine).toBe(false);
-    await vaultStateModule.unlockExistingVault(password, identity);
+    await unlockTestVault(password, identity);
     expect(application.isAuthenticated).toBe(true);
 
     const reopened = vaultStateModule.vaultData;
@@ -554,7 +598,8 @@ it("unlocks and reads a local vault while authenticated and offline without netw
 it("retries a transient detach failure after locking and retaining local data", async () => {
   const password = "synthetic-detach-failure-password";
   await vaultStateModule.init();
-  await vaultStateModule.createVault(password, "Detach failure vault");
+  await vaultStateModule.setupMasterPassword(password);
+  await vaultStateModule.createVault("Detach failure vault");
   const active = vaultStateModule.vaultData;
   if (!active) throw new Error("Expected the new vault to be unlocked");
   await active.vault.encryptAndStore(secureNote("Retained after detach failure"));
@@ -572,9 +617,9 @@ it("retries a transient detach failure after locking and retaining local data", 
 
   expect(application.logoutError).toContain("Sign-out is incomplete");
   expect(sdk.attachments.map((attachment) => attachment.detach.mock.calls.length)).toEqual([1, 1]);
-  expect(vaultStateModule.state.status).toBe("select-vault");
+  expect(vaultStateModule.state.status).toBe("locked");
   expect(vaultStateModule.vaultData).toBeNull();
-  await vaultStateModule.unlockExistingVault(password, identity);
+  await unlockTestVault(password, identity);
   const reopened = vaultStateModule.vaultData;
   if (!reopened) throw new Error("Expected local data to remain unlockable");
   const [secret] = await reopened.vault.loadSecrets();
@@ -590,7 +635,7 @@ it("retries a transient detach failure after locking and retaining local data", 
   ]);
   expect(application.logoutError).toBeNull();
   expect(vaultStateModule.vaultData).toBeNull();
-  const unlockedAgain = await vaultStateModule.unlockExistingVault(password, identity);
+  const unlockedAgain = await unlockTestVault(password, identity);
   expect(unlockedAgain).toBeUndefined();
   expect(vaultStateModule.vaultData?.vault.name).toBe("Detach failure vault");
 });
@@ -757,7 +802,7 @@ it("revokes a pending, keyed, ready, or claimed grant", async () => {
   expect(application.members.map((entry) => entry.state)).toEqual(["keyed", "revoked"]);
   const [identity] = await listVaults();
   if (!identity) throw new Error("Expected the vault identity");
-  await vaultStateModule.unlockExistingVault("synthetic-revoke-states-password", identity);
+  await unlockTestVault("synthetic-revoke-states-password", identity);
   await application.revokeMember(keyed);
 
   await application.inviteMember(ready);
@@ -812,7 +857,7 @@ it("keeps the member list while the vault is locked and wraps only while it is u
 
   const [identity] = await listVaults();
   if (!identity) throw new Error("Expected the vault identity");
-  await vaultStateModule.unlockExistingVault(password, identity);
+  await unlockTestVault(password, identity);
   dispatchWake("pageshow");
   await vi.waitFor(() => expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(1));
   expect(application.members[0]?.state).toBe("ready");
@@ -875,7 +920,8 @@ it("lists the grants addressed to the member's subject after sign-in, with role 
 
 async function unlockMemberAccount(password: string) {
   await vi.waitFor(() => expect(application.accountRestore).toBe("ready"));
-  await application.createAccountVault(password, "Member account vault");
+  await vaultStateModule.setupMasterPassword(password);
+  await application.createAccountVault("Member account vault");
 }
 
 it("submits the unlocked account public key into a pending grant", async () => {
@@ -1043,7 +1089,7 @@ it("re-wraps only the member's own identity key on a password change", async () 
   const [grant] = storage.grants();
   if (!grant) throw new Error("Expected the grant");
 
-  await unlocked.rewrapMasterPassword(password, newPassword);
+  await application.changeMasterPassword(password, newPassword);
 
   const after = await openUserIdentity(MEMBER_SCOPE, newPassword, false);
   expect(after.record.publicKey).toBe(identity.record.publicKey);
@@ -1055,7 +1101,7 @@ it("re-wraps only the member's own identity key on a password change", async () 
   await vaultStateModule.lockVault();
   const listed = (await listVaults()).find(({ id }) => id === vault.vaultId);
   if (!listed) throw new Error("Expected the joined vault");
-  await vaultStateModule.unlockExistingVault(newPassword, listed);
+  await unlockTestVault(newPassword, listed);
   const reopened = vaultStateModule.vaultData;
   if (!reopened) throw new Error("Expected the vault to unlock again");
   const [secret] = await reopened.vault.loadSecrets();
@@ -1090,7 +1136,7 @@ it("denies a revoked member's later exchange and still unlocks the local copy of
   try {
     const listed = (await listVaults()).find(({ id }) => id === vault.vaultId);
     if (!listed) throw new Error("Expected the retained shared vault");
-    await vaultStateModule.unlockExistingVault(password, listed);
+    await unlockTestVault(password, listed);
     expect(vaultStateModule.vaultData?.vault.id).toBe(vault.vaultId);
     expect(fetchRequests).not.toHaveBeenCalled();
   } finally {
@@ -1166,13 +1212,15 @@ it("keeps both owned vaults and the identity attached when binding a Room", asyn
     status: { state: "joining" },
   } as unknown as ReturnType<typeof startDirectSyncSession>);
   const password = "synthetic-room-vault-password";
+  await application.restore();
   await vaultStateModule.init();
-  await vaultStateModule.createVault(password, "Primary vault");
+  await vaultStateModule.setupMasterPassword(password);
+  await vaultStateModule.createVault("Primary vault");
   const id = vaultStateModule.vaultData?.vault.id;
   if (!id) throw new Error("Expected a local vault to link");
   sdk.authenticate();
   await linkTestVault(password, id);
-  await vaultStateModule.switchLocalVault("Room vault");
+  await application.createAccountVault("Room vault");
   const databaseName = vaultStateModule.vaultData?.vault.databaseName;
   expect(databaseName).not.toEqual(PRIMARY_VAULT_DATABASE_NAME);
   await application.refreshVaultSync();

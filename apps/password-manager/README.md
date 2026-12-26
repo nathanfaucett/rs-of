@@ -6,12 +6,12 @@ This Svelte application demonstrates the platform's north-star workflow. It is i
 
 - Vaults use the browser `@ofsdk/sql` package and IndexedDB.
 - Core local vault operations do not require an IdP account or Storage service.
-- In the web app, unlock one local vault, then use **Switch vault** to open or create other local vaults without entering the password again. Items stay in their own vaults. **Lock vault**, inactivity expiry, or a page reload locks all local vaults. Switching vaults does not restart the inactivity timer. Local vaults are separate from account vaults. This does not change Chrome extension unlock.
+- On first use, create a master password. Unlock Password Manager once, then choose any available vault. Create a vault with only a name. Use **Switch vault** to change vaults in the same session. Lock, inactivity expiry, reload, and sign-out end the web unlock session.
 - Search and filters work together. Select an item name to view its details, move it to an existing folder, or choose **Edit**. Details appear beside the list on desktop and below it on narrow screens. Login details show password history. **Launch** opens a valid HTTP or HTTPS website in a new tab.
 - Use **Vault**, **Generate**, **Trash**, and **Settings** in the desktop sidebar or mobile bottom bar. **Generate** makes a password without an unlocked vault and keeps nothing. Lock the vault from the sidebar or mobile header. On the web, sign in from Settings and link local vaults explicitly to sync through Storage.
 
-- Press Enter to create or unlock a vault. The create form shows the master-password rule before submission.
-- Vault names are not encrypted. The locked selector shows them, and a Sync Server that stores the vault can read them. Item names, folder names, passwords, and notes stay encrypted.
+- Press Enter to submit master-password setup, unlock, or vault creation. Setup shows the password rule and includes the password generator.
+- Vault names are not encrypted. A Sync Server that stores the vault can read them. Item names, folder names, passwords, and notes stay encrypted.
 - Protected values start masked. Use **Show** to reveal one field. Changing a populated hidden custom field to another type asks before clearing its draft value. Saved secure notes also start masked in the editor. Copy feedback does not include the value. The application does not clear the clipboard automatically.
 - A confirmed inactivity timeout save starts a new deadline for the unlocked vault. Unlock loads the saved setting from the encrypted vault. Returning to the vault selector with the browser Back button ends the unlocked session.
 - Leaving a dirty item draft asks for confirmation. Locking does not ask: it clears the decrypted view and discards unsaved edits. A save already written to local storage can still be present after unlock.
@@ -43,7 +43,7 @@ Transfer runs locally. Anyone with an unencrypted export can read its secrets. K
 
 On the web, sign-in does not unlock or upload a local vault. To sync one, unlock it, open **Settings**, and select **Link vault to account**. Linking protects the same vault key for the account identity. It keeps the vault ID and encrypted item history. An unsuccessful link leaves the local vault available.
 
-Create an **account vault** from the selector, or create another vault from **Switch vault** while an account vault is unlocked. One master password unlocks the account identity for all its owned and accepted shared vaults. A clean browser profile restores that identity and owned vault history after sign-in. To restore a previously accepted share on that profile, use **Switch vault** after unlock. A known profile can unlock cached vaults without the server. Signing out locks the session. **Settings → Change master password** protects the same account identity with a new password, without changing vault keys or item history.
+Create an **account vault** from the unlocked selector. The same master password opens local vaults, owned account vaults, and accepted shares. A clean profile can sign in from Settings and restore the account identity and owned history before unlock. A known profile can unlock cached vaults offline. If the restored account uses a different master password, change this profile’s master password to match or use a clean browser profile. **Settings → Change master password** rewraps retained identity records and keeps vault keys and item history.
 
 The SDK synchronizes encrypted history in the background. Unlinked local vaults do not attach to Storage. A linked or accepted shared vault stays attached while a direct Room also exchanges its history. Password Manager does not configure Devices, Selection, or Resource placement.
 
@@ -217,6 +217,8 @@ Run `pnpm --filter @ofsdk/password-manager test:offline` after preparing workspa
 The browser must allow IndexedDB, Web Crypto, and the relevant service-worker/cache APIs for offline delivery. SQL synchronization does not require Web Locks. Use HTTPS or a secure loopback development context.
 
 ## Chrome extension
+
+Create a master password in the popup on first use. After setup or unlock, choose a vault or create one with a name. The popup and full extension tab use the same worker unlock session.
 
 The web build and the Chrome extension (Manifest V3) are separate targets sharing one app. `build` is the web app with plain `@sveltejs/adapter-static`. `build:chrome-extension` sets `BUILD_TARGET=chrome-extension`, which switches `svelte.config.js` to `scripts/extension-adapter.mjs`: it extracts the SvelteKit bootstrap into an external script (extension pages forbid inline scripts), renames the `_app` asset dir to `app` in the extension output only (Chrome reserves `_`-prefixed names inside extension directories; the web build keeps `_app`), and copies `extension/` (`manifest.json` with the `wasm-unsafe-eval` CSP needed for the SQL WASM bundle, plus icons) into `build-extension/`. `src/hooks.ts` maps `/index.html` to the SPA root. The app detects extension pages with `isExtension` in `src/lib/shared/runtime.ts`, tags `<html>` with `extension` (plus `extension-popup` inside the action popup) in `src/hooks.client.ts`, and skips web service-worker offline setup there. The popup is sized via `html.extension-popup` (380px wide, 480px min-height) in `@ofsdk/ui/base.css`; narrow windows generally get a 320px minimum width on `html, body`, so small screens are handled app-wide rather than per-target.
 

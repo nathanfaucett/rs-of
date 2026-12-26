@@ -22,13 +22,16 @@ export interface VaultTransport {
   /** The last status the session reported. The web session keeps its own; the worker answers. */
   status(): VaultSessionStatus;
   refreshVaults(): Promise<VaultIdentity[]>;
-  createVault(password: string, name: string): Promise<VaultSessionStatus>;
-  unlockVault(password: string, identity: VaultIdentity): Promise<VaultSessionStatus>;
+  refreshStatus(): Promise<VaultSessionStatus>;
+  setAccountScope?(scope?: string): void;
+  setupMasterPassword(password: string): Promise<VaultSessionStatus>;
+  unlockProfile(password: string): Promise<VaultSessionStatus>;
+  createVault(name: string): Promise<VaultSessionStatus>;
+  selectVault(identity: VaultIdentity): Promise<VaultSessionStatus>;
   captureAccountIdentity?(scope: string): ReturnType<VaultSession["captureAccountIdentity"]>;
   createAccountVault?(name: string, credential: AccountCredential): Promise<VaultSessionStatus>;
   linkLocalVault?(prepare: AccountLink): Promise<VaultSessionStatus>;
-  createLocalVault?(name: string): Promise<VaultSessionStatus>;
-  selectLocalVault?(identity: VaultIdentity): Promise<VaultSessionStatus>;
+  changeMasterPassword?(current: string, next: string): Promise<VaultSessionStatus>;
   lockVault(): Promise<VaultSessionStatus>;
   /** Confirmed lock settings, or null when this page no longer owns the session. */
   saveLockSettings(settings: LockSettings): Promise<LockSettings | null>;
@@ -42,32 +45,47 @@ export interface VaultTransport {
 
 export type { VaultSessionStatus };
 
-/** The session of this page, for the web application, which has no worker. */
-export function localVaultTransport(checkDeadline: () => void): VaultTransport {
-  const session = new VaultSession(checkDeadline);
-  let status: VaultSessionStatus = {
+function emptyStatus(): VaultSessionStatus {
+  return {
     generation: "",
+    hasMasterPassword: false,
+    profileUnlocked: false,
     vaults: [],
     unlocked: null,
     lockSettings: null,
   };
+}
+
+/** The session of this page, for the web application, which has no worker. */
+export function localVaultTransport(checkDeadline: () => void): VaultTransport {
+  const session = new VaultSession(checkDeadline);
+  let status: VaultSessionStatus = emptyStatus();
   return {
     async start() {
       await session.start();
       status = await session.status();
     },
     status: () => status,
-    refreshVaults: async () => {
-      const vaults = await session.refreshVaults();
-      status = { ...status, vaults };
-      return vaults;
-    },
-    async createVault(password, name) {
-      status = await session.createVault(password, name);
+    refreshVaults: () => session.refreshVaults(),
+    refreshStatus: async () => {
+      status = await session.status();
       return status;
     },
-    async unlockVault(password, identity) {
-      status = await session.unlockVault(password, identity);
+    setAccountScope: (scope) => session.setAccountScope(scope),
+    async setupMasterPassword(password) {
+      status = await session.setupMasterPassword(password);
+      return status;
+    },
+    async createVault(name) {
+      status = await session.createVault(name);
+      return status;
+    },
+    async unlockProfile(password) {
+      status = await session.unlockProfile(password);
+      return status;
+    },
+    async selectVault(identity) {
+      status = await session.selectVault(identity);
       return status;
     },
     captureAccountIdentity: (scope) => session.captureAccountIdentity(scope),
@@ -79,12 +97,8 @@ export function localVaultTransport(checkDeadline: () => void): VaultTransport {
       status = await session.linkLocalVault(credential);
       return status;
     },
-    async createLocalVault(name) {
-      status = await session.createLocalVault(name);
-      return status;
-    },
-    async selectLocalVault(identity) {
-      status = await session.selectLocalVault(identity);
+    async changeMasterPassword(current, next) {
+      status = await session.changeMasterPassword(current, next);
       return status;
     },
     async lockVault() {
@@ -100,12 +114,7 @@ export function localVaultTransport(checkDeadline: () => void): VaultTransport {
 
 /** The session of the background service worker, for every extension page. */
 export function workerVaultTransport(): VaultTransport {
-  let status: VaultSessionStatus = {
-    generation: "",
-    vaults: [],
-    unlocked: null,
-    lockSettings: null,
-  };
+  let status: VaultSessionStatus = emptyStatus();
   let handle: VaultHandleLike | null = null;
   const listeners = new Set<() => void>();
   let latest: Promise<VaultSessionStatus> | undefined;
@@ -140,7 +149,15 @@ export function workerVaultTransport(): VaultTransport {
         latest === request ? adopt(next) : (latest ?? status),
       (error: unknown): VaultSessionStatus | Promise<VaultSessionStatus> => {
         if (latest !== request) return latest ?? status;
-        if (handle) adopt({ ...status, unlocked: null, lockSettings: null });
+        if (status.profileUnlocked) {
+          adopt({
+            ...status,
+            profileUnlocked: false,
+            unlocked: null,
+            lockSettings: null,
+            unlockId: undefined,
+          });
+        }
         throw error;
       }
     );
@@ -150,7 +167,7 @@ export function workerVaultTransport(): VaultTransport {
 
   async function confirmActivation(result: VaultSessionStatus) {
     const current = await resync();
-    if (current.generation !== result.generation || !current.unlocked) {
+    if (current.generation !== result.generation || !current.profileUnlocked) {
       throw new Error(StaleSessionError);
     }
     return current;
@@ -161,30 +178,38 @@ export function workerVaultTransport(): VaultTransport {
       await resync();
     },
     async checkSession(activity) {
-      const owner = binding();
-      if (!owner) return;
+      if (!status.profileUnlocked) return;
+      const owner = binding() ?? { generation: status.generation };
       if (activity) {
         try {
           await sendRequest({ type: "session:activity", binding: owner });
           return;
         } catch (error) {
-          if (error instanceof Error && error.message === StaleSessionError) stale(owner);
+          if ("vaultId" in owner && error instanceof Error && error.message === StaleSessionError) {
+            stale(owner);
+          }
         }
       }
       await resync();
     },
     status: () => status,
-    async refreshVaults() {
-      return (await sendRequest({ type: "session:status" })).vaults;
-    },
-    createVault: async (password, name) =>
-      confirmActivation(await sendRequest({ type: "vault:create", password, name })),
-    unlockVault: async (password, identity) =>
-      confirmActivation(
-        await sendRequest({ type: "vault:unlock", password, vaultId: identity.id })
-      ),
+    refreshVaults: async () => (await sendRequest({ type: "session:status" })).vaults,
+    refreshStatus: resync,
+    setupMasterPassword: async (password) =>
+      confirmActivation(await sendRequest({ type: "vault:setup", password })),
+    unlockProfile: async (password) =>
+      confirmActivation(await sendRequest({ type: "vault:unlock", password })),
+    createVault: async (name) =>
+      confirmActivation(await sendRequest({ type: "vault:create", name })),
+    selectVault: async (identity) =>
+      confirmActivation(await sendRequest({ type: "vault:select", vaultId: identity.id })),
     async lockVault() {
       await sendRequest({ type: "vault:lock" });
+      return resync();
+    },
+    async changeMasterPassword(current, next) {
+      if (!handle) throw new Error("Open a vault to change the master password.");
+      await handle.rewrapMasterPassword(current, next);
       return resync();
     },
     async saveLockSettings(settings) {
@@ -194,7 +219,9 @@ export function workerVaultTransport(): VaultTransport {
     onCommit(listener) {
       listeners.add(listener);
       stopWorkerNotices ??= listenToWorker((notice) => {
-        if (notice.type === "session:changed") void resync().catch(() => {});
+        if (notice.type === "session:changed" || notice.type === "sync:changed") {
+          void resync().catch(() => {});
+        }
       });
       return () => {
         listeners.delete(listener);
@@ -213,7 +240,7 @@ export function workerVaultTransport(): VaultTransport {
       latest = undefined;
       void handle?.close();
       handle = null;
-      status = { generation: "", vaults: [], unlocked: null, lockSettings: null };
+      status = emptyStatus();
     },
   };
 }

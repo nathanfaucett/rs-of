@@ -40,7 +40,10 @@ export function saveLockPolicy(subject: string, value: LockSettings, guard: () =
   });
 }
 
-export function createInactivityLock(onlock: () => void, timeProvider: () => number = Date.now) {
+export function createInactivityLock(
+  onlock: () => void,
+  timeProvider: () => number = () => Date.now()
+) {
   let deadline: number | null = null;
   let duration = 0;
   let timer: ReturnType<typeof setTimeout> | undefined;

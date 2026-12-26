@@ -96,7 +96,8 @@ afterEach(async () => {
 
 it("keeps the newest vault-list result when commit refreshes overlap", async () => {
   await vaultStateModule.init();
-  await vaultStateModule.createVault(password, "Selector refresh race");
+  await vaultStateModule.setupMasterPassword(password);
+  await vaultStateModule.createVault("Selector refresh race");
   const active = vaultStateModule.vaultData;
   if (!active) throw new Error("Expected the new vault to be unlocked");
   const label = active.vault.name;
@@ -133,7 +134,8 @@ it("keeps the newest vault-list result when commit refreshes overlap", async () 
 it("lists a vault created in the current runtime after locking it", async () => {
   await vaultStateModule.init();
   const label = "Incoming vault";
-  await vaultStateModule.createVault(password, label);
+  await vaultStateModule.setupMasterPassword(password);
+  await vaultStateModule.createVault(label);
   const vault = vaultStateModule.vaultData;
   if (!vault) throw new Error("Expected the new vault to be unlocked");
   const identity = {
@@ -143,6 +145,7 @@ it("lists a vault created in the current runtime after locking it", async () => 
     databaseName: PRIMARY_VAULT_DATABASE_NAME,
   };
   await vaultStateModule.lockVault();
+  await vaultStateModule.unlockProfile(password);
 
   await expect
     .poll(() =>
@@ -169,7 +172,8 @@ it("does not publish an in-flight refresh after the workflow is disposed", async
 
 it("does not publish an in-flight refresh after the vault locks", async () => {
   await vaultStateModule.init();
-  await vaultStateModule.createVault(password, "Lock during refresh");
+  await vaultStateModule.setupMasterPassword(password);
+  await vaultStateModule.createVault("Lock during refresh");
   const current = vaultStateModule.vaultData;
   if (!current) throw new Error("Expected the new vault to be unlocked");
 
@@ -191,7 +195,8 @@ it("does not publish an in-flight refresh after the vault locks", async () => {
 
 it("discards rendered items and drafts and routes to the selector on lock", async () => {
   await vaultStateModule.init();
-  await vaultStateModule.createVault(password, "Retire decrypted view");
+  await vaultStateModule.setupMasterPassword(password);
+  await vaultStateModule.createVault("Retire decrypted view");
   const current = vaultStateModule.vaultData;
   if (!current) throw new Error("Expected the new vault to be unlocked");
 
@@ -217,7 +222,7 @@ it("discards rendered items and drafts and routes to the selector on lock", asyn
     expect(workflow.detail).toBeNull();
     expect(workflow.canEdit).toBe(false);
     expect(vaultStateModule.vaultData).toBeNull();
-    expect(vaultStateModule.state.status).toBe("select-vault");
+    expect(vaultStateModule.state.status).toBe("locked");
     expect(goto).toHaveBeenLastCalledWith("/");
   } finally {
     workflow.dispose();
@@ -226,7 +231,8 @@ it("discards rendered items and drafts and routes to the selector on lock", asyn
 
 it("refreshes the unlocked view after incoming history is applied in the current runtime", async () => {
   await vaultStateModule.init();
-  await vaultStateModule.createVault(password, "Incoming history refresh");
+  await vaultStateModule.setupMasterPassword(password);
+  await vaultStateModule.createVault("Incoming history refresh");
   const dbName = (await listVaults())[0]?.databaseName;
   if (!dbName) throw new Error("Expected the vault database name");
   const current = vaultStateModule.vaultData;
@@ -271,7 +277,8 @@ it("refreshes the unlocked view after incoming history is applied in the current
 
 it("refreshes the unlocked view after a local commit in the current runtime", async () => {
   await vaultStateModule.init();
-  await vaultStateModule.createVault(password, "Commit refresh");
+  await vaultStateModule.setupMasterPassword(password);
+  await vaultStateModule.createVault("Commit refresh");
   const current = vaultStateModule.vaultData;
   if (!current) throw new Error("Expected the new vault to be unlocked");
 

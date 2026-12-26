@@ -14,14 +14,21 @@ export function fromBase64(base64: string): ArrayBuffer {
   return bytes.buffer;
 }
 
-export async function deriveKey(password: string, salt: ArrayBuffer): Promise<CryptoKey> {
-  const material = await crypto.subtle.importKey(
-    "raw",
-    new TextEncoder().encode(password),
-    "PBKDF2",
-    false,
-    ["deriveKey"]
-  );
+export async function importPassword(password: string): Promise<CryptoKey> {
+  const bytes = new TextEncoder().encode(password);
+  try {
+    return await crypto.subtle.importKey("raw", bytes, "PBKDF2", false, ["deriveKey"]);
+  } finally {
+    bytes.fill(0);
+  }
+}
+
+export async function deriveKey(
+  password: string | CryptoKey,
+  salt: ArrayBuffer,
+  extractable = false
+): Promise<CryptoKey> {
+  const material = typeof password === "string" ? await importPassword(password) : password;
   return crypto.subtle.deriveKey(
     {
       name: "PBKDF2",
@@ -31,7 +38,7 @@ export async function deriveKey(password: string, salt: ArrayBuffer): Promise<Cr
     },
     material,
     { name: "AES-GCM", length: 256 },
-    false,
+    extractable,
     ["encrypt", "decrypt"]
   );
 }

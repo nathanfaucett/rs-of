@@ -1,11 +1,18 @@
 import { Database, type HistoryRecord, type SqlValue } from "@ofsdk/sql";
 import { deriveKey, fromBase64, PBKDF2_ITERATIONS, toBase64 } from "./vault/storage/crypto";
+import { localIdentityDatabaseNames } from "./vault/storage/local-databases";
 import { dbParams, parseText } from "./vault/storage/vault-format";
 
 const ALGORITHM = "PBKDF2-SHA-512";
 const RSA = { name: "RSA-OAEP", hash: "SHA-256" };
 const INVALID_IDENTITY = "Invalid Password Manager User identity.";
-const WRONG_PASSWORD = "Wrong password or damaged User identity private key.";
+export class IdentityPasswordError extends Error {
+  constructor(cause: unknown) {
+    super("Wrong password or damaged User identity private key.", { cause });
+  }
+}
+
+type IdentityPassword = string | CryptoKey;
 
 export const USER_IDENTITY_SCHEMA = `
 CREATE TABLE IF NOT EXISTS user_identity (
@@ -121,7 +128,7 @@ function encryptionParams(context: IdentityContext, iv: ArrayBuffer | Uint8Array
 
 async function protectPrivateKey(
   context: IdentityContext,
-  password: string,
+  password: IdentityPassword,
   pkcs8: Uint8Array<ArrayBuffer>
 ) {
   const key = await deriveKey(password, fromBase64(context.salt));
@@ -130,8 +137,7 @@ async function protectPrivateKey(
   return { ciphertext: toBase64(ciphertext), nonce: toBase64(nonce) };
 }
 
-async function decryptPrivateKey(record: UserIdentityRecord, password: string) {
-  const key = await deriveKey(password, fromBase64(record.salt));
+async function decryptPrivateKey(record: UserIdentityRecord, key: CryptoKey) {
   try {
     return new Uint8Array(
       await crypto.subtle.decrypt(
@@ -141,7 +147,7 @@ async function decryptPrivateKey(record: UserIdentityRecord, password: string) {
       )
     );
   } catch (cause) {
-    throw new Error(WRONG_PASSWORD, { cause });
+    throw new IdentityPasswordError(cause);
   }
 }
 
@@ -149,18 +155,18 @@ async function importPrivateKey(pkcs8: Uint8Array<ArrayBuffer>): Promise<CryptoK
   try {
     return await crypto.subtle.importKey("pkcs8", pkcs8, RSA, false, ["decrypt"]);
   } catch (cause) {
-    throw new Error(WRONG_PASSWORD, { cause });
+    throw new Error(INVALID_IDENTITY, { cause });
   }
 }
 
-async function readRecord(database: Database, subject: string) {
+async function readRecord(database: Database, subject?: string) {
   if (!(await database.isSchemaInitialized(USER_IDENTITY_SCHEMA))) return;
   const client = database.client();
   try {
     const [row, extra] = await client.execute("SELECT * FROM user_identity LIMIT 2", (row) => row);
     if (!row || extra) throw new Error(INVALID_IDENTITY);
     const record = parseRecord(row);
-    return { record, publicKey: await validateRecord(record, subject) };
+    return { record, publicKey: await validateRecord(record, subject ?? record.subject) };
   } finally {
     client.close();
   }
@@ -188,6 +194,61 @@ export function readUserIdentity(
   return withIdentityDatabase(subject, (database) => readRecord(database, subject));
 }
 
+/** List retained identity records, including identities that have no vaults yet. */
+export async function listUserIdentitySubjects(): Promise<string[]> {
+  const subjects: string[] = [];
+  for (const name of await localIdentityDatabaseNames()) {
+    await navigator.locks.request(name, async () => {
+      const database = await Database.open(name);
+      try {
+        const identity = await readRecord(database);
+        if (!identity) return;
+        const { subject } = identity.record;
+        if ((await userIdentityDatabaseName(subject)) !== name) throw new Error(INVALID_IDENTITY);
+        subjects.push(subject);
+      } finally {
+        database.close();
+      }
+    });
+  }
+  return subjects.sort();
+}
+
+async function unlockIdentity(
+  existing: Pick<UserIdentity, "record" | "publicKey">,
+  key: CryptoKey
+): Promise<UserIdentity> {
+  const pkcs8 = await decryptPrivateKey(existing.record, key);
+  try {
+    return { ...existing, privateKey: await importPrivateKey(pkcs8) };
+  } finally {
+    pkcs8.fill(0);
+  }
+}
+
+export async function exportIdentityResumeKey(record: UserIdentityRecord, password: CryptoKey) {
+  const key = await deriveKey(password, fromBase64(record.salt), true);
+  const raw = new Uint8Array(await crypto.subtle.exportKey("raw", key));
+  try {
+    return toBase64(raw);
+  } finally {
+    raw.fill(0);
+  }
+}
+
+export async function resumeUserIdentity(subject: string, encodedKey: string) {
+  const existing = await readUserIdentity(subject);
+  if (!existing) throw new Error("User identity not found on this device.");
+  const raw = new Uint8Array(fromBase64(encodedKey));
+  try {
+    if (raw.byteLength !== 32) throw new Error(INVALID_IDENTITY);
+    const key = await crypto.subtle.importKey("raw", raw, "AES-GCM", false, ["decrypt"]);
+    return await unlockIdentity(existing, key);
+  } finally {
+    raw.fill(0);
+  }
+}
+
 /** Write an identity record only when no record exists for this User. */
 export async function writeUserIdentity(record: UserIdentityRecord): Promise<void> {
   await validateRecord(record, record.subject);
@@ -210,19 +271,14 @@ export async function writeUserIdentity(record: UserIdentityRecord): Promise<voi
 
 export function openUserIdentity(
   subject: string,
-  password: string,
+  password: IdentityPassword,
   create = true,
   guard?: () => void
 ): Promise<UserIdentity> {
   return withIdentityDatabase(subject, async (database) => {
     const existing = await readRecord(database, subject);
     if (existing) {
-      const pkcs8 = await decryptPrivateKey(existing.record, password);
-      try {
-        return { ...existing, privateKey: await importPrivateKey(pkcs8) };
-      } finally {
-        pkcs8.fill(0);
-      }
+      return unlockIdentity(existing, await deriveKey(password, fromBase64(existing.record.salt)));
     }
 
     if (!create) throw new Error("User identity not found on this device.");
@@ -264,43 +320,62 @@ export function openUserIdentity(
   });
 }
 
-export function changeUserIdentityPassword(
+export async function prepareIdentityPasswordChange(
+  subject: string,
+  oldPassword: IdentityPassword,
+  newPassword: IdentityPassword,
+  acceptAlreadyChanged = false
+) {
+  const existing = await readUserIdentity(subject);
+  if (!existing) throw new Error("User identity not found.");
+  const { record } = existing;
+  const salt = fromBase64(record.salt);
+  let pkcs8: Uint8Array<ArrayBuffer>;
+  try {
+    pkcs8 = await decryptPrivateKey(record, await deriveKey(oldPassword, salt));
+  } catch (cause) {
+    if (!acceptAlreadyChanged || !(cause instanceof IdentityPasswordError)) throw cause;
+    await unlockIdentity(existing, await deriveKey(newPassword, salt));
+    return;
+  }
+  try {
+    await importPrivateKey(pkcs8);
+    const { ciphertext, nonce } = await protectPrivateKey(record, newPassword, pkcs8);
+    return (guard?: () => void) =>
+      withIdentityDatabase(subject, async (database) => {
+        const client = database.client();
+        try {
+          const tx = await client.transaction();
+          try {
+            const updated = await tx.execute(
+              `UPDATE user_identity SET ciphertext = ?, nonce = ?
+           WHERE subject = ? AND ciphertext = ? AND nonce = ? RETURNING subject`,
+              (row) => parseText(row, "subject"),
+              dbParams(ciphertext, nonce, subject, record.ciphertext, record.nonce)
+            );
+            if (updated.length !== 1)
+              throw new Error("User identity changed. Retry password change.");
+            guard?.();
+            await tx.commit();
+          } catch (cause) {
+            await tx.rollback();
+            throw cause;
+          }
+        } finally {
+          client.close();
+        }
+      });
+  } finally {
+    pkcs8.fill(0);
+  }
+}
+
+export async function changeUserIdentityPassword(
   subject: string,
   oldPassword: string,
   newPassword: string,
   guard?: () => void
 ): Promise<void> {
-  return withIdentityDatabase(subject, async (database) => {
-    const existing = await readRecord(database, subject);
-    if (!existing) throw new Error("User identity not found.");
-    const { record } = existing;
-    const pkcs8 = await decryptPrivateKey(record, oldPassword);
-    try {
-      await importPrivateKey(pkcs8);
-      const { ciphertext, nonce } = await protectPrivateKey(record, newPassword, pkcs8);
-      const client = database.client();
-      try {
-        const tx = await client.transaction();
-        try {
-          const updated = await tx.execute(
-            `UPDATE user_identity SET ciphertext = ?, nonce = ?
-           WHERE subject = ? AND ciphertext = ? AND nonce = ? RETURNING subject`,
-            (row) => parseText(row, "subject"),
-            dbParams(ciphertext, nonce, subject, record.ciphertext, record.nonce)
-          );
-          if (updated.length !== 1)
-            throw new Error("User identity changed. Retry password change.");
-          guard?.();
-          await tx.commit();
-        } catch (cause) {
-          await tx.rollback();
-          throw cause;
-        }
-      } finally {
-        client.close();
-      }
-    } finally {
-      pkcs8.fill(0);
-    }
-  });
+  const change = await prepareIdentityPasswordChange(subject, oldPassword, newPassword);
+  await change?.(guard);
 }
