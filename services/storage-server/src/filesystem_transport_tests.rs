@@ -917,3 +917,106 @@ async fn shutdown_during_live_multichunk_file_read_closes_stream() {
     .await
     .expect("live multi-chunk shutdown test timed out");
 }
+
+#[tokio::test]
+async fn filesystem_iroh_round_deadline_closes_stalled_streams() {
+    use file_system::{Error, FILESYSTEM_SYNC_PROTOCOL_VERSION, OrderedFrames};
+    use iroh::endpoint::QuicTransportConfig;
+    use tokio::time::{advance, pause, resume, timeout};
+
+    const ALPN: &[u8] = b"filesystem-round-deadline";
+    let lookup = MemoryLookup::new();
+    // The round deadline must fire independently of QUIC's idle timeout.
+    let transport_config = QuicTransportConfig::builder()
+        .max_idle_timeout(None)
+        .build();
+    let server = Endpoint::builder(presets::Minimal)
+        .alpns(vec![ALPN.to_vec()])
+        .transport_config(transport_config.clone())
+        .address_lookup(lookup.clone())
+        .bind()
+        .await
+        .expect("bind responder");
+    lookup.add_endpoint_info(server.addr());
+    let client = Endpoint::builder(presets::Minimal)
+        .transport_config(transport_config)
+        .address_lookup(lookup)
+        .bind()
+        .await
+        .expect("bind initiator");
+    let (client_link, server_link) = timeout(Duration::from_secs(10), async {
+        tokio::join!(client.connect(server.id(), ALPN), async {
+            server
+                .accept()
+                .await
+                .expect("incoming")
+                .accept()
+                .expect("accept")
+                .await
+        })
+    })
+    .await
+    .expect("connect deadline");
+    let client_link = client_link.expect("connect initiator");
+    let server_link = server_link.expect("connect responder");
+
+    for initiator in [true, false] {
+        let resource = IrohResourceDescriptor {
+            owner_subject: "deadline-owner".into(),
+            application_id: "deadline-app".into(),
+            filesystem_id: Uuid::now_v7().to_string(),
+        };
+        let outbound =
+            IrohFileTransport::open_authorized(&client_link, resource, |_| async { true })
+                .await
+                .expect("open authorized stream");
+        let (send, recv) = server_link.accept_bi().await.expect("accept stream");
+        let (inbound, _) = accept_transport(&server_link, send, recv, |_| async { true })
+            .await
+            .expect("accept authorized stream");
+        let (active, stalled_peer, active_id) = if initiator {
+            (outbound, inbound, client.id())
+        } else {
+            (inbound, outbound, server.id())
+        };
+        let replica_root = root();
+        let fs = FileSystem::open(&replica_root, active_id)
+            .await
+            .expect("open replica");
+        let observed = active.clone();
+        let session = tokio::spawn(async move { active.run_sync(&fs, allow_all()).await });
+        let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 5];
+
+        if !initiator {
+            tokio::task::yield_now().await;
+            pause();
+            advance(Duration::from_secs(121)).await;
+            resume();
+            assert!(!session.is_finished(), "idle responder keeps its stream");
+            stalled_peer
+                .send(hello.to_vec())
+                .await
+                .expect("start responder round");
+        }
+        assert_eq!(
+            timeout(Duration::from_secs(5), stalled_peer.receive(hello.len()))
+                .await
+                .expect("hello deadline")
+                .expect("round hello"),
+            hello
+        );
+
+        pause();
+        advance(Duration::from_secs(121)).await;
+        resume();
+        let result = timeout(Duration::from_secs(3), session)
+            .await
+            .expect("stalled round ends")
+            .expect("join session");
+        assert!(
+            matches!(result, Err(Error::Io(error)) if error.kind() == std::io::ErrorKind::TimedOut)
+        );
+        assert!(matches!(observed.check(), Err(Error::Offline)));
+        std::fs::remove_dir_all(replica_root).expect("remove replica");
+    }
+}

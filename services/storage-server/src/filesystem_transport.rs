@@ -33,6 +33,8 @@ use file_system::{
     OpenRequest, OrderedFrames, ScanPage, SessionRequest,
 };
 
+use crate::sync_limits::SESSION_TIMEOUT;
+
 pub const FILESYSTEM_STREAM_KIND: u8 = 2;
 
 const IROH_FILE_PROTOCOL_VERSION: u8 = 5;
@@ -142,6 +144,33 @@ impl OrderedFrames for IrohFileTransport {
     }
 }
 
+#[derive(Clone)]
+struct RoundFrames {
+    transport: IrohFileTransport,
+    first: Arc<StdMutex<Option<Vec<u8>>>>,
+}
+
+impl OrderedFrames for RoundFrames {
+    async fn send(&self, frame: Vec<u8>) -> Result<(), file_system::Error> {
+        self.transport.send(frame).await
+    }
+
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, file_system::Error> {
+        let first = self.first.lock().expect("first frame lock poisoned").take();
+        if let Some(frame) = first {
+            if frame.len() > max_bytes {
+                return Err(file_system::Error::SyncFrameTooLarge);
+            }
+            return Ok(frame);
+        }
+        self.transport.receive(max_bytes).await
+    }
+
+    fn check(&self) -> Result<(), file_system::Error> {
+        self.transport.check()
+    }
+}
+
 impl IrohFileTransport {
     pub async fn run_sync(
         self,
@@ -163,6 +192,11 @@ impl IrohFileTransport {
                 result
             }
         };
+        if matches!(&result, Err(file_system::Error::Io(error)) if error.kind() == ErrorKind::TimedOut)
+        {
+            self.close();
+            return result;
+        }
         if self.check().is_err() {
             return Ok(());
         }
@@ -202,15 +236,39 @@ impl IrohFileTransport {
         };
         let rounds = async {
             loop {
-                file_system::exchange_ordered_metadata(
+                let first = if self.inner.initiator {
+                    None
+                } else {
+                    // The responder can stay idle between rounds. Its first frame starts the clock.
+                    Some(tokio::select! {
+                        biased;
+                        () = control.cancelled() => return Err(file_system::Error::Cancelled),
+                        frame = self.receive(config.max_frame_bytes) => frame?,
+                    })
+                };
+                let frames = RoundFrames {
+                    transport: self.clone(),
+                    first: Arc::new(StdMutex::new(first)),
+                };
+                let exchange = file_system::exchange_ordered_metadata(
                     fs,
                     self.inner.peer,
-                    self.clone(),
+                    frames,
                     control.clone(),
                     role,
                     config,
-                )
-                .await?;
+                );
+                tokio::pin!(exchange);
+                tokio::select! {
+                    biased;
+                    () = tokio::time::sleep(SESSION_TIMEOUT) => {
+                        control.cancel();
+                        // A mutation that passed admission can finish before the stream closes.
+                        let _ = exchange.await;
+                        return Err(Error::new(ErrorKind::TimedOut, "filesystem metadata round deadline expired").into());
+                    }
+                    result = &mut exchange => result?,
+                }
                 if self.inner.initiator {
                     tokio::select! {
                         () = control.cancelled() => return Err(file_system::Error::Cancelled),
