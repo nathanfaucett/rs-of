@@ -54,6 +54,7 @@ indexeddb = [
     "std",
 ]
 in-memory = ["dep:platform", "engine/in-memory", "dep:engine-automerge", "std"]
+libsql = ["dep:libsql", "dep:platform", "dep:tokio", "tokio/rt", "dep:url", "uuid/v7", "std"]
 postgres = [
     "dep:platform",
     "dep:tokio-postgres",
@@ -128,6 +129,7 @@ tokio-postgres = { version = "0.7", default-features = false, features = [
 bytes = { version = "1.0", default-features = false, features = ["std"], optional = true }
 pgwire = { version = "0.44", default-features = false, optional = true }
 sqlparser = { version = "0.62", default-features = false, features = ["std"], optional = true }
+libsql = { version = "0.9", default-features = false, features = ["core", "remote", "tls"], optional = true }
 btree = { version = "0.1", package = "ofdb-btree", path = "../btree", default-features = false, features = [
     "std",
 ], optional = true }
@@ -135,6 +137,7 @@ sha2 = { version = "0.10", default-features = false, optional = true }
 tokio = { version = "1.0", default-features = false, features = [
     "time",
 ], optional = true }
+url = { version = "2.5", default-features = false, optional = true }
 uuid = { version = "1.29", default-features = false, features = [] }
 
 [dev-dependencies]

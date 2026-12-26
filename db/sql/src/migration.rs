@@ -17,6 +17,15 @@ const CREATE_HISTORY: &str = "CREATE TABLE _ofdb_migrations (\
     execution_time INTEGER\
 )";
 
+#[cfg(feature = "libsql")]
+const CREATE_LIBSQL_HISTORY: &str = "CREATE TABLE _ofdb_migrations (\
+    id TEXT PRIMARY KEY, \
+    version INTEGER, \
+    description TEXT, \
+    fingerprint BLOB, \
+    execution_time INTEGER\
+)";
+
 const HISTORY_COLUMNS: [&str; 4] = ["version", "description", "fingerprint", "execution_time"];
 
 /// One forward SQL batch. Supply the complete, unchanged history in ascending
@@ -283,9 +292,9 @@ async fn read_history(
 
 async fn history_table_exists(tx: &mut Transaction) -> Result<bool, MigrationError> {
     let context = |source| MigrationError::new(None, MigrationPhase::History, source);
-    #[cfg(feature = "postgres")]
+    #[cfg(any(feature = "postgres", feature = "libsql"))]
     if let Some(snapshot) = tx
-        .postgres_table_schema("_ofdb_migrations")
+        .adapter_table_schema("_ofdb_migrations")
         .await
         .map_err(context)?
     {
@@ -303,12 +312,22 @@ async fn history_table_exists(tx: &mut Transaction) -> Result<bool, MigrationErr
                     column.default.clone(),
                     Value::Bool(column.primary_key),
                     Value::Integer(
-                        i64::try_from(position).expect("PostgreSQL column position fits i64"),
+                        i64::try_from(position)
+                            .expect("migration history column position fits i64"),
                     ),
                 ])
             })
             .collect();
-        if fields != expected_history_fields() {
+        let expected = expected_history_fields();
+        #[cfg(feature = "libsql")]
+        let expected = if tx.is_libsql() {
+            let mut expected = expected;
+            expected[0].values[1] = Value::Type(ValueType::Text);
+            expected
+        } else {
+            expected
+        };
+        if fields != expected {
             return Err(MigrationError::invalid(None, MigrationPhase::History));
         }
         return Ok(true);
@@ -394,7 +413,14 @@ async fn apply(
     let migration = &migrations[applied];
     let context = |phase, source| MigrationError::new(Some(migration.version), phase, source);
     if !exists {
-        tx.execute_sql(CREATE_HISTORY, None)
+        let create_history = CREATE_HISTORY;
+        #[cfg(feature = "libsql")]
+        let create_history = if tx.is_libsql() {
+            CREATE_LIBSQL_HISTORY
+        } else {
+            create_history
+        };
+        tx.execute_sql(create_history, None)
             .await
             .map_err(|source| context(MigrationPhase::History, source))?;
     }
@@ -420,9 +446,18 @@ async fn apply(
         Value::Integer(execution_time),
     ];
     #[cfg(feature = "postgres")]
-    if tx.is_postgres() {
+    let id = tx.is_postgres().then(|| Value::Uuid(crate::Uuid::now_v7()));
+    #[cfg(not(feature = "postgres"))]
+    let id: Option<Value> = None;
+    #[cfg(feature = "libsql")]
+    let id = if tx.is_libsql() {
+        Some(Value::Text(crate::Uuid::now_v7().to_string()))
+    } else {
+        id
+    };
+    if let Some(id) = id {
         let mut params = params;
-        params.push(Value::Uuid(crate::Uuid::now_v7()));
+        params.push(id);
         tx.execute_sql(
             "INSERT INTO _ofdb_migrations (version, description, fingerprint, execution_time, id) VALUES ($1, $2, $3, $4, $5)",
             Some(&QueryParams::Positional(params)),

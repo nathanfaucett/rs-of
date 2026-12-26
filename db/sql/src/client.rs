@@ -22,6 +22,9 @@ use query::{QueryError, QueryErrorKind, QueryParams, QueryResult, Statement, Tra
 use tokio::sync::Mutex;
 use value::{FromRow, Row, Value};
 
+#[cfg(feature = "libsql")]
+use crate::libsql_backend::{LibsqlBackend, LibsqlTransaction};
+
 /// A query client for embedded or remote databases.
 ///
 /// Use [`Client::transaction`] for a transaction on either backend. A configured deadline
@@ -68,6 +71,8 @@ enum Backend {
     Remote(SqlClient),
     #[cfg(feature = "postgres")]
     Postgres(PostgresBackend),
+    #[cfg(feature = "libsql")]
+    Libsql(LibsqlBackend),
 }
 
 impl fmt::Debug for Client {
@@ -86,6 +91,8 @@ impl fmt::Debug for Client {
                     Backend::Remote(_) => "Remote",
                     #[cfg(feature = "postgres")]
                     Backend::Postgres(_) => "Postgres",
+                    #[cfg(feature = "libsql")]
+                    Backend::Libsql(_) => "Libsql",
                 },
             )
             .field("request_deadline", &self.request_deadline)
@@ -113,6 +120,8 @@ enum TransactionBackend {
     Remote(Mutex<client::Transaction>),
     #[cfg(feature = "postgres")]
     Postgres(PostgresTransaction),
+    #[cfg(feature = "libsql")]
+    Libsql(LibsqlTransaction),
 }
 
 impl fmt::Debug for TransactionBackend {
@@ -128,6 +137,8 @@ impl fmt::Debug for TransactionBackend {
             Self::Remote(_) => f.debug_tuple("Remote").field(&"...").finish(),
             #[cfg(feature = "postgres")]
             Self::Postgres(_) => f.debug_tuple("Postgres").field(&"...").finish(),
+            #[cfg(feature = "libsql")]
+            Self::Libsql(_) => f.debug_tuple("Libsql").field(&"...").finish(),
         }
     }
 }
@@ -159,6 +170,10 @@ impl Transaction {
                 }
                 #[cfg(feature = "postgres")]
                 TransactionBackend::Postgres(_) => Err(unsupported("native read limits")),
+                #[cfg(feature = "libsql")]
+                TransactionBackend::Libsql(_) => {
+                    Err(crate::libsql_backend::unsupported("native read limits"))
+                }
                 #[cfg(feature = "remote")]
                 TransactionBackend::Remote(_) => Err(QueryError::new(
                     QueryErrorKind::Unsupported,
@@ -203,6 +218,10 @@ impl Transaction {
                         transaction.validate_keys(table, from_ref(key)).await?;
                         Ok(Vec::new())
                     }
+                    #[cfg(feature = "libsql")]
+                    TransactionBackend::Libsql(_) => Err(crate::libsql_backend::unsupported(
+                        "CRDT conflict inspection",
+                    )),
                     #[cfg(feature = "remote")]
                     TransactionBackend::Remote(transaction) => {
                         transaction.lock().await.row_conflicts(table, key).await
@@ -248,6 +267,10 @@ impl Transaction {
                         transaction.validate_keys(table, from_ref(key)).await?;
                         Ok(Vec::new())
                     }
+                    #[cfg(feature = "libsql")]
+                    TransactionBackend::Libsql(_) => Err(crate::libsql_backend::unsupported(
+                        "CRDT conflict inspection",
+                    )),
                     #[cfg(feature = "remote")]
                     TransactionBackend::Remote(transaction) => {
                         transaction
@@ -297,6 +320,8 @@ impl Transaction {
             TransactionBackend::Embedded(transaction) => transaction.execute(statements).await,
             #[cfg(feature = "postgres")]
             TransactionBackend::Postgres(transaction) => transaction.execute(statements).await,
+            #[cfg(feature = "libsql")]
+            TransactionBackend::Libsql(transaction) => transaction.execute(statements).await,
             #[cfg(feature = "remote")]
             TransactionBackend::Remote(transaction) => {
                 transaction.get_mut().execute(statements).await
@@ -344,6 +369,13 @@ impl Transaction {
             }
             #[cfg(feature = "postgres")]
             TransactionBackend::Postgres(transaction) => {
+                transaction.begin_translation()?;
+                let statements = translation.await?;
+                transaction.finish_translation();
+                transaction.execute(statements).await
+            }
+            #[cfg(feature = "libsql")]
+            TransactionBackend::Libsql(transaction) => {
                 transaction.begin_translation()?;
                 let statements = translation.await?;
                 transaction.finish_translation();
@@ -423,18 +455,31 @@ impl Transaction {
             .await
     }
 
+    #[cfg(all(feature = "libsql", feature = "sql"))]
+    pub(crate) const fn is_libsql(&self) -> bool {
+        matches!(self.backend, TransactionBackend::Libsql(_))
+    }
+
     #[cfg(all(feature = "postgres", feature = "sql"))]
     pub(crate) const fn is_postgres(&self) -> bool {
         matches!(self.backend, TransactionBackend::Postgres(_))
     }
 
-    #[cfg(all(feature = "postgres", feature = "sql"))]
-    pub(crate) async fn postgres_table_schema(
-        &self,
+    #[cfg(all(any(feature = "postgres", feature = "libsql"), feature = "sql"))]
+    pub(crate) async fn adapter_table_schema(
+        &mut self,
         table: &str,
     ) -> Result<Option<schema::SchemaSnapshot>, QueryError> {
-        match &self.backend {
+        match &mut self.backend {
+            #[cfg(feature = "postgres")]
             TransactionBackend::Postgres(transaction) => Self::run(
+                self.request_deadline,
+                transaction.schema(&[table], Some(&[])),
+            )
+            .await
+            .map(Some),
+            #[cfg(feature = "libsql")]
+            TransactionBackend::Libsql(transaction) => Self::run(
                 self.request_deadline,
                 transaction.schema(&[table], Some(&[])),
             )
@@ -456,6 +501,10 @@ impl Transaction {
     /// Check committed state before retrying a mutation.
     pub async fn commit(self) -> Result<(), QueryError> {
         let deadline = self.request_deadline;
+        #[cfg(feature = "libsql")]
+        let is_libsql = matches!(&self.backend, TransactionBackend::Libsql(_));
+        #[cfg(not(feature = "libsql"))]
+        let is_libsql = false;
         Self::run(deadline, async move {
             match self.backend {
                 #[cfg(any(
@@ -466,12 +515,20 @@ impl Transaction {
                 TransactionBackend::Embedded(transaction) => transaction.commit().await,
                 #[cfg(feature = "postgres")]
                 TransactionBackend::Postgres(transaction) => transaction.commit().await,
+                #[cfg(feature = "libsql")]
+                TransactionBackend::Libsql(transaction) => transaction.commit().await,
                 #[cfg(feature = "remote")]
                 TransactionBackend::Remote(transaction) => transaction.into_inner().commit().await,
             }
         })
         .await
-        .map_err(QueryError::with_unknown_commit_outcome)
+        .map_err(|error| {
+            if !is_libsql || error.kind == QueryErrorKind::Timeout {
+                error.with_unknown_commit_outcome()
+            } else {
+                error
+            }
+        })
     }
 
     /// Rolls back the transaction.
@@ -491,6 +548,8 @@ impl Transaction {
                 TransactionBackend::Embedded(transaction) => transaction.rollback().await,
                 #[cfg(feature = "postgres")]
                 TransactionBackend::Postgres(transaction) => transaction.rollback().await,
+                #[cfg(feature = "libsql")]
+                TransactionBackend::Libsql(transaction) => transaction.rollback().await,
                 #[cfg(feature = "remote")]
                 TransactionBackend::Remote(transaction) => {
                     transaction.into_inner().rollback().await
@@ -511,6 +570,32 @@ impl Client {
     pub async fn connect_postgres(config: &str) -> Result<Self, QueryError> {
         Ok(Self {
             backend: Backend::Postgres(PostgresBackend::connect(config).await?),
+            request_deadline: None,
+        })
+    }
+
+    /// Opens a native libSQL file. Requires a Tokio runtime.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid path, incompatible file, or storage failure.
+    #[cfg(feature = "libsql")]
+    pub async fn open_libsql(path: impl AsRef<std::path::Path>) -> Result<Self, QueryError> {
+        Ok(Self {
+            backend: Backend::Libsql(LibsqlBackend::open(path.as_ref()).await?),
+            request_deadline: None,
+        })
+    }
+
+    /// Opens a Hrana HTTP connection. Use HTTPS or token-free loopback HTTP.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsupported endpoint, protocol, or connection failure.
+    #[cfg(feature = "libsql")]
+    pub async fn connect_libsql(url: &str, token: &str) -> Result<Self, QueryError> {
+        Ok(Self {
+            backend: Backend::Libsql(LibsqlBackend::connect(url, token).await?),
             request_deadline: None,
         })
     }
@@ -537,6 +622,8 @@ impl Client {
                     Backend::Embedded(database) => database.query_schema(tables, indices).await,
                     #[cfg(feature = "postgres")]
                     Backend::Postgres(client) => client.schema(tables, indices).await,
+                    #[cfg(feature = "libsql")]
+                    Backend::Libsql(client) => client.schema(tables, indices).await,
                     #[cfg(feature = "remote")]
                     Backend::Remote(client) => client.schema(tables, indices).await,
                 }
@@ -573,6 +660,10 @@ impl Client {
                         client.validate_keys(table, from_ref(key)).await?;
                         Ok(Vec::new())
                     }
+                    #[cfg(feature = "libsql")]
+                    Backend::Libsql(_) => Err(crate::libsql_backend::unsupported(
+                        "CRDT conflict inspection",
+                    )),
                     #[cfg(feature = "remote")]
                     Backend::Remote(client) => client.row_conflicts(table, key).await,
                 }
@@ -615,6 +706,10 @@ impl Client {
                         client.validate_keys(table, keys).await?;
                         Ok(vec![Vec::new(); keys.len()])
                     }
+                    #[cfg(feature = "libsql")]
+                    Backend::Libsql(_) => Err(crate::libsql_backend::unsupported(
+                        "CRDT conflict inspection",
+                    )),
                     #[cfg(feature = "remote")]
                     Backend::Remote(client) => client.row_conflicts_batch(table, keys).await,
                 }
@@ -654,6 +749,10 @@ impl Client {
                         client.validate_keys(table, from_ref(key)).await?;
                         Ok(Vec::new())
                     }
+                    #[cfg(feature = "libsql")]
+                    Backend::Libsql(_) => Err(crate::libsql_backend::unsupported(
+                        "CRDT conflict inspection",
+                    )),
                     #[cfg(feature = "remote")]
                     Backend::Remote(client) => client.row_conflict_values(table, key).await,
                 }
@@ -691,6 +790,10 @@ impl Client {
                     }
                     #[cfg(feature = "postgres")]
                     Backend::Postgres(_) => Err(unsupported("conflict resolution")),
+                    #[cfg(feature = "libsql")]
+                    Backend::Libsql(_) => {
+                        Err(crate::libsql_backend::unsupported("conflict resolution"))
+                    }
                     #[cfg(feature = "remote")]
                     Backend::Remote(client) => client.resolve_row(table, key, values).await,
                 }
@@ -719,6 +822,8 @@ impl Client {
                 Backend::Postgres(client) => {
                     TransactionBackend::Postgres(client.transaction().await?)
                 }
+                #[cfg(feature = "libsql")]
+                Backend::Libsql(client) => TransactionBackend::Libsql(client.transaction().await?),
                 #[cfg(feature = "remote")]
                 Backend::Remote(client) => {
                     TransactionBackend::Remote(Mutex::new(client.transaction().await?))
@@ -854,7 +959,7 @@ impl Client {
         statements: Vec<Statement>,
         committing: &mut bool,
     ) -> Result<Vec<QueryResult>, QueryError> {
-        #[cfg(not(feature = "postgres"))]
+        #[cfg(not(any(feature = "postgres", feature = "libsql")))]
         let _ = committing;
         if statements.is_empty() {
             return Err(QueryError::new(
@@ -871,6 +976,8 @@ impl Client {
             Backend::Embedded(database) => database.query_execute_untimed(statements).await,
             #[cfg(feature = "postgres")]
             Backend::Postgres(client) => client.execute(statements, committing).await,
+            #[cfg(feature = "libsql")]
+            Backend::Libsql(client) => client.execute(statements, committing).await,
             #[cfg(feature = "remote")]
             Backend::Remote(client) => client.execute(statements).await,
         }
@@ -902,7 +1009,7 @@ impl Client {
         translator: &T,
     ) -> Result<Vec<QueryResult>, QueryError> {
         self.run_statement_batch(async |committing| {
-            #[cfg(not(any(feature = "remote", feature = "postgres")))]
+            #[cfg(not(any(feature = "remote", feature = "postgres", feature = "libsql")))]
             let _ = committing;
             match &self.backend {
                 #[cfg(any(
@@ -915,7 +1022,7 @@ impl Client {
                         .query_translate_and_execute(query, translator)
                         .await
                 }
-                #[cfg(any(feature = "remote", feature = "postgres"))]
+                #[cfg(any(feature = "remote", feature = "postgres", feature = "libsql"))]
                 #[allow(
                     unreachable_patterns,
                     reason = "backend match arms are feature-dependent"
@@ -946,7 +1053,7 @@ impl Client {
         translator: &T,
     ) -> Result<Vec<QueryResult>, QueryError> {
         self.run_statement_batch(async |committing| {
-            #[cfg(not(any(feature = "remote", feature = "postgres")))]
+            #[cfg(not(any(feature = "remote", feature = "postgres", feature = "libsql")))]
             let _ = committing;
             match &self.backend {
                 #[cfg(any(
@@ -959,7 +1066,7 @@ impl Client {
                         .query_translate_and_execute_with_params(query, params, translator)
                         .await
                 }
-                #[cfg(any(feature = "remote", feature = "postgres"))]
+                #[cfg(any(feature = "remote", feature = "postgres", feature = "libsql"))]
                 #[allow(
                     unreachable_patterns,
                     reason = "backend match arms are feature-dependent"
@@ -996,7 +1103,7 @@ impl Client {
         translator: &T,
     ) -> Result<Vec<U>, QueryError> {
         self.run_statement_batch(async |committing| {
-            #[cfg(not(any(feature = "remote", feature = "postgres")))]
+            #[cfg(not(any(feature = "remote", feature = "postgres", feature = "libsql")))]
             let _ = committing;
             match &self.backend {
                 #[cfg(any(
@@ -1007,7 +1114,7 @@ impl Client {
                 Backend::Embedded(database) => {
                     database.query_translate_and_select(query, translator).await
                 }
-                #[cfg(any(feature = "remote", feature = "postgres"))]
+                #[cfg(any(feature = "remote", feature = "postgres", feature = "libsql"))]
                 #[allow(
                     unreachable_patterns,
                     reason = "backend match arms are feature-dependent"
@@ -1035,7 +1142,7 @@ impl Client {
         .await
     }
 
-    #[cfg(any(feature = "remote", feature = "postgres"))]
+    #[cfg(any(feature = "remote", feature = "postgres", feature = "libsql"))]
     async fn translate_and_execute_untimed<T: Translator + platform::MaybeSync>(
         &self,
         query: &str,

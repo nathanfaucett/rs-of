@@ -66,6 +66,7 @@ mod api;
 #[cfg(any(
     feature = "remote",
     feature = "postgres",
+    feature = "libsql",
     feature = "redb",
     feature = "in-memory",
     feature = "sync",
@@ -85,6 +86,7 @@ mod error;
     any(
         feature = "remote",
         feature = "postgres",
+        feature = "libsql",
         feature = "redb",
         feature = "in-memory",
         all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
@@ -97,6 +99,7 @@ mod migration;
     any(
         feature = "remote",
         feature = "postgres",
+        feature = "libsql",
         feature = "redb",
         feature = "in-memory",
         all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
@@ -108,6 +111,7 @@ pub use api::*;
 #[cfg(any(
     feature = "remote",
     feature = "postgres",
+    feature = "libsql",
     feature = "redb",
     feature = "in-memory",
     feature = "sync",
@@ -146,3 +150,10 @@ mod postgres;
 mod postgres_statement;
 #[cfg(feature = "postgres")]
 pub use postgres_statement::PostgresStatement;
+
+#[cfg(feature = "libsql")]
+mod libsql_backend;
+#[cfg(feature = "libsql")]
+mod libsql_schema;
+#[cfg(any(feature = "postgres", feature = "libsql"))]
+mod sql_statement;

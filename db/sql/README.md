@@ -14,6 +14,7 @@ The SQL facade provides an embedded control handle, `Database`, and a query and 
 | `redb` | Adds native file, shared-host, and replica opens, retirement, and native transaction read limits. Enables `std` and shared Redb staging when `validated-history` is also enabled. |
 | `indexeddb` | Adds async `Database::open_indexeddb` and commit subscriptions on `wasm32-unknown-unknown`. Enables `std`. Pair with `validated-history` for browser history sessions. |
 | `postgres` | Adds `Client::connect_postgres` and `PostgresStatement` on a native Tokio runtime. Enables `std`; independent of `remote`. |
+| `libsql` | Adds file and Hrana HTTP query clients on a native Tokio runtime. Enables `std` independently of `remote`. |
 | `remote` | Adds the gRPC `Client` with TCP, TLS, and Unix socket connection options. Enables `std`, not a local backend. |
 | `server` | Exports `Server`. With an embedded backend, adds `Database::serve_tcp`, TLS and mTLS variants, and `serve_unix` on Unix. Enables `std`; does not enable `remote` or select a backend. |
 | `sync` | Adds `Database::sync_changes` for supported backends. Enables `in-memory` and `std`; does not expose history sessions by itself. |
@@ -25,7 +26,7 @@ Run `cargo doc -p ofdb-sql --no-deps --open` to see the Rustdoc guide to
 queries, hosting, sync sessions, and publication. Add the features you use to
 include their API reference.
 
-Neither handle has a default request deadline. `Client::with_deadline(Duration)` applies to embedded, remote, and PostgreSQL queries. A configured native embedded deadline requires a Tokio runtime with time enabled; browser deadlines use platform timers; an untimed embedded query does not require one. A timeout does not prove rollback or guarantee interruption of blocking storage work.
+Neither handle has a default request deadline. `Client::with_deadline(Duration)` applies to embedded, remote, PostgreSQL, and libSQL queries. A configured native embedded deadline requires a Tokio runtime with time enabled; browser deadlines use platform timers; an untimed embedded query does not require one. A timeout does not prove rollback or guarantee interruption of blocking storage work.
 
 `serve_tcp` and `serve_unix` borrow the embedded database and serve a shared engine clone. The caller owns the database handle and shutdown future. The serving future owns the bound listener until shutdown. The caller owns Unix socket path cleanup. Sync is a separate explicit operation. An interrupted session can leave already-applied batches committed; run sync again to reconcile. SQL transactions use `Client::transaction()` for embedded and remote access. A remote transaction holds one server-side engine transaction across calls; dropping its handle rolls it back. Each execute batch is atomic within the transaction. Commit applies the transaction as one engine operation; rollback discards it. Remote calls do not share a transaction unless they use the same transaction handle.
 
@@ -100,6 +101,51 @@ socket. The tests reset fixture tables, including `_ofdb_migrations`.
 ```sh
 OF_TEST_POSTGRES_URL='host=/path/to/socket dbname=of_test user=of sslmode=disable connect_timeout=5' \
   cargo test -p ofdb-sql --no-default-features --features postgres,sql --test postgres -- --include-ignored
+```
+
+## libSQL query backend
+
+Enable `libsql` on native Tokio. Add `sql` for SQL text and explicit migrations.
+Use `Client::open_libsql` with a file path or `Client::connect_libsql` with a
+Hrana v3 HTTP endpoint. Use HTTPS for remote access. HTTP accepts only literal
+loopback addresses and an empty token. Use a trusted endpoint that keeps
+transaction state in one Hrana stream. The adapter provides no CRDT history,
+offline replication, hosting, or native read limits.
+
+Supported values are integer, finite real, text, blob, and null. Tables created
+through the facade use SQLite STRICT storage. Typed DDL supports creating and
+dropping tables and named indexes, and one add, drop, or rename operation per
+ALTER TABLE. SQLite affinity rules apply. Unsupported types and syntax outside
+the shared statement subset fail explicitly. Use explicit key values. The
+adapter does not synthesize application UUIDs. Native SQLite extensions, embedded
+replicas, and alternative remote protocols are outside this contract.
+
+Transactions pin a snapshot on open and see their own writes. A statement
+failure, translation failure, or cancelled operation makes the handle
+ineligible to commit. Local locking and stale writes return `Rejected`.
+The libSQL SDK groups Hrana server and stream errors into a single error
+variant, which the facade reports as `Protocol`. Start a fresh transaction
+after a stale or expired stream. The adapter never retries a write. Dropped
+remote transactions use best-effort rollback and server expiry.
+
+Deadlines return `Timeout`. A blocking file operation can finish after its
+caller stops waiting. A lost or timed-out commit response can leave the durable
+outcome unknown. Check committed state before retrying. The adapter has no
+commit receipt or durable replay. Connect and open occur before a client
+deadline is set.
+
+Files use SQLite format 3 and WAL. Use a new file or an existing compatible
+STRICT database. A foreign format fails open. There is no import, reset, or
+fallback to another storage format or protocol. Schema introspection rejects
+unsupported table and index definitions. Explicit migrations use a text key
+in `_ofdb_migrations`; provide matching libSQL migration records when adopting
+an existing namespace. Opening or connecting does not apply application DDL.
+
+Run the network acceptance test against a clean, disposable sqld namespace. The commit fault fixture requires Python 3.
+
+```sh
+OF_TEST_LIBSQL_URL=http://127.0.0.1:25880 \
+  cargo test -p ofdb-sql --features libsql,sql --test libsql -- --include-ignored
 ```
 
 ## Explicit application migrations
