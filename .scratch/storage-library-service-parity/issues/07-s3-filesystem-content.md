@@ -6,8 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] A real S3-compatible service stores one revision independently of the logical file path and other revisions.
-- [ ] Upload, interrupted upload, fetch, interrupted fetch, retry, and cleanup preserve revision and digest invariants.
-- [ ] Digest mismatch rejects publication and leaves existing retained content unchanged.
-- [ ] Upload and download size limits and deadlines are enforced before provider data becomes visible metadata.
-- [ ] S3 lifecycle, credentials, encryption, and provider-specific features are not exposed through the public filesystem interface.
+- [x] A real S3-compatible service stores one revision independently of the logical file path and other revisions.
+- [x] Upload, interrupted upload, fetch, interrupted fetch, retry, and cleanup preserve revision and digest invariants.
+- [x] Digest mismatch rejects publication and leaves existing retained content unchanged.
+- [x] Upload and download size limits and deadlines are enforced before provider data becomes visible metadata.
+- [x] S3 lifecycle, credentials, encryption, and provider-specific features are not exposed through the public filesystem interface.

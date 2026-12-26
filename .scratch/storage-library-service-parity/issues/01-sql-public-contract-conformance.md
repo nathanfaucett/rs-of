@@ -6,8 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] Public SQL tests cover native memory, Redb, and browser IndexedDB behavior for transactions, snapshots, migrations, deadlines, and structured errors.
-- [ ] The public contract reports unknown commit outcomes after deadline expiry or lost completion without implying rollback.
-- [ ] Engine types, Redb handles, IndexedDB handles, and staging structures remain absent from public caller examples.
-- [ ] A real public contract test passes for transaction rollback, stale mutation rejection, and migration rejection or clean reset behavior.
-- [ ] Browser and native support limits are documented separately from implementation results.
+- [x] Public SQL tests cover native memory, Redb, and browser IndexedDB behavior for transactions, snapshots, migrations, deadlines, and structured errors.
+- [x] The public contract reports unknown commit outcomes after deadline expiry or lost completion without implying rollback.
+- [x] Engine types, Redb handles, IndexedDB handles, and staging structures remain absent from public caller examples.
+- [x] A real public contract test passes for transaction rollback, stale mutation rejection, and migration rejection or clean reset behavior.
+- [x] Browser and native support limits are documented separately from implementation results.

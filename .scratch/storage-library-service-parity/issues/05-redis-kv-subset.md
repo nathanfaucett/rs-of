@@ -6,8 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] A real Redis client passes public tests for the documented GET, SET, DELETE, scan, expiry, and transaction subset.
-- [ ] Unsupported Redis commands and unsupported KV data types fail explicitly without partial compatibility claims.
-- [ ] Redis protocol behavior maps to public KV generations and tombstones instead of introducing a second data model.
-- [ ] Redis-specific clustering, Lua, eviction, and replication behavior is either excluded or separately documented.
-- [ ] Frame, connection, decoded value, expiry, and request limits are enforced at the service seam.
+- [x] A real Redis client passes public tests for the documented GET, SET, DELETE, scan, expiry, and transaction subset.
+- [x] Unsupported Redis commands and unsupported KV data types fail explicitly without partial compatibility claims.
+- [x] Redis protocol behavior maps to public KV generations and tombstones instead of introducing a second data model.
+- [x] Redis-specific clustering, Lua, eviction, and replication behavior is either excluded or separately documented.
+- [x] Frame, connection, decoded value, expiry, and request limits are enforced at the service seam.

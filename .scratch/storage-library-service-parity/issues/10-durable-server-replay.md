@@ -6,8 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] A restart retains pending reconciliation or remote wakeup work across its public library or service interface.
-- [ ] A fresh session reconciles inventory and applies only missing batches after reconnect or restart.
-- [ ] Earlier committed work is not re-applied as a new commit.
-- [ ] Interrupted, canceled, and uncertain exchanges retain explicit retry or terminal resolution state.
-- [ ] Real restart acceptance covers SQL, KV, and filesystem exchange scheduling separately.
+- [x] A restart retains pending reconciliation or remote wakeup work across its public library or service interface.
+- [x] A fresh session reconciles inventory and applies only missing batches after reconnect or restart.
+- [x] Earlier committed work is not re-applied as a new commit.
+- [x] Interrupted, canceled, and uncertain exchanges retain explicit retry or terminal resolution state.
+- [x] Real restart acceptance covers SQL, KV, and filesystem exchange scheduling separately.

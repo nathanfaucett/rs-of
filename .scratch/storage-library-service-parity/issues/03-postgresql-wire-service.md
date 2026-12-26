@@ -6,8 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] A real PostgreSQL client can connect and execute the documented supported statement and transaction subset.
-- [ ] Unsupported statements, types, migrations, and server features fail explicitly rather than producing silent compatibility behavior.
-- [ ] PostgreSQL wire serving maps to the public SQL client and structured error contract.
-- [ ] The service does not imply CRDT history, offline synchronization, or PostgreSQL extension compatibility outside the documented subset.
-- [ ] Protocol, connection, decode, and request limits are enforced before public SQL execution where practical.
+- [x] A real PostgreSQL client can connect and execute the documented supported statement and transaction subset.
+- [x] Unsupported statements, types, migrations, and server features fail explicitly rather than producing silent compatibility behavior.
+- [x] PostgreSQL wire serving maps to the public SQL client and structured error contract.
+- [x] The service does not imply CRDT history, offline synchronization, or PostgreSQL extension compatibility outside the documented subset.
+- [x] Protocol, connection, decode, and request limits are enforced before public SQL execution where practical.
