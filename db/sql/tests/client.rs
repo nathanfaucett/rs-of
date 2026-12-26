@@ -1095,6 +1095,105 @@ async fn native_stage_disappears_on_sigkill_and_replica_reopens() {
     assert_eq!(entries(), 2, "reopen does not remove unrelated files");
 }
 
+#[cfg(all(
+    target_os = "linux",
+    feature = "in-memory",
+    feature = "redb",
+    feature = "validated-history"
+))]
+#[tokio::test]
+async fn native_history_reopens_after_partial_apply_and_only_imports_missing_rows() {
+    use history_transport::{Channel, unbounded_channel};
+    use ofdb_sql::history::{SessionConfig, SyncError, SyncRole};
+    use tokio::time::timeout;
+
+    let dir = tempfile::tempdir().expect("Replica directory");
+    let path = dir.path().join("replica.redb");
+    let source = Database::in_memory();
+    source
+        .client()
+        .execute_sql(
+            "CREATE TABLE items (id UUID PRIMARY KEY); INSERT INTO items DEFAULT VALUES",
+            None,
+        )
+        .await
+        .expect("commit source history");
+    let mut target = Database::open(&path).expect("create destination");
+    let config = SessionConfig::default();
+    for (interrupt, received) in [(true, 0), (false, 1), (false, 0)] {
+        let (to_target, target_rx) = unbounded_channel();
+        let (to_source, source_rx) = unbounded_channel();
+        let (sent, applied) = timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    source
+                        .history_session()
+                        .exchange(
+                            &mut Channel(to_target, source_rx),
+                            &config,
+                            SyncRole::Initiator,
+                            || async { Ok(()) },
+                        )
+                        .await
+                },
+                async {
+                    let mut admissions = 0;
+                    target
+                        .history_session()
+                        .exchange(
+                            &mut Channel(to_source, target_rx),
+                            &config,
+                            SyncRole::Responder,
+                            || {
+                                admissions += 1;
+                                let allowed = !interrupt || admissions == 1;
+                                async move {
+                                    if allowed {
+                                        Ok(())
+                                    } else {
+                                        Err("stop before row apply".into())
+                                    }
+                                }
+                            },
+                        )
+                        .await
+                },
+            )
+        })
+        .await
+        .expect("exchange deadline");
+        if interrupt {
+            assert!(sent.is_err());
+            assert!(
+                matches!(applied, Err(SyncError::PreApply(_))),
+                "{applied:?}"
+            );
+        } else {
+            sent.expect("source completes");
+            let stats = applied.expect("destination completes");
+            assert_eq!(stats.received_snapshots + stats.received_changes, received);
+        }
+        drop(target);
+        target = Database::open_existing(&path).expect("reopen destination");
+        if interrupt {
+            let result = target
+                .client()
+                .execute_sql("SELECT id FROM items", None)
+                .await
+                .expect("catalog remains committed");
+            assert!(result[0].rows.is_empty(), "interrupted row is absent");
+        } else {
+            assert_eq!(
+                target
+                    .history_revision()
+                    .await
+                    .expect("destination revision"),
+                source.history_revision().await.expect("source revision"),
+            );
+        }
+    }
+}
+
 #[cfg(all(feature = "in-memory", feature = "validated-history"))]
 mod history_transport {
     use core::future::ready;

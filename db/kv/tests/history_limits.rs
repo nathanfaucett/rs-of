@@ -147,7 +147,7 @@ async fn interrupted_batch_stays_committed_after_reopen_and_retry() {
         ..SyncConfig::default()
     };
     let mut target = Database::open(&path).expect("open destination");
-    for interrupt in [true, false] {
+    for interrupt in [true, false, false] {
         let (send_left, recv_left) = unbounded_channel();
         let (send_right, recv_right) = unbounded_channel();
         let (source_result, target_result) = timeout(Duration::from_secs(10), async {
@@ -196,6 +196,17 @@ async fn interrupted_batch_stays_committed_after_reopen_and_retry() {
         } else {
             source_result.expect("retry source");
             target_result.expect("retry destination");
+            assert_eq!(
+                target
+                    .export_snapshots()
+                    .await
+                    .expect("export retained history"),
+                source
+                    .export_snapshots()
+                    .await
+                    .expect("export source history"),
+                "retry must preserve exact history",
+            );
         }
         drop(target);
         target = Database::open_existing(&path).expect("reopen destination");

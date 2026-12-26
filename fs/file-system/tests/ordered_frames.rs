@@ -554,7 +554,7 @@ async fn large_history_restores_and_reconnect_sends_only_changed_documents() {
 }
 
 #[tokio::test]
-async fn denying_a_later_batch_keeps_only_admitted_commits() {
+async fn reopening_after_a_denied_batch_imports_only_missing_metadata() {
     let root = env::temp_dir().join(format!("offs-ordered-{}", Uuid::now_v7()));
     let source = FileSystem::open(root.join("source"), SOURCE.to_owned())
         .await
@@ -582,7 +582,13 @@ async fn denying_a_later_batch_keeps_only_admitted_commits() {
         exchange_bounded(&source, &target, control).await,
         Err(Error::PermissionDenied)
     ));
-    assert_eq!(target.list("").await.expect("list admitted batch").len(), 3);
+    let retained = target.list("").await.expect("list admitted batch");
+    assert_eq!(retained.len(), 3);
+    drop(target);
+    let target = FileSystem::open_existing(root.join("target"), CLEAN.to_owned())
+        .await
+        .expect("reopen after the interrupted exchange");
+    assert_eq!(target.list("").await.expect("retained metadata"), retained);
     assert_eq!(
         exchange_bounded(&source, &target, allow_all())
             .await
@@ -591,6 +597,12 @@ async fn denying_a_later_batch_keeps_only_admitted_commits() {
         1
     );
     assert_eq!(target.list("").await.expect("list all entries").len(), 4);
+    assert_eq!(
+        exchange_bounded(&source, &target, allow_all())
+            .await
+            .expect("verify inventory"),
+        (0, 0),
+    );
     drop((source, target));
     fs::remove_dir_all(root).expect("remove test replicas");
 }

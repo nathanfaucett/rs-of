@@ -1,4 +1,5 @@
 use std::{
+    io,
     pin::Pin,
     sync::{Arc, Weak},
 };
@@ -8,7 +9,9 @@ use iroh::EndpointId;
 use of_model::{
     device::contract::device_state::DeviceState,
     id::Id,
-    storage::{namespace::StorageNamespace, resource_catalog::ResourceKind},
+    storage::{
+        database_resource::DatabaseId, namespace::StorageNamespace, resource_catalog::ResourceKind,
+    },
 };
 use storage_service::{
     database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
@@ -74,29 +77,19 @@ impl LocalReplicationAuthorizer {
                         user_id: selection.user_id.to_string(),
                         application_id: selection.application_id,
                     };
-                    let available = match selection.resource_kind {
-                        ResourceKind::Sql => databases
-                            .get(&scope, selection.resource_id)
-                            .map(|resource| resource.is_some())
-                            .map_err(|_| "Storage Resource catalog is unavailable".to_owned())?,
-                        ResourceKind::Kv => databases
-                            .get_kv(&scope, selection.resource_id)
-                            .map(|resource| resource.is_some())
-                            .map_err(|_| "Storage Resource catalog is unavailable".to_owned())?,
-                        ResourceKind::FileSystem => {
-                            let file_systems = file_systems.upgrade().ok_or_else(|| {
-                                "Storage filesystem runtime is unavailable".to_owned()
-                            })?;
-                            let id = FileSystemId::parse(&selection.resource_id.to_string())
-                                .map_err(|_| "invalid filesystem Selection ID".to_owned())?;
-                            file_systems
-                                .list_registered_resources(&scope)
-                                .await?
-                                .iter()
-                                .any(|resource| resource.id == id)
-                        }
-                    };
-                    if available {
+                    let file_systems = file_systems
+                        .upgrade()
+                        .ok_or_else(|| "Storage filesystem runtime is unavailable".to_owned())?;
+                    if replica_catalog_state(
+                        &databases,
+                        &file_systems,
+                        &scope,
+                        selection.resource_kind,
+                        selection.resource_id,
+                    )
+                    .await?
+                    .is_some()
+                    {
                         resources.push(ReplicaResource {
                             owner_subject: scope.user_id,
                             application_id: selection.application_id.to_string(),
@@ -176,6 +169,43 @@ impl LocalReplicationAuthorizer {
         }
         Ok(policy)
     }
+}
+
+pub async fn replica_catalog_state(
+    databases: &DatabaseRuntime,
+    file_systems: &ScopedFileSystemRuntime<EndpointId>,
+    scope: &(impl StorageNamespace + Sync),
+    kind: ResourceKind,
+    id: DatabaseId,
+) -> Result<Option<bool>, String> {
+    let map_error = |error: io::Error| error.to_string();
+    let deleted = match kind {
+        ResourceKind::Sql => {
+            if databases.get(scope, id).map_err(map_error)?.is_some() {
+                return Ok(Some(false));
+            }
+            databases.is_tombstoned(scope, id).map_err(map_error)?
+        }
+        ResourceKind::Kv => {
+            if databases.get_kv(scope, id).map_err(map_error)?.is_some() {
+                return Ok(Some(false));
+            }
+            databases.is_kv_tombstoned(scope, id).map_err(map_error)?
+        }
+        ResourceKind::FileSystem => {
+            let id = FileSystemId::parse(&id.to_string()).map_err(|error| error.to_string())?;
+            if file_systems
+                .list_registered_resources(scope)
+                .await?
+                .iter()
+                .any(|resource| resource.id == id)
+            {
+                return Ok(Some(false));
+            }
+            file_systems.is_tombstoned(scope, id).await?
+        }
+    };
+    Ok(deleted.then_some(true))
 }
 
 struct ResourceNamespace {

@@ -124,6 +124,32 @@ where
         Ok(Self::new(owner, node_id))
     }
 
+    /// Reopens a Replica with the root Residency retained by its owner.
+    ///
+    /// Restoring Full permits metadata access even if some synchronized file
+    /// revisions are missing locally. A request to promote Residency must use
+    /// `set_residency`, which checks that content is available.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Replica is unavailable or Passthrough cleanup fails.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn open_existing_with_residency(
+        root: impl AsRef<Path>,
+        node_id: PeerId,
+        residency: Residency,
+    ) -> Result<Self, Error> {
+        let mut filesystem = Self::open_existing(root, node_id).await?;
+        if residency == Residency::Passthrough {
+            filesystem.set_residency("", residency).await?;
+        } else {
+            let mut rules = ResidencyRules::default();
+            rules.set("", residency)?;
+            filesystem.residency = Arc::new(Mutex::new(rules));
+        }
+        Ok(filesystem)
+    }
+
     /// Removes an owner-managed native Replica and fences its current handles.
     /// The owner must block new opens until this call succeeds.
     ///
@@ -212,6 +238,23 @@ where
     /// Returns an error for invalid paths, unavailable content, or storage failures.
     pub async fn set_residency(&self, path: &str, residency: Residency) -> Result<(), Error> {
         self.access().await?.set_residency(path, residency).await
+    }
+
+    /// Validates a Residency change, then persists owner policy before applying it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid paths, unavailable content, or storage failures.
+    pub async fn set_residency_with_policy(
+        &self,
+        path: &str,
+        residency: Residency,
+        persist: impl FnOnce() -> Result<(), Error>,
+    ) -> Result<(), Error> {
+        self.access()
+            .await?
+            .set_residency_checked(path, residency, None, persist)
+            .await
     }
 
     /// Opens a local handle for a path and optional expected revision.
@@ -450,7 +493,8 @@ where
             .get(path)
     }
     pub async fn set_residency(&self, path: &str, residency: Residency) -> Result<(), Error> {
-        self.set_residency_checked(path, residency, None).await
+        self.set_residency_checked(path, residency, None, || Ok(()))
+            .await
     }
 
     pub(crate) async fn set_residency_checked(
@@ -458,6 +502,7 @@ where
         path: &str,
         residency: Residency,
         expected: Option<&[Entry<PeerId>]>,
+        persist: impl FnOnce() -> Result<(), Error>,
     ) -> Result<(), Error> {
         let _execution = self.owner.execution.lock().await;
         directory(path)?;
@@ -472,6 +517,7 @@ where
                 }
             }
         }
+        persist()?;
         self.residency
             .lock()
             .expect("residency lock poisoned")

@@ -476,11 +476,10 @@ where
         let id = storage_namespace_id(scope)?;
         Ok(self
             .catalog(&id)?
-            .snapshot()
+            .entry(resource_id)
             .await
             .map_err(|error| error.to_string())?
-            .iter()
-            .any(|entry| entry.resource.id == resource_id && entry.deleted))
+            .is_some_and(|entry| entry.deleted))
     }
 
     /// Checks that a local filesystem copy is available.
@@ -825,18 +824,20 @@ where
         {
             return Err(E::from("filesystem Replica was retired".to_owned()));
         }
-        self.local_copies
-            .set_passthrough(
-                scope,
-                resource_id.as_uuid(),
-                residency == Residency::Passthrough,
-            )
+        filesystem
+            .set_residency_with_policy("", residency, || {
+                self.local_copies
+                    .set_passthrough(
+                        scope,
+                        resource_id.as_uuid(),
+                        residency == Residency::Passthrough,
+                    )
+                    .map_err(file_system::Error::from)
+            })
+            .await
             .map_err(|error| E::from(error.to_string()))?;
         drop(resources);
-        filesystem
-            .set_residency("", residency)
-            .await
-            .map_err(|error| E::from(error.to_string()))
+        Ok(())
     }
 
     /// Opens a local filesystem Resource and applies its retained Residency.
@@ -878,15 +879,6 @@ where
             .filesystem_ready(scope, resource_id.as_uuid())
             .map_err(|error| error.to_string())?
             .ok_or_else(|| "filesystem Replica is unavailable".to_owned())?;
-        let file_system = if ready {
-            FileSystem::open_existing(path, self.local_peer.clone()).await
-        } else {
-            create_replica_parents(self.replica_root.path(), &path)
-                .map_err(|error| error.to_string())?;
-            FileSystem::open_replica(path, self.local_peer.clone()).await
-        }
-        .map_err(|error| error.to_string())?;
-        let file_system = Arc::new(file_system);
         let residency = if self
             .local_copies
             .passthrough(scope, resource_id.as_uuid())
@@ -896,11 +888,20 @@ where
         } else {
             Residency::Full
         };
-        file_system
-            .set_residency("", residency)
-            .await
-            .map_err(|error| error.to_string())?;
+        let file_system = if ready {
+            FileSystem::open_existing_with_residency(path, self.local_peer.clone(), residency).await
+        } else {
+            create_replica_parents(self.replica_root.path(), &path)
+                .map_err(|error| error.to_string())?;
+            FileSystem::open_replica(path, self.local_peer.clone()).await
+        }
+        .map_err(|error| error.to_string())?;
+        let file_system = Arc::new(file_system);
         if !ready {
+            file_system
+                .set_residency("", residency)
+                .await
+                .map_err(|error| error.to_string())?;
             self.local_copies
                 .set_filesystem_ready(scope, resource_id.as_uuid(), true)
                 .map_err(|error| error.to_string())?;

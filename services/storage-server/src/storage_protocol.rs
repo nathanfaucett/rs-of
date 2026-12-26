@@ -117,7 +117,7 @@ impl StorageProtocolHandler {
         resource: IrohResourceDescriptor,
     ) -> std::io::Result<()> {
         let connection = match tokio::select! {
-            () = self.cancellation_token.cancelled() => return Ok(()),
+            () = self.cancellation_token.cancelled() => return Err(std::io::ErrorKind::Interrupted.into()),
             result = self.server.connect_direct_with_alpn(peer, DATA_ALPN) => result,
         } {
             Ok(conn) => conn,
@@ -147,8 +147,11 @@ impl StorageProtocolHandler {
         };
         if deleted {
             return tokio::select! {
-                () = self.cancellation_token.cancelled() => Ok(()),
-                result = IrohFileTransport::send_tombstone_authorized(&connection, resource, authorize) => result,
+                biased;
+                () = self.cancellation_token.cancelled() => Err(std::io::ErrorKind::Interrupted.into()),
+                result = tokio::time::timeout(crate::sync_limits::SESSION_TIMEOUT, IrohFileTransport::send_tombstone_authorized(&connection, resource, authorize)) => {
+                    result.map_err(|_| std::io::ErrorKind::TimedOut)?
+                },
             };
         }
         let transport = tokio::select! {

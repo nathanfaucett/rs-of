@@ -204,7 +204,7 @@ where
             self.file_system
                 .access()
                 .await?
-                .set_residency_checked(path, residency, Some(&entries))
+                .set_residency_checked(path, residency, Some(&entries), || Ok(()))
                 .await
         })
         .await?

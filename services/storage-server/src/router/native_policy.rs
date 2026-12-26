@@ -6,7 +6,6 @@ use std::{
 
 use axum::{Json, extract::State, http::StatusCode};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use file_system::resource::FileSystemId;
 use iroh::{EndpointId, Signature};
 use of_model::{
     server::storage::native_replication::{
@@ -14,9 +13,10 @@ use of_model::{
         NativeReplicationPolicyRequest, NativeReplicationPolicyResponse, NativeReplicationResource,
     },
     server::storage::selection::Selection,
-    storage::resource_catalog::ResourceKind,
 };
 use tokio::sync::Mutex;
+
+use crate::local_replication_authorizer::replica_catalog_state;
 
 use super::resources::{ResourceState, StorageNamespace};
 
@@ -161,51 +161,17 @@ pub async fn native_replication_policy(
             user_sub: selection.user_id.to_string(),
             application_id: selection.application_id,
         };
-        let deleted = match selection.resource_kind {
-            ResourceKind::Sql => {
-                let live = databases
-                    .get(&scope, selection.resource_id)
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-                    .is_some();
-                let deleted = databases
-                    .is_tombstoned(&scope, selection.resource_id)
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-                if !live && !deleted {
-                    continue;
-                }
-                deleted
-            }
-            ResourceKind::Kv => {
-                let live = databases
-                    .get_kv(&scope, selection.resource_id)
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-                    .is_some();
-                let deleted = databases
-                    .is_kv_tombstoned(&scope, selection.resource_id)
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-                if !live && !deleted {
-                    continue;
-                }
-                deleted
-            }
-            ResourceKind::FileSystem => {
-                let id = FileSystemId::parse(&selection.resource_id.to_string())
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-                let live = file_systems
-                    .list_registered_resources(&scope)
-                    .await
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
-                    .iter()
-                    .any(|resource| resource.id == id);
-                let deleted = file_systems
-                    .is_tombstoned(&scope, id)
-                    .await
-                    .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
-                if !live && !deleted {
-                    continue;
-                }
-                deleted
-            }
+        let Some(deleted) = replica_catalog_state(
+            databases,
+            file_systems,
+            &scope,
+            selection.resource_kind,
+            selection.resource_id,
+        )
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        else {
+            continue;
         };
         local_resource_keys.insert(resource_key(selection));
         resources.push(NativeReplicationResource {

@@ -132,6 +132,33 @@ impl DatabaseRuntime {
         }
     }
 
+    /// Checks for an acknowledged native tombstone delivery in the Node control store.
+    ///
+    /// # Errors
+    /// Returns an error if the receipt cannot be read.
+    pub async fn tombstone_delivered(&self, delivery: &str) -> io::Result<bool> {
+        self.kv_copies
+            .get(&format!("tombstone-delivery/{delivery}"))
+            .await
+            .map(|value| value == Some(KvValue::Bool(true)))
+            .map_err(error)
+    }
+
+    /// Records a native tombstone delivery after the authorized peer acknowledges it.
+    ///
+    /// # Errors
+    /// Returns an error if the receipt cannot be committed.
+    pub async fn acknowledge_tombstone_delivery(&self, delivery: &str) -> io::Result<()> {
+        self.kv_copies
+            .set(
+                &format!("tombstone-delivery/{delivery}"),
+                KvValue::Bool(true),
+                None,
+            )
+            .await
+            .map_err(error)
+    }
+
     pub fn catalog_changes(&self) -> watch::Receiver<()> {
         self.changes.subscribe()
     }

@@ -248,6 +248,11 @@ impl StorageReplicationRuntime {
             let mut retry = Duration::from_millis(250);
             let mut authorization_cache = BTreeMap::new();
             loop {
+                if selections.has_changed().unwrap_or(false) {
+                    let _ = selections.borrow_and_update();
+                    admission.fence();
+                    change_sender.send_modify(|_| {});
+                }
                 if changes.has_changed().unwrap_or(true) {
                     jobs.cancel().await;
                     authorization_cache.clear();
@@ -316,6 +321,7 @@ impl StorageReplicationRuntime {
                     () = cancellation_token.cancelled() => { lifetime.cancel(); jobs.cancel().await; should_exit = true; },
                     result = changes.changed() => {
                         jobs.cancel().await;
+                        authorization_cache.clear();
                         let result: Result<(), _> = result;
                         if result.is_err() || !*changes.borrow() { should_exit = true; }
                     }
@@ -349,8 +355,6 @@ impl StorageReplicationRuntime {
                 }
                 let _ = databases.borrow_and_update();
                 let _ = filesystems.borrow_and_update();
-                let _ = selections.borrow_and_update();
-                let _ = peers.borrow_and_update();
             }
         }));
         Ok(())
@@ -582,12 +586,35 @@ impl ReplicationHost {
         resource: ReplicaResource,
         deleted: bool,
     ) -> bool {
+        let delivery = deleted.then(|| {
+            serde_json::to_string(&(
+                self.server.endpoint().id(),
+                peer,
+                &resource.owner_subject,
+                &resource.application_id,
+                &resource.kind,
+                &resource.resource_id,
+            ))
+            .expect("tombstone delivery identity serializes")
+        });
+        let mut retry = Duration::from_millis(250);
+        if let Some(delivery) = &delivery {
+            loop {
+                match self.databases.tombstone_delivered(delivery).await {
+                    Ok(true) => return true,
+                    Ok(false) => break,
+                    Err(error) => log::warn!("Storage tombstone receipt lookup pending: {error}"),
+                }
+                tokio::time::sleep(jittered(retry)).await;
+                retry = (retry * 2).min(Duration::from_secs(30));
+            }
+        }
         let database = crate::database_protocol::descriptor(&resource);
         let mut subscription = database
             .as_ref()
             .filter(|_| !deleted)
             .and_then(|descriptor| self.database.sync_changes(descriptor).ok().flatten());
-        let mut retry = Duration::from_millis(250);
+        retry = Duration::from_millis(250);
         loop {
             let result = if let Some(descriptor) = &database {
                 self.database
@@ -600,8 +627,24 @@ impl ReplicationHost {
             } else {
                 return false;
             };
-            if result.is_ok() && deleted {
-                return true;
+            if result.is_ok()
+                && let Some(delivery) = &delivery
+            {
+                retry = Duration::from_millis(250);
+                loop {
+                    match self
+                        .databases
+                        .acknowledge_tombstone_delivery(delivery)
+                        .await
+                    {
+                        Ok(()) => return true,
+                        Err(error) => {
+                            log::warn!("Storage tombstone receipt commit pending: {error}");
+                        }
+                    }
+                    tokio::time::sleep(jittered(retry)).await;
+                    retry = (retry * 2).min(Duration::from_secs(30));
+                }
             }
             if result.is_ok()
                 && let Some(changes) = subscription.as_mut()

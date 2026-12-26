@@ -153,6 +153,7 @@ async fn seed_kv(runtime: &DatabaseRuntime, scope: &KvNamespace, marker: &str) -
 struct DeviceDirectory {
     identities: Arc<RwLock<HashMap<Id, DeviceEndpointIdentity>>>,
     list_requests: Arc<AtomicUsize>,
+    endpoint_lookups: Arc<AtomicUsize>,
     missing_endpoint_lookups: Arc<AtomicUsize>,
 }
 
@@ -198,6 +199,7 @@ async fn lookup_device_endpoint(
     State(directory): State<DeviceDirectory>,
     AxumPath(endpoint_id): AxumPath<String>,
 ) -> Result<Json<DeviceEndpointIdentity>, StatusCode> {
+    directory.endpoint_lookups.fetch_add(1, Ordering::Relaxed);
     let identity = directory
         .identities
         .read()
@@ -654,10 +656,27 @@ async fn storage_socket_request(
     resource_id: &str,
     request: StorageRequest,
 ) -> StorageResponse {
-    let url = format!("ws://{address}/storage?access_token={token}&filesystem_id={resource_id}");
-    let (mut socket, _) = connect_async(url)
+    try_storage_socket_request(address, token, resource_id, request)
         .await
-        .expect("connect to public Storage filesystem socket");
+        .expect("public Storage filesystem socket is authorized")
+}
+
+async fn try_storage_socket_request(
+    address: SocketAddr,
+    token: &str,
+    resource_id: &str,
+    request: StorageRequest,
+) -> Option<StorageResponse> {
+    let url = format!("ws://{address}/storage?access_token={token}&filesystem_id={resource_id}");
+    let (mut socket, _) = match connect_async(url).await {
+        Ok(connection) => connection,
+        Err(tokio_tungstenite::tungstenite::Error::Http(response))
+            if response.status() == StatusCode::UNAUTHORIZED =>
+        {
+            return None;
+        }
+        Err(error) => panic!("connect to public Storage filesystem socket: {error}"),
+    };
     let request = serde_json::to_string(&request).expect("serialize Storage request");
     socket
         .send(Message::Text(request.into()))
@@ -673,7 +692,12 @@ async fn storage_socket_request(
     };
     let response = serde_json::from_str(response.as_str()).expect("decode Storage response");
     socket.close(None).await.expect("close Storage socket");
-    response
+    timeout(Duration::from_secs(5), async {
+        while let Some(Ok(_)) = socket.next().await {}
+    })
+    .await
+    .expect("Storage releases the closed websocket");
+    Some(response)
 }
 
 async fn execute_sql(
@@ -971,6 +995,12 @@ fn storage_runtime_replicates_selected_sql_for_multiple_users_and_rejects_forged
         endpoint_one.close().await;
         endpoint_two.close().await;
 
+        drop(database_one);
+        drop(database_two);
+        let database_one = EmbeddedDatabase::open(root.join("device-one/control"))
+            .await.expect("reopen source control");
+        let database_two = EmbeddedDatabase::open(root.join("device-two/control"))
+            .await.expect("reopen target control");
         let endpoint_one = bind_endpoint_with_key(&lookup, endpoint_one_key).await;
         let endpoint_two = bind_endpoint_with_key(&lookup, endpoint_two_key).await;
         lookup.add_endpoint_info(endpoint_one.addr());
@@ -1435,6 +1465,10 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
     .expect("both Storage runtimes load the approved Device inventory");
     sleep(Duration::from_secs(6)).await;
 
+    runtime_one
+        .shutdown()
+        .await
+        .expect("stop first Storage scheduler");
     runtime_two
         .shutdown()
         .await
@@ -1471,10 +1505,68 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
             .expect("read second User/Application KV history on Device two"),
         Some(KvValue::Text("user-two-app-two".to_owned()))
     );
+    let baseline = second_namespace_replica
+        .export_snapshots()
+        .await
+        .expect("read committed KV history");
     drop(first_namespace_replica);
     drop(second_namespace_replica);
     drop(second_observer);
 
+    drop(router_one);
+    let endpoint_one_key = endpoint_one.secret_key().clone();
+    let endpoint_two_key = endpoint_two.secret_key().clone();
+    endpoint_one.close().await;
+    endpoint_two.close().await;
+    let source = DatabaseRuntime::with_shared_control(
+        database_one.storage.clone(),
+        database_one.client(),
+        root_one.join("replicas"),
+    )
+    .expect("reopen source KV runtime with replication stopped");
+    let source_replica = source
+        .open_kv_existing(&namespace_two, resource_two)
+        .expect("open source KV Resource")
+        .expect("source KV Replica");
+    source_replica
+        .client()
+        .set("offline", KvValue::Bool(true), None)
+        .await
+        .expect("commit with no scheduler subscribed");
+    let expected_history = source_replica
+        .export_snapshots()
+        .await
+        .expect("source history");
+    assert_eq!(expected_history.len(), baseline.len() + 1);
+    drop(source_replica);
+    drop(source);
+    drop(database_one);
+    drop(database_two);
+    let database_one = EmbeddedDatabase::open(root_one.join("control"))
+        .await
+        .expect("reopen source control");
+    let database_two = EmbeddedDatabase::open(root_two.join("control"))
+        .await
+        .expect("reopen target control");
+    let endpoint_one = bind_endpoint_with_key(&lookup, endpoint_one_key).await;
+    let endpoint_two = bind_endpoint_with_key(&lookup, endpoint_two_key).await;
+    for endpoint in [&endpoint_one, &endpoint_two] {
+        lookup.add_endpoint_info(endpoint.addr());
+    }
+    let runtime_one = build_storage_runtime_with_database(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        &database_one,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application_one,
+        true,
+    )
+    .await;
+    let router_one = runtime_one.router();
     let runtime_two = build_storage_runtime_with_database(
         &root_two,
         &mock_base,
@@ -1500,7 +1592,7 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
         )
         .await;
     }
-    sleep(Duration::from_millis(300)).await;
+    sleep(Duration::from_secs(10)).await;
 
     runtime_one
         .shutdown()
@@ -1538,6 +1630,14 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
             .await
             .expect("read replicated KV history"),
         Some(KvValue::Text("user-two-app-two".to_owned()))
+    );
+    assert_eq!(
+        second_replica
+            .export_snapshots()
+            .await
+            .expect("read replayed KV history"),
+        expected_history,
+        "restart fills missing history without adding a new version of the baseline",
     );
     assert!(
         second_local
@@ -2299,6 +2399,106 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
         "file metadata is present, but Full content is not ready on the second Device: {file_entry:?}"
     );
 
+    // Leave one committed round in both Replicas, then lose all in-memory wakeups.
+    runtime_one
+        .shutdown()
+        .await
+        .expect("stop first filesystem scheduler");
+    runtime_two
+        .shutdown()
+        .await
+        .expect("stop second filesystem scheduler");
+    assert!(matches!(
+        storage_socket_request(
+            http_one,
+            "filesystem-user-one",
+            &filesystem_id,
+            StorageRequest::CreateDir {
+                path: "offline".into()
+            },
+        )
+        .await,
+        StorageResponse::DirectoryCreated { .. }
+    ));
+    let endpoint_one_key = endpoint_one.secret_key().clone();
+    let endpoint_two_key = endpoint_two.secret_key().clone();
+    http_server_one.abort();
+    http_server_two.abort();
+    let _ = http_server_one.await;
+    let _ = http_server_two.await;
+    drop(router_one);
+    drop(router_two);
+    drop(database_one);
+    drop(database_two);
+    endpoint_one.close().await;
+    endpoint_two.close().await;
+
+    let endpoint_one = bind_endpoint_with_key(&lookup, endpoint_one_key).await;
+    let endpoint_two = bind_endpoint_with_key(&lookup, endpoint_two_key).await;
+    for endpoint in [&endpoint_one, &endpoint_two] {
+        lookup.add_endpoint_info(endpoint.addr());
+    }
+    let (database_one, runtime_one) = build_storage_runtime(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+    )
+    .await;
+    let (database_two, runtime_two) = build_storage_runtime(
+        &root_two,
+        &mock_base,
+        Server::new(endpoint_two.clone(), EndpointIdStore::default()),
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+    )
+    .await;
+    let router_one = runtime_one.router();
+    let router_two = runtime_two.router();
+    let (http_one, http_server_one) = serve_storage_router(router_one.clone()).await;
+    let (http_two, http_server_two) = serve_storage_router(router_two.clone()).await;
+    timeout(Duration::from_secs(30), async {
+        loop {
+            if matches!(
+                try_storage_socket_request(
+                    http_two,
+                    "filesystem-user-one",
+                    &filesystem_id,
+                    StorageRequest::Entry {
+                        path: "offline".into()
+                    },
+                )
+                .await,
+                Some(StorageResponse::Entry { .. })
+            ) {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("filesystem startup reconciles metadata without a retained wakeup");
+    assert_eq!(
+        storage_socket_request(
+            http_two,
+            "filesystem-user-one",
+            &filesystem_id,
+            StorageRequest::Entry {
+                path: "notes".into()
+            },
+        )
+        .await,
+        StorageResponse::Entry { entry },
+        "the committed metadata entry is unchanged",
+    );
+
     let selected_connection = endpoint_two
         .connect(endpoint_one.id(), DATA_ALPN)
         .await
@@ -2428,20 +2628,146 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
     runtime_one
         .shutdown()
         .await
-        .expect("stop first Storage runtime");
+        .expect("stop the source before deletion");
+    let resource_uri = format!("/storage/filesystems/{filesystem_id}");
+    let (status, _) = request(
+        &router_one,
+        "DELETE",
+        &resource_uri,
+        "filesystem-user-one",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    let (status, _) = request(
+        &router_two,
+        "GET",
+        &resource_uri,
+        "filesystem-user-one",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "peer still has the Resource");
+
+    let source_key = endpoint_one.secret_key().clone();
+    http_server_one.abort();
+    let _ = http_server_one.await;
+    drop(router_one);
+    drop(database_one);
+    endpoint_one.close().await;
+    let endpoint_one = bind_endpoint_with_key(&lookup, source_key.clone()).await;
+    lookup.add_endpoint_info(endpoint_one.addr());
+    let (database_one, runtime_one) = build_storage_runtime(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+    )
+    .await;
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let (status, _) = request(
+                &router_two,
+                "GET",
+                &resource_uri,
+                "filesystem-user-one",
+                None,
+            )
+            .await;
+            if status == StatusCode::NOT_FOUND {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("restart delivers the pending tombstone to the authorized peer");
+
+    let receipts = DatabaseRuntime::with_shared_control(
+        database_one.storage.clone(),
+        database_one.client(),
+        root_one.join("replicas"),
+    )
+    .expect("open source control store");
+    let delivery = serde_json::to_string(&(
+        endpoint_one.id(),
+        endpoint_two.id(),
+        user_one.to_string(),
+        application.to_string(),
+        "filesystem",
+        &filesystem_id,
+    ))
+    .expect("encode exact tombstone delivery identity");
+    timeout(Duration::from_secs(10), async {
+        while !receipts
+            .tombstone_delivered(&delivery)
+            .await
+            .expect("read delivery receipt")
+        {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("peer acknowledgement becomes durable");
+    drop(receipts);
+
+    let target_key = endpoint_two.secret_key().clone();
+    runtime_one
+        .shutdown()
+        .await
+        .expect("stop the source after acknowledgement");
     runtime_two
         .shutdown()
         .await
-        .expect("stop second Storage runtime");
-    drop(router_one);
-    drop(router_two);
-    http_server_one.abort();
+        .expect("stop the target after acknowledgement");
     http_server_two.abort();
+    let _ = http_server_two.await;
+    drop(router_two);
+    drop(database_one);
+    drop(database_two);
+    endpoint_one.close().await;
+    endpoint_two.close().await;
+
+    let endpoint_one = bind_endpoint_with_key(&lookup, source_key).await;
+    let endpoint_two = bind_endpoint_with_key(&lookup, target_key).await;
+    lookup.add_endpoint_info(endpoint_two.addr());
+    let before_restart = directory.endpoint_lookups.load(Ordering::Relaxed);
+    let (database_one, runtime_one) = build_storage_runtime(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+    )
+    .await;
+    timeout(Duration::from_secs(10), async {
+        while directory.endpoint_lookups.load(Ordering::Relaxed) < before_restart + 3 {
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("restarted source checks local and peer Selection");
+    assert!(
+        timeout(Duration::from_secs(2), endpoint_two.accept())
+            .await
+            .is_err(),
+        "the source must skip acknowledged terminal work after a cold restart",
+    );
+    runtime_one
+        .shutdown()
+        .await
+        .expect("stop the restarted source");
     endpoint_one.close().await;
     endpoint_two.close().await;
     unselected_endpoint.close().await;
     mock_server.abort();
     drop(database_one);
-    drop(database_two);
     fs::remove_dir_all(root).expect("remove test state");
 }

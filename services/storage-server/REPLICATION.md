@@ -10,7 +10,13 @@ Each admitted peer and selected Resource has its own worker. A SQL or KV exchang
 
 A per-peer, kind, and Resource ID session gate serializes incoming and outgoing database sessions. Simultaneous initiation yields to the lower endpoint ID. Incoming work queues rather than being rejected merely because outbound work is active.
 
-Each filesystem Resource has a persistent metadata-sync task. Filesystem content and Residency reads use separate authorized paths. Tombstone delivery is a separate one-shot job. Metadata completion alone does not prove that all content is present locally.
+Each selected filesystem has a metadata worker. Filesystem content and Residency reads use separate authorized paths. Metadata completion alone does not prove that all content is present locally.
+
+## Restart and delivery
+
+Startup loads persisted Selections and the Resource catalogs after trusted policy and approved peer inventory are available. Each admitted live Resource starts with a fresh inventory exchange. Owner history identifies missing batches and retains earlier commits across an interruption. Local commit notifications and filesystem wakeups can be lost on shutdown. Startup recovers the work from owner history. Cancellation or a lost response leaves reconciliation pending until a fresh exchange succeeds or current policy removes admission.
+
+A persisted Resource Tombstone schedules a separate delivery to each authorized peer. The peer applies the Tombstone before it acknowledges delivery. Storage records completion in the Node control store for the exact local endpoint, peer endpoint, namespace, Resource kind, and Resource ID. Startup skips deliveries with a receipt. If the acknowledgement or receipt is lost, Storage retries the idempotent Tombstone. Receipts use a new key in the existing control store. The wire protocol and existing persisted records require no migration.
 
 ## Policy fencing and execution checks
 
