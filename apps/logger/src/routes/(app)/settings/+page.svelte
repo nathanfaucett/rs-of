@@ -30,6 +30,9 @@ async function toggleReminders() {
     <Card><DeviceSettings /></Card>
     <SyncServerSettings account={application} normalizeOrigin={normalizeNodeOrigin} signedIn={application.isAuthenticated} signInBlocked={application.syncMode?.kind === "direct"}>
       <SyncStatus />
+      {#if application.syncError}
+        <Alert tone="warning">{application.syncError}</Alert>
+      {/if}
     </SyncServerSettings>
 
     <Card title="Notifications" description="Control reminders for every log in this browser. Set each log’s schedule in its own settings.">

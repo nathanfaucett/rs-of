@@ -14,7 +14,7 @@ export function storageSqlPeer(
   active: () => boolean,
   resourceId?: string
 ): SqlReplicaPeer {
-  let cachedToken: { value: string; expiresAt: number } | undefined;
+  const cachedTokens = new Map<boolean, { value: string; expiresAt: number }>();
 
   async function connect<T>(
     id: string,
@@ -28,19 +28,19 @@ export function storageSqlPeer(
       async tokenProvider(tokenSignal) {
         try {
           if (!active()) throw new Error("SQL attachment is no longer active");
-          let token = cachedToken;
+          let token = cachedTokens.get(readOnly);
           if (!token || token.expiresAt <= Date.now()) {
             const value = await storage.getRetainedSqlSyncToken(
               readOnly ? ["read"] : ["read", "write"],
               tokenSignal
             );
             token = { value, expiresAt: Date.now() + 30_000 };
-            cachedToken = token;
+            cachedTokens.set(readOnly, token);
           }
           if (!active()) throw new Error("SQL attachment is no longer active");
           return token.value;
         } catch (cause) {
-          cachedToken = undefined;
+          cachedTokens.delete(readOnly);
           tokenFailure = { cause };
           throw cause;
         }
@@ -58,7 +58,7 @@ export function storageSqlPeer(
         checkActive: active,
       });
     } catch (cause) {
-      if (cause instanceof SyncError && cause.code === "auth") cachedToken = undefined;
+      if (cause instanceof SyncError && cause.code === "auth") cachedTokens.delete(readOnly);
       if (tokenFailure && cause instanceof SyncError && cause.code === "auth")
         throw tokenFailure.cause;
       throw cause;

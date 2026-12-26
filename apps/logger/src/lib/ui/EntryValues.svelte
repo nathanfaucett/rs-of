@@ -40,8 +40,10 @@ let {
   {#each fields as field (field.id)}
     {@const value = entry.values[field.id]}
     {@const text = entryValueText(field, value)}
-    <!-- An empty value, such as unused notes, stays out of the record. -->
-    {#if value !== undefined && text !== "" && text !== skipText && (withImages || value.kind !== "image")}
+    {@const visible = value?.kind === "image"
+      ? withImages && value.attachmentIds.length > 0
+      : text !== "" && text !== skipText}
+    {#if value !== undefined && visible}
       <div>
         <dt class="text-xs font-medium text-muted-foreground">{field.label}{field.archived ? " (archived)" : ""}</dt>
         <dd class="mt-1">
