@@ -951,8 +951,7 @@ impl Client {
         statements: Vec<Statement>,
         committing: &mut bool,
     ) -> Result<Vec<QueryResult>, QueryError> {
-        #[cfg(not(any(feature = "postgres", feature = "libsql")))]
-        let _ = committing;
+        *committing = false;
         if statements.is_empty() {
             return Err(QueryError::new(
                 QueryErrorKind::Validation,

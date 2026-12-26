@@ -9,6 +9,10 @@ use ofdb_kv::{
 
 struct Peer(VecDeque<Vec<u8>>);
 
+#[allow(
+    clippy::unused_async_trait_impl,
+    reason = "the sync transport trait requires async methods"
+)]
 impl SyncTransport for Peer {
     type Error = io::Error;
 
@@ -24,6 +28,10 @@ impl SyncTransport for Peer {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::large_futures,
+    reason = "the public history exchange future is large"
+)]
 async fn rejects_trailing_data_in_a_peer_frame() {
     let config = SyncConfig::default();
     let mut hello = encode_frame(&Message::Hello { version: 5 }, config).expect("encode hello");
@@ -40,6 +48,10 @@ async fn rejects_trailing_data_in_a_peer_frame() {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::large_futures,
+    reason = "the public history exchange future is large"
+)]
 async fn applies_frame_and_item_limits_before_publication() {
     let database = Database::in_memory();
     for (config, frame) in [
@@ -73,17 +85,15 @@ async fn applies_frame_and_item_limits_before_publication() {
             "{result:?}"
         );
     }
-    assert!(
-        database
-            .client()
-            .scan_all()
-            .await
-            .expect("read database")
-            .is_empty()
-    );
+    let scanned = database.client().scan_all().await.expect("read database");
+    assert_eq!(scanned, Vec::new());
 }
 
 #[tokio::test]
+#[allow(
+    clippy::large_futures,
+    reason = "the public history exchange future is large"
+)]
 async fn charges_each_frame_and_decoded_selection_to_the_session() {
     for (max_session_bytes, selection) in [(2, None), (16, Some(vec!["a".into()]))] {
         let config = SyncConfig {
@@ -108,6 +118,11 @@ async fn charges_each_frame_and_decoded_selection_to_the_session() {
 
 #[cfg(feature = "redb")]
 #[tokio::test]
+#[allow(
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "one restart fixture covers interrupted publication and retry"
+)]
 async fn interrupted_batch_stays_committed_after_reopen_and_retry() {
     use std::time::Duration;
     use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
@@ -115,13 +130,17 @@ async fn interrupted_batch_stays_committed_after_reopen_and_retry() {
 
     struct Channel(UnboundedSender<Vec<u8>>, UnboundedReceiver<Vec<u8>>);
 
+    #[allow(
+        clippy::unused_async_trait_impl,
+        reason = "the sync transport trait requires async methods"
+    )]
     impl SyncTransport for Channel {
         type Error = io::Error;
 
         async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
             self.0
                 .send(frame)
-                .map_err(|_| io::ErrorKind::BrokenPipe.into())
+                .map_err(|_error| io::ErrorKind::BrokenPipe.into())
         }
 
         async fn receive(&mut self) -> io::Result<Vec<u8>> {

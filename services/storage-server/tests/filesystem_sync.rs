@@ -43,7 +43,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::Mutex,
     task::JoinHandle,
-    time::timeout,
+    time::{advance, pause, resume, timeout},
 };
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -555,9 +555,9 @@ async fn websocket_metadata_deadline_closes_a_stalled_exchange() {
         hello
     );
 
-    tokio::time::pause();
-    tokio::time::advance(Duration::from_secs(121)).await;
-    tokio::time::resume();
+    pause();
+    advance(Duration::from_secs(121)).await;
+    resume();
 
     assert!(matches!(
         timeout(Duration::from_secs(5), client.next_message())

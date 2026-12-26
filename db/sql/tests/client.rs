@@ -375,6 +375,10 @@ fn fresh_replica_retains_generated_uuid_keys_from_history() {
 
 #[cfg(all(feature = "in-memory", feature = "validated-history"))]
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one session fixture covers generated keys and later peer edits"
+)]
 async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
     use history_transport::{Channel, unbounded_channel};
     use ofdb_sql::history::{SessionConfig, SyncError, SyncManifest, SyncRole};
