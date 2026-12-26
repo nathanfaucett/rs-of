@@ -1,5 +1,7 @@
 #[cfg(feature = "postgres")]
 use core::slice::from_ref;
+#[cfg(feature = "libsql")]
+use std::path::Path;
 #[cfg(all(unix, feature = "remote"))]
 use std::path::PathBuf;
 use std::{fmt, time::Duration};
@@ -23,7 +25,7 @@ use tokio::sync::Mutex;
 use value::{FromRow, Row, Value};
 
 #[cfg(feature = "libsql")]
-use crate::libsql_backend::{LibsqlBackend, LibsqlTransaction};
+use crate::libsql_backend::{LibsqlBackend, LibsqlTransaction, unsupported as libsql_unsupported};
 
 /// A query client for embedded or remote databases.
 ///
@@ -171,9 +173,7 @@ impl Transaction {
                 #[cfg(feature = "postgres")]
                 TransactionBackend::Postgres(_) => Err(unsupported("native read limits")),
                 #[cfg(feature = "libsql")]
-                TransactionBackend::Libsql(_) => {
-                    Err(crate::libsql_backend::unsupported("native read limits"))
-                }
+                TransactionBackend::Libsql(_) => Err(libsql_unsupported("native read limits")),
                 #[cfg(feature = "remote")]
                 TransactionBackend::Remote(_) => Err(QueryError::new(
                     QueryErrorKind::Unsupported,
@@ -219,9 +219,9 @@ impl Transaction {
                         Ok(Vec::new())
                     }
                     #[cfg(feature = "libsql")]
-                    TransactionBackend::Libsql(_) => Err(crate::libsql_backend::unsupported(
-                        "CRDT conflict inspection",
-                    )),
+                    TransactionBackend::Libsql(_) => {
+                        Err(libsql_unsupported("CRDT conflict inspection"))
+                    }
                     #[cfg(feature = "remote")]
                     TransactionBackend::Remote(transaction) => {
                         transaction.lock().await.row_conflicts(table, key).await
@@ -268,9 +268,9 @@ impl Transaction {
                         Ok(Vec::new())
                     }
                     #[cfg(feature = "libsql")]
-                    TransactionBackend::Libsql(_) => Err(crate::libsql_backend::unsupported(
-                        "CRDT conflict inspection",
-                    )),
+                    TransactionBackend::Libsql(_) => {
+                        Err(libsql_unsupported("CRDT conflict inspection"))
+                    }
                     #[cfg(feature = "remote")]
                     TransactionBackend::Remote(transaction) => {
                         transaction
@@ -580,7 +580,7 @@ impl Client {
     ///
     /// Returns an error for an invalid path, incompatible file, or storage failure.
     #[cfg(feature = "libsql")]
-    pub async fn open_libsql(path: impl AsRef<std::path::Path>) -> Result<Self, QueryError> {
+    pub async fn open_libsql(path: impl AsRef<Path>) -> Result<Self, QueryError> {
         Ok(Self {
             backend: Backend::Libsql(LibsqlBackend::open(path.as_ref()).await?),
             request_deadline: None,
@@ -661,9 +661,7 @@ impl Client {
                         Ok(Vec::new())
                     }
                     #[cfg(feature = "libsql")]
-                    Backend::Libsql(_) => Err(crate::libsql_backend::unsupported(
-                        "CRDT conflict inspection",
-                    )),
+                    Backend::Libsql(_) => Err(libsql_unsupported("CRDT conflict inspection")),
                     #[cfg(feature = "remote")]
                     Backend::Remote(client) => client.row_conflicts(table, key).await,
                 }
@@ -707,9 +705,7 @@ impl Client {
                         Ok(vec![Vec::new(); keys.len()])
                     }
                     #[cfg(feature = "libsql")]
-                    Backend::Libsql(_) => Err(crate::libsql_backend::unsupported(
-                        "CRDT conflict inspection",
-                    )),
+                    Backend::Libsql(_) => Err(libsql_unsupported("CRDT conflict inspection")),
                     #[cfg(feature = "remote")]
                     Backend::Remote(client) => client.row_conflicts_batch(table, keys).await,
                 }
@@ -750,9 +746,7 @@ impl Client {
                         Ok(Vec::new())
                     }
                     #[cfg(feature = "libsql")]
-                    Backend::Libsql(_) => Err(crate::libsql_backend::unsupported(
-                        "CRDT conflict inspection",
-                    )),
+                    Backend::Libsql(_) => Err(libsql_unsupported("CRDT conflict inspection")),
                     #[cfg(feature = "remote")]
                     Backend::Remote(client) => client.row_conflict_values(table, key).await,
                 }
@@ -791,9 +785,7 @@ impl Client {
                     #[cfg(feature = "postgres")]
                     Backend::Postgres(_) => Err(unsupported("conflict resolution")),
                     #[cfg(feature = "libsql")]
-                    Backend::Libsql(_) => {
-                        Err(crate::libsql_backend::unsupported("conflict resolution"))
-                    }
+                    Backend::Libsql(_) => Err(libsql_unsupported("conflict resolution")),
                     #[cfg(feature = "remote")]
                     Backend::Remote(client) => client.resolve_row(table, key, values).await,
                 }

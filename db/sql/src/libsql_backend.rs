@@ -1,8 +1,12 @@
-use std::{path::Path, sync::Arc};
+use std::{
+    path::{Path, absolute},
+    sync::Arc,
+};
 
 use libsql::{Builder, Database, Transaction, params_from_iter};
 use query::{QueryError, QueryErrorKind, QueryResult, QueryResultColumn, Statement};
 use schema::SchemaSnapshot;
+use tokio::{runtime::Handle, task::spawn_blocking};
 use value::{Row, Value};
 
 use crate::libsql_schema;
@@ -17,35 +21,43 @@ pub struct LibsqlBackend {
 impl LibsqlBackend {
     pub async fn open(path: &Path) -> Result<Self, QueryError> {
         // Absolute paths have no SQLite URI or in-memory interpretation.
-        let path = std::path::absolute(path)
-            .map_err(|_| QueryError::new(QueryErrorKind::Validation, "invalid libSQL path"))?;
+        let path = absolute(path).map_err(|_source| {
+            QueryError::new(QueryErrorKind::Validation, "invalid libSQL path")
+        })?;
         let path = path
             .to_str()
             .ok_or_else(|| unsupported("non-UTF-8 paths"))?;
-        let database = Builder::new_local(path).build().await.map_err(error)?;
+        let database = Builder::new_local(path)
+            .build()
+            .await
+            .map_err(|source| error(&source))?;
         let backend = Self {
             database: Arc::new(database),
             local: true,
         };
         let database = Arc::clone(&backend.database);
         dispatch(true, async move {
-            let connection = database.connect().map_err(error)?;
+            let connection = database.connect().map_err(|source| error(&source))?;
             // Decode the catalog before setting any file options.
             connection
                 .query("SELECT name FROM sqlite_schema LIMIT 1", ())
                 .await
-                .map_err(error)?
+                .map_err(|source| error(&source))?
                 .next()
                 .await
-                .map_err(error)?;
+                .map_err(|source| error(&source))?;
             let mut rows = connection
                 .query("PRAGMA journal_mode = WAL", ())
                 .await
-                .map_err(error)?;
-            let mode = rows.next().await.map_err(error)?.ok_or_else(wal_required)?;
+                .map_err(|source| error(&source))?;
+            let mode = rows
+                .next()
+                .await
+                .map_err(|source| error(&source))?
+                .ok_or_else(wal_required)?;
             if !mode
                 .get::<String>(0)
-                .map_err(error)?
+                .map_err(|source| error(&source))?
                 .eq_ignore_ascii_case("wal")
             {
                 return Err(wal_required());
@@ -58,7 +70,7 @@ impl LibsqlBackend {
 
     pub async fn connect(url: &str, token: &str) -> Result<Self, QueryError> {
         let url = url::Url::parse(url)
-            .map_err(|_| QueryError::new(QueryErrorKind::Validation, "invalid libSQL URL"))?;
+            .map_err(|_source| QueryError::new(QueryErrorKind::Validation, "invalid libSQL URL"))?;
         let allowed = match url.scheme() {
             "https" => true,
             "http" => token.is_empty() && matches!(url.host_str(), Some("127.0.0.1" | "[::1]")),
@@ -76,7 +88,7 @@ impl LibsqlBackend {
         let database = Builder::new_remote(url.into(), token.into())
             .build()
             .await
-            .map_err(error)?;
+            .map_err(|source| error(&source))?;
         let backend = Self {
             database: Arc::new(database),
             local: false,
@@ -88,16 +100,19 @@ impl LibsqlBackend {
     pub async fn transaction(&self) -> Result<LibsqlTransaction, QueryError> {
         let database = Arc::clone(&self.database);
         let transaction = dispatch(self.local, async move {
-            let connection = database.connect().map_err(error)?;
-            let transaction = connection.transaction().await.map_err(error)?;
+            let connection = database.connect().map_err(|source| error(&source))?;
+            let transaction = connection
+                .transaction()
+                .await
+                .map_err(|source| error(&source))?;
             // BEGIN is deferred. Read the catalog to pin a snapshot before returning.
             transaction
                 .query("SELECT name FROM sqlite_schema LIMIT 1", ())
                 .await
-                .map_err(error)?
+                .map_err(|source| error(&source))?
                 .next()
                 .await
-                .map_err(error)?;
+                .map_err(|source| error(&source))?;
             Ok(transaction)
         })
         .await?;
@@ -196,7 +211,7 @@ impl LibsqlTransaction {
                 let mut rows = tx
                     .query(&compiled.sql, params_from_iter(params))
                     .await
-                    .map_err(error)?;
+                    .map_err(|source| error(&source))?;
                 let columns = (0..rows.column_count())
                     .map(|index| {
                         let name = rows.column_name(index).ok_or_else(|| {
@@ -210,9 +225,13 @@ impl LibsqlTransaction {
                     })
                     .collect::<Result<Vec<_>, _>>()?;
                 let mut result = Vec::new();
-                while let Some(row) = rows.next().await.map_err(error)? {
+                while let Some(row) = rows.next().await.map_err(|source| error(&source))? {
                     let values = (0..rows.column_count())
-                        .map(|index| row.get_value(index).map(decode).map_err(error))
+                        .map(|index| {
+                            row.get_value(index)
+                                .map(decode)
+                                .map_err(|source| error(&source))
+                        })
                         .collect::<Result<Vec<_>, _>>()?;
                     result.push(Row::new(values));
                 }
@@ -231,11 +250,13 @@ impl LibsqlTransaction {
         let local = self.local;
         dispatch(local, async move {
             if local {
-                tx.commit().await.map_err(error)
+                tx.commit().await.map_err(|source| error(&source))
             } else {
                 // Require the server's COMMIT result. The SDK's commit helper can skip a
                 // missing baton and report success without sending COMMIT.
-                tx.execute("COMMIT", ()).await.map_err(error)?;
+                tx.execute("COMMIT", ())
+                    .await
+                    .map_err(|source| error(&source))?;
                 Ok(())
             }
         })
@@ -248,10 +269,9 @@ impl LibsqlTransaction {
 
     pub async fn rollback(self) -> Result<(), QueryError> {
         if let Some(tx) = self.transaction {
-            return dispatch(
-                self.local,
-                async move { tx.rollback().await.map_err(error) },
-            )
+            return dispatch(self.local, async move {
+                tx.rollback().await.map_err(|source| error(&source))
+            })
             .await;
         }
         // A failed or cancelled operation has dropped or retained exclusive ownership of
@@ -265,11 +285,11 @@ async fn dispatch<T: Send + 'static>(
     operation: impl Future<Output = Result<T, QueryError>> + Send + 'static,
 ) -> Result<T, QueryError> {
     if local {
-        let runtime = tokio::runtime::Handle::current();
-        let worker = tokio::task::spawn_blocking(move || runtime.block_on(operation));
-        return worker
-            .await
-            .map_err(|_| QueryError::new(QueryErrorKind::Internal, "libSQL worker failed"))?;
+        let runtime = Handle::current();
+        let worker = spawn_blocking(move || runtime.block_on(operation));
+        return worker.await.map_err(|_source| {
+            QueryError::new(QueryErrorKind::Internal, "libSQL worker failed")
+        })?;
     }
     operation.await
 }
@@ -310,11 +330,11 @@ pub fn unsupported(operation: &str) -> QueryError {
     )
 }
 
-pub fn error(error: libsql::Error) -> QueryError {
+pub fn error(error: &libsql::Error) -> QueryError {
     let kind = match error {
         libsql::Error::SqliteFailure(code, _) | libsql::Error::RemoteSqliteFailure(_, code, _) => {
             // SQLite stores the primary result code in the low byte.
-            match code & 0xff {
+            match *code & 0xff {
                 1 | 20 | 25 => QueryErrorKind::Validation,
                 5 | 6 | 19 => QueryErrorKind::Rejected,
                 11 | 26 => QueryErrorKind::Protocol,

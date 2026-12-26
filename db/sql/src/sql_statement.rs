@@ -132,6 +132,10 @@ impl CompiledStatement {
         )
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "keep the SQL clause order in one renderer"
+    )]
     fn select(&mut self, select: &QuerySelect) -> Result<String, QueryError> {
         let mut projection = Vec::new();
         for (index, column) in select.projection.iter().enumerate() {
@@ -358,6 +362,10 @@ impl CompiledStatement {
         }
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "keep the SQL clause order in one renderer"
+    )]
     fn ddl(&self, ddl: &DataDefinition) -> Result<String, QueryError> {
         match ddl {
             DataDefinition::CreateTable {

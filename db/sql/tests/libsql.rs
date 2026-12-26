@@ -1,5 +1,7 @@
 #![cfg(all(feature = "libsql", feature = "sql"))]
 
+use std::{env, fs};
+
 use ofdb_sql::{Client, ErrorKind, Migration, Value};
 
 #[tokio::test]
@@ -24,7 +26,7 @@ async fn local_file_round_trip() {
 #[tokio::test]
 #[ignore = "requires a clean sqld namespace at OF_TEST_LIBSQL_URL"]
 async fn network_round_trip() {
-    let url = std::env::var("OF_TEST_LIBSQL_URL").expect("sqld URL");
+    let url = env::var("OF_TEST_LIBSQL_URL").expect("sqld URL");
     let client = Client::connect_libsql(&url, "")
         .await
         .expect("connect to sqld");
@@ -97,12 +99,12 @@ async fn rejects_incompatible_file_without_replacing_it() {
     let root = tempfile::tempdir().expect("temporary directory");
     let path = root.path().join("incompatible.db");
     let bytes = b"incompatible storage file";
-    std::fs::write(&path, bytes).expect("write file");
+    fs::write(&path, bytes).expect("write file");
     let error = Client::open_libsql(&path)
         .await
         .expect_err("reject incompatible file");
     assert_eq!(error.kind, ErrorKind::Protocol);
-    assert_eq!(std::fs::read(path).expect("read original file"), bytes);
+    assert_eq!(fs::read(path).expect("read original file"), bytes);
 }
 
 #[tokio::test]
