@@ -63,7 +63,7 @@ pub struct SyncQuery {
 #[utoipa::path(
     get,
     path = "/storage/filesystems/{filesystem_id}/sync",
-    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.",
+    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.",
     params(
         ("filesystem_id" = String, Path, description = "Filesystem ID in the verified User/Application namespace"),
         ("Upgrade" = String, Header, description = "websocket"),
@@ -206,11 +206,17 @@ impl Access {
             self.id,
         )
         .await
-        .map_err(|_| Error::PermissionDenied)?;
+        .map_err(|status| {
+            if status == StatusCode::SERVICE_UNAVAILABLE {
+                Error::Offline
+            } else {
+                Error::PermissionDenied
+            }
+        })?;
         if scope != self.scope || subject != self.subject {
             return Err(Error::PermissionDenied);
         }
-        self.check_local_copy().map_err(|_| Error::PermissionDenied)
+        self.check_local_copy().map_err(|_| Error::Offline)
     }
 }
 
@@ -355,6 +361,7 @@ async fn serve(
         result = &mut exchange => {
             let (code, reason) = match result {
                 Ok(()) => (close_code::NORMAL, String::new()),
+                Err(error @ Error::PermissionDenied) => (close_code::POLICY, error.to_string()),
                 Err(error @ Error::ContentIntegrity) => (close_code::INVALID, error.to_string()),
                 Err(_) => return,
             };

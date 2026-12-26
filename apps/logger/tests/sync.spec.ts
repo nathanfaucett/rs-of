@@ -818,24 +818,39 @@ test("Logger restores a photo after the source browser closes and merges offline
 
     const download = Promise.withResolvers<void>();
     let downloadBlocked = false;
+    let sqlInterrupted = false;
     const photoProfile = await createSignedInProfile(
       browser,
       adminName,
       adminPassword,
       selectionRequests,
       contexts,
-      (page) =>
-        page.routeWebSocket(
+      async (page) => {
+        await page.routeWebSocket(/\/storage\/sync\/ws/, (route) => {
+          const server = route.connectToServer();
+          if (sqlInterrupted) return;
+          server.onMessage(async () => {
+            if (sqlInterrupted) return;
+            sqlInterrupted = true;
+            await route.close({ code: 1011 });
+            await server.close({ code: 1011 });
+          });
+        });
+        await page.routeWebSocket(
           (url) => url.searchParams.get("mode") === "download",
           (route) => {
             const server = route.connectToServer();
-            server.onMessage(async (frame) => {
+            if (downloadBlocked) return;
+            server.onMessage(async () => {
+              if (downloadBlocked) return;
               downloadBlocked = true;
               await download.promise;
-              route.send(frame);
+              await route.close({ code: 1011 });
+              await server.close({ code: 1011 });
             });
           }
-        )
+        );
+      }
     );
     await photoProfile.page.getByRole("link", { name: /^Meals/ }).click();
     const restoredImage = photoProfile.page.getByRole("img", { name: "Attachment", exact: true });
@@ -850,6 +865,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     } finally {
       download.resolve();
     }
+    expect(sqlInterrupted).toBe(true);
     await expect(restoredImage).toBeVisible({ timeout: 60_000 });
     await restoredImage.click();
     const details = photoProfile.page.getByRole("dialog");

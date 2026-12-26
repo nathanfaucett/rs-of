@@ -3,6 +3,8 @@ import type { StorageClient } from "@ofsdk/storage-client";
 import { type AttachOptions, SyncClient, SyncError } from "@ofsdk/storage-sync-client";
 import type { SqlFreshness } from "./sql-freshness.js";
 
+import { syncFailure, waitForSyncRetry } from "./sync-retry.js";
+
 export type SqlNamedSyncStatus =
   | { status: "connecting" | "idle" | "syncing" | "synced" }
   | { status: "error"; error: Error };
@@ -21,7 +23,7 @@ export function storageSqlPeer(
     id: string,
     readOnly: boolean,
     attach: (client: SyncClient, options: Omit<AttachOptions, "direction">) => Promise<T>
-  ): Promise<T> {
+  ): Promise<{ result: T; attempt: AbortSignal }> {
     const attempt = AbortSignal.any([signal, AbortSignal.timeout(135_000)]);
     let tokenFailure: { cause: unknown } | undefined;
     const client = new SyncClient({
@@ -48,7 +50,7 @@ export function storageSqlPeer(
       },
     });
     try {
-      return await attach(client, {
+      const result = await attach(client, {
         identity: {
           storeId: id,
           replicaId: crypto.randomUUID(),
@@ -58,7 +60,9 @@ export function storageSqlPeer(
         signal: attempt,
         checkActive: active,
       });
+      return { result, attempt };
     } catch (cause) {
+      attempt.throwIfAborted();
       if (cause instanceof SyncError && cause.code === "auth") cachedTokens.delete(readOnly);
       if (tokenFailure && cause instanceof SyncError && cause.code === "auth")
         throw tokenFailure.cause;
@@ -74,8 +78,8 @@ export function storageSqlPeer(
       if (existing || !create) return existing?.id;
       return (await storage.ensureDatabase({ creationKey: name, name }, signal)).id;
     },
-    open(id, intent, publication) {
-      return connect(id, intent === "pull", async (client, options) => {
+    async open(id, intent, publication) {
+      const { result, attempt } = await connect(id, intent === "pull", async (client, options) => {
         const session = await (async () => {
           switch (intent) {
             case "sync": {
@@ -107,18 +111,43 @@ export function storageSqlPeer(
           }
         })();
         return {
-          send: (frame) => session.session.send(frame),
+          send: (frame: Uint8Array) => session.session.send(frame),
           receive: () => session.session.receive(),
           close: () => session.session.close(),
           failure: () => session.session.failure,
           receipt: session.receipt,
         };
       });
+      return {
+        ...result,
+        send(frame) {
+          attempt.throwIfAborted();
+          result.send(frame);
+        },
+        async receive() {
+          try {
+            return await result.receive();
+          } catch (cause) {
+            attempt.throwIfAborted();
+            throw cause;
+          }
+        },
+        failure: () => (attempt.aborted ? attempt.reason : result.failure()),
+        async receipt() {
+          try {
+            return await result.receipt();
+          } catch (cause) {
+            attempt.throwIfAborted();
+            throw cause;
+          }
+        },
+      };
     },
-    resolve(id, publication: SqlPublication) {
-      return connect(id, false, (client, options) =>
+    async resolve(id, publication: SqlPublication) {
+      const { result } = await connect(id, false, (client, options) =>
         client.resolvePublication({ ...options, publication })
       );
+      return result;
     },
   };
 }
@@ -148,7 +177,7 @@ export function watchSqlSync(
   let running: Promise<void> | undefined;
   let closed = false;
   let retries = 0;
-  const active = () => !closed && peer.active();
+  const active = () => !retrySignal.aborted && peer.active();
   const report = (status: SqlNamedSyncStatus) => {
     if (active()) onStatus(status);
   };
@@ -197,19 +226,19 @@ export function watchSqlSync(
             error:
               cause instanceof Error ? cause : new Error("SQL synchronization failed", { cause }),
           });
-          if (!active()) continue;
-          const delay = Math.min(250 * 2 ** Math.min(retries, 7), 30_000);
-          retries++;
-          await new Promise<void>((resolve) => {
-            const finish = () => {
-              clearTimeout(timer);
-              retrySignal.removeEventListener("abort", finish);
-              resolve();
-            };
-            const timer = setTimeout(finish, delay * (0.5 + Math.random() * 0.5));
-            retrySignal.addEventListener("abort", finish, { once: true });
-            if (retrySignal.aborted) finish();
-          });
+          const kind = syncFailure(cause);
+          if (kind === "access") {
+            stop();
+            break;
+          }
+          const wait =
+            kind === "transient" && active() ? waitForSyncRetry(retries++, retrySignal) : undefined;
+          if (wait === undefined) {
+            pending = false;
+            retries = 0;
+            break;
+          }
+          await wait;
           if (active()) pending = true;
         }
       }

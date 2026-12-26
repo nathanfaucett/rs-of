@@ -56,23 +56,38 @@ export type FileSystemSyncTarget =
   | { mode: "upload" | "download"; path: string };
 
 export interface StorageFileSystemFrames {
+  readonly failure?: Error;
   send(frame: Uint8Array): Promise<void>;
   receive(): Promise<Uint8Array>;
   canApply(): boolean;
   close(): void;
 }
 
-export class DatabaseOperationError extends Error {
+export class StorageOperationError extends Error {
   readonly status: number;
-  constructor(status: number) {
-    super(`Database operation failed: ${status}`);
-    this.name = "DatabaseOperationError";
+  constructor(status: number, message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "StorageOperationError";
     this.status = status;
   }
 }
 
+export class DatabaseOperationError extends StorageOperationError {
+  constructor(status: number) {
+    super(status, `Database operation failed: ${status}`);
+    this.name = "DatabaseOperationError";
+  }
+}
+
+export class StorageUnavailableError extends Error {
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options);
+    this.name = "StorageUnavailableError";
+  }
+}
+
 function storageUnavailable(cause: Error): Error {
-  return new Error(
+  return new StorageUnavailableError(
     "Storage service is unavailable. Check the Node status and connection, then retry.",
     { cause }
   );
@@ -504,7 +519,11 @@ export class ScopedStorage {
         )
         .catch((error) => {
           if (error instanceof ResponseError)
-            throw new Error(`File System lookup failed: ${error.response.status}`);
+            throw new StorageOperationError(
+              error.response.status,
+              `File System lookup failed: ${error.response.status}`
+            );
+          if (error instanceof FetchError) throw storageUnavailable(error);
           throw error;
         });
       const resource = await response.value().catch(() => undefined);
@@ -605,9 +624,11 @@ export class StorageClient extends ScopedStorage {
     const socket = new WebSocket(url.href);
     const frames = fileSystemFrames(socket, signal);
     try {
-      await opened(socket, signal);
+      await opened(socket, signal).catch((cause) => {
+        signal.throwIfAborted();
+        throw storageUnavailable(cause);
+      });
       signal.throwIfAborted();
-      if (!frames.canApply()) throw new Error("Storage File System sync socket opening failed");
       return frames;
     } catch (error) {
       frames.close();
@@ -697,9 +718,11 @@ async function requestStorageToken(
     )
     .catch((error: unknown) => {
       if (error instanceof IdpResponseError)
-        throw new Error(`Storage token exchange failed: ${error.response.status}`, {
-          cause: error,
-        });
+        throw new StorageOperationError(
+          error.response.status,
+          `Storage token exchange failed: ${error.response.status}`,
+          { cause: error }
+        );
       if (error instanceof IdpFetchError) throw storageUnavailable(error);
       throw error;
     });

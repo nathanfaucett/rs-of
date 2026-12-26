@@ -1,6 +1,6 @@
 import type { FileSystem, SyncTransport } from "@ofsdk/file-system";
 import type { FileSystemSyncTarget, StorageClient } from "@ofsdk/storage-client";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { watchStorageFileSystem } from "./storage-fs-sync.js";
 
 class FakeFileSystem {
@@ -101,4 +101,36 @@ describe("watchStorageFileSystem", () => {
     ]);
     controller.abort();
   });
+});
+
+it("retries a timed-out File System exchange without another local edit", async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  try {
+    const fileSystem = new FakeFileSystem();
+    const open = vi
+      .fn()
+      .mockRejectedValueOnce(new DOMException("Exchange timed out", "TimeoutError"))
+      .mockResolvedValue(fakeConnection());
+    const watcher = watchStorageFileSystem(
+      { fileSystem: fileSystem as unknown as FileSystem },
+      {
+        ensureFileSystem: async () => ({ id: "resource" }),
+        openFileSystemSync: open,
+      } as unknown as StorageClient,
+      controller.signal,
+      () => controller.signal.throwIfAborted()
+    );
+
+    await vi.advanceTimersByTimeAsync(100);
+    expect(open).toHaveBeenCalledTimes(1);
+    fileSystem.listener?.();
+    fileSystem.listener?.();
+    await vi.advanceTimersByTimeAsync(250);
+    await watcher.finished();
+    expect(open).toHaveBeenCalledTimes(2);
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+  }
 });

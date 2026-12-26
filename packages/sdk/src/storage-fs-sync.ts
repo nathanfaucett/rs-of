@@ -1,6 +1,7 @@
 import type { FileSystem, SyncTransport } from "@ofsdk/file-system";
 import type { FileSystemSyncTarget, StorageClient } from "@ofsdk/storage-client";
 import type { FileSystemSyncStatus } from "./fs-sync.js";
+import { syncFailure, waitForSyncRetry } from "./sync-retry.js";
 
 export type AttachFileSystemOptions = {
   fileSystem: FileSystem;
@@ -20,15 +21,18 @@ async function receipt(frames: SyncTransport) {
 export function watchStorageFileSystem(
   { fileSystem, onStatus, onSync }: AttachFileSystemOptions,
   client: StorageClient,
-  signal: AbortSignal,
+  loginSignal: AbortSignal,
   requireActive: () => void
 ): { finished: () => Promise<void>; verify: () => void } {
+  const lifetime = new AbortController();
+  const signal = AbortSignal.any([loginSignal, lifetime.signal]);
   let pending = false;
   let running: Promise<void> | undefined;
   let verifyAll = true;
   const confirmed = new Map<string, string>();
   const active = () => {
     try {
+      signal.throwIfAborted();
       requireActive();
       return true;
     } catch {
@@ -48,7 +52,8 @@ export function watchStorageFileSystem(
       exchange: (frames: SyncTransport) => Promise<void>
     ) {
       requireActive();
-      const connection = await client.openFileSystemSync(id, target, attempt());
+      const sessionSignal = attempt();
+      const connection = await client.openFileSystemSync(id, target, sessionSignal);
       try {
         requireActive();
         await exchange({
@@ -56,6 +61,9 @@ export function watchStorageFileSystem(
           canApply: () => active() && connection.canApply(),
         });
         requireActive();
+      } catch (cause) {
+        sessionSignal.throwIfAborted();
+        throw connection.failure ?? cause;
       } finally {
         connection.close();
       }
@@ -111,7 +119,9 @@ export function watchStorageFileSystem(
               }
             } catch (cause) {
               requireActive();
-              failure ??= { cause };
+              const kind = syncFailure(cause);
+              if (kind === "access") throw cause;
+              if (!failure || kind === "transient") failure = { cause };
             }
           }
         }
@@ -124,11 +134,13 @@ export function watchStorageFileSystem(
   }
 
   async function drain() {
+    let retries = 0;
     try {
       while (pending && active()) {
         pending = false;
         try {
           await round();
+          retries = 0;
           if (active() && !pending) onStatus?.({ status: "synced" });
         } catch (cause) {
           if (active())
@@ -137,6 +149,20 @@ export function watchStorageFileSystem(
               error:
                 cause instanceof Error ? cause : new Error("File System sync failed", { cause }),
             });
+          const kind = syncFailure(cause);
+          if (active()) onSync?.();
+          if (kind === "access") {
+            lifetime.abort();
+            break;
+          }
+          const wait = kind === "transient" ? waitForSyncRetry(retries++, signal) : undefined;
+          if (wait !== undefined) {
+            await wait;
+            pending = true;
+          } else {
+            pending = false;
+          }
+          continue;
         }
         if (active()) onSync?.();
       }
@@ -160,6 +186,13 @@ export function watchStorageFileSystem(
     unwatchLocal = fileSystem.onMetadataChange(sync);
     if (typeof window !== "undefined") {
       for (const event of events) window.addEventListener(event, sync, { signal });
+      globalThis.document?.addEventListener(
+        "visibilitychange",
+        () => {
+          if (document.visibilityState === "visible") sync();
+        },
+        { signal }
+      );
     }
   } catch (cause) {
     stop();

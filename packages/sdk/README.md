@@ -114,7 +114,9 @@ Only the inviting device reviews a key. The joining device admits that key when 
 
 Call `sdk.attachFileSystem({ fileSystem, onStatus?, onSync? })` after sign-in and consent. Pass the same persistent `FileSystem.open(name, { peerId })` handle that the app uses offline. Use a stable peer ID encoded as a raw Ed25519 public key in lowercase hex. It labels File System metadata and does not grant access or Device approval. Storage resolves the exact name in the verified User/Application namespace. The adapter exchanges KV metadata, then transfers missing file revisions through the existing `offs` read-only file sessions. No local file is removed by detach or sign-out.
 
-The attachment runs its first exchange and then wakes on browser reconnect, focus, page show, and local File System writes through `FileSystem.onMetadataChange`; no application wake call is needed. `onSync` can trigger another local read if content was pending. Await `detach()` before closing the caller-owned handle. See [Storage sync architecture](../../services/storage-service/docs/sync-architecture.md) for the transport boundary and limits.
+The attachment runs its first exchange and then wakes on browser reconnect, focus, page show, return to visibility, and local File System writes through `FileSystem.onMetadataChange`; no application wake call is needed. `onSync` can trigger another local read if content was pending. Await `detach()` before closing the caller-owned handle. See [Storage sync architecture](../../services/storage-service/docs/sync-architecture.md) for the transport boundary and limits.
+
+Signed-in SQL and File System attachments run one exchange at a time. After a transient failure, they retry up to eight times with increasing delays capped at 30 seconds. Another wake can start a new round after the retry limit. Access denial retires the attachment. Validation failures report an error and do not start automatic retries. If a browser cannot read the status of a failed WebSocket upgrade, the attachment treats it as a transport failure and applies the same retry limit.
 
 ## Direct-peer File System sync
 

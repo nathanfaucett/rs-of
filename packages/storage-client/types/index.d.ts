@@ -15,14 +15,21 @@ export type FileSystemSyncTarget = {
     path: string;
 };
 export interface StorageFileSystemFrames {
+    readonly failure?: Error;
     send(frame: Uint8Array): Promise<void>;
     receive(): Promise<Uint8Array>;
     canApply(): boolean;
     close(): void;
 }
-export declare class DatabaseOperationError extends Error {
+export declare class StorageOperationError extends Error {
     readonly status: number;
+    constructor(status: number, message: string, options?: ErrorOptions);
+}
+export declare class DatabaseOperationError extends StorageOperationError {
     constructor(status: number);
+}
+export declare class StorageUnavailableError extends Error {
+    constructor(message: string, options?: ErrorOptions);
 }
 export type StorageRequest = {
     type: "read";
