@@ -35,7 +35,8 @@ This is not the remote file operation socket and does not require Device Selecti
 Storage maps SQL WebSocket intents to the SQL history session. Storage retains
 Resource authorization and checks it before acknowledging attachment, during
 exchange, and at the guarded write. SQL owns staging and receipts; Storage sends
-the existing acknowledgment only after SQL reports success.
+the existing acknowledgment only after SQL reports success. Storage starts the
+WebSocket close handshake after its final response so the peer can receive it.
 
 The `sync` feature mounts a binary WebSocket route for Storage SQL synchronization. Its v1 framing carries a Hello/Attach handshake and opaque SQL v7 messages with Postcard encoding and CRC32 integrity checks.
 

@@ -1220,6 +1220,10 @@ impl Fixture {
             panic!("expected revision for delivered snapshot");
         };
         assert_eq!(revision, revision_of(snapshot).await);
+        let close = timeout(Duration::from_secs(5), transport.0.next())
+            .await
+            .expect("snapshot session sends a close frame");
+        assert!(matches!(close, Some(Ok(Message::Close(_)))), "{close:?}");
         revision
     }
 }
