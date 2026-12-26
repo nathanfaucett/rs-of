@@ -59,3 +59,26 @@ pub struct SqlResponse {
 pub struct DatabaseFailure {
     pub code: &'static str,
 }
+
+#[derive(Debug, Deserialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SqlChangesRequest {
+    #[cfg_attr(feature = "utoipa", schema(min_items = 1, max_items = 128))]
+    pub database_ids: Vec<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+pub struct SqlChangesResponse {
+    /// Watermarks for readable Resources. Absent entries are inaccessible.
+    pub watermarks: Vec<SqlChangeWatermark>,
+}
+
+#[derive(Debug, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase")]
+pub struct SqlChangeWatermark {
+    pub database_id: String,
+    pub watermark: String,
+}

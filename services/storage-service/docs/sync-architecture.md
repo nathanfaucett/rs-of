@@ -62,6 +62,8 @@ Use `ResolvePublication` (15) with the same attach fields and tuple to stop an u
 
 Publication and cancellation receipts are Resource-local opaque SQL storage, not SQL tables exposed to queries or data exported by history sync. They persist with the physical copy and are not pruned. Receipt lookup and resolution can reopen a cold Replica without registering it. Resolution does not change SQL history. Existing publication receipts and wire tags are unchanged, and no migration is needed. Update Storage to use resolution; clients do not fall back to receipt lookup or ordinary sync.
 
+The SDK checks SQL Resource watermarks in batches once per minute per visible browser session. It also checks on reconnect and foreground return. Storage requires database read authorization and checks access to each requested Resource. Each watermark uses the existing native commit signal and changes when the server reopens a copy. Checks read no SQL history. The SDK keeps the watermark observed before a successful exchange so that writes during the exchange cannot be missed. This can trigger one extra exchange after a local publication. No persisted data or SQL wire format changes.
+
 The generated Rust Storage API client contains the HTTP APIs and models. TypeScript packages contain a raw WebSocket session and SQL owner adapter code. Their presence does not qualify every browser application flow.
 
 ### WebSocket filesystem synchronization

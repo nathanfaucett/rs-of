@@ -4,7 +4,10 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 pub use of_model::server::storage::sql::DatabaseFailure;
-use of_model::server::storage::sql::{SqlRequest, SqlResponse, SqlResult, SqlValue};
+use of_model::server::storage::sql::{
+    SqlChangeWatermark, SqlChangesRequest, SqlChangesResponse, SqlRequest, SqlResponse, SqlResult,
+    SqlValue,
+};
 use of_model::storage::{database_resource::DatabaseId, resource_catalog::ResourceKind};
 use ofdb_sql::{
     DataDefinition, ErrorKind, Query, QueryColumn, QueryExpr, QueryParams, SqlTranslator,
@@ -360,4 +363,58 @@ pub async fn execute_sql(
         return Err(status(StatusCode::NOT_FOUND));
     }
     Ok(Json(response))
+}
+
+#[utoipa::path(post, path = "/storage/databases/changes",
+    request_body = SqlChangesRequest,
+    responses((status = 200, description = "Current watermarks of readable SQL Resources", body = SqlChangesResponse),
+        (status = 400, description = "Invalid request", body = DatabaseFailure),
+        (status = 401, description = "Invalid database authorization", body = DatabaseFailure),
+        (status = 403, description = "Read action denied", body = DatabaseFailure),
+        (status = 409, description = "Local copy fenced", body = DatabaseFailure),
+        (status = 503, description = "Content or authorization unavailable", body = DatabaseFailure)),
+    security(("authorization" = [])),
+    tag = "resources::sql")]
+pub async fn check_sql_changes(
+    State(state): State<ResourceState>,
+    headers: HeaderMap,
+    request: Result<Json<SqlChangesRequest>, JsonRejection>,
+) -> Result<Json<SqlChangesResponse>, SqlError> {
+    let auth = authorization(&state, &headers, "storage:databases")
+        .await
+        .map_err(status)?;
+    if !auth.can_read {
+        return Err(status(StatusCode::FORBIDDEN));
+    }
+    let Json(request) = request.map_err(|_| invalid())?;
+    if !(1..=128).contains(&request.database_ids.len()) {
+        return Err(invalid());
+    }
+    let runtime = state
+        .databases
+        .as_ref()
+        .ok_or_else(|| status(StatusCode::SERVICE_UNAVAILABLE))?;
+    let mut watermarks = Vec::new();
+    for raw_id in request.database_ids {
+        let id = raw_id.parse::<DatabaseId>().map_err(|_| invalid())?;
+        let owner = match sql_scope(runtime, &auth, id, true, false).await {
+            Ok(owner) => owner,
+            Err((StatusCode::NOT_FOUND | StatusCode::FORBIDDEN, _)) => continue,
+            Err(error) => return Err(error),
+        };
+        let unavailable = || status(StatusCode::SERVICE_UNAVAILABLE);
+        let database = runtime
+            .open_existing_for_pull(&owner, id)
+            .map_err(runtime_error)?
+            .ok_or_else(unavailable)?;
+        let watermark = database
+            .change_watermark()
+            .map_err(|_| unavailable())?
+            .ok_or_else(unavailable)?;
+        watermarks.push(SqlChangeWatermark {
+            database_id: raw_id,
+            watermark,
+        });
+    }
+    Ok(Json(SqlChangesResponse { watermarks }))
 }

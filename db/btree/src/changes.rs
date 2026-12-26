@@ -83,6 +83,12 @@ impl Default for ChangeSignal {
 }
 
 impl ChangeSignal {
+    /// Returns the current in-memory commit revision without reading history.
+    #[must_use]
+    pub fn revision(&self) -> u64 {
+        self.history.borrow().revision
+    }
+
     #[must_use]
     pub fn subscribe(&self) -> ChangeSubscription {
         ChangeSubscription {

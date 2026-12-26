@@ -8,6 +8,7 @@ import {
 } from "@ofsdk/oidc-client";
 import type { Database, HistoryRecord } from "@ofsdk/sql";
 import { ScopedStorage, StorageClient } from "@ofsdk/storage-client";
+import { SqlFreshness } from "./sql-freshness.js";
 import { type SqlNamedSyncStatus, storageSqlPeer, watchSqlSync } from "./sql-sync.js";
 import { type AttachFileSystemOptions, watchStorageFileSystem } from "./storage-fs-sync.js";
 
@@ -96,6 +97,7 @@ export type Session = Readonly<{
 }>;
 
 export class ApplicationSdk {
+  readonly #sqlFreshness = new SqlFreshness();
   readonly #oidc: OidcClient;
   readonly #options: SdkOptions;
   readonly #fetch: SdkOptions["fetch"];
@@ -389,6 +391,8 @@ export class ApplicationSdk {
           validate,
           signal,
           onStatus: report,
+          freshness: this.#sqlFreshness,
+          storage: client,
         });
       })
       .catch((cause: unknown) => {

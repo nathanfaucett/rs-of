@@ -429,6 +429,20 @@ export class ScopedStorage {
     });
   }
 
+  checkSqlChanges(databaseIds: string[], signal?: AbortSignal): Promise<Record<string, string>> {
+    return this.#run(signal, async (signal) => {
+      const token = await exchangeToken(this.#options, ["read"], signal, "storage:databases");
+      signal?.throwIfAborted();
+      const api = new ResourcesSqlApi(this.#configuration(token));
+      const response = await databaseResult(
+        api.checkSqlChanges({ sqlChangesRequest: { databaseIds } }, { signal })
+      );
+      return Object.fromEntries(
+        response.watermarks.map(({ databaseId, watermark }) => [databaseId, watermark])
+      );
+    });
+  }
+
   executeSql(
     databaseId: string,
     request: SqlRequest,

@@ -9,7 +9,7 @@ use super::filesystem_sync::__path_upgrade_file_system_sync;
 use super::openapi::{__path_openapi_json, openapi_json};
 use super::residency::{__path_get_file_system_residency, __path_put_file_system_residency};
 use super::resources::kv::{__path_create_kv, __path_delete_kv, __path_get_kv, __path_list_kv};
-use super::resources::sql::__path_execute_sql;
+use super::resources::sql::{__path_check_sql_changes, __path_execute_sql};
 use super::resources::{
     __path_create_database, __path_create_file_system, __path_delete_database,
     __path_delete_file_system, __path_ensure_database, __path_ensure_file_system_by_name,
@@ -32,6 +32,7 @@ use of_model::server::storage::resources::{
         create_database,
         ensure_database,
         execute_sql,
+        check_sql_changes,
         list_databases,
         list_storage_inventory,
         create_selection,
@@ -240,6 +241,7 @@ mod tests {
         for path in [
             "/storage/databases",
             "/storage/databases/ensure",
+            "/storage/databases/changes",
             "/storage/databases/{database_id}",
             "/storage/catalog/resources",
             "/storage/grants/{kind}",

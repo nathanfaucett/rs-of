@@ -39,6 +39,12 @@ impl RedbDatabase {
         }
     }
 
+    /// Returns the current revision of the native commit signal.
+    #[must_use]
+    pub fn change_revision(&self) -> u64 {
+        self.changes.revision()
+    }
+
     /// Subscribes to successfully committed storage changes.
     #[must_use]
     pub fn subscribe_changes(&self) -> ChangeSubscription {

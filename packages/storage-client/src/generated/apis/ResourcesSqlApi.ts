@@ -19,6 +19,16 @@ import {
     DatabaseFailureToJSON,
 } from '../models/DatabaseFailure.js';
 import {
+    type SqlChangesRequest,
+    SqlChangesRequestFromJSON,
+    SqlChangesRequestToJSON,
+} from '../models/SqlChangesRequest.js';
+import {
+    type SqlChangesResponse,
+    SqlChangesResponseFromJSON,
+    SqlChangesResponseToJSON,
+} from '../models/SqlChangesResponse.js';
+import {
     type SqlRequest,
     SqlRequestFromJSON,
     SqlRequestToJSON,
@@ -28,6 +38,13 @@ import {
     SqlResponseFromJSON,
     SqlResponseToJSON,
 } from '../models/SqlResponse.js';
+
+export interface CheckSqlChangesRequest {
+    /**
+     * 
+     */
+    sqlChangesRequest: SqlChangesRequest;
+}
 
 export interface ExecuteSqlRequest {
     /**
@@ -47,6 +64,27 @@ export interface ExecuteSqlRequest {
  * @interface ResourcesSqlApiInterface
  */
 export interface ResourcesSqlApiInterface {
+    /**
+     * Creates request options for checkSqlChanges without sending the request
+     * @param {SqlChangesRequest} sqlChangesRequest 
+     * @throws {RequiredError}
+     * @memberof ResourcesSqlApiInterface
+     */
+    checkSqlChangesRequestOpts(requestParameters: CheckSqlChangesRequest): Promise<runtime.RequestOpts>;
+
+    /**
+     * 
+     * @param {SqlChangesRequest} sqlChangesRequest 
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ResourcesSqlApiInterface
+     */
+    checkSqlChangesRaw(requestParameters: CheckSqlChangesRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<SqlChangesResponse>>;
+
+    /**
+     */
+    checkSqlChanges(requestParameters: CheckSqlChangesRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<SqlChangesResponse>;
+
     /**
      * Creates request options for executeSql without sending the request
      * @param {string} databaseId Database resource ID
@@ -76,6 +114,59 @@ export interface ResourcesSqlApiInterface {
  * 
  */
 export class ResourcesSqlApi extends runtime.BaseAPI implements ResourcesSqlApiInterface {
+
+    /**
+     * Creates request options for checkSqlChanges without sending the request
+     */
+    async checkSqlChangesRequestOpts(requestParameters: CheckSqlChangesRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['sqlChangesRequest'] == null) {
+            throw new runtime.RequiredError(
+                'sqlChangesRequest',
+                'Required parameter "sqlChangesRequest" was null or undefined when calling checkSqlChanges().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("authorization", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/databases/changes`;
+
+        return {
+            path: urlPath,
+            method: 'POST',
+            headers: headerParameters,
+            query: queryParameters,
+            body: SqlChangesRequestToJSON(requestParameters['sqlChangesRequest']),
+        };
+    }
+
+    /**
+     */
+    async checkSqlChangesRaw(requestParameters: CheckSqlChangesRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<SqlChangesResponse>> {
+        const requestOptions = await this.checkSqlChangesRequestOpts(requestParameters);
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => SqlChangesResponseFromJSON(jsonValue));
+    }
+
+    /**
+     */
+    async checkSqlChanges(requestParameters: CheckSqlChangesRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<SqlChangesResponse> {
+        const response = await this.checkSqlChangesRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
 
     /**
      * Creates request options for executeSql without sending the request

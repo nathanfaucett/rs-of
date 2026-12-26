@@ -88,6 +88,8 @@ use engine_redb::{RedbKernel, SharedHost, shared_internal};
 #[derive(Clone, Debug)]
 pub struct Database {
     backend: DatabaseBackend,
+    #[cfg(feature = "redb")]
+    change_epoch: uuid::Uuid,
     #[cfg(feature = "sync")]
     changes: Option<btree::ChangeSignal>,
 }
@@ -380,6 +382,30 @@ impl Database {
         engine_redb::remove_retired(path)
     }
 
+    /// Returns an opaque process-local watermark for a native SQL copy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the native copy is unavailable.
+    #[cfg(feature = "redb")]
+    pub fn change_watermark(&self) -> SqlResult<Option<String>> {
+        match &self.backend {
+            DatabaseBackend::File(resource) => resource
+                .inspect(|engine| {
+                    Some(format!(
+                        "{}:{}",
+                        self.change_epoch,
+                        engine.kernel().change_revision()
+                    ))
+                })
+                .map_err(native_error),
+            #[cfg(feature = "in-memory")]
+            DatabaseBackend::InMemory(_) => Ok(None),
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(_) => Ok(None),
+        }
+    }
+
     /// Creates the sync-owned lifecycle for committed changes, including remote apply.
     /// `ChangeSubscription::events` returns a stream of committed changes.
     /// Merge with a KV subscription to reconcile both stores in one callback.
@@ -448,6 +474,8 @@ impl Database {
         let changes = engine.change_signal().clone();
         Ok(Self {
             backend: DatabaseBackend::IndexedDb(engine),
+            #[cfg(feature = "redb")]
+            change_epoch: uuid::Uuid::new_v4(),
             #[cfg(feature = "sync")]
             changes: Some(changes),
         })
@@ -500,6 +528,8 @@ impl Database {
             .map_err(native_error)?;
         Ok(Self {
             backend: DatabaseBackend::File(resource),
+            #[cfg(feature = "redb")]
+            change_epoch: uuid::Uuid::new_v4(),
             #[cfg(feature = "sync")]
             changes: Some(changes),
         })
@@ -565,6 +595,8 @@ impl Database {
             .map_err(native_error)?;
         Ok(Self {
             backend: DatabaseBackend::File(resource),
+            #[cfg(feature = "redb")]
+            change_epoch: uuid::Uuid::new_v4(),
             #[cfg(feature = "sync")]
             changes: Some(changes),
         })
@@ -577,6 +609,8 @@ impl Database {
         let engine = Engine::new(kernel, AutomergeRowCodec::new());
         Self {
             backend: DatabaseBackend::InMemory(engine),
+            #[cfg(feature = "redb")]
+            change_epoch: uuid::Uuid::new_v4(),
             #[cfg(feature = "sync")]
             changes: None,
         }

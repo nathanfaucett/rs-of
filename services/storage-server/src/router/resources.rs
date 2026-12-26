@@ -169,6 +169,7 @@ pub fn resource_router(
             "/storage/databases/{database_id}/sql",
             post(sql::execute_sql),
         )
+        .route("/storage/databases/changes", post(sql::check_sql_changes))
         .layer(DefaultBodyLimit::max(256 * 1024))
         .route(
             "/storage/databases",

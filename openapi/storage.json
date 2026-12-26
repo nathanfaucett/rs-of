@@ -330,6 +330,45 @@
         "required": ["items"],
         "type": "object"
       },
+      "SqlChangeWatermark": {
+        "properties": {
+          "databaseId": {
+            "type": "string"
+          },
+          "watermark": {
+            "type": "string"
+          }
+        },
+        "required": ["databaseId", "watermark"],
+        "type": "object"
+      },
+      "SqlChangesRequest": {
+        "properties": {
+          "databaseIds": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": ["databaseIds"],
+        "type": "object"
+      },
+      "SqlChangesResponse": {
+        "properties": {
+          "watermarks": {
+            "description": "Watermarks for readable Resources. Absent entries are inaccessible.",
+            "items": {
+              "$ref": "#/components/schemas/SqlChangeWatermark"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["watermarks"],
+        "type": "object"
+      },
       "SqlRequest": {
         "additionalProperties": false,
         "properties": {
@@ -891,6 +930,89 @@
           }
         ],
         "tags": ["resources"]
+      }
+    },
+    "/databases/changes": {
+      "post": {
+        "operationId": "check_sql_changes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SqlChangesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SqlChangesResponse"
+                }
+              }
+            },
+            "description": "Current watermarks of readable SQL Resources"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseFailure"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseFailure"
+                }
+              }
+            },
+            "description": "Invalid database authorization"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseFailure"
+                }
+              }
+            },
+            "description": "Read action denied"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseFailure"
+                }
+              }
+            },
+            "description": "Local copy fenced"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseFailure"
+                }
+              }
+            },
+            "description": "Content or authorization unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resources::sql"]
       }
     },
     "/databases/ensure": {

@@ -1,6 +1,7 @@
 import type { Database, HistoryRecord, SqlPublication, SqlReplicaPeer } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
 import { type AttachOptions, SyncClient, SyncError } from "@ofsdk/storage-sync-client";
+import type { SqlFreshness } from "./sql-freshness.js";
 
 export type SqlNamedSyncStatus =
   | { status: "connecting" | "idle" | "syncing" | "synced" }
@@ -126,6 +127,8 @@ export function watchSqlSync(
   database: Database,
   peer: SqlReplicaPeer,
   options: {
+    freshness: SqlFreshness;
+    storage: StorageClient;
     scope: string;
     login: string;
     records: readonly HistoryRecord[];
@@ -141,6 +144,7 @@ export function watchSqlSync(
   const retrySignal = AbortSignal.any([signal, lifetime.signal]);
   let established: string | undefined;
   let pending = false;
+  let watermark: string | undefined;
   let running: Promise<void> | undefined;
   let closed = false;
   let retries = 0;
@@ -156,10 +160,35 @@ export function watchSqlSync(
         try {
           const first = established === undefined;
           report({ status: first ? "connecting" : "syncing" });
-          established = await database.syncReplica(peer, {
-            ...options,
-            established,
-          });
+          let sampled = false;
+          let before: string | undefined;
+          established = await database.syncReplica(
+            {
+              ...peer,
+              async open(id, intent, publication) {
+                if (!sampled) {
+                  sampled = true;
+                  try {
+                    before = (
+                      await options.storage.checkSqlChanges(
+                        [id],
+                        AbortSignal.any([retrySignal, AbortSignal.timeout(15_000)])
+                      )
+                    )[id];
+                  } catch {
+                    // The exchange performs its own authorization. Keep the previous watermark.
+                    before = watermark;
+                  }
+                }
+                return peer.open(id, intent, publication);
+              },
+            },
+            {
+              ...options,
+              established,
+            }
+          );
+          watermark = before;
           retries = 0;
           if (first || !pending) report({ status: established ? "synced" : "idle" });
         } catch (cause) {
@@ -195,13 +224,26 @@ export function watchSqlSync(
     running ??= Promise.resolve().then(drain);
   }
 
-  function visible() {
-    if (document.visibilityState === "visible") wake();
+  function check() {
+    if (!active() || document?.visibilityState === "hidden") return;
+    if (established) options.freshness.check();
+    else wake();
   }
 
   const unsubscribe = database.onCommit(wake);
-  for (const event of events) globalThis.addEventListener?.(event, wake);
-  document?.addEventListener("visibilitychange", visible);
+  const unwatch = options.freshness.watch({
+    storage: options.storage,
+    id: () => (active() && !running ? established : undefined),
+    changed(revision) {
+      if (revision !== watermark) wake();
+    },
+    denied(error) {
+      report({ status: "error", error });
+      stop();
+    },
+  });
+  for (const event of events) globalThis.addEventListener?.(event, check);
+  document?.addEventListener("visibilitychange", check);
   signal.addEventListener("abort", stop, { once: true });
   if (signal.aborted) stop();
   else wake();
@@ -211,8 +253,9 @@ export function watchSqlSync(
     closed = true;
     lifetime.abort();
     unsubscribe();
-    for (const event of events) globalThis.removeEventListener?.(event, wake);
-    document?.removeEventListener("visibilitychange", visible);
+    unwatch();
+    for (const event of events) globalThis.removeEventListener?.(event, check);
+    document?.removeEventListener("visibilitychange", check);
     signal.removeEventListener("abort", stop);
   }
 
