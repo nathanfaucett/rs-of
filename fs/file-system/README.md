@@ -70,3 +70,5 @@ availability. The adapter seam changes no persisted format or wire protocol.
 The TypeScript wrapper continues to use ordered peer transfers.
 
 Native service hosts can use the [S3 content adapter](../file-system-s3/README.md).
+
+Browser ordered metadata and content sessions have a 120-second deadline. On expiry, the handle cancels pending transfer work. The owner can finish a mutation that already passed publication admission. Reconcile metadata or check the exact revision before retry.

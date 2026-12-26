@@ -540,6 +540,35 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
 }
 
 #[tokio::test]
+async fn websocket_metadata_deadline_closes_a_stalled_exchange() {
+    let fixture = Fixture::new();
+    let id = fixture.ensure_pictures().await;
+    let (base, server) = fixture.websocket_server().await;
+    let client = ClientFrames::connect(&format!(
+        "{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata"
+    ))
+    .await;
+    let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 5];
+    client.send(hello.to_vec()).await.expect("send hello");
+    assert_eq!(
+        client.receive(hello.len()).await.expect("server hello"),
+        hello
+    );
+
+    tokio::time::pause();
+    tokio::time::advance(Duration::from_secs(121)).await;
+    tokio::time::resume();
+
+    assert!(matches!(
+        timeout(Duration::from_secs(5), client.next_message())
+            .await
+            .expect("deadline closes socket"),
+        None | Some(Err(_))
+    ));
+    server.abort();
+}
+
+#[tokio::test]
 async fn websocket_rechecks_token_after_waiting_for_metadata() {
     let fixture = Fixture::new();
     let id = fixture.ensure_pictures().await;

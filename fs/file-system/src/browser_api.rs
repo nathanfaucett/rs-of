@@ -449,13 +449,16 @@ impl FileSystemHandle {
         } else {
             ofdb_kv::SyncRole::Responder
         };
-        exchange_ordered_metadata(
-            &self.sync_handle()?,
-            peer,
-            frames,
-            control,
-            role,
-            Default::default(),
+        crate::browser_sync::run_with_deadline(
+            &control,
+            exchange_ordered_metadata(
+                &self.sync_handle()?,
+                peer,
+                frames,
+                control.clone(),
+                role,
+                Default::default(),
+            ),
         )
         .await
         .map_err(error_value)
@@ -477,9 +480,18 @@ impl FileSystemHandle {
         frames: FrameTransport,
     ) -> Result<(), JsValue> {
         let control = frames.control();
-        fetch_ordered_file_from_provider(&self.sync_handle()?, &path, peer, frames, control)
-            .await
-            .map_err(error_value)
+        crate::browser_sync::run_with_deadline(
+            &control,
+            fetch_ordered_file_from_provider(
+                &self.sync_handle()?,
+                &path,
+                peer,
+                frames,
+                control.clone(),
+            ),
+        )
+        .await
+        .map_err(error_value)
     }
 
     /// Fetches the current revision from this exact connection, even if the peer is not a listed provider.
@@ -498,9 +510,12 @@ impl FileSystemHandle {
         frames: FrameTransport,
     ) -> Result<(), JsValue> {
         let control = frames.control();
-        fetch_ordered_file(&self.sync_handle()?, &path, peer, frames, control)
-            .await
-            .map_err(error_value)
+        crate::browser_sync::run_with_deadline(
+            &control,
+            fetch_ordered_file(&self.sync_handle()?, &path, peer, frames, control.clone()),
+        )
+        .await
+        .map_err(error_value)
     }
 
     /// Serves a read-only file session for the explicitly selected path.
@@ -519,9 +534,12 @@ impl FileSystemHandle {
         frames: FrameTransport,
     ) -> Result<(), JsValue> {
         let control = frames.control();
-        serve_ordered_file(&self.sync_handle()?, &path, peer, frames, control)
-            .await
-            .map_err(error_value)
+        crate::browser_sync::run_with_deadline(
+            &control,
+            serve_ordered_file(&self.sync_handle()?, &path, peer, frames, control.clone()),
+        )
+        .await
+        .map_err(error_value)
     }
 
     /// Observes coalesced local metadata changes. The notification carries no path or

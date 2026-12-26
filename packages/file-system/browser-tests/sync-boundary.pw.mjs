@@ -235,3 +235,39 @@ test("retiring an absent immutable path survives browser reload", async ({ page 
   });
   expect(result).toEqual({ denied: true, bytes: [42] });
 });
+
+test("browser metadata deadline cancels a stalled receive", async ({ page }) => {
+  await page.clock.install();
+  await page.goto("/packages/file-system/README.md");
+  await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const files = await FileSystem.open("metadata-deadline", {
+      peerId: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    });
+    let waiting;
+    const started = new Promise((resolve) => {
+      waiting = resolve;
+    });
+    window.metadataDeadline = files
+      .exchangeMetadata(
+        "right",
+        {
+          canApply: () => true,
+          async send() {},
+          receive() {
+            waiting();
+            return new Promise(() => {});
+          },
+        },
+        "initiator"
+      )
+      .then(
+        () => "completed",
+        (error) => error.kind
+      )
+      .finally(() => files.close());
+    await started;
+  });
+  await page.clock.fastForward(121_000);
+  expect(await page.evaluate(() => window.metadataDeadline)).toBe("rejected");
+});

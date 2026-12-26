@@ -3,6 +3,8 @@
     reason = "browser JS promises stay on the calling thread"
 )]
 
+use core::time::Duration;
+
 use js_sys::{Promise, Uint8Array};
 use wasm_bindgen::prelude::*;
 
@@ -38,6 +40,22 @@ impl FrameTransport {
             let active = frames.check().is_ok();
             Box::pin(async move { active })
         })
+    }
+}
+
+pub async fn run_with_deadline<T>(
+    control: &OperationControl<String>,
+    exchange: impl Future<Output = Result<T, Error>>,
+) -> Result<T, Error> {
+    let mut exchange = core::pin::pin!(exchange);
+    tokio::select! {
+        biased;
+        () = ofdb_platform::sleep(Duration::from_secs(120)) => {
+            control.cancel();
+            let _ = exchange.await;
+            Err(Error::Cancelled)
+        }
+        result = &mut exchange => result,
     }
 }
 

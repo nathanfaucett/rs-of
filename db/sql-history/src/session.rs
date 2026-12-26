@@ -209,6 +209,7 @@ where
             None,
             None,
             false,
+            ReceiveBudget::new(config),
         )
     })
     .await
@@ -246,6 +247,7 @@ where
             None,
             None,
             true,
+            ReceiveBudget::new(config),
         )
     })
     .await
@@ -280,23 +282,26 @@ where
         });
     }
 
-    exchange_hello(transport, SyncRole::Responder).await?;
+    let mut budget = ReceiveBudget::new(config);
+    exchange_hello(transport, SyncRole::Responder, &mut budget).await?;
     let manifest = SyncManifest::new(
         units
             .iter()
             .map(|unit| (unit.key.clone(), unit.digest))
             .collect(),
     );
-    let remote_manifest = exchange_manifest_value(transport, SyncRole::Responder, manifest).await?;
+    let remote_manifest =
+        exchange_manifest_value(transport, SyncRole::Responder, manifest, &mut budget).await?;
     let _remote_inventory = exchange_inventories(
         transport,
         SyncRole::Responder,
         Vec::new(),
         config.max_units_per_frame,
         config.max_session_bytes,
+        &mut budget,
     )
     .await?;
-    if receive_message(transport).await?.0 != SyncMessage::Done {
+    if budget.receive(transport).await? != SyncMessage::Done {
         return Err(SyncError::UnexpectedMessage);
     }
     let outbound = Outbound {
@@ -308,7 +313,8 @@ where
         changes: Vec::new(),
     };
     let sent = send_outbound(transport, &outbound, config.max_units_per_frame).await?;
-    let requests = exchange_snapshot_requests(transport, SyncRole::Responder, &[]).await?;
+    let requests =
+        exchange_snapshot_requests(transport, SyncRole::Responder, &[], &mut budget).await?;
     let by_key = units
         .into_iter()
         .map(|unit| (unit.key.clone(), unit))
@@ -370,13 +376,14 @@ where
         protocol_version: PROTOCOL_VERSION,
         selection: selection.clone(),
     };
+    let mut budget = ReceiveBudget::new(config);
     let remote = match role {
         SyncRole::Initiator => {
             send_message(transport, &message).await?;
-            receive_message(transport).await?.0
+            budget.receive(transport).await?
         }
         SyncRole::Responder => {
-            let remote = receive_message(transport).await?.0;
+            let remote = budget.receive(transport).await?;
             send_message(transport, &message).await?;
             remote
         }
@@ -403,6 +410,7 @@ where
             None,
             Some(selection),
             false,
+            budget,
         )
     })
     .await
@@ -624,6 +632,7 @@ where
             Some(scope),
             None,
             false,
+            ReceiveBudget::new(config),
         )
     })
     .await
@@ -647,6 +656,7 @@ async fn synchronize_scoped<K, R, T, F, Q, U>(
     mut scope: Option<TableScope<'_>>,
     selection: Option<SyncSelection>,
     pull_only: bool,
+    mut budget: ReceiveBudget,
 ) -> Result<SyncResult, SyncError<T::Error>>
 where
     Q: FnMut() -> U + MaybeSend,
@@ -687,7 +697,7 @@ where
         )
         .await?;
     }
-    exchange_hello(transport, role).await?;
+    exchange_hello(transport, role, &mut budget).await?;
 
     let receiving_only = pull_only && role == SyncRole::Initiator;
     let summaries = if receiving_only {
@@ -705,7 +715,8 @@ where
             .map(|(key, summary)| (key.clone(), summary.digest))
             .collect(),
     );
-    let remote_manifest = exchange_manifest_value(transport, role, local_manifest).await?;
+    let remote_manifest =
+        exchange_manifest_value(transport, role, local_manifest, &mut budget).await?;
     let local_inventories =
         with_engine_abort(transport, inventory_for(&summaries, &remote_manifest)).await?;
 
@@ -715,6 +726,7 @@ where
         local_inventories,
         config.max_units_per_frame,
         config.max_session_bytes,
+        &mut budget,
     )
     .await?;
 
@@ -767,6 +779,7 @@ where
                     stage_factory,
                     &mut check,
                     scope.as_mut(),
+                    &mut budget,
                 )
             })
             .await?;
@@ -780,7 +793,6 @@ where
                     snapshots: 0,
                     changes: 0,
                     requests: Vec::new(),
-                    bytes: 0,
                 },
             )
         }
@@ -794,6 +806,7 @@ where
                     stage_factory,
                     &mut check,
                     scope.as_mut(),
+                    &mut budget,
                 )
             })
             .await?;
@@ -803,7 +816,8 @@ where
     };
 
     let local_requests = take(&mut received.requests);
-    let remote_requests = exchange_snapshot_requests(transport, role, &local_requests).await?;
+    let remote_requests =
+        exchange_snapshot_requests(transport, role, &local_requests, &mut budget).await?;
 
     if receiving_only && !remote_requests.is_empty() {
         return Err(SyncError::UnexpectedMessage);
@@ -828,13 +842,13 @@ where
                 receive_recovery(
                     engine,
                     transport,
-                    &mut received,
                     &local_requests,
                     &remote_manifest,
                     config,
                     stage_factory,
                     &mut check,
                     scope.as_mut(),
+                    &mut budget,
                 )
             })
             .await?;
@@ -849,13 +863,13 @@ where
                 receive_recovery(
                     engine,
                     transport,
-                    &mut received,
                     &local_requests,
                     &remote_manifest,
                     config,
                     stage_factory,
                     &mut check,
                     scope.as_mut(),
+                    &mut budget,
                 )
             })
             .await?;
@@ -890,7 +904,6 @@ struct Received {
     snapshots: usize,
     changes: usize,
     requests: Vec<SyncSnapshotRequest>,
-    bytes: usize,
 }
 
 async fn discover<K, R>(
@@ -2547,6 +2560,7 @@ async fn exchange_inventories<T>(
     local: Vec<SyncRowInventory>,
     batch_size: usize,
     max_session_bytes: usize,
+    budget: &mut ReceiveBudget,
 ) -> Result<Vec<SyncRowInventory>, SyncError<T::Error>>
 where
     T: SyncTransport + MaybeSend,
@@ -2555,10 +2569,10 @@ where
     match role {
         SyncRole::Initiator => {
             send_inventory(transport, &local, batch_size, max_session_bytes).await?;
-            receive_inventory(transport, batch_size, max_session_bytes).await
+            receive_inventory(transport, batch_size, budget).await
         }
         SyncRole::Responder => {
-            let remote = receive_inventory(transport, batch_size, max_session_bytes).await?;
+            let remote = receive_inventory(transport, batch_size, budget).await?;
             send_inventory(transport, &local, batch_size, max_session_bytes).await?;
             Ok(remote)
         }
@@ -2624,29 +2638,20 @@ where
 async fn receive_inventory<T>(
     transport: &mut T,
     max_units_per_frame: usize,
-    max_session_bytes: usize,
+    budget: &mut ReceiveBudget,
 ) -> Result<Vec<SyncRowInventory>, SyncError<T::Error>>
 where
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
 {
-    let mut used = 0;
     let mut inventories = Vec::new();
     let mut seen = BTreeSet::new();
     loop {
-        let (message, bytes) = receive_message(transport).await?;
+        let message = budget.receive(transport).await?;
         check_message_items(transport, &message, max_units_per_frame).await?;
         if message == SyncMessage::Done {
             return Ok(inventories);
         }
-        used = account_message(
-            transport,
-            used,
-            bytes,
-            retained_message_bytes(&message),
-            max_session_bytes,
-        )
-        .await?;
         match message {
             SyncMessage::Inventory(inventory) => {
                 for item in inventory {
@@ -2894,6 +2899,7 @@ async fn exchange_snapshot_requests<T>(
     transport: &mut T,
     role: SyncRole,
     local: &[SyncSnapshotRequest],
+    budget: &mut ReceiveBudget,
 ) -> Result<Vec<SyncSnapshotRequest>, SyncError<T::Error>>
 where
     T: SyncTransport + MaybeSend,
@@ -2903,10 +2909,10 @@ where
     match role {
         SyncRole::Initiator => {
             send_message(transport, &message).await?;
-            receive_snapshot_requests(transport).await
+            receive_snapshot_requests(transport, budget).await
         }
         SyncRole::Responder => {
-            let remote = receive_snapshot_requests(transport).await?;
+            let remote = receive_snapshot_requests(transport, budget).await?;
             send_message(transport, &message).await?;
             Ok(remote)
         }
@@ -2915,12 +2921,13 @@ where
 
 async fn receive_snapshot_requests<T>(
     transport: &mut T,
+    budget: &mut ReceiveBudget,
 ) -> Result<Vec<SyncSnapshotRequest>, SyncError<T::Error>>
 where
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
 {
-    match receive_message(transport).await?.0 {
+    match budget.receive(transport).await? {
         SyncMessage::RequestSnapshots(requests) => Ok(requests),
         _ => Err(SyncError::UnexpectedMessage),
     }
@@ -3030,13 +3037,13 @@ where
 async fn receive_recovery<K, R, T, F>(
     engine: &Engine<K, R>,
     transport: &mut T,
-    received: &mut Received,
     requested: &[SyncSnapshotRequest],
     manifest: &SyncManifest,
     config: &SessionConfig,
     stage_factory: &F,
     check: &mut Check<'_>,
     mut scope: Option<&mut TableScope<'_>>,
+    budget: &mut ReceiveBudget,
 ) -> Result<(usize, usize), SyncError<T::Error>>
 where
     K: Kernel,
@@ -3053,18 +3060,9 @@ where
         .map_err(|error| SyncError::Staging(error.to_string()))?;
     let mut remaining = requested.iter().cloned().collect::<BTreeSet<_>>();
     let mut count = 0;
-    let mut received_bytes = received.bytes;
     loop {
-        let (message, message_bytes) = receive_message(transport).await?;
+        let message = budget.receive(transport).await?;
         check_message_items(transport, &message, config.max_units_per_frame).await?;
-        received_bytes = account_message(
-            transport,
-            received_bytes,
-            message_bytes,
-            retained_message_bytes(&message),
-            config.max_session_bytes,
-        )
-        .await?;
         match message {
             SyncMessage::State(batch) => {
                 for snapshot in batch {
@@ -3094,7 +3092,6 @@ where
             _ => return Err(SyncError::UnexpectedMessage),
         }
     }
-    received.bytes = received_bytes;
     if let Err(error) = validate_recovery_complete(&remaining) {
         let _ = send_message(
             transport,
@@ -3537,6 +3534,7 @@ async fn receive_outbound<K, R, T, F>(
     stage_factory: &F,
     check: &mut Check<'_>,
     mut scope: Option<&mut TableScope<'_>>,
+    budget: &mut ReceiveBudget,
 ) -> Result<Received, SyncError<T::Error>>
 where
     K: Kernel,
@@ -3551,7 +3549,6 @@ where
         snapshots: 0,
         changes: 0,
         requests: Vec::new(),
-        bytes: 0,
     };
     let mut catalog_stages = Vec::with_capacity(8);
     for _ in 0..8 {
@@ -3579,16 +3576,8 @@ where
     let mut previous_change_key: Option<(String, Uuid)> = None;
     let mut current_change_ids = BTreeSet::new();
     loop {
-        let (message, message_bytes) = receive_message(transport).await?;
+        let message = budget.receive(transport).await?;
         check_message_items(transport, &message, config.max_units_per_frame).await?;
-        count.bytes = account_message(
-            transport,
-            count.bytes,
-            message_bytes,
-            retained_message_bytes(&message),
-            config.max_session_bytes,
-        )
-        .await?;
         match message {
             SyncMessage::State(batch) => {
                 for unit in batch {
@@ -3780,7 +3769,11 @@ where
     ready(Err(error.into()))
 }
 
-async fn exchange_hello<T>(transport: &mut T, role: SyncRole) -> Result<(), SyncError<T::Error>>
+async fn exchange_hello<T>(
+    transport: &mut T,
+    role: SyncRole,
+    budget: &mut ReceiveBudget,
+) -> Result<(), SyncError<T::Error>>
 where
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
@@ -3792,10 +3785,10 @@ where
     match role {
         SyncRole::Initiator => {
             send_message(transport, &hello).await?;
-            validate_hello(receive_message(transport).await?.0)
+            validate_hello(budget.receive(transport).await?)
         }
         SyncRole::Responder => {
-            validate_hello(receive_message(transport).await?.0)?;
+            validate_hello(budget.receive(transport).await?)?;
             send_message(transport, &hello).await
         }
     }
@@ -3818,6 +3811,7 @@ async fn exchange_manifest_value<T>(
     transport: &mut T,
     role: SyncRole,
     manifest: SyncManifest,
+    budget: &mut ReceiveBudget,
 ) -> Result<SyncManifest, SyncError<T::Error>>
 where
     T: SyncTransport + MaybeSend,
@@ -3827,22 +3821,25 @@ where
     match role {
         SyncRole::Initiator => {
             send_message(transport, &message).await?;
-            receive_manifest(transport).await
+            receive_manifest(transport, budget).await
         }
         SyncRole::Responder => {
-            let remote = receive_manifest(transport).await?;
+            let remote = receive_manifest(transport, budget).await?;
             send_message(transport, &message).await?;
             Ok(remote)
         }
     }
 }
 
-async fn receive_manifest<T>(transport: &mut T) -> Result<SyncManifest, SyncError<T::Error>>
+async fn receive_manifest<T>(
+    transport: &mut T,
+    budget: &mut ReceiveBudget,
+) -> Result<SyncManifest, SyncError<T::Error>>
 where
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
 {
-    match receive_message(transport).await?.0 {
+    match budget.receive(transport).await? {
         SyncMessage::Manifest(manifest) => {
             validate_manifest_row_addresses(&manifest)?;
             Ok(manifest)
@@ -3900,7 +3897,37 @@ fn account_engine_payload(used: usize, incoming: usize, max: usize) -> Result<us
 }
 
 fn retained_message_bytes(message: &SyncMessage) -> usize {
+    fn keys_bytes<'a>(keys: impl Iterator<Item = &'a SyncKey>) -> usize {
+        keys.fold(0usize, |used, SyncKey::Row { table, .. }| {
+            used.saturating_add(table.capacity())
+        })
+    }
+
+    fn manifest_bytes(manifest: &SyncManifest) -> usize {
+        manifest
+            .entries
+            .capacity()
+            .saturating_mul(size_of::<(SyncKey, crate::StateDigest)>())
+            .saturating_add(keys_bytes(manifest.entries.iter().map(|(key, _)| key)))
+    }
+
     match message {
+        SyncMessage::Hello(hello) => manifest_bytes(&hello.manifest),
+        SyncMessage::Manifest(manifest) => manifest_bytes(manifest),
+        SyncMessage::Selection {
+            selection: SyncSelection::Selected { tables, rows },
+            ..
+        } => tables
+            .capacity()
+            .saturating_mul(size_of::<String>())
+            .saturating_add(rows.capacity().saturating_mul(size_of::<SyncKey>()))
+            .saturating_add(
+                tables
+                    .iter()
+                    .fold(0usize, |used, table| used.saturating_add(table.capacity())),
+            )
+            .saturating_add(keys_bytes(rows.iter())),
+        SyncMessage::Abort(reason) => reason.capacity(),
         SyncMessage::State(units) => units.iter().fold(0usize, |used, unit| {
             let SyncKey::Row { table, row } = &unit.key;
             used.saturating_add(size_of::<SyncStateUnit>())
@@ -3956,6 +3983,39 @@ fn retained_message_bytes(message: &SyncMessage) -> usize {
     }
 }
 
+struct ReceiveBudget {
+    used: usize,
+    max: usize,
+}
+
+impl ReceiveBudget {
+    const fn new(config: &SessionConfig) -> Self {
+        Self {
+            used: 0,
+            max: config.max_session_bytes,
+        }
+    }
+
+    async fn receive<T>(&mut self, transport: &mut T) -> Result<SyncMessage, SyncError<T::Error>>
+    where
+        T: SyncTransport + MaybeSend,
+        T::Error: Display + MaybeSend,
+    {
+        let frame = receive_frame(transport).await?;
+        self.used = account_message(transport, self.used, frame.len(), 0, self.max).await?;
+        let message = decode_message(&frame)?;
+        self.used = account_message(
+            transport,
+            self.used,
+            0,
+            retained_message_bytes(&message),
+            self.max,
+        )
+        .await?;
+        Ok(message)
+    }
+}
+
 fn account_message<T>(
     transport: &mut T,
     used: usize,
@@ -4003,7 +4063,7 @@ where
     transport.send(frame).await.map_err(SyncError::Transport)
 }
 
-async fn receive_message<T>(transport: &mut T) -> Result<(SyncMessage, usize), SyncError<T::Error>>
+async fn receive_frame<T>(transport: &mut T) -> Result<Vec<u8>, SyncError<T::Error>>
 where
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
@@ -4015,13 +4075,26 @@ where
             max: MAX_MESSAGE_BYTES,
         });
     }
-    let size = frame.len();
-    let (message, rest) = postcard::take_from_bytes(&frame)
-        .map_err(|error| SyncError::Protocol(error.to_string()))?;
+    Ok(frame)
+}
+
+fn decode_message<E>(frame: &[u8]) -> Result<SyncMessage, SyncError<E>> {
+    let (message, rest) =
+        postcard::take_from_bytes(frame).map_err(|error| SyncError::Protocol(error.to_string()))?;
     if !rest.is_empty() {
         return Err(SyncError::Protocol("trailing bytes in sync message".into()));
     }
-    Ok((message, size))
+    Ok(message)
+}
+
+#[cfg(test)]
+async fn receive_message<T>(transport: &mut T) -> Result<(SyncMessage, usize), SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let frame = receive_frame(transport).await?;
+    Ok((decode_message(&frame)?, frame.len()))
 }
 
 fn check_message_items<T>(

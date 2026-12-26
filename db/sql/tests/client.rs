@@ -514,6 +514,37 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
 
 #[cfg(all(feature = "in-memory", feature = "validated-history"))]
 #[tokio::test]
+async fn peer_session_charges_hello_and_manifest_to_one_budget() {
+    use history_transport::{Channel, unbounded_channel};
+    use ofdb_sql::history::{SessionConfig, SyncError, SyncRole};
+
+    let (inject, recv) = unbounded_channel();
+    let (send, _responses) = unbounded_channel();
+    // SQL v8 Hello with an empty manifest, then a separate empty Manifest.
+    inject.send(vec![0, 8, 0]).expect("deliver hello");
+    inject.send(vec![2, 0]).expect("deliver manifest");
+    drop(inject);
+    let config = SessionConfig {
+        max_session_bytes: 4,
+        ..SessionConfig::default()
+    };
+    let result = Database::in_memory()
+        .history_session()
+        .exchange(
+            &mut Channel(send, recv),
+            &config,
+            SyncRole::Responder,
+            || async { Ok(()) },
+        )
+        .await;
+    assert!(
+        matches!(result, Err(SyncError::SessionTooLarge { size: 5, max: 4 })),
+        "{result:?}"
+    );
+}
+
+#[cfg(all(feature = "in-memory", feature = "validated-history"))]
+#[tokio::test]
 async fn peer_session_rejects_trailing_hello_bytes() {
     use history_transport::{Channel, unbounded_channel};
     use ofdb_sql::history::{SessionConfig, SyncError, SyncRole};

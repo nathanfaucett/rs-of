@@ -27,7 +27,7 @@ browser = [
 
 [dependencies]
 # Internal
-ofdb-platform = { version = "0.1", path = "../../db/platform", default-features = false }
+ofdb-platform = { version = "0.1", path = "../../db/platform", default-features = false, features = ["time"] }
 
 # Async
 futures-core = { version = "0.3", default-features = false, features = [
