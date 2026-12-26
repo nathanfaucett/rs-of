@@ -72,8 +72,9 @@ test("browser fetch verifies the full revision before publishing", async ({ page
     const rightId = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
     const left = await FileSystem.open("explicit-left", { peerId: leftId });
     const right = await FileSystem.open("explicit-right", { peerId: rightId });
+    const cursor = await right.openContentCursor();
     const expected = Uint8Array.from({ length: 150_123 }, (_, index) => index % 251);
-    await left.write("note", expected);
+    const written = await left.write("note", expected);
     function frames(port, corrupt = false) {
       const queue = [];
       let pending;
@@ -115,12 +116,15 @@ test("browser fetch verifies the full revision before publishing", async ({ page
       }
     }
     try {
+      await right.selectContent(cursor, false);
+      cursor.acknowledge();
       await exchange((leftFrames, rightFrames) =>
         Promise.all([
           left.exchangeMetadata(rightId, leftFrames, "initiator"),
           right.exchangeMetadata(leftId, rightFrames, "responder"),
         ])
       );
+      const selection = await right.selectContent(cursor, false);
       let mismatch = "";
       function transfer(leftFrames, rightFrames) {
         return Promise.all([
@@ -148,6 +152,8 @@ test("browser fetch verifies the full revision before publishing", async ({ page
       await exchange(transfer);
       const actual = await right.read("note");
       return {
+        selection,
+        revision: written.meta.revision,
         rejected,
         retained,
         failedMove,
@@ -157,11 +163,18 @@ test("browser fetch verifies the full revision before publishing", async ({ page
           actual.length === expected.length && actual.every((byte, i) => byte === expected[i]),
       };
     } finally {
+      cursor.free();
       left.close();
       right.close();
     }
   });
   expect(result).toEqual({
+    revision: expect.any(String),
+    selection: {
+      files: [{ path: "note", revision: result.revision, hasContent: false }],
+      full: false,
+      visited: 1,
+    },
     rejected: expect.stringContaining("content digest mismatch"),
     retained: false,
     failedMove: expect.stringContaining("injected OPFS publication failure"),

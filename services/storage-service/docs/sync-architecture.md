@@ -28,6 +28,18 @@ After the applicable access checks, Storage allows metadata exchange, directory 
 
 The browser File System binding reuses the existing `offs` framed exchanges. Downloads require `read`. Metadata exchanges and uploads require both `read` and `write`: an upload can disclose the current server revision to the client. Storage checks the `storage:filesystems` token and the owner or member access at admission and during each exchange. The socket uses the live File System Resource in the owner’s namespace. Ordered filesystem metadata protocol v3 wraps checked KV history v4 and uses Storage’s KV frame and batch limits. It rejects older ordered metadata protocols. Separate revision-bound read-only sessions transfer file bytes. Metadata completion does not indicate local content availability. Storage acknowledges metadata and uploads after publication. The browser acknowledges downloads after local publication. Both receivers check the Content Revision digest before publication; Storage closes an upload with WebSocket code 1007 on a digest mismatch. See the [Storage OpenAPI contract](../../../openapi/storage.json).
 
+The signed-in browser attachment exchanges metadata first. The File System owner
+uses its committed change log to select current Content Revisions for transfer.
+The first attachment, explicit verification, a gap in the change log, or an
+interrupted metadata exchange requires a full metadata snapshot. Full rounds
+transfer in batches of up to four sessions.
+Each session streams bounded frames. A steady round with no changed entries
+opens no content sockets. A failed round keeps the previous checkpoint. On browser reopen
+the attachment rebuilds work from current metadata. Logger supplies one File
+System handle and has no file transfer queue. The attachment uses the existing
+revision checks and publication receipts. Persisted data and wire formats are
+unchanged.
+
 This is not the remote file operation socket and does not require Device Selection. Logger's real-Node Chromium checks cover clean restore, offline additions, and a photo corpus larger than 100 MiB. They do not qualify native File System replication, background delivery, or other browsers.
 
 ### WebSocket SQL synchronization

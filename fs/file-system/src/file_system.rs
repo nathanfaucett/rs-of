@@ -33,6 +33,10 @@ use crate::native;
 #[cfg(test)]
 use crate::staged_content::{ContentAction, ContentStep};
 
+mod content_changes;
+
+pub use content_changes::{ContentChanges, ContentWork};
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(bound(deserialize = "PeerId: Ord + Deserialize<'de>"))]
 pub struct Entry<PeerId = Uuid> {

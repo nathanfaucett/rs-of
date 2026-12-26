@@ -6,6 +6,14 @@
 
 **Status:** ready-for-agent
 
-- [ ] An unchanged steady-state round opens no content sessions. A one-file edit in a large tree avoids a full walk and transfers only the required Content Revision.
-- [ ] Verify bytes and current revisions through browser sync after concurrent replacement, rename, deletion, and interruption.
-- [ ] Use bounded full reconciliation on first attach, explicit verification, or lost change state. Demonstrate recovery after restart. The app keeps no file queue.
+Work status: resolved
+
+- [x] An unchanged steady-state round opens no content sessions. A one-file edit in a large tree avoids a full walk and transfers only the required Content Revision.
+- [x] Verify bytes and current revisions through browser sync after concurrent replacement, rename, deletion, and interruption.
+- [x] Use bounded full reconciliation on first attach, explicit verification, or lost change state. Demonstrate recovery after restart. The app keeps no file queue.
+
+
+## Comments
+
+- The File System selects current Content Revisions from committed KV changes. The signed-in attachment keeps an in-memory checkpoint and uses four-session batches for full reconciliation. The Storage content protocol and persisted formats are unchanged.
+- The owner and Chromium tests cover steady rounds, a one-file edit, interrupted replacement and rename, deletion, clean restore, and reopen.

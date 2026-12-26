@@ -58,7 +58,7 @@ pub use history::{Config as SyncConfig, Error as SyncError, SyncRole, SyncTransp
 ))]
 pub use kv_store::KvInvalidation;
 #[cfg(feature = "sync")]
-pub use sync::ChangeSubscription;
+pub use sync::{ChangeSubscription, ChangeWork};
 #[cfg(any(
     feature = "remote",
     feature = "in-memory",

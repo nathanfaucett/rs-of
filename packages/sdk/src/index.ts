@@ -418,6 +418,8 @@ export class ApplicationSdk {
    * Await `detach()` before closing the File System.
    */
   attachFileSystem(options: AttachFileSystemOptions): {
+    /** Rechecks all current Content Revisions in the next round. */
+    verify(): void;
     detach(): Promise<void>;
   } {
     this.#active();
@@ -447,6 +449,7 @@ export class ApplicationSdk {
     });
     const watch = watchStorageFileSystem(options, client, signal, requireActive);
     return {
+      verify: watch.verify,
       detach() {
         controller.abort();
         return watch.finished();

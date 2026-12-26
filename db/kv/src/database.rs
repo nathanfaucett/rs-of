@@ -51,11 +51,10 @@ pub struct Database {
     pub(super) storage: Storage,
     #[cfg(feature = "sync")]
     changes: Option<btree::ChangeSignal>,
-    #[cfg(feature = "sync")]
-    storage_table: Option<String>,
 }
 
 impl Database {
+    /// Interprets work from a logical document change subscription.
     #[cfg(feature = "sync")]
     #[must_use]
     pub fn committed_invalidations(
@@ -65,12 +64,12 @@ impl Database {
         match &self.storage {
             #[cfg(feature = "redb")]
             Storage::Redb(resource) => resource
-                .inspect(|store| {
-                    let table = self.storage_table.as_deref().unwrap_or("ofdb-kv");
-                    store.committed_invalidations(table, work)
-                })
+                .inspect(|store| store.committed_invalidations("", work))
                 .unwrap_or_else(|_| vec![kv_store::KvInvalidation::All]),
-            _ => vec![kv_store::KvInvalidation::All],
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            Storage::IndexedDb(store) => store.committed_invalidations("", work),
+            #[cfg(feature = "in-memory")]
+            Storage::Memory(_) => vec![kv_store::KvInvalidation::All],
         }
     }
     /// Shared hosts permanently fence and remove only the selected namespace, never the host file.
@@ -153,13 +152,26 @@ impl Database {
             .map(|signal| signal.subscribe().into())
     }
 
+    /// Observes logical document commits made through this database and its owned handles.
+    /// Browser callers must own all writes to this store.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the backend cannot retain committed changes.
+    #[cfg(feature = "sync")]
+    pub fn sync_document_changes(&self) -> io::Result<sync::ChangeSubscription> {
+        #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+        if let Storage::IndexedDb(store) = &self.storage {
+            return Ok(store.change_signal().subscribe().into());
+        }
+        self.sync_changes()
+    }
+
     pub(crate) fn clone_shared(&self) -> Self {
         Self {
             storage: self.storage.clone(),
             #[cfg(feature = "sync")]
             changes: self.changes.clone(),
-            #[cfg(feature = "sync")]
-            storage_table: self.storage_table.clone(),
         }
     }
 
@@ -184,8 +196,6 @@ impl Database {
             storage: Storage::IndexedDb(store),
             #[cfg(feature = "sync")]
             changes,
-            #[cfg(feature = "sync")]
-            storage_table: Some("ofdb-kv".into()),
         })
     }
 
@@ -198,8 +208,6 @@ impl Database {
             storage: Storage::Memory(store),
             #[cfg(feature = "sync")]
             changes,
-            #[cfg(feature = "sync")]
-            storage_table: None,
         }
     }
 
@@ -214,8 +222,6 @@ impl Database {
     pub fn open_shared(host: &SharedHost, name: &str) -> Result<Self, Error> {
         let namespace = internal::namespace(host, &format!("kv:{name}"))
             .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
-        #[cfg(feature = "sync")]
-        let table = namespace.table("kv");
         let store = KvStore::new(namespace.tree("kv"), uuid_timestamp);
         let resource = NativeResource::new_shared(namespace, store)
             .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
@@ -225,8 +231,6 @@ impl Database {
             storage: Storage::Redb(resource),
             #[cfg(feature = "sync")]
             changes,
-            #[cfg(feature = "sync")]
-            storage_table: Some(table),
         })
     }
 
@@ -317,8 +321,6 @@ impl Database {
             ),
             #[cfg(feature = "sync")]
             changes,
-            #[cfg(feature = "sync")]
-            storage_table: Some(table.to_string()),
         })
     }
 

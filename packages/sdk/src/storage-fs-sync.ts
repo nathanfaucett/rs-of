@@ -10,6 +10,7 @@ export type AttachFileSystemOptions = {
   onSync?: () => void;
 };
 
+const fullBatchSize = 4;
 const events = ["online", "focus", "pageshow"];
 const done = Uint8Array.of(0);
 const isDone = (frame: Uint8Array) => frame.length === 1 && frame[0] === 0;
@@ -28,8 +29,9 @@ export function watchStorageFileSystem(
   const signal = AbortSignal.any([loginSignal, lifetime.signal]);
   let pending = false;
   let running: Promise<void> | undefined;
-  let verifyAll = true;
-  const confirmed = new Map<string, string>();
+  let verifyAll = false;
+  let content: Awaited<ReturnType<FileSystem["openContentCursor"]>> | undefined;
+  let resourceId: string | undefined;
   const active = () => {
     try {
       signal.throwIfAborted();
@@ -41,10 +43,18 @@ export function watchStorageFileSystem(
   };
   const attempt = () => AbortSignal.any([signal, AbortSignal.timeout(135_000)]);
 
-  async function round() {
+  async function round(verify: boolean) {
     onStatus?.({ status: "connecting" });
     const { id } = await client.ensureFileSystem(fileSystem.storageName, attempt());
     requireActive();
+    if (resourceId !== id) {
+      releaseContent();
+      resourceId = id;
+    }
+    content ??= await fileSystem.openContentCursor();
+    const cursor = content;
+    requireActive();
+    cursor.begin();
     onStatus?.({ status: "syncing" });
     const peer = `storage:${id}`;
     async function session(
@@ -68,10 +78,16 @@ export function watchStorageFileSystem(
         connection.close();
       }
     }
-    await session({ mode: "metadata" }, async (frames) => {
-      await fileSystem.exchangeMetadata(peer, frames, "initiator");
-      await receipt(frames);
-    });
+    try {
+      await session({ mode: "metadata" }, async (frames) => {
+        await fileSystem.exchangeMetadata(peer, frames, "initiator");
+        await receipt(frames);
+      });
+    } catch (cause) {
+      // An interrupted metadata apply can commit without advancing its change log.
+      verifyAll = true;
+      throw cause;
+    }
 
     async function transfer(path: string, hasContent: boolean) {
       if (hasContent) {
@@ -96,41 +112,42 @@ export function watchStorageFileSystem(
       }
     }
 
-    let failure: { cause: unknown } | undefined;
-    async function scan(directory: string) {
-      let cursor: string | undefined;
-      do {
-        requireActive();
-        const page = await fileSystem.scan(directory, cursor, 1000);
-        for (const { path, meta } of page.entries) {
-          requireActive();
-          if (meta.kind === "Directory") await scan(path);
-          else {
-            try {
-              const revision = await fileSystem.revision(path);
-              const hasContent = await fileSystem.hasContent(path);
-              if (!verifyAll && hasContent && confirmed.get(path) === revision) continue;
-              await transfer(path, hasContent);
-              if (
-                (await fileSystem.revision(path)) === revision &&
-                (await fileSystem.hasContent(path))
-              ) {
-                confirmed.set(path, revision);
-              }
-            } catch (cause) {
-              requireActive();
-              const kind = syncFailure(cause);
-              if (kind === "access") throw cause;
-              if (!failure || kind === "transient") failure = { cause };
-            }
-          }
-        }
-        cursor = page.next;
-      } while (cursor);
+    const { files, full } = await fileSystem.selectContent(cursor, verify);
+    requireActive();
+    // An edit during metadata exchange may not have reached Storage. Reconcile
+    // it before accepting a receipt for a path whose server revision may differ.
+    if (cursor.local_changed()) {
+      pending = true;
+      return false;
     }
-    await scan("");
-    verifyAll = false;
+
+    let failure: { cause: unknown } | undefined;
+    const batchSize = full ? fullBatchSize : 1;
+    for (let offset = 0; offset < files.length; offset += batchSize) {
+      const batch = files.slice(offset, offset + batchSize);
+      const results = await Promise.allSettled(
+        batch.map(async ({ path, revision, hasContent }) => {
+          try {
+            await transfer(path, hasContent);
+          } catch (cause) {
+            requireActive();
+            const kind = syncFailure(cause);
+            if (kind === "access") throw cause;
+            if (!(await fileSystem.contentIsCurrent(path, revision))) {
+              pending = true;
+              return;
+            }
+            if (!failure || kind === "transient") failure = { cause };
+          }
+        })
+      );
+      for (const result of results) {
+        if (result.status === "rejected") throw result.reason;
+      }
+    }
     if (failure) throw failure.cause;
+    cursor.acknowledge();
+    return true;
   }
 
   async function drain() {
@@ -138,11 +155,17 @@ export function watchStorageFileSystem(
     try {
       while (pending && active()) {
         pending = false;
+        const verify = verifyAll;
+        verifyAll = false;
         try {
-          await round();
-          retries = 0;
-          if (active() && !pending) onStatus?.({ status: "synced" });
+          if (await round(verify)) {
+            retries = 0;
+            if (active() && !pending) onStatus?.({ status: "synced" });
+          } else {
+            verifyAll ||= verify;
+          }
         } catch (cause) {
+          verifyAll ||= verify;
           if (active())
             onStatus?.({
               status: "error",
@@ -159,8 +182,6 @@ export function watchStorageFileSystem(
           if (wait !== undefined) {
             await wait;
             pending = true;
-          } else {
-            pending = false;
           }
           continue;
         }
@@ -168,6 +189,7 @@ export function watchStorageFileSystem(
       }
     } finally {
       running = undefined;
+      if (!active()) releaseContent();
     }
   }
 
@@ -177,10 +199,16 @@ export function watchStorageFileSystem(
     running ??= Promise.resolve().then(drain);
   }
 
+  function releaseContent() {
+    content?.free();
+    content = undefined;
+  }
+
   let unwatchLocal: (() => void) | undefined;
   const stop = () => {
     unwatchLocal?.();
     unwatchLocal = undefined;
+    if (!running) releaseContent();
   };
   try {
     unwatchLocal = fileSystem.onMetadataChange(sync);

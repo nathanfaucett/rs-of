@@ -7,6 +7,7 @@ import {
   type APIRequestContext,
   type Browser,
   type BrowserContext,
+  type WebSocket as BrowserSocket,
   expect,
   type Page,
   test,
@@ -1063,7 +1064,226 @@ test("Storage verifies browser-authored and native-authored File System revision
   ]);
 });
 
-test("signed-in Storage restores and merges a 100 MiB JPEG corpus", async ({ browser, page }) => {
+async function observeContentSockets(source: Page) {
+  const resource = await source.evaluate(
+    async () => (await window.gateSdk.storage().ensureFileSystem(window.fs.storageName)).id
+  );
+  const sessions: { mode: string; path: string | null; bytes: number; setupMs?: number }[] = [];
+  const observe = (socket: BrowserSocket) => {
+    const url = new URL(socket.url());
+    const mode = url.searchParams.get("mode");
+    if (!url.pathname.endsWith(`/filesystems/${resource}/sync`) || !mode || mode === "metadata")
+      return;
+    const start = performance.now();
+    const session: (typeof sessions)[number] = {
+      mode,
+      path: url.searchParams.get("path"),
+      bytes: 0,
+    };
+    sessions.push(session);
+    socket.on("framereceived", ({ payload }) => {
+      session.setupMs ??= performance.now() - start;
+      session.bytes += Buffer.byteLength(payload);
+    });
+    socket.on("framesent", ({ payload }) => {
+      session.bytes += Buffer.byteLength(payload);
+    });
+  };
+  source.on("websocket", observe);
+  return { sessions, stop: () => source.off("websocket", observe) };
+}
+
+async function measureScaleGate(page: Page) {
+  const { sessions, stop } = await observeContentSockets(page);
+  const start = performance.now();
+  try {
+    await syncScaleGate(page);
+    const ms = performance.now() - start;
+    const heapBytes = await page.evaluate(async (wasmUrl) => {
+      const wasm = await import(wasmUrl);
+      const { memory } = await wasm.default();
+      return memory.buffer.byteLength;
+    }, `/@fs${repositoryRoot}/packages/file-system/pkg/file_system_wasm.js`);
+    return { ms, heapBytes, sessions };
+  } finally {
+    stop();
+  }
+}
+
+test("signed-in File System selects incremental revisions and recovers interrupted work", async ({
+  browser,
+  page,
+}, testInfo) => {
+  test.setTimeout(300_000);
+  const contexts: BrowserContext[] = [];
+  const name = "logger-incremental-images";
+  const count = 64;
+  const routeFailure = Promise.withResolvers<never>();
+  void routeFailure.promise.catch(() => {});
+  let interrupted = false;
+
+  try {
+    await signInFromLogger(page, adminName, adminPassword);
+    await openScaleGate(page, name);
+    const { sessions: sourceSessions, stop } = await observeContentSockets(page);
+    await page.evaluate(async (count) => {
+      for (let index = 0; index < count; index++) {
+        await window.fs.write(`images/${index}.jpg`, Uint8Array.of(index, 0, 255));
+      }
+    }, count);
+    await page.routeWebSocket(
+      (url) => url.pathname.endsWith("/sync") && url.searchParams.get("path") === "in-flight.jpg",
+      (route) => {
+        const server = route.connectToServer();
+        route.onMessage(async (message) => {
+          if (interrupted || Buffer.byteLength(message) < 1024) {
+            server.send(message);
+            return;
+          }
+          interrupted = true;
+          try {
+            await page.evaluate(async () => {
+              await window.fs.write("in-flight.jpg", Uint8Array.of(6, 7));
+              await window.fs.rename("in-flight.jpg", "images/moved.jpg");
+              await window.fs.delete("images/1.jpg");
+            });
+            route.close({ code: 1011, reason: "Interrupted content exchange" });
+          } catch (error) {
+            routeFailure.reject(error);
+          }
+        });
+      }
+    );
+
+    const observations = await Promise.race([
+      page.evaluate(
+        async ({ count, wasmUrl }) => {
+          const wasm = await import(wasmUrl);
+          const { memory } = await wasm.default();
+          const selections: { full: boolean; files: number; visited: number }[] = [];
+          const rounds: { ms: number; heapBytes: number; selections: typeof selections }[] = [];
+          const select = window.fs.selectContent.bind(window.fs);
+          window.fs.selectContent = async (...args) => {
+            const work = await select(...args);
+            selections.push({ full: work.full, files: work.files.length, visited: work.visited });
+            return work;
+          };
+
+          let complete = Promise.withResolvers<void>();
+          let start = performance.now();
+          const attachment = window.gateSdk.attachFileSystem({
+            fileSystem: window.fs,
+            onStatus(status) {
+              if (status.status === "synced") {
+                rounds.push({
+                  ms: performance.now() - start,
+                  heapBytes: memory.buffer.byteLength,
+                  selections: selections.splice(0),
+                });
+                complete.resolve();
+              } else if (status.status === "error") complete.reject(status.error);
+            },
+          });
+          async function round(wake: () => unknown) {
+            complete = Promise.withResolvers<void>();
+            start = performance.now();
+            await wake();
+            await complete.promise;
+          }
+          try {
+            await complete.promise;
+            await round(() => window.dispatchEvent(new Event("focus")));
+            await round(() => window.fs.write(`images/${count - 1}.jpg`, Uint8Array.of(9, 8, 7)));
+            await round(() => window.fs.write("in-flight.jpg", new Uint8Array(96 * 1024)));
+            return {
+              rounds,
+              latest: await window.fs.revision("images/moved.jpg"),
+              edited: await window.fs.revision(`images/${count - 1}.jpg`),
+            };
+          } finally {
+            await attachment.detach();
+          }
+        },
+        {
+          count,
+          wasmUrl: `/@fs${repositoryRoot}/packages/file-system/pkg/file_system_wasm.js`,
+        }
+      ),
+      routeFailure.promise,
+    ]);
+
+    expect(observations.rounds.slice(0, 3).map(({ selections }) => selections)).toEqual([
+      [{ full: true, files: count, visited: count + 1 }],
+      [{ full: false, files: 0, visited: 0 }],
+      [{ full: false, files: 1, visited: 1 }],
+    ]);
+    expect(sourceSessions.slice(0, count).every(({ mode }) => mode === "upload")).toBe(true);
+    expect(sourceSessions.slice(count).map(({ path }) => path)).toEqual([
+      `images/${count - 1}.jpg`,
+      "in-flight.jpg",
+      "images/moved.jpg",
+    ]);
+    expect(interrupted).toBe(true);
+    const restored = await createSignedInProfile(browser, adminName, adminPassword, [], contexts);
+    await openScaleGate(restored.page, name);
+    const restore = await measureScaleGate(restored.page);
+    expect(restore.sessions).toHaveLength(count);
+    const verify = (profile: Page) =>
+      profile.evaluate(async (count) => {
+        const files = [];
+        for (let index = 0; index < count; index++) {
+          if (index !== 1) files.push(Array.from(await window.fs.read(`images/${index}.jpg`)));
+        }
+        const gone = await Promise.all(
+          ["in-flight.jpg", "images/1.jpg"].map((path) =>
+            window.fs.entry(path).then(
+              () => false,
+              () => true
+            )
+          )
+        );
+        return {
+          files,
+          gone,
+          moved: Array.from(await window.fs.read("images/moved.jpg")),
+          latest: await window.fs.revision("images/moved.jpg"),
+          edited: await window.fs.revision(`images/${count - 1}.jpg`),
+        };
+      }, count);
+
+    const expected = {
+      files: Array.from({ length: count }, (_, index) =>
+        index === count - 1 ? [9, 8, 7] : [index, 0, 255]
+      ).filter((_, index) => index !== 1),
+      gone: [true, true],
+      moved: [6, 7],
+      latest: observations.latest,
+      edited: observations.edited,
+    };
+    const clean = await verify(restored.page);
+    expect(clean).toMatchObject(expected);
+
+    stop();
+    await openScaleGate(page, name);
+    await syncScaleGate(page);
+    expect(await verify(page)).toMatchObject(expected);
+    await testInfo.attach("content-sync-metrics", {
+      contentType: "application/json",
+      body: JSON.stringify({
+        source: observations.rounds,
+        sourceSessions,
+        restore,
+      }),
+    });
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});
+
+test("signed-in Storage restores and merges a 100 MiB JPEG corpus", async ({
+  browser,
+  page,
+}, testInfo) => {
   test.setTimeout(600_000);
   const selectionRequests: string[] = [];
   const contexts: BrowserContext[] = [];
@@ -1074,7 +1294,7 @@ test("signed-in Storage restores and merges a 100 MiB JPEG corpus", async ({ bro
     const minimum = 100 * 1024 * 1024;
     const history = await writeImages(page, "history", 123, minimum);
     expect(history.reduce((size, photo) => size + photo.size, 0)).toBeGreaterThanOrEqual(minimum);
-    await syncScaleGate(page);
+    const upload = await measureScaleGate(page);
     await page.close();
 
     const restored = await createSignedInProfile(
@@ -1085,7 +1305,7 @@ test("signed-in Storage restores and merges a 100 MiB JPEG corpus", async ({ bro
       contexts
     );
     await openScaleGate(restored.page);
-    await syncScaleGate(restored.page);
+    const restore = await measureScaleGate(restored.page);
     await expectFiles(restored.page, history);
 
     const incremental = await writeImages(restored.page, "incremental", 456);
@@ -1112,6 +1332,10 @@ test("signed-in Storage restores and merges a 100 MiB JPEG corpus", async ({ bro
     await restored.context.setOffline(true);
     await expectFiles(restored.page, merged);
     expect(selectionRequests).toEqual([]);
+    await testInfo.attach("large-content-sync-metrics", {
+      contentType: "application/json",
+      body: JSON.stringify({ upload, restore }),
+    });
   } finally {
     await Promise.all(contexts.map((context) => context.close().catch(() => {})));
   }

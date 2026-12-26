@@ -6,6 +6,8 @@ import { watchStorageFileSystem } from "./storage-fs-sync.js";
 class FakeFileSystem {
   entries = new Map<string, { revision: string; hasContent: boolean }>();
   listener: (() => void) | undefined;
+  editDuringMetadata: (() => void) | undefined;
+  private localChange = false;
 
   onMetadataChange(listener: () => void) {
     this.listener = listener;
@@ -14,25 +16,33 @@ class FakeFileSystem {
     };
   }
 
-  async exchangeMetadata() {}
+  async exchangeMetadata() {
+    const edit = this.editDuringMetadata;
+    this.editDuringMetadata = undefined;
+    this.localChange = edit !== undefined;
+    edit?.();
+  }
 
-  async scan() {
+  private selected: Map<string, string> | undefined;
+
+  async openContentCursor() {
     return {
-      entries: [...this.entries].map(([path, entry]) => ({
-        path,
-        meta: { kind: "File" as const, revision: entry.revision },
-      })),
+      begin() {},
+      local_changed: () => this.localChange,
+      acknowledge: () => {
+        this.selected = new Map([...this.entries].map(([path, entry]) => [path, entry.revision]));
+      },
+      free() {},
     };
   }
 
-  async revision(path: string) {
-    const entry = this.entries.get(path);
-    if (!entry) throw new Error("missing file");
-    return entry.revision;
-  }
-
-  async hasContent(path: string) {
-    return this.entries.get(path)?.hasContent ?? false;
+  async selectContent(_cursor: unknown, full: boolean) {
+    return {
+      files: [...this.entries]
+        .filter(([path, entry]) => full || this.selected?.get(path) !== entry.revision)
+        .map(([path, entry]) => ({ path, ...entry })),
+      full: full || !this.selected,
+    };
   }
 
   async serveFile() {}
@@ -132,5 +142,70 @@ it("retries a timed-out File System exchange without another local edit", async 
   } finally {
     controller.abort();
     vi.useRealTimers();
+  }
+});
+
+it("reconciles local edits made during metadata exchange before opening content sessions", async () => {
+  const controller = new AbortController();
+  const fileSystem = new FakeFileSystem();
+  fileSystem.editDuringMetadata = () => {
+    fileSystem.entries.set("/image", { revision: "r1", hasContent: true });
+  };
+  const modes: string[] = [];
+  const watcher = watchStorageFileSystem(
+    { fileSystem: fileSystem as unknown as FileSystem },
+    {
+      ensureFileSystem: async () => ({ id: "resource" }),
+      async openFileSystemSync(_id: string, target: FileSystemSyncTarget) {
+        modes.push(target.mode);
+        return fakeConnection();
+      },
+    } as unknown as StorageClient,
+    controller.signal,
+    () => controller.signal.throwIfAborted()
+  );
+  try {
+    await watcher.finished();
+    expect(modes).toEqual(["metadata", "metadata", "upload"]);
+  } finally {
+    controller.abort();
+  }
+});
+
+it("bounds parallel content sessions on first attachment", async () => {
+  const controller = new AbortController();
+  const fileSystem = new FakeFileSystem();
+  for (let index = 0; index < 8; index++) {
+    fileSystem.entries.set(`/photo-${index}`, { revision: "r1", hasContent: true });
+  }
+  const receipts: (() => void)[] = [];
+  let opened = 0;
+  const watcher = watchStorageFileSystem(
+    { fileSystem: fileSystem as unknown as FileSystem },
+    {
+      ensureFileSystem: async () => ({ id: "resource" }),
+      async openFileSystemSync(_id: string, target: FileSystemSyncTarget) {
+        const connection = fakeConnection();
+        if (target.mode === "metadata") return connection;
+        opened++;
+        const reply = new Promise<Uint8Array>((resolve) => {
+          receipts.push(() => resolve(Uint8Array.of(0)));
+        });
+        return { ...connection, receive: () => reply };
+      },
+    } as unknown as StorageClient,
+    controller.signal,
+    () => controller.signal.throwIfAborted()
+  );
+  try {
+    await vi.waitFor(() => expect(opened).toBe(4));
+    for (const receipt of receipts.splice(0)) receipt();
+    await vi.waitFor(() => expect(opened).toBe(8));
+    for (const receipt of receipts.splice(0)) receipt();
+    await watcher.finished();
+  } finally {
+    controller.abort();
+    for (const receipt of receipts) receipt();
+    await watcher.finished();
   }
 });

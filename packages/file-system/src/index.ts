@@ -6,6 +6,8 @@
  */
 
 import type {
+  ContentSelection,
+  ContentSyncCursor,
   Entry,
   FileSystemHandle,
   Residency,
@@ -217,6 +219,21 @@ export class FileSystem {
       subscribed = false;
       watch.free();
     };
+  }
+
+  /** Opens a checkpoint for one content synchronization attachment. */
+  openContentCursor(): Promise<ContentSyncCursor> {
+    return this.run((handle) => handle.open_content_cursor());
+  }
+
+  /** Selects current file revisions since the cursor's last successful round. */
+  selectContent(cursor: ContentSyncCursor, verify: boolean): Promise<ContentSelection> {
+    return this.run((handle) => handle.select_content(cursor, verify));
+  }
+
+  /** Checks if a transfer candidate was superseded while its session was active. */
+  contentIsCurrent(path: string, revision: string): Promise<boolean> {
+    return this.run((handle) => handle.content_is_current(path, revision));
   }
 
   /** Exchanges metadata only. Both peers call this on the same ordered connection. */
