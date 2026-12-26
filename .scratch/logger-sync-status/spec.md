@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 ## Problem Statement
 
 Logger displays cloud status from its SQL attachment. The separate filesystem attachment can fail or still be transferring images while the app shows **Synced**.

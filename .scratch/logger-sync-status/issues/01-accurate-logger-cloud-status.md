@@ -6,6 +6,12 @@
 
 **Status:** ready-for-agent
 
-- [ ] Show Synced only after both attachments complete for the active sign-in. Report pending work or a record or image error in the existing status surface.
-- [ ] Cover setup failure, sign-out, and account or mode replacement. Retired callbacks cannot change current status.
-- [ ] Against a real Node, delay or interrupt image delivery after records arrive. Verify pending or error status, then verify the recovered image opens and status becomes Synced. Check Password Manager if the shared control changes.
+Work status: resolved
+
+- [x] Show Synced only after both attachments complete for the active sign-in. Report pending work or a record or image error in the existing status surface.
+- [x] Cover setup failure, sign-out, and account or mode replacement. Retired callbacks cannot change current status.
+- [x] Against a real Node, delay or interrupt image delivery after records arrive. Verify pending or error status, then verify the recovered image opens and status becomes Synced. Check Password Manager if the shared control changes.
+
+## Comments
+
+Real Node tests passed for Logger photo recovery and Password Manager cloud status after restart. Logger and Storage Server package tests passed. The separate SDK browser suite requires a signaling-server binary.
