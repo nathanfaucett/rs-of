@@ -5,7 +5,8 @@
 //!
 //! - Obtain an embedded handle with `Database::client`. For gRPC, use `Client::connect`,
 //!   `connect_with_ca`, `connect_with_identity`, or `connect_unix`. For PostgreSQL, use
-//!   `Client::connect_postgres`. Set a request deadline with `Client::with_deadline`.
+//!   `Client::connect_postgres`. For libSQL, use `Client::open_libsql` or
+//!   `Client::connect_libsql`. Set an operation deadline with `Client::with_deadline`.
 //! - Read the schema with `Client::schema` and run typed statements with `Client::execute`.
 //!   Use `translate_and_execute`, `translate_and_execute_with_params`, or
 //!   `translate_and_select` with a translator. With `sql`, use `execute_sql` for SQL text

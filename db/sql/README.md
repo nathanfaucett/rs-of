@@ -135,7 +135,7 @@ commit receipt or durable replay. Connect and open occur before a client
 deadline is set.
 
 Files use SQLite format 3 and WAL. Use a new file or an existing compatible
-STRICT database. A foreign format fails open. There is no import, reset, or
+STRICT database. Opening a file in a foreign format fails. There is no import, reset, or
 fallback to another storage format or protocol. Schema introspection rejects
 unsupported table and index definitions. Explicit migrations use a text key
 in `_ofdb_migrations`; provide matching libSQL migration records when adopting
