@@ -1,6 +1,6 @@
 #![cfg(feature = "postgres-wire")]
 
-use std::{future::pending, net::SocketAddr};
+use std::{future::pending, io, net::SocketAddr};
 
 use ofdb_sql::{Database, SharedHost};
 use tokio::{net::TcpListener, task::JoinHandle};
@@ -8,7 +8,7 @@ use tokio_postgres::{Client, NoTls, SimpleQueryMessage, error::SqlState};
 
 struct Service {
     address: SocketAddr,
-    task: JoinHandle<std::io::Result<()>>,
+    task: JoinHandle<io::Result<()>>,
 }
 
 impl Service {
@@ -104,7 +104,7 @@ async fn simple_query_reads_the_public_database() {
         _,
         SimpleQueryMessage::Row(row),
         SimpleQueryMessage::CommandComplete(1),
-    ] = &result[..]
+    ] = result.as_slice()
     else {
         panic!("expected one row and SELECT 1");
     };
