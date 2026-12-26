@@ -180,27 +180,26 @@ impl IrohFileTransport {
         let sessions = fs.file_sessions(self.clone(), control.clone()).run();
         let metadata = self.run_metadata(fs, &control);
         tokio::pin!(sessions, metadata);
-        let result = tokio::select! {
+        let (result, metadata_result) = tokio::select! {
             result = &mut metadata => {
                 control.cancel();
                 let _ = sessions.await;
-                result
+                (None, result)
             },
             result = &mut sessions => {
                 control.cancel();
-                let _ = metadata.await;
-                result
+                (Some(result), metadata.await)
             }
         };
-        if matches!(&result, Err(file_system::Error::Io(error)) if error.kind() == ErrorKind::TimedOut)
+        if matches!(&metadata_result, Err(file_system::Error::Io(error)) if error.kind() == ErrorKind::TimedOut)
         {
             self.close();
-            return result;
+            return metadata_result;
         }
         if self.check().is_err() {
             return Ok(());
         }
-        result
+        result.unwrap_or(metadata_result)
     }
 
     async fn run_metadata(
