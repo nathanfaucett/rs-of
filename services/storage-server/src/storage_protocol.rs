@@ -195,9 +195,7 @@ impl StorageProtocolHandler {
             Ok(conn) => conn,
             Err(e) => return Err(std::io::Error::other(e)),
         };
-        if let Err(error) = self.require_authorized(&resource, &connection).await {
-            return Err(error);
-        }
+        self.require_authorized(&resource, &connection).await?;
         let namespace = Namespace {
             owner_subject: resource.owner_subject.clone(),
             application_id: resource

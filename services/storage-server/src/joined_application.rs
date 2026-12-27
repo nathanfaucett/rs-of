@@ -122,8 +122,8 @@ pub fn storage_routes(
             Router::new()
                 .route("/storage/selections", get(joined_selections))
                 .with_state(JoinedSelections {
-                    client: config.client.clone(),
                     storage: config.storage.clone(),
+                    client: config.client.clone(),
                     device_id: config.device_id,
                     resources,
                 }),

@@ -37,7 +37,9 @@ pub(crate) struct PeerConnections {
 
 impl PeerConnections {
     pub(crate) fn set_handler(&self, handler: &Arc<DataProtocolHandler>) {
-        assert!(self.handler.set(Arc::downgrade(handler)).is_ok());
+        self.handler
+            .set(Arc::downgrade(handler))
+            .expect("the peer connection handler is installed once");
     }
 
     fn insert(&self, peer: EndpointId, connection: Connection) {
@@ -235,7 +237,7 @@ mod tests {
     use std::time::Duration;
 
     use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets};
-    use iroh_chain::{DATA_ALPN, EndpointIdStore, Server};
+    use iroh_chain::{DATA_ALPN, EndpointIdStore};
     use storage_service::{
         database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
     };

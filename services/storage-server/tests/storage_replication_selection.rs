@@ -1753,11 +1753,9 @@ async fn wait_for_readiness(
         }
     })
     .await;
-    if reached.is_err() {
-        panic!(
-            "readiness for {kind}:{resource_id} on {device_id} did not reach {expected}; last response: {last}"
-        );
-    }
+    reached.unwrap_or_else(|_| {
+        panic!("readiness for {kind}:{resource_id} on {device_id} did not reach {expected}; last response: {last}")
+    });
 }
 
 #[tokio::test]
@@ -2102,8 +2100,8 @@ async fn storage_runtime_reports_sql_and_kv_readiness_across_restart_and_reconne
             .client()
             .delete("replica-proof")
             .await
-            .expect("kv delete on node one");
-    }
+            .expect("kv delete on node one")
+    };
     {
         let rt_two = DatabaseRuntime::with_shared_control(
             database_two.storage.clone(),
@@ -2139,8 +2137,8 @@ async fn storage_runtime_reports_sql_and_kv_readiness_across_restart_and_reconne
             .client()
             .set("from-two", KvValue::Text("kv-two".into()), None)
             .await
-            .expect("kv set on node two");
-    }
+            .expect("kv set on node two")
+    };
 
     // Restart without replication first: readiness must be local (not synchronized).
     let endpoint_one = bind_endpoint_with_key(&lookup, endpoint_one_key.clone()).await;

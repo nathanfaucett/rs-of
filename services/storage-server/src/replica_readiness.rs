@@ -15,10 +15,10 @@ use crate::router::resources::ResourceState;
 type TrackerKey = (String, Id, ResourceKind, Id);
 
 #[derive(Clone, Default)]
-pub(crate) struct ExchangeTracker(Arc<Mutex<BTreeMap<TrackerKey, String>>>);
+pub struct ExchangeTracker(Arc<Mutex<BTreeMap<TrackerKey, String>>>);
 
 impl ExchangeTracker {
-    pub(crate) fn record(
+    pub fn record(
         &self,
         owner_subject: &str,
         application_id: Id,
@@ -35,7 +35,7 @@ impl ExchangeTracker {
             );
     }
 
-    pub(crate) fn is_verified(
+    pub fn is_verified(
         &self,
         owner_subject: &str,
         application_id: Id,
@@ -50,7 +50,7 @@ impl ExchangeTracker {
             .is_some_and(|verified| verified == current_watermark)
     }
 
-    pub(crate) fn clear(
+    pub fn clear(
         &self,
         owner_subject: &str,
         application_id: Id,
@@ -64,7 +64,7 @@ impl ExchangeTracker {
     }
 }
 
-pub(crate) async fn inspect_local_selection(
+pub async fn inspect_local_selection(
     state: &ResourceState,
     scope: &(impl StorageNamespace + Sync),
     kind: ResourceKind,
