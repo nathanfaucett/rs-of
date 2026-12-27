@@ -612,6 +612,7 @@ export class StorageClient extends ScopedStorage {
   }
 
   readonly #options: StorageClientOptions;
+  readonly #fileSystemTokenRequests = new WeakMap<AbortSignal, Promise<string>>();
   readonly #sqlTokens = new Map<string, { token: string; expiresAt: number }>();
 
   constructor(options: StorageClientOptions) {
@@ -628,7 +629,16 @@ export class StorageClient extends ScopedStorage {
       this.#options.storageBaseUrl,
       `/filesystems/${encodeURIComponent(id)}/sync`
     );
-    const token = await exchangeToken(this.#options, ["read", "write"], signal);
+    // A batch shares cancellation and one in-flight exchange. The next batch
+    // requests a fresh token, and Storage still authorizes each socket.
+    let tokenRequest = this.#fileSystemTokenRequests.get(signal);
+    if (!tokenRequest) {
+      tokenRequest = exchangeToken(this.#options, ["read", "write"], signal).finally(() => {
+        this.#fileSystemTokenRequests.delete(signal);
+      });
+      this.#fileSystemTokenRequests.set(signal, tokenRequest);
+    }
+    const token = await tokenRequest;
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("access_token", token);
     url.searchParams.set("mode", target.mode);

@@ -1005,7 +1005,8 @@ test("Logger restores a photo after the source browser closes and merges offline
 });
 
 async function openScaleGate(page: Page, name = "logger-attachment-gate") {
-  await page.goto(loggerOrigin);
+  // Keep the signed-in origin and keep Vite page reloads out of the corpus fixture.
+  await page.goto(new URL("/icon192x192.png", loggerOrigin).href);
   await page.evaluate(
     async ({ fileSystemUrl, sdkUrl, nodeOrigin, name }) => {
       const { FileSystem } = (await import(fileSystemUrl)) as typeof import("@ofsdk/file-system");
@@ -1031,7 +1032,15 @@ async function openScaleGate(page: Page, name = "logger-attachment-gate") {
         redirectUri: new URL("/callback", location.origin).href,
         name: "Logger",
       });
-      await window.gateSdk.restore();
+      try {
+        await window.gateSdk.restore();
+      } catch (error) {
+        const messages = [];
+        for (let cause = error; cause instanceof Error; cause = cause.cause) {
+          messages.push(cause.message);
+        }
+        throw new Error(messages.join(" / "));
+      }
       if (window.gateSdk.session.status !== "authenticated")
         throw new Error("Fixture login was not restored");
     },
@@ -1144,22 +1153,203 @@ async function observeContentSockets(source: Page) {
   return { sessions, stop: () => source.off("websocket", observe) };
 }
 
-async function measureScaleGate(page: Page) {
+async function measureScaleGate(page: Page, mode: "initial" | "verify" | "interrupt" = "initial") {
   const { sessions, stop } = await observeContentSockets(page);
-  const start = performance.now();
   try {
-    await syncScaleGate(page);
-    const ms = performance.now() - start;
-    const heapBytes = await page.evaluate(async (wasmUrl) => {
-      const wasm = await import(wasmUrl);
-      const { memory } = await wasm.default();
-      return memory.buffer.byteLength;
-    }, `/@fs${repositoryRoot}/packages/file-system/pkg/file_system_wasm.js`);
-    return { ms, heapBytes, sessions };
+    const rounds = await page.evaluate(
+      async ({ mode, wasmUrl }) => {
+        const wasm = await import(wasmUrl);
+        const { memory } = await wasm.default();
+        const select = window.fs.selectContent.bind(window.fs);
+        const NativeWebSocket = window.WebSocket;
+        const setup: { start: number; end: number }[] = [];
+        window.WebSocket = new Proxy(NativeWebSocket, {
+          construct(target, args: ConstructorParameters<typeof WebSocket>) {
+            const socket = new target(...args);
+            const mode = new URL(socket.url).searchParams.get("mode");
+            if (mode === "download" || mode === "upload") {
+              const start = performance.now();
+              socket.addEventListener("open", () => setup.push({ start, end: performance.now() }), {
+                once: true,
+              });
+            }
+            return socket;
+          },
+        });
+        performance.setResourceTimingBufferSize(16_384);
+        let visited = 0;
+        window.fs.selectContent = async (...args) => {
+          const work = await select(...args);
+          visited += work.visited;
+          return work;
+        };
+        const result =
+          Promise.withResolvers<
+            {
+              status: "synced" | "error";
+              visited: number;
+              ms: number;
+              wasmBytes: number;
+              setupActiveMs: number;
+              tokenRequests: number;
+              error?: string;
+            }[]
+          >();
+        const rounds: Awaited<typeof result.promise> = [];
+        let start = performance.now();
+        const attachment = window.gateSdk.attachFileSystem({
+          fileSystem: window.fs,
+          onStatus(outcome) {
+            const { status } = outcome;
+            if (status !== "synced" && status !== "error") return;
+            const end = performance.now();
+            const tokens = performance
+              .getEntriesByType("resource")
+              .filter(
+                (entry) => entry.startTime >= start && entry.name.endsWith("/idp/oauth2/token")
+              );
+            const intervals = [
+              ...setup.splice(0),
+              ...tokens.map((entry) => ({
+                start: entry.startTime,
+                end: entry.startTime + entry.duration,
+              })),
+            ].sort((a, b) => a.start - b.start);
+            let setupActiveMs = 0;
+            let coveredUntil = start;
+            for (const interval of intervals) {
+              setupActiveMs += Math.max(0, interval.end - Math.max(coveredUntil, interval.start));
+              coveredUntil = Math.max(coveredUntil, interval.end);
+            }
+            rounds.push({
+              status,
+              visited,
+              ms: end - start,
+              wasmBytes: memory.buffer.byteLength,
+              setupActiveMs,
+              tokenRequests: tokens.length,
+              ...(status === "error" ? { error: outcome.error.message } : {}),
+            });
+            if (status === "synced" && mode === "verify" && rounds.length === 1) {
+              visited = 0;
+              start = performance.now();
+              attachment.verify();
+            } else {
+              result.resolve(rounds);
+            }
+          },
+        });
+        try {
+          return await result.promise;
+        } finally {
+          await attachment.detach();
+          window.fs.selectContent = select;
+          window.WebSocket = NativeWebSocket;
+        }
+      },
+      { mode, wasmUrl: `/@fs${repositoryRoot}/packages/file-system/pkg/file_system_wasm.js` }
+    );
+    expect(
+      rounds.map(({ status }) => status),
+      JSON.stringify(rounds)
+    ).toEqual(
+      mode === "verify" ? ["synced", "synced"] : [mode === "interrupt" ? "error" : "synced"]
+    );
+    return { rounds, sessions };
   } finally {
     stop();
   }
 }
+
+test("signed-in Storage restores and verifies many small files after a disconnect", async ({
+  browser,
+  page,
+}, testInfo) => {
+  test.setTimeout(1_200_000);
+  const contexts: BrowserContext[] = [];
+  const name = "logger-small-file-restore";
+  const count = 256;
+  try {
+    await signInFromLogger(page, adminName, adminPassword);
+    await openScaleGate(page, name);
+    await page.evaluate(async (count) => {
+      for (let index = 0; index < count; index++) {
+        await window.fs.write(`images/${index}.bin`, Uint8Array.of(index >> 8, index & 255, 255));
+      }
+    }, count);
+    const upload = await measureScaleGate(page);
+    const clean = await createSignedInProfile(browser, adminName, adminPassword, [], contexts);
+    await openScaleGate(clean.page, name);
+    const restore = await measureScaleGate(clean.page, "verify");
+    expect(restore.rounds.map(({ visited }) => visited)).toEqual([count + 1, count + 1]);
+    expect(restore.rounds.map(({ tokenRequests }) => tokenRequests)).toEqual([66, 66]);
+    expect(restore.sessions.filter(({ mode }) => mode === "download")).toHaveLength(count);
+    expect(restore.sessions.filter(({ mode }) => mode === "upload")).toHaveLength(count);
+
+    const interrupted = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      [],
+      contexts
+    );
+    await openScaleGate(interrupted.page, name);
+    let downloads = 0;
+    let disconnected = true;
+    await interrupted.page.routeWebSocket(
+      (url) => url.pathname.endsWith("/sync") && url.searchParams.get("mode") === "download",
+      (route) => {
+        if (++downloads >= 5 && disconnected) {
+          route.close({ code: 1011, reason: "Restore disconnected" });
+        } else {
+          route.connectToServer();
+        }
+      }
+    );
+    const failure = await measureScaleGate(interrupted.page, "interrupt");
+
+    const inspect = (target: Page) =>
+      target.evaluate(async (count) => {
+        const cursor = await window.fs.openContentCursor();
+        try {
+          const { files } = await window.fs.selectContent(cursor, true);
+          const present = new Set(
+            files.filter(({ hasContent }) => hasContent).map(({ path }) => path)
+          );
+          const restored = [];
+          for (let index = 0; index < count; index++) {
+            const path = `images/${index}.bin`;
+            if (present.has(path)) restored.push([index, Array.from(await window.fs.read(path))]);
+          }
+          return restored;
+        } finally {
+          cursor.free();
+        }
+      }, count);
+
+    const expected = Array.from({ length: count }, (_, index) => [
+      index,
+      [index >> 8, index & 255, 255],
+    ]);
+    expect(await inspect(clean.page)).toEqual(expected);
+    const partial = await inspect(interrupted.page);
+    expect(partial.length).toBeGreaterThanOrEqual(4);
+    expect(partial.length).toBeLessThan(count);
+    for (const record of partial) expect(record).toEqual(expected[Number(record[0])]);
+    disconnected = false;
+    const retry = await measureScaleGate(interrupted.page);
+    expect(retry.sessions.filter(({ mode }) => mode === "download")).toHaveLength(
+      count - partial.length
+    );
+    expect(await inspect(interrupted.page)).toEqual(expected);
+    await testInfo.attach("small-file-restore-metrics", {
+      contentType: "application/json",
+      body: JSON.stringify({ upload, restore, failure, retry, partialFiles: partial.length }),
+    });
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});
 
 test("signed-in File System selects incremental revisions and recovers interrupted work", async ({
   browser,
@@ -1356,7 +1546,7 @@ test("signed-in Storage restores and merges a 100 MiB JPEG corpus", async ({
       contexts
     );
     await openScaleGate(restored.page);
-    const restore = await measureScaleGate(restored.page);
+    const restore = await measureScaleGate(restored.page, "verify");
     await expectFiles(restored.page, history);
 
     const incremental = await writeImages(restored.page, "incremental", 456);

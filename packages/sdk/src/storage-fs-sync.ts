@@ -79,10 +79,10 @@ export function watchStorageFileSystem(
     const peer = `storage:${id}`;
     async function session(
       target: FileSystemSyncTarget,
-      exchange: (frames: SyncTransport) => Promise<void>
+      exchange: (frames: SyncTransport) => Promise<void>,
+      sessionSignal = attempt()
     ) {
       requireActive();
-      const sessionSignal = attempt();
       const connection = await client.openFileSystemSync(id, target, sessionSignal);
       try {
         requireActive();
@@ -109,26 +109,34 @@ export function watchStorageFileSystem(
       throw cause;
     }
 
-    async function transfer(path: string, hasContent: boolean) {
+    async function transfer(path: string, hasContent: boolean, batchSignal: AbortSignal) {
       if (hasContent) {
-        await session({ mode: "upload", path }, async (frames) => {
-          let first: Uint8Array | undefined = await frames.receive();
-          if (isDone(first)) return;
-          await fileSystem.serveFile(path, peer, {
-            ...frames,
-            async receive() {
-              const frame = first;
-              first = undefined;
-              return frame ?? frames.receive();
-            },
-          });
-          await receipt(frames);
-        });
+        await session(
+          { mode: "upload", path },
+          async (frames) => {
+            let first: Uint8Array | undefined = await frames.receive();
+            if (isDone(first)) return;
+            await fileSystem.serveFile(path, peer, {
+              ...frames,
+              async receive() {
+                const frame = first;
+                first = undefined;
+                return frame ?? frames.receive();
+              },
+            });
+            await receipt(frames);
+          },
+          batchSignal
+        );
       } else {
-        await session({ mode: "download", path }, async (frames) => {
-          await fileSystem.fetchFileFrom(path, peer, frames);
-          await frames.send(done);
-        });
+        await session(
+          { mode: "download", path },
+          async (frames) => {
+            await fileSystem.fetchFileFrom(path, peer, frames);
+            await frames.send(done);
+          },
+          batchSignal
+        );
       }
     }
 
@@ -144,11 +152,12 @@ export function watchStorageFileSystem(
     let failure: { cause: unknown } | undefined;
     const batchSize = full ? fullBatchSize : 1;
     for (let offset = 0; offset < files.length; offset += batchSize) {
+      const batchSignal = attempt();
       const batch = files.slice(offset, offset + batchSize);
       const results = await Promise.allSettled(
         batch.map(async ({ path, revision, hasContent }) => {
           try {
-            await transfer(path, hasContent);
+            await transfer(path, hasContent, batchSignal);
           } catch (cause) {
             requireActive();
             const kind = syncFailure(cause);

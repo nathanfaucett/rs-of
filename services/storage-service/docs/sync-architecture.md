@@ -32,7 +32,9 @@ The signed-in browser attachment exchanges metadata first. The File System owner
 uses its committed change log to select current Content Revisions for transfer.
 The first attachment, explicit verification, a gap in the change log, or an
 interrupted metadata exchange requires a full metadata snapshot. Full rounds
-transfer in batches of up to four sessions.
+transfer in batches of up to four sessions. The sessions in a batch share one
+in-flight token exchange. Storage checks authorization for each socket and
+keeps separate revision checks and acknowledgments for each file.
 Each session streams bounded frames. A steady round with no changed entries
 opens no content sockets. A failed round keeps the previous checkpoint. On browser reopen
 the attachment rebuilds work from current metadata. Logger supplies one File
