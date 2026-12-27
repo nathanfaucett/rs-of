@@ -1463,34 +1463,21 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
     })
     .await
     .expect("both Storage runtimes load the approved Device inventory");
-    let observer = DatabaseRuntime::with_shared_control(
-        database_two.storage.clone(),
-        database_two.client(),
-        root_two.join("replicas"),
-    )
-    .expect("observe target KV replicas");
-    timeout(Duration::from_secs(30), async {
-        for (scope, id) in [
-            (&namespace_one, resource_one),
-            (&namespace_two, resource_two),
-        ] {
-            loop {
-                if let Ok(Some(copy)) = observer.open_kv_existing(scope, id)
-                    && copy
-                        .client()
-                        .get("replica-proof")
-                        .await
-                        .is_ok_and(|value| value.is_some())
-                {
-                    break;
-                }
-                sleep(Duration::from_millis(100)).await;
-            }
-        }
-    })
-    .await
-    .expect("both selected KV replicas receive their initial history");
-    drop(observer);
+    for (user, app, id) in [
+        (user_one, application_one, resource_one),
+        (user_two, application_two, resource_two),
+    ] {
+        wait_for_readiness(
+            &router_two,
+            device_two,
+            user,
+            app,
+            "kv",
+            &id.to_string(),
+            "synchronized",
+        )
+        .await;
+    }
 
     runtime_one
         .shutdown()
@@ -2100,7 +2087,7 @@ async fn storage_runtime_reports_sql_and_kv_readiness_across_restart_and_reconne
             .client()
             .delete("replica-proof")
             .await
-            .expect("kv delete on node one")
+            .expect("kv delete on node one");
     };
     {
         let rt_two = DatabaseRuntime::with_shared_control(
@@ -2137,7 +2124,7 @@ async fn storage_runtime_reports_sql_and_kv_readiness_across_restart_and_reconne
             .client()
             .set("from-two", KvValue::Text("kv-two".into()), None)
             .await
-            .expect("kv set on node two")
+            .expect("kv set on node two");
     };
 
     // Restart without replication first: readiness must be local (not synchronized).
