@@ -1,7 +1,7 @@
 import type { Database, HistoryRecord, SqlPublication, SqlReplicaPeer } from "@ofsdk/sql";
 import type { StorageClient } from "@ofsdk/storage-client";
 import { type AttachOptions, SyncClient, SyncError } from "@ofsdk/storage-sync-client";
-import type { SqlFreshness } from "./sql-freshness.js";
+import type { StorageFreshness } from "./storage-freshness.js";
 
 import { syncFailure, waitForSyncRetry } from "./sync-retry.js";
 
@@ -156,8 +156,8 @@ export function watchSqlSync(
   database: Database,
   peer: SqlReplicaPeer,
   options: {
-    freshness: SqlFreshness;
-    storage: StorageClient;
+    freshness: StorageFreshness;
+    storage: Pick<StorageClient, "checkSqlChanges">;
     scope: string;
     login: string;
     records: readonly HistoryRecord[];
@@ -261,6 +261,7 @@ export function watchSqlSync(
 
   const unsubscribe = database.onCommit(wake);
   const unwatch = options.freshness.watch({
+    kind: "sql",
     storage: options.storage,
     id: () => (active() && !running ? established : undefined),
     changed(revision) {

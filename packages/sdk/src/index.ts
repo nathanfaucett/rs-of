@@ -8,8 +8,8 @@ import {
 } from "@ofsdk/oidc-client";
 import type { Database, HistoryRecord } from "@ofsdk/sql";
 import { ScopedStorage, StorageClient } from "@ofsdk/storage-client";
-import { SqlFreshness } from "./sql-freshness.js";
 import { type SqlNamedSyncStatus, storageSqlPeer, watchSqlSync } from "./sql-sync.js";
+import { StorageFreshness } from "./storage-freshness.js";
 import { type AttachFileSystemOptions, watchStorageFileSystem } from "./storage-fs-sync.js";
 
 export type {
@@ -97,7 +97,7 @@ export type Session = Readonly<{
 }>;
 
 export class ApplicationSdk {
-  readonly #sqlFreshness = new SqlFreshness();
+  readonly #storageFreshness = new StorageFreshness();
   readonly #oidc: OidcClient;
   readonly #options: SdkOptions;
   readonly #fetch: SdkOptions["fetch"];
@@ -391,7 +391,7 @@ export class ApplicationSdk {
           validate,
           signal,
           onStatus: report,
-          freshness: this.#sqlFreshness,
+          freshness: this.#storageFreshness,
           storage: client,
         });
       })
@@ -414,7 +414,7 @@ export class ApplicationSdk {
   }
   /**
    * Syncs the exact persistent root through Storage for the current verified login.
-   * The attachment runs its first exchange and wakes on local File System writes.
+   * The attachment wakes on local writes and checks for remote changes while visible.
    * Await `detach()` before closing the File System.
    */
   attachFileSystem(options: AttachFileSystemOptions): {
@@ -447,7 +447,13 @@ export class ApplicationSdk {
         });
       },
     });
-    const watch = watchStorageFileSystem(options, client, signal, requireActive);
+    const watch = watchStorageFileSystem(
+      options,
+      client,
+      signal,
+      requireActive,
+      this.#storageFreshness
+    );
     return {
       verify: watch.verify,
       detach() {

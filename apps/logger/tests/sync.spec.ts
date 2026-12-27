@@ -827,6 +827,7 @@ test("Logger restores a photo after the source browser closes and merges offline
       selectionRequests,
       contexts,
       async (page) => {
+        await page.clock.install();
         await page.routeWebSocket(/\/storage\/sync\/ws/, (route) => {
           const server = route.connectToServer();
           if (sqlInterrupted) return;
@@ -891,6 +892,56 @@ test("Logger restores a photo after the source browser closes and merges offline
     );
     await other.page.getByRole("link", { name: /^Meals/ }).click();
     await expect(other.page.getByRole("img", { name: "Attachment", exact: true })).toBeVisible();
+    const receiver = photoProfile.page;
+    await receiver.bringToFront();
+    expect(await receiver.evaluate(() => document.visibilityState)).toBe("visible");
+    let fileExchanges = 0;
+    receiver.on("websocket", (socket) => {
+      if (/\/storage\/filesystems\/[^/]+\/sync$/.test(new URL(socket.url()).pathname)) {
+        fileExchanges++;
+      }
+    });
+    const fileCheck = () =>
+      receiver.waitForResponse((response) =>
+        /\/storage\/filesystems\/[^/]+\/changes$/.test(new URL(response.url()).pathname)
+      );
+    const unchanged = fileCheck();
+    await receiver.clock.fastForward(60_000);
+    const unchangedResponse = await unchanged;
+    expect(unchangedResponse.ok()).toBe(true);
+    expect((await receiver.context().request.get(unchangedResponse.url())).status()).toBe(401);
+    expect(fileExchanges).toBe(0);
+
+    const caption = "Foreground meal";
+    const foregroundDigest = await digest(await addOfflineMealPhoto(other.page, "green", caption));
+    const published = await waitForRemote(
+      other.client,
+      (snapshot) => snapshot.attachments.length === 2,
+      "Foreground photo reference did not upload"
+    );
+    await expectStoredPhotos(other.page, other.identity, published);
+    expect(await receiver.evaluate(() => document.visibilityState)).toBe("visible");
+    await expect(receiver.getByRole("img", { name: caption, exact: true })).toHaveCount(0);
+    const changed = fileCheck();
+    await receiver.clock.fastForward(60_000);
+    const changedResponse = await changed;
+    expect(changedResponse.ok()).toBe(true);
+    expect(await changedResponse.text()).not.toEqual(await unchangedResponse.text());
+    const foregroundImage = receiver.getByRole("img", { name: caption, exact: true });
+    await expect(foregroundImage).toBeVisible();
+    expect(fileExchanges).toBeGreaterThan(0);
+    expect(await digest(foregroundImage)).toEqual(foregroundDigest);
+    await expect(
+      receiver.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+    ).toBeVisible();
+
+    await foregroundImage.click();
+    const foregroundDialog = receiver.getByRole("dialog");
+    expect(await digest(foregroundDialog.getByRole("img", { name: caption }))).toEqual(
+      foregroundDigest
+    );
+    await foregroundDialog.getByRole("button", { name: "Close" }).click();
+
     for (const profile of [photoProfile, other]) {
       // Warm the lazy route before disconnecting the development browser.
       await profile.page.getByRole("button", { name: "Add Entry" }).click();
@@ -915,7 +966,7 @@ test("Logger restores a photo after the source browser closes and merges offline
       const uploaded = await waitForRemote(
         profile.client,
         (snapshot) =>
-          snapshot.attachments.length === index + 2 && snapshot.summaries.length === index + 2,
+          snapshot.attachments.length === index + 3 && snapshot.summaries.length === index + 2,
         "Offline photo reference or Summary did not merge"
       );
       await expectStoredPhotos(profile.page, profile.identity, uploaded);

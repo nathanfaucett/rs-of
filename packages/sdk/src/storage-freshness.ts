@@ -1,13 +1,32 @@
 import { DatabaseOperationError, type StorageClient } from "@ofsdk/storage-client";
 
-type Watch = {
-  storage: Pick<StorageClient, "checkSqlChanges">;
+type Watch = (
+  | { kind: "sql"; storage: Pick<StorageClient, "checkSqlChanges"> }
+  | { kind: "filesystem"; storage: Pick<StorageClient, "getFileSystemWatermark"> }
+) & {
   id(): string | undefined;
   changed(revision: string): void;
   denied(error: Error): void;
 };
 
-export class SqlFreshness {
+const checkFileSystemChanges = async (
+  storage: Pick<StorageClient, "getFileSystemWatermark">,
+  ids: string[],
+  signal: AbortSignal
+): Promise<Record<string, string | Error>> => {
+  const results: [string, string | Error][] = [];
+  for (const id of ids) {
+    signal.throwIfAborted();
+    try {
+      results.push([id, await storage.getFileSystemWatermark(id, signal)]);
+    } catch (error) {
+      if (error instanceof Error) results.push([id, error]);
+    }
+  }
+  return Object.fromEntries(results);
+};
+
+export class StorageFreshness {
   readonly #watches = new Set<Watch>();
   #timer: ReturnType<typeof setInterval> | undefined;
   #request: AbortController | undefined;
@@ -34,7 +53,18 @@ export class SqlFreshness {
     if (!watches.length) return;
     const request = new AbortController();
     this.#request = request;
-    void this.#check(watches, request);
+    void Promise.all([
+      this.#check(
+        watches.filter(({ watch }) => watch.kind === "sql"),
+        request
+      ),
+      this.#check(
+        watches.filter(({ watch }) => watch.kind === "filesystem"),
+        request
+      ),
+    ]).finally(() => {
+      if (this.#request === request) this.#request = undefined;
+    });
   }
 
   async #check(watches: { watch: Watch; id: string }[], request: AbortController) {
@@ -47,15 +77,19 @@ export class SqlFreshness {
         const selected = watches.filter(({ id }) => batch.includes(id));
         const first = selected.find(({ watch, id }) => current(watch, id));
         if (!first) continue;
-        const watermarks = await first.watch.storage.checkSqlChanges(
-          batch,
-          AbortSignal.any([request.signal, AbortSignal.timeout(15_000)])
-        );
+        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
+        const { watch } = first;
+        const watermarks =
+          watch.kind === "sql"
+            ? await watch.storage.checkSqlChanges(batch, signal)
+            : await checkFileSystemChanges(watch.storage, batch, signal);
         for (const { watch, id } of selected) {
           if (!current(watch, id)) continue;
           const revision = watermarks[id];
-          if (revision === undefined) watch.denied(new DatabaseOperationError(404));
-          else watch.changed(revision);
+          if (revision instanceof Error) {
+            if (syncFailure(revision) === "access") watch.denied(revision);
+          } else if (typeof revision === "string") watch.changed(revision);
+          else if (watch.kind === "sql") watch.denied(new DatabaseOperationError(404));
         }
       }
     } catch (error) {
@@ -64,8 +98,6 @@ export class SqlFreshness {
           if (current(watch, id)) watch.denied(error);
         }
       }
-    } finally {
-      if (this.#request === request) this.#request = undefined;
     }
   }
 }

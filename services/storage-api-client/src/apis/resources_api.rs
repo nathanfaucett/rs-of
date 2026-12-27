@@ -85,6 +85,13 @@ pub struct GetFileSystemParams {
     pub filesystem_id: String,
 }
 
+/// struct for passing parameters to the method [`get_file_system_watermark`]
+#[derive(Clone, Debug)]
+pub struct GetFileSystemWatermarkParams {
+    /// File System Resource ID
+    pub filesystem_id: String,
+}
+
 /// struct for passing parameters to the method [`get_kv`]
 #[derive(Clone, Debug)]
 pub struct GetKvParams {
@@ -238,6 +245,17 @@ pub enum GetDatabaseByCreationKeyError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum GetFileSystemError {
+    Status401(),
+    Status403(),
+    Status404(),
+    Status503(),
+    UnknownValue(serde_json::Value),
+}
+
+/// struct for typed errors of method [`get_file_system_watermark`]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum GetFileSystemWatermarkError {
     Status401(),
     Status403(),
     Status404(),
@@ -861,6 +879,60 @@ pub async fn get_file_system(
         }
     } else {
         let entity: Option<GetFileSystemError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent {
+            status,
+            content,
+            entity,
+        }))
+    }
+}
+
+/// # Errors
+/// Returns an error when the request or response cannot be processed.
+pub async fn get_file_system_watermark(
+    configuration: &configuration::Configuration,
+    params: GetFileSystemWatermarkParams,
+) -> Result<String, Error<GetFileSystemWatermarkError>> {
+    let uri_str = format!(
+        "{}/filesystems/{filesystem_id}/changes",
+        configuration.base_path,
+        filesystem_id = crate::apis::urlencode(params.filesystem_id)
+    );
+    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    }
+
+    let req = req_builder.build()?;
+    configuration::check_request(&req, configuration.request_limit)?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or("application/octet-stream");
+    let content_type = super::ContentType::from(content_type);
+
+    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
+
+    if status.as_u16() == 200 {
+        match content_type {
+            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
+            ContentType::Text => Ok(content),
+            ContentType::Unsupported(unknown_type) => {
+                Err(Error::from(serde_json::Error::custom(format!(
+                    "Received `{unknown_type}` content type response that cannot be converted to `String`"
+                ))))
+            }
+        }
+    } else {
+        let entity: Option<GetFileSystemWatermarkError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,

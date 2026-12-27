@@ -1534,6 +1534,52 @@
         "tags": ["resources"]
       }
     },
+    "/filesystems/{filesystem_id}/changes": {
+      "get": {
+        "operationId": "get_file_system_watermark",
+        "parameters": [
+          {
+            "description": "File System Resource ID",
+            "in": "path",
+            "name": "filesystem_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Opaque change watermark for browser sync"
+          },
+          "401": {
+            "description": "Invalid Storage authorization"
+          },
+          "403": {
+            "description": "Sync access denied"
+          },
+          "404": {
+            "description": "File System Resource not found"
+          },
+          "503": {
+            "description": "Local copy or authorization unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resources"]
+      }
+    },
     "/filesystems/{filesystem_id}/residency": {
       "get": {
         "operationId": "get_file_system_residency",

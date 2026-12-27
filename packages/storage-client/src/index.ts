@@ -474,6 +474,19 @@ export class ScopedStorage {
     });
   }
 
+  getFileSystemWatermark(filesystemId: string, signal?: AbortSignal): Promise<string> {
+    return this.#run(signal, async (signal) => {
+      const token = await exchangeToken(this.#options, ["read", "write"], signal);
+      signal?.throwIfAborted();
+      return databaseResult(
+        this.#resources(token).getFileSystemWatermark(
+          { filesystemId },
+          { cache: "no-store", signal }
+        )
+      );
+    });
+  }
+
   listFileSystems(signal?: AbortSignal): Promise<ResourceListEntry[]> {
     return this.#run(signal, async (signal) => {
       const token = await exchangeToken(this.#options, ["read"], signal);

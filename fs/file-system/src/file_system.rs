@@ -1,5 +1,3 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
 use std::{
     collections::BTreeMap,
     fmt::{self, Debug, Display},
@@ -7,6 +5,8 @@ use std::{
     ops::Deref,
     sync::{Arc, Mutex},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use std::{path::Path, sync::atomic::Ordering};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -1163,6 +1163,8 @@ where
         if !already_local {
             self.stage_publish(&mut *stage).await?;
             stage.commit();
+            #[cfg(not(target_arch = "wasm32"))]
+            self.owner.content_revision.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
     }

@@ -14,7 +14,8 @@ use super::resources::{
     __path_create_database, __path_create_file_system, __path_delete_database,
     __path_delete_file_system, __path_ensure_database, __path_ensure_file_system_by_name,
     __path_get_database, __path_get_database_by_creation_key, __path_get_file_system,
-    __path_list_databases, __path_list_file_systems, __path_list_storage_inventory,
+    __path_get_file_system_watermark, __path_list_databases, __path_list_file_systems,
+    __path_list_storage_inventory,
 };
 use super::routes::health::{__path_health, health};
 use super::routes::version::{__path_version, version};
@@ -49,6 +50,7 @@ use of_model::server::storage::resources::{
         ensure_file_system_by_name,
         list_file_systems,
         get_file_system,
+        get_file_system_watermark,
         delete_file_system,
         get_file_system_residency,
         put_file_system_residency,

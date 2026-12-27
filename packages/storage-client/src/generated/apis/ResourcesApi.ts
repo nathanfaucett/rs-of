@@ -126,6 +126,13 @@ export interface GetFileSystemRequest {
     filesystemId: string;
 }
 
+export interface GetFileSystemWatermarkRequest {
+    /**
+     * File System Resource ID
+     */
+    filesystemId: string;
+}
+
 export interface GetKvRequest {
     /**
      * KV Resource ID
@@ -427,6 +434,27 @@ export interface ResourcesApiInterface {
     /**
      */
     getFileSystem(requestParameters: GetFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceDetail>;
+
+    /**
+     * Creates request options for getFileSystemWatermark without sending the request
+     * @param {string} filesystemId File System Resource ID
+     * @throws {RequiredError}
+     * @memberof ResourcesApiInterface
+     */
+    getFileSystemWatermarkRequestOpts(requestParameters: GetFileSystemWatermarkRequest): Promise<runtime.RequestOpts>;
+
+    /**
+     * 
+     * @param {string} filesystemId File System Resource ID
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ResourcesApiInterface
+     */
+    getFileSystemWatermarkRaw(requestParameters: GetFileSystemWatermarkRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<string>>;
+
+    /**
+     */
+    getFileSystemWatermark(requestParameters: GetFileSystemWatermarkRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<string>;
 
     /**
      * Creates request options for getKv without sending the request
@@ -1148,6 +1176,61 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
      */
     async getFileSystem(requestParameters: GetFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceDetail> {
         const response = await this.getFileSystemRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     * Creates request options for getFileSystemWatermark without sending the request
+     */
+    async getFileSystemWatermarkRequestOpts(requestParameters: GetFileSystemWatermarkRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['filesystemId'] == null) {
+            throw new runtime.RequiredError(
+                'filesystemId',
+                'Required parameter "filesystemId" was null or undefined when calling getFileSystemWatermark().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("authorization", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/filesystems/{filesystem_id}/changes`;
+        urlPath = urlPath.replace('{filesystem_id}', encodeURIComponent(String(requestParameters['filesystemId'])));
+
+        return {
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        };
+    }
+
+    /**
+     */
+    async getFileSystemWatermarkRaw(requestParameters: GetFileSystemWatermarkRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<string>> {
+        const requestOptions = await this.getFileSystemWatermarkRequestOpts(requestParameters);
+        const response = await this.request(requestOptions, initOverrides);
+
+        if (this.isJsonMime(response.headers.get('content-type'))) {
+            return new runtime.JSONApiResponse<string>(response);
+        } else {
+            return new runtime.TextApiResponse(response) as any;
+        }
+    }
+
+    /**
+     */
+    async getFileSystemWatermark(requestParameters: GetFileSystemWatermarkRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<string> {
+        const response = await this.getFileSystemWatermarkRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

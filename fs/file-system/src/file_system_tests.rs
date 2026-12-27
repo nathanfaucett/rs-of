@@ -712,6 +712,7 @@ async fn fetch_write_sync_and_publish_faults_keep_metadata_and_earlier_files() {
             .write("retained", b"earlier valid content")
             .await
             .expect("earlier commit");
+        let watermark = target.change_watermark().await.expect("target watermark");
         let previous_files = files(&target_root.join(".data"));
         *target.content_fault.lock().expect("fault lock") = Some(step);
         assert!(matches!(
@@ -731,9 +732,23 @@ async fn fetch_write_sync_and_publish_faults_keep_metadata_and_earlier_files() {
             target.read("retained").await.expect("earlier content"),
             b"earlier valid content"
         );
+        assert_eq!(
+            target
+                .change_watermark()
+                .await
+                .expect("watermark after failure"),
+            watermark
+        );
         drive(client.fetch("file"), &mut server)
             .await
             .expect("fetch retries");
+        assert_ne!(
+            target
+                .change_watermark()
+                .await
+                .expect("watermark after publication"),
+            watermark
+        );
         assert_eq!(
             target.read("file").await.expect("complete content"),
             b"complete transfer"

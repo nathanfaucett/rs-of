@@ -1,3 +1,5 @@
+#[cfg(not(target_arch = "wasm32"))]
+use std::sync::atomic::Ordering;
 use std::{
     collections::BTreeSet,
     fmt::Debug,
@@ -41,6 +43,20 @@ impl<PeerId> FileSystem<PeerId>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
 {
+    /// Returns an opaque watermark of metadata commits and received content.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Replica or committed change signal is unavailable.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn change_watermark(&self) -> Result<String, Error> {
+        let access = self.access().await?;
+        let metadata = access.database().change_revision().ok_or(Error::Offline)?;
+        let content = self.owner.content_revision.load(Ordering::Relaxed);
+        drop(access);
+        Ok(format!("{}:{metadata}:{content}", self.owner.change_epoch))
+    }
+
     /// Starts a content attachment. Its first selection reads the current metadata.
     ///
     /// # Errors

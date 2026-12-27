@@ -3,6 +3,7 @@ import type { StorageClient } from "@ofsdk/storage-client";
 import { SyncError } from "@ofsdk/storage-sync-client";
 import { expect, it, vi } from "vitest";
 import { storageSqlPeer, watchSqlSync } from "./sql-sync.js";
+import { StorageFreshness } from "./storage-freshness.js";
 
 const tokens = vi.hoisted(() => ({
   pull: vi.fn(),
@@ -59,6 +60,8 @@ it.each(["transport", "auth", "protocol"] as const)(
       { syncReplica: run, onCommit: () => () => {} } as unknown as Database,
       { active: () => !controller.signal.aborted } as SqlReplicaPeer,
       {
+        freshness: new StorageFreshness(),
+        storage: { checkSqlChanges: async () => ({}) },
         scope: "scope",
         login: "login",
         records: [],

@@ -189,6 +189,10 @@ pub fn resource_router(
             get(get_file_system).delete(delete_file_system),
         )
         .route(
+            "/storage/filesystems/{filesystem_id}/changes",
+            get(get_file_system_watermark),
+        )
+        .route(
             "/storage/filesystems/{filesystem_id}/residency",
             get(super::residency::get_file_system_residency)
                 .put(super::residency::put_file_system_residency),
@@ -878,6 +882,49 @@ pub async fn get_file_system(
             })
         })
         .ok_or(StatusCode::NOT_FOUND)
+}
+
+#[utoipa::path(
+    get,
+    path = "/storage/filesystems/{filesystem_id}/changes",
+    params(("filesystem_id" = String, Path, description = "File System Resource ID")),
+    responses(
+        (status = 200, description = "Opaque change watermark for browser sync", body = String),
+        (status = 401, description = "Invalid Storage authorization"),
+        (status = 403, description = "Sync access denied"),
+        (status = 404, description = "File System Resource not found"),
+        (status = 503, description = "Local copy or authorization unavailable")
+    ),
+    security(("authorization" = [])),
+    tag = "resources"
+)]
+pub async fn get_file_system_watermark(
+    State(state): State<ResourceState>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<String, StatusCode> {
+    let kind = ResourceKind::FileSystem;
+    let auth = authorization(&state, &headers, kind.storage_audience()).await?;
+    let (_, read, write) = namespace(auth.clone(), kind.storage_audience())?;
+    if !(read && write) {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    let id = FileSystemId::parse(&id).map_err(|_| StatusCode::NOT_FOUND)?;
+    let scope = authorize_resource_action(&state, &auth, kind, id.as_uuid(), true)
+        .await?
+        .owner;
+    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
+    let file_systems = state.file_systems.as_ref().ok_or(unavailable)?;
+    let fs = file_systems
+        .open_resource(&scope, id)
+        .await
+        .map_err(|_| unavailable)?;
+    let watermark = fs.change_watermark().await.map_err(|_| unavailable)?;
+    recheck_resource_action(&state, &headers, &auth, &scope, kind, id.as_uuid(), true).await?;
+    file_systems
+        .require_local_copy(&scope, id)
+        .map_err(|_| unavailable)?;
+    Ok(watermark)
 }
 
 #[utoipa::path(

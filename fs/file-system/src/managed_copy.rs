@@ -11,7 +11,7 @@ use std::{
 };
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::OnceLock;
+use std::sync::{OnceLock, atomic::AtomicU64};
 
 #[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
@@ -32,6 +32,10 @@ pub struct ManagedCopy {
     root: RwLock<Box<dyn RootObject>>,
     storage: RwLock<Option<Storage>>,
     pub(crate) execution: AsyncMutex<()>,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) change_epoch: uuid::Uuid,
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) content_revision: AtomicU64,
 }
 
 type Copies = BTreeMap<String, Weak<ManagedCopy>>;
@@ -65,6 +69,10 @@ impl ManagedCopy {
             root: RwLock::new(root),
             storage: RwLock::new(None),
             execution: AsyncMutex::new(()),
+            #[cfg(not(target_arch = "wasm32"))]
+            change_epoch: uuid::Uuid::now_v7(),
+            #[cfg(not(target_arch = "wasm32"))]
+            content_revision: AtomicU64::new(0),
         });
         Ok(registry(|copies| {
             copies.retain(|_, copy| copy.strong_count() != 0);

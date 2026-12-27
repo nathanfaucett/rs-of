@@ -1,6 +1,11 @@
 import type { FileSystem, SyncTransport } from "@ofsdk/file-system";
-import type { FileSystemSyncTarget, StorageClient } from "@ofsdk/storage-client";
+import {
+  type FileSystemSyncTarget,
+  type StorageClient,
+  StorageOperationError,
+} from "@ofsdk/storage-client";
 import { describe, expect, it, vi } from "vitest";
+import { StorageFreshness } from "./storage-freshness.js";
 import { watchStorageFileSystem } from "./storage-fs-sync.js";
 
 class FakeFileSystem {
@@ -67,6 +72,9 @@ describe("watchStorageFileSystem", () => {
     fileSystem.entries.set("/unchanged", { revision: "r1", hasContent: true });
     const targets: FileSystemSyncTarget[] = [];
     const client = {
+      async getFileSystemWatermark() {
+        return "initial";
+      },
       async ensureFileSystem() {
         return { id: "resource" };
       },
@@ -80,7 +88,8 @@ describe("watchStorageFileSystem", () => {
       { fileSystem: fileSystem as unknown as FileSystem },
       client,
       controller.signal,
-      () => {}
+      () => {},
+      new StorageFreshness()
     );
 
     await watcher.finished();
@@ -126,10 +135,12 @@ it("retries a timed-out File System exchange without another local edit", async 
       { fileSystem: fileSystem as unknown as FileSystem },
       {
         ensureFileSystem: async () => ({ id: "resource" }),
+        getFileSystemWatermark: async () => "initial",
         openFileSystemSync: open,
       } as unknown as StorageClient,
       controller.signal,
-      () => controller.signal.throwIfAborted()
+      () => controller.signal.throwIfAborted(),
+      new StorageFreshness()
     );
 
     await vi.advanceTimersByTimeAsync(100);
@@ -156,13 +167,15 @@ it("reconciles local edits made during metadata exchange before opening content 
     { fileSystem: fileSystem as unknown as FileSystem },
     {
       ensureFileSystem: async () => ({ id: "resource" }),
+      getFileSystemWatermark: async () => "initial",
       async openFileSystemSync(_id: string, target: FileSystemSyncTarget) {
         modes.push(target.mode);
         return fakeConnection();
       },
     } as unknown as StorageClient,
     controller.signal,
-    () => controller.signal.throwIfAborted()
+    () => controller.signal.throwIfAborted(),
+    new StorageFreshness()
   );
   try {
     await watcher.finished();
@@ -184,6 +197,7 @@ it("bounds parallel content sessions on first attachment", async () => {
     { fileSystem: fileSystem as unknown as FileSystem },
     {
       ensureFileSystem: async () => ({ id: "resource" }),
+      getFileSystemWatermark: async () => "initial",
       async openFileSystemSync(_id: string, target: FileSystemSyncTarget) {
         const connection = fakeConnection();
         if (target.mode === "metadata") return connection;
@@ -195,7 +209,8 @@ it("bounds parallel content sessions on first attachment", async () => {
       },
     } as unknown as StorageClient,
     controller.signal,
-    () => controller.signal.throwIfAborted()
+    () => controller.signal.throwIfAborted(),
+    new StorageFreshness()
   );
   try {
     await vi.waitFor(() => expect(opened).toBe(4));
@@ -207,5 +222,66 @@ it("bounds parallel content sessions on first attachment", async () => {
     controller.abort();
     for (const receipt of receipts) receipt();
     await watcher.finished();
+  }
+});
+
+it("checks idle File System freshness without opening unchanged exchanges", async () => {
+  vi.useFakeTimers();
+  const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  vi.stubGlobal("document", document);
+  vi.stubGlobal("window", new EventTarget());
+  const controller = new AbortController();
+  try {
+    let revision = "first";
+    const getFileSystemWatermark = vi.fn(async () => revision);
+    const openFileSystemSync = vi.fn(async () => fakeConnection());
+    const client = {
+      ensureFileSystem: async () => ({ id: "resource" }),
+      openFileSystemSync,
+      getFileSystemWatermark,
+    } as unknown as StorageClient;
+    const freshness = new StorageFreshness();
+    const watcher = watchStorageFileSystem(
+      { fileSystem: new FakeFileSystem() as unknown as FileSystem },
+      client,
+      controller.signal,
+      () => {},
+      freshness
+    );
+    await watcher.finished();
+    expect(openFileSystemSync).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(59_999);
+    expect(getFileSystemWatermark).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(getFileSystemWatermark).toHaveBeenCalledTimes(2);
+    expect(openFileSystemSync).toHaveBeenCalledTimes(1);
+
+    revision = "remote";
+    await vi.advanceTimersByTimeAsync(60_000);
+    await watcher.finished();
+    expect(openFileSystemSync).toHaveBeenCalledTimes(2);
+    expect(getFileSystemWatermark).toHaveBeenCalledTimes(3);
+    document.visibilityState = "hidden";
+    revision = "missed";
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getFileSystemWatermark).toHaveBeenCalledTimes(3);
+
+    document.visibilityState = "visible";
+    document.dispatchEvent(new Event("visibilitychange"));
+    await vi.advanceTimersByTimeAsync(0);
+    await watcher.finished();
+    expect(getFileSystemWatermark).toHaveBeenCalledTimes(4);
+    expect(openFileSystemSync).toHaveBeenCalledTimes(3);
+
+    getFileSystemWatermark.mockRejectedValueOnce(new StorageOperationError(403, "Access lost"));
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getFileSystemWatermark).toHaveBeenCalledTimes(5);
+    expect(openFileSystemSync).toHaveBeenCalledTimes(3);
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(getFileSystemWatermark).toHaveBeenCalledTimes(5);
+  } finally {
+    controller.abort();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
   }
 });

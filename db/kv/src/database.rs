@@ -167,6 +167,13 @@ impl Database {
         self.sync_changes()
     }
 
+    /// Returns the current committed storage revision without reading history.
+    #[cfg(feature = "sync")]
+    #[must_use]
+    pub fn change_revision(&self) -> Option<u64> {
+        self.changes.as_ref().map(btree::ChangeSignal::revision)
+    }
+
     pub(crate) fn clone_shared(&self) -> Self {
         Self {
             storage: self.storage.clone(),

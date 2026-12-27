@@ -12,6 +12,7 @@ const metadata = {
   end_session_endpoint: "https://node.test/idp/logout",
 };
 let subject = "alice";
+let fileWatermark = 0;
 const service = vi.fn(async (input: URL | RequestInfo, _init?: RequestInit) => {
   const url = String(input);
   if (url.endsWith("/.well-known/openid-configuration")) return Response.json(metadata);
@@ -33,6 +34,8 @@ const service = vi.fn(async (input: URL | RequestInfo, _init?: RequestInit) => {
         ? { id: "created", name: "Vault" }
         : [{ id: "fs-one", name: "Vault" }]
     );
+  if (url === "https://files.test/storage/filesystems/fs-one/changes")
+    return new Response(String(fileWatermark));
   if (url === "https://files.test/storage/filesystems/by-name")
     return Response.json({ id: "fs-one", name: "Diary images" });
   throw new Error("Unexpected service request");
@@ -55,6 +58,7 @@ const options = (clientId: string | null = "web") => ({
   disableNativeRequests: true,
 });
 beforeEach(() => {
+  fileWatermark = 0;
   values.clear();
   subject = "alice";
   service.mockClear();
@@ -759,6 +763,7 @@ it("attaches the exact File System root, then waits for the Storage metadata rec
       [
         ["storage:filesystems", '[{"type":"storage","actions":["write"]}]'],
         ["storage:filesystems", '[{"type":"storage","actions":["read","write"]}]'],
+        ["storage:filesystems", '[{"type":"storage","actions":["read","write"]}]'],
       ]
     );
     socket(0).frame(1, 8);
@@ -975,7 +980,10 @@ it("reports a failed round and retries on browser and local-change wakeups", asy
     expect(socket(0).closes).toBe(1);
     for (const [index, wake] of ["online", "focus", "pageshow", "local-change"].entries()) {
       if (wake === "local-change") notify?.();
-      else window.dispatchEvent(new Event(wake));
+      else {
+        fileWatermark++;
+        window.dispatchEvent(new Event(wake));
+      }
       await vi.waitFor(() => expect(BrowserSocket.instances).toHaveLength(index + 2));
       socket(index + 1).frame(0);
       await vi.waitFor(() => expect(onSync).toHaveBeenCalledTimes(index + 2));

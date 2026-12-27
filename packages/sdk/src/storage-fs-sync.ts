@@ -1,6 +1,7 @@
 import type { FileSystem, SyncTransport } from "@ofsdk/file-system";
 import type { FileSystemSyncTarget, StorageClient } from "@ofsdk/storage-client";
 import type { FileSystemSyncStatus } from "./fs-sync.js";
+import type { StorageFreshness } from "./storage-freshness.js";
 import { syncFailure, waitForSyncRetry } from "./sync-retry.js";
 
 export type AttachFileSystemOptions = {
@@ -23,7 +24,8 @@ export function watchStorageFileSystem(
   { fileSystem, onStatus, onSync }: AttachFileSystemOptions,
   client: StorageClient,
   loginSignal: AbortSignal,
-  requireActive: () => void
+  requireActive: () => void,
+  freshness: StorageFreshness
 ): { finished: () => Promise<void>; verify: () => void } {
   const lifetime = new AbortController();
   const signal = AbortSignal.any([loginSignal, lifetime.signal]);
@@ -32,6 +34,9 @@ export function watchStorageFileSystem(
   let verifyAll = false;
   let content: Awaited<ReturnType<FileSystem["openContentCursor"]>> | undefined;
   let resourceId: string | undefined;
+  let watermark: string | undefined;
+  let needsRound = true;
+  let detected: string | undefined;
   const active = () => {
     try {
       signal.throwIfAborted();
@@ -50,6 +55,21 @@ export function watchStorageFileSystem(
     if (resourceId !== id) {
       releaseContent();
       resourceId = id;
+      watermark = undefined;
+      detected = undefined;
+    }
+    // A watermark read after exchange could include remote work this round missed.
+    let before = detected ?? watermark;
+    if (before === undefined) {
+      try {
+        before = await client.getFileSystemWatermark(
+          id,
+          AbortSignal.any([signal, AbortSignal.timeout(15_000)])
+        );
+      } catch (cause) {
+        if (syncFailure(cause) === "access") throw cause;
+        // The exchange checks authorization and can proceed without a sample.
+      }
     }
     content ??= await fileSystem.openContentCursor();
     const cursor = content;
@@ -147,6 +167,8 @@ export function watchStorageFileSystem(
     }
     if (failure) throw failure.cause;
     cursor.acknowledge();
+    watermark = before;
+    detected = undefined;
     return true;
   }
 
@@ -159,12 +181,14 @@ export function watchStorageFileSystem(
         verifyAll = false;
         try {
           if (await round(verify)) {
+            needsRound = false;
             retries = 0;
             if (active() && !pending) onStatus?.({ status: "synced" });
           } else {
             verifyAll ||= verify;
           }
         } catch (cause) {
+          needsRound = true;
           verifyAll ||= verify;
           if (active())
             onStatus?.({
@@ -204,23 +228,41 @@ export function watchStorageFileSystem(
     content = undefined;
   }
 
+  function check() {
+    if (!active() || globalThis.document?.visibilityState === "hidden") return;
+    if (running !== undefined) return;
+    if (needsRound) sync();
+    else freshness.check();
+  }
+
+  let unwatchRemote: (() => void) | undefined;
   let unwatchLocal: (() => void) | undefined;
   const stop = () => {
     unwatchLocal?.();
     unwatchLocal = undefined;
+    unwatchRemote?.();
+    unwatchRemote = undefined;
     if (!running) releaseContent();
   };
   try {
     unwatchLocal = fileSystem.onMetadataChange(sync);
+    unwatchRemote = freshness.watch({
+      kind: "filesystem",
+      storage: client,
+      id: () => (active() && !running ? resourceId : undefined),
+      changed(revision) {
+        if (revision === watermark) return;
+        detected = revision;
+        sync();
+      },
+      denied(error) {
+        onStatus?.({ status: "error", error });
+        lifetime.abort();
+      },
+    });
     if (typeof window !== "undefined") {
-      for (const event of events) window.addEventListener(event, sync, { signal });
-      globalThis.document?.addEventListener(
-        "visibilitychange",
-        () => {
-          if (document.visibilityState === "visible") sync();
-        },
-        { signal }
-      );
+      for (const event of events) window.addEventListener(event, check, { signal });
+      globalThis.document?.addEventListener("visibilitychange", check, { signal });
     }
   } catch (cause) {
     stop();

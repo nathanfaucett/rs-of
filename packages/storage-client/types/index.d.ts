@@ -122,6 +122,7 @@ export declare class ScopedStorage {
     deleteDatabase(databaseId: string, signal?: AbortSignal): Promise<void>;
     checkSqlChanges(databaseIds: string[], signal?: AbortSignal): Promise<Record<string, string>>;
     executeSql(databaseId: string, request: SqlRequest, actions: StorageAction[], signal?: AbortSignal): Promise<SqlResponse>;
+    getFileSystemWatermark(filesystemId: string, signal?: AbortSignal): Promise<string>;
     listFileSystems(signal?: AbortSignal): Promise<ResourceListEntry[]>;
     createFileSystem(name?: string, signal?: AbortSignal): Promise<ResourceSummary>;
     ensureFileSystem(name: string, signal?: AbortSignal): Promise<ResourceSummary>;
