@@ -173,6 +173,7 @@ export function watchSqlSync(
   const retrySignal = AbortSignal.any([signal, lifetime.signal]);
   let established: string | undefined;
   let pending = false;
+  let retryOnWake = false;
   let watermark: string | undefined;
   let running: Promise<void> | undefined;
   let closed = false;
@@ -186,6 +187,7 @@ export function watchSqlSync(
     try {
       while (pending && active()) {
         pending = false;
+        retryOnWake = false;
         try {
           const first = established === undefined;
           report({ status: first ? "connecting" : "syncing" });
@@ -234,6 +236,7 @@ export function watchSqlSync(
           const wait =
             kind === "transient" && active() ? waitForSyncRetry(retries++, retrySignal) : undefined;
           if (wait === undefined) {
+            retryOnWake = kind === "transient";
             pending = false;
             retries = 0;
             break;
@@ -255,8 +258,8 @@ export function watchSqlSync(
 
   function check() {
     if (!active() || document?.visibilityState === "hidden") return;
-    if (established) options.freshness.check();
-    else wake();
+    if (!established || retryOnWake) wake();
+    else options.freshness.check();
   }
 
   const unsubscribe = database.onCommit(wake);

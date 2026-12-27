@@ -1,4 +1,5 @@
 import { DatabaseOperationError, type StorageClient } from "@ofsdk/storage-client";
+import { syncFailure } from "./sync-retry.js";
 
 type Watch = (
   | { kind: "sql"; storage: Pick<StorageClient, "checkSqlChanges"> }
@@ -9,22 +10,11 @@ type Watch = (
   denied(error: Error): void;
 };
 
-const checkFileSystemChanges = async (
-  storage: Pick<StorageClient, "getFileSystemWatermark">,
-  ids: string[],
-  signal: AbortSignal
-): Promise<Record<string, string | Error>> => {
-  const results: [string, string | Error][] = [];
-  for (const id of ids) {
-    signal.throwIfAborted();
-    try {
-      results.push([id, await storage.getFileSystemWatermark(id, signal)]);
-    } catch (error) {
-      if (error instanceof Error) results.push([id, error]);
-    }
-  }
-  return Object.fromEntries(results);
-};
+type WatchedResource = { watch: Watch; id: string };
+
+function requestSignal(request: AbortController): AbortSignal {
+  return AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
+}
 
 export class StorageFreshness {
   readonly #watches = new Set<Watch>();
@@ -53,50 +43,82 @@ export class StorageFreshness {
     if (!watches.length) return;
     const request = new AbortController();
     this.#request = request;
+    const current = ({ watch, id }: WatchedResource) =>
+      !request.signal.aborted && this.#watches.has(watch) && watch.id() === id;
     void Promise.all([
-      this.#check(
+      this.#checkSql(
         watches.filter(({ watch }) => watch.kind === "sql"),
-        request
+        request,
+        current
       ),
-      this.#check(
+      this.#checkFileSystems(
         watches.filter(({ watch }) => watch.kind === "filesystem"),
-        request
+        request,
+        current
       ),
     ]).finally(() => {
       if (this.#request === request) this.#request = undefined;
     });
   }
 
-  async #check(watches: { watch: Watch; id: string }[], request: AbortController) {
-    const current = (watch: Watch, id: string) =>
-      !request.signal.aborted && this.#watches.has(watch) && watch.id() === id;
+  async #checkSql(
+    watches: WatchedResource[],
+    request: AbortController,
+    current: (resource: WatchedResource) => boolean
+  ) {
     try {
       const ids = [...new Set(watches.map(({ id }) => id))];
       for (let offset = 0; offset < ids.length; offset += 128) {
         const batch = ids.slice(offset, offset + 128);
         const selected = watches.filter(({ id }) => batch.includes(id));
-        const first = selected.find(({ watch, id }) => current(watch, id));
-        if (!first) continue;
-        const signal = AbortSignal.any([request.signal, AbortSignal.timeout(15_000)]);
-        const { watch } = first;
-        const watermarks =
-          watch.kind === "sql"
-            ? await watch.storage.checkSqlChanges(batch, signal)
-            : await checkFileSystemChanges(watch.storage, batch, signal);
-        for (const { watch, id } of selected) {
-          if (!current(watch, id)) continue;
+        const first = selected.find(current);
+        if (first?.watch.kind !== "sql") continue;
+        const watermarks = await first.watch.storage.checkSqlChanges(batch, requestSignal(request));
+        for (const resource of selected) {
+          if (!current(resource)) continue;
+          const { watch, id } = resource;
           const revision = watermarks[id];
-          if (revision instanceof Error) {
-            if (syncFailure(revision) === "access") watch.denied(revision);
-          } else if (typeof revision === "string") watch.changed(revision);
-          else if (watch.kind === "sql") watch.denied(new DatabaseOperationError(404));
+          if (typeof revision === "string") watch.changed(revision);
+          else watch.denied(new DatabaseOperationError(404));
         }
       }
     } catch (error) {
-      if (error instanceof DatabaseOperationError && [401, 403].includes(error.status)) {
-        for (const { watch, id } of watches) {
-          if (current(watch, id)) watch.denied(error);
+      if (error instanceof Error && syncFailure(error) === "access") {
+        for (const resource of watches) {
+          if (current(resource)) resource.watch.denied(error);
         }
+      }
+    }
+  }
+
+  async #checkFileSystems(
+    watches: WatchedResource[],
+    request: AbortController,
+    current: (resource: WatchedResource) => boolean
+  ) {
+    const byId = new Map<string, WatchedResource[]>();
+    for (const resource of watches) {
+      const selected = byId.get(resource.id);
+      if (selected) selected.push(resource);
+      else byId.set(resource.id, [resource]);
+    }
+    for (const [id, selected] of byId) {
+      if (request.signal.aborted) return;
+      const first = selected.find(current);
+      if (first?.watch.kind !== "filesystem") continue;
+      let revision: string;
+      try {
+        revision = await first.watch.storage.getFileSystemWatermark(id, requestSignal(request));
+      } catch (error) {
+        if (error instanceof Error && syncFailure(error) === "access") {
+          for (const resource of selected) {
+            if (current(resource)) resource.watch.denied(error);
+          }
+        }
+        continue;
+      }
+      for (const resource of selected) {
+        if (current(resource)) resource.watch.changed(revision);
       }
     }
   }

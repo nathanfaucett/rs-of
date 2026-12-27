@@ -87,3 +87,70 @@ it.each(["transport", "auth", "protocol"] as const)(
     }
   }
 );
+
+it.each(["online", "visibilitychange"])(
+  "resumes unsent SQL work on %s after transient retries run out",
+  async (event) => {
+    vi.useFakeTimers();
+    const windowEvents = new EventTarget();
+    const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+    vi.stubGlobal("addEventListener", windowEvents.addEventListener.bind(windowEvents));
+    vi.stubGlobal("removeEventListener", windowEvents.removeEventListener.bind(windowEvents));
+    vi.stubGlobal("document", document);
+    const controller = new AbortController();
+    let commit = () => {};
+    let unsent = false;
+    let offline = false;
+    const resource = "resource";
+    const run = vi.fn(async (peer: SqlReplicaPeer) => {
+      await peer.open(resource, "pull", undefined);
+      if (offline) throw new SyncError("transport", "SQL round failed");
+      unsent = false;
+      return resource;
+    });
+    const watch = watchSqlSync(
+      {
+        syncReplica: run,
+        onCommit(callback: () => void) {
+          commit = callback;
+          return () => {};
+        },
+      } as unknown as Database,
+      { active: () => true, open: async () => ({}) } as unknown as SqlReplicaPeer,
+      {
+        freshness: new StorageFreshness(),
+        storage: { checkSqlChanges: async () => ({ [resource]: "unchanged" }) },
+        scope: "scope",
+        login: "login",
+        records: [],
+        validate: async () => {},
+        signal: controller.signal,
+        onStatus: () => {},
+      }
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(0);
+      offline = true;
+      unsent = true;
+      commit();
+      await vi.advanceTimersByTimeAsync(120_000);
+      expect(run).toHaveBeenCalledTimes(10);
+      expect(unsent).toBe(true);
+
+      offline = false;
+      const target = event === "online" ? windowEvents : document;
+      target.dispatchEvent(new Event(event));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(run).toHaveBeenCalledTimes(11);
+      expect(unsent).toBe(false);
+
+      target.dispatchEvent(new Event(event));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(run).toHaveBeenCalledTimes(11);
+    } finally {
+      await watch.close();
+      vi.unstubAllGlobals();
+      vi.useRealTimers();
+    }
+  }
+);

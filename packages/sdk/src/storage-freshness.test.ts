@@ -63,3 +63,50 @@ it("batches visible SQL attachments once a minute and stops when they detach", a
   expect(getFileSystemWatermark).toHaveBeenCalledTimes(1);
   expect(denied).not.toHaveBeenCalled();
 });
+
+it("delivers each filesystem watermark and continues after an individual timeout", async () => {
+  vi.useFakeTimers();
+  const timeout = vi.spyOn(AbortSignal, "timeout").mockImplementation((delay) => {
+    const controller = new AbortController();
+    setTimeout(() => controller.abort(new DOMException("Timed out", "TimeoutError")), delay);
+    return controller.signal;
+  });
+  const getFileSystemWatermark = vi.fn(async (id: string, signal?: AbortSignal) => {
+    signal?.throwIfAborted();
+    if (id !== "stalled") return id;
+    return new Promise<string>((_, reject) => {
+      signal?.addEventListener("abort", () => reject(signal.reason), { once: true });
+    });
+  });
+  const freshness = new StorageFreshness();
+  const changed = vi.fn();
+  const denied = vi.fn();
+  const detach = ["first", "stalled", "last"].map((id) =>
+    freshness.watch({
+      kind: "filesystem",
+      storage: { getFileSystemWatermark },
+      id: () => id,
+      changed,
+      denied,
+    })
+  );
+
+  try {
+    freshness.check();
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(changed.mock.calls).toEqual([["first"]]);
+    expect(getFileSystemWatermark).toHaveBeenCalledTimes(2);
+
+    await vi.advanceTimersByTimeAsync(1);
+    expect(changed.mock.calls).toEqual([["first"], ["last"]]);
+    expect(getFileSystemWatermark.mock.calls.map(([id]) => id)).toEqual([
+      "first",
+      "stalled",
+      "last",
+    ]);
+    expect(denied).not.toHaveBeenCalled();
+  } finally {
+    for (const remove of detach) remove();
+    timeout.mockRestore();
+  }
+});
