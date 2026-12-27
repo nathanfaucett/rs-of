@@ -54,7 +54,7 @@ try {
 }
 ```
 
-Use a fresh channel for another round. Lost admission prevents later guarded applies; it does not undo a committed batch. KV uses the same wrapper role and transport shape. File System metadata uses `fileSystem.exchangeMetadata(peerId, connection, connection.role)`; file bytes transfer separately.
+Use a fresh channel for another round. Lost admission prevents later guarded applies; it does not undo a committed batch. KV uses the same wrapper role and transport shape. File System metadata uses `fileSystem.exchangeMetadata(peerId, connection, connection.role)`; file bytes transfer separately. See [bound SQL and KV cost and capacity](../db/design.md#bound-sql-and-kv-cost-and-capacity) for measured sizes and protocol limits.
 
 ## Bootstrap an application store
 

@@ -1,0 +1,991 @@
+#![cfg(all(
+    target_os = "linux",
+    feature = "sql",
+    feature = "redb",
+    feature = "native-stage"
+))]
+
+use core::{
+    future::ready,
+    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
+    time::Duration,
+};
+use std::{
+    fs, io,
+    os::unix::fs::MetadataExt,
+    path::{Path, PathBuf},
+    sync::Arc,
+};
+
+use ofdb_sql::{
+    Database, QueryParams, Value,
+    history::{
+        HistoryPublication, MAX_MESSAGE_BYTES, SessionConfig, SyncError, SyncKey, SyncResult,
+        SyncRole, SyncSelection, SyncTransport,
+    },
+};
+use tokio::{
+    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
+    time::timeout,
+};
+use uuid::Uuid;
+
+#[derive(Default)]
+struct Metrics {
+    sent_bytes: AtomicU64,
+    received_bytes: AtomicU64,
+    sent_frames: AtomicUsize,
+    received_frames: AtomicUsize,
+    max_frame_bytes: AtomicU64,
+    stage_peak_bytes: AtomicU64,
+    rss_peak_kib: AtomicU64,
+}
+
+impl Metrics {
+    fn record_frame_len(&self, len: usize) {
+        self.max_frame_bytes
+            .fetch_max(len as u64, Ordering::Relaxed);
+    }
+
+    fn sample_stage(&self, replica_dir: &Path) {
+        let bytes = open_tmpfile_stats(replica_dir).0;
+        self.stage_peak_bytes.fetch_max(bytes, Ordering::Relaxed);
+        if let Some((_, hwm)) = read_proc_memory_kib() {
+            self.rss_peak_kib.fetch_max(hwm, Ordering::Relaxed);
+        }
+    }
+
+    fn wire_bytes(&self) -> u64 {
+        self.sent_bytes
+            .load(Ordering::Relaxed)
+            .saturating_add(self.received_bytes.load(Ordering::Relaxed))
+    }
+
+    fn stage_peak(&self) -> u64 {
+        self.stage_peak_bytes.load(Ordering::Relaxed)
+    }
+}
+
+struct MeasuredTransport {
+    tx: UnboundedSender<Vec<u8>>,
+    rx: UnboundedReceiver<Vec<u8>>,
+    replica_dir: PathBuf,
+    metrics: Arc<Metrics>,
+}
+
+impl MeasuredTransport {
+    fn pair(left_dir: &Path, right_dir: &Path) -> (Self, Arc<Metrics>, Self, Arc<Metrics>) {
+        let (tx_lr, rx_lr) = unbounded_channel();
+        let (tx_rl, rx_rl) = unbounded_channel();
+        let left_metrics = Arc::new(Metrics::default());
+        let right_metrics = Arc::new(Metrics::default());
+        let left = Self {
+            tx: tx_lr,
+            rx: rx_rl,
+            replica_dir: left_dir.canonicalize().expect("canonical left dir"),
+            metrics: Arc::clone(&left_metrics),
+        };
+        let right = Self {
+            tx: tx_rl,
+            rx: rx_lr,
+            replica_dir: right_dir.canonicalize().expect("canonical right dir"),
+            metrics: Arc::clone(&right_metrics),
+        };
+        (left, left_metrics, right, right_metrics)
+    }
+}
+
+impl SyncTransport for MeasuredTransport {
+    type Error = io::Error;
+
+    async fn receive(&mut self) -> io::Result<Vec<u8>> {
+        self.metrics.sample_stage(&self.replica_dir);
+        let frame = self
+            .rx
+            .recv()
+            .await
+            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+        self.metrics.sample_stage(&self.replica_dir);
+        if frame.len() > MAX_MESSAGE_BYTES {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "frame exceeds MAX_MESSAGE_BYTES",
+            ));
+        }
+        self.metrics
+            .received_bytes
+            .fetch_add(frame.len() as u64, Ordering::Relaxed);
+        self.metrics.received_frames.fetch_add(1, Ordering::Relaxed);
+        self.metrics.record_frame_len(frame.len());
+        Ok(frame)
+    }
+
+    fn send(&mut self, frame: Vec<u8>) -> impl Future<Output = io::Result<()>> {
+        if frame.len() > MAX_MESSAGE_BYTES {
+            return ready(Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "frame exceeds MAX_MESSAGE_BYTES",
+            )));
+        }
+        self.metrics
+            .sent_bytes
+            .fetch_add(frame.len() as u64, Ordering::Relaxed);
+        self.metrics.sent_frames.fetch_add(1, Ordering::Relaxed);
+        self.metrics.record_frame_len(frame.len());
+        ready(
+            self.tx
+                .send(frame)
+                .map_err(|_error| io::Error::from(io::ErrorKind::BrokenPipe)),
+        )
+    }
+}
+
+fn open_tmpfile_stats(canonical_dir: &Path) -> (u64, usize) {
+    let Ok(entries) = fs::read_dir("/proc/self/fd") else {
+        return (0, 0);
+    };
+    let mut total_bytes = 0u64;
+    let mut count = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Ok(target) = fs::read_link(&path) else {
+            continue;
+        };
+        if !target.starts_with(canonical_dir) {
+            continue;
+        }
+        let Ok(meta) = fs::metadata(&path) else {
+            continue;
+        };
+        if meta.nlink() == 0 {
+            total_bytes = total_bytes.saturating_add(meta.len());
+            count = count.saturating_add(1);
+        }
+    }
+    (total_bytes, count)
+}
+
+fn read_proc_memory_kib() -> Option<(u64, u64)> {
+    let status = fs::read_to_string("/proc/self/status").ok()?;
+    let mut rss = None;
+    let mut hwm = None;
+    for line in status.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            rss = rest.split_whitespace().next()?.parse().ok();
+        } else if let Some(rest) = line.strip_prefix("VmHWM:") {
+            hwm = rest.split_whitespace().next()?.parse().ok();
+        }
+    }
+    Some((rss?, hwm?))
+}
+
+fn body_pattern(tag: &str, len: usize) -> String {
+    const ALPHABET: &[u8; 62] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    let mut state = 0xcbf2_9ce4_8422_2325_u64;
+    for byte in tag.bytes() {
+        state ^= u64::from(byte);
+        state = state.wrapping_mul(0x0100_0000_01b3);
+    }
+    if state == 0 {
+        state = 0x9e37_79b9_7f4a_7c15;
+    }
+    let mut out = String::with_capacity(len);
+    out.push_str(tag);
+    out.push(':');
+    while out.len() < len {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        let idx = usize::from(u8::try_from(state % (ALPHABET.len() as u64)).expect("fits u8"));
+        out.push(char::from(ALPHABET[idx]));
+    }
+    out.truncate(len);
+    out
+}
+
+fn uuid_param(id: Uuid) -> QueryParams {
+    QueryParams::Positional(vec![Value::Uuid(id)])
+}
+
+async fn seed_entries(
+    database: &Database,
+    inserts: usize,
+    updates: usize,
+    deletes: usize,
+) -> Vec<Uuid> {
+    let client = database.client();
+    client
+        .execute_sql(
+            "CREATE TABLE entries (id UUID PRIMARY KEY, slug TEXT NOT NULL, body TEXT NOT NULL, revision INTEGER NOT NULL); \
+             CREATE INDEX idx_entries_slug ON entries (slug)",
+            None,
+        )
+        .await
+        .expect("create entries schema");
+    let mut ids = Vec::with_capacity(inserts);
+    for index in 0..inserts {
+        let slug = format!("slug-{index:04}");
+        let body = body_pattern(&format!("row-{index:04}"), 1024);
+        let result = client
+            .execute_sql(
+                &format!(
+                    "INSERT INTO entries (slug, body, revision) VALUES ('{slug}', '{body}', 0) RETURNING id"
+                ),
+                None,
+            )
+            .await
+            .expect("insert entry");
+        let Value::Uuid(id) = result[0].rows[0].values[0] else {
+            panic!("expected UUID primary key");
+        };
+        ids.push(id);
+    }
+    for step in 0..updates {
+        let index = step % inserts;
+        let id = ids[index];
+        let revision = step / inserts + 1;
+        let body = body_pattern(&format!("upd-{index:04}-r{revision}"), 1024);
+        client
+            .execute_sql(
+                &format!("UPDATE entries SET body = '{body}', revision = {revision} WHERE id = $1"),
+                Some(&uuid_param(id)),
+            )
+            .await
+            .expect("update entry");
+    }
+    for &id in ids.iter().take(deletes) {
+        client
+            .execute_sql("DELETE FROM entries WHERE id = $1", Some(&uuid_param(id)))
+            .await
+            .expect("delete entry");
+    }
+    ids
+}
+
+async fn count_visible_rows(database: &Database) -> usize {
+    let result = database
+        .client()
+        .execute_sql("SELECT id FROM entries", None)
+        .await
+        .expect("select entry ids");
+    result[0].rows.len()
+}
+
+async fn visible_rows_sorted(database: &Database) -> Vec<String> {
+    let result = database
+        .client()
+        .execute_sql(
+            "SELECT id, slug, body, revision FROM entries ORDER BY id",
+            None,
+        )
+        .await
+        .expect("select visible entries");
+    result[0]
+        .rows
+        .iter()
+        .map(|row| format!("{row:?}"))
+        .collect()
+}
+
+async fn run_selected(
+    left: &Database,
+    left_dir: &Path,
+    left_sel: SyncSelection,
+    right: &Database,
+    right_dir: &Path,
+    right_sel: SyncSelection,
+    config: &SessionConfig,
+) -> (
+    (Result<SyncResult, SyncError<io::Error>>, Arc<Metrics>),
+    (Result<SyncResult, SyncError<io::Error>>, Arc<Metrics>),
+) {
+    let (mut left_tx, left_metrics, mut right_tx, right_metrics) =
+        MeasuredTransport::pair(left_dir, right_dir);
+    let left_canonical = left_dir.canonicalize().expect("canonical left dir");
+    let right_canonical = right_dir.canonicalize().expect("canonical right dir");
+    let left_m = Arc::clone(&left_metrics);
+    let right_m = Arc::clone(&right_metrics);
+    let (left_res, right_res) = timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            left.history_session().exchange_selected(
+                &mut left_tx,
+                config,
+                SyncRole::Initiator,
+                left_sel,
+                || {
+                    left_m.sample_stage(&left_canonical);
+                    ready(Ok(()))
+                },
+            ),
+            right.history_session().exchange_selected(
+                &mut right_tx,
+                config,
+                SyncRole::Responder,
+                right_sel,
+                || {
+                    right_m.sample_stage(&right_canonical);
+                    ready(Ok(()))
+                },
+            ),
+        )
+    })
+    .await
+    .expect("selected exchange finishes");
+    ((left_res, left_metrics), (right_res, right_metrics))
+}
+
+#[tokio::test]
+#[allow(
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "one fixture covers restore, initial, unchanged, single-edit, and offline-edit workloads"
+)]
+async fn bound_sql_workloads_measure_retained_wire_stage_and_tombstone_costs() {
+    let source_dir = tempfile::tempdir().expect("source dir");
+    let restored_dir = tempfile::tempdir().expect("restored dir");
+    let peer_dir = tempfile::tempdir().expect("peer dir");
+    let source_path = source_dir.path().join("source.redb");
+    let restored_path = restored_dir.path().join("restored.redb");
+    let peer_path = peer_dir.path().join("peer.redb");
+
+    let source = Database::open(&source_path).expect("open source");
+    let ids = seed_entries(&source, 64, 128, 16).await;
+    let exported = source
+        .export_history()
+        .await
+        .expect("export seeded history");
+    let user_units = exported
+        .iter()
+        .filter(|unit| matches!(&unit.key, SyncKey::Row { table, .. } if table == "entries"))
+        .count();
+    assert_eq!(user_units, 64, "all 48 live + 16 tombstoned rows retained");
+    assert!(
+        exported.len() > user_units,
+        "catalog units retained alongside user rows"
+    );
+    let source_revision = source.history_revision().await.expect("source revision");
+    drop(source);
+
+    // (1) Cold restore via serve_pull -> exchange.
+    let source = Database::open_existing(&source_path).expect("reopen source for pull");
+    let restored = Database::open(&restored_path).expect("open empty restored");
+    let (mut pull_tx, pull_metrics, mut restore_tx, restore_metrics) =
+        MeasuredTransport::pair(source_dir.path(), restored_dir.path());
+    let restore_canonical = restored_dir
+        .path()
+        .canonicalize()
+        .expect("canonical restored");
+    let restore_m = Arc::clone(&restore_metrics);
+    let default_cfg = SessionConfig::default();
+    let (pull_res, restore_res) = timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            source
+                .history_session()
+                .serve_pull(&mut pull_tx, &default_cfg),
+            restored.history_session().exchange(
+                &mut restore_tx,
+                &default_cfg,
+                SyncRole::Initiator,
+                || {
+                    restore_m.sample_stage(&restore_canonical);
+                    ready(Ok(()))
+                },
+            ),
+        )
+    })
+    .await
+    .expect("cold restore completes");
+    let (_, pulled_revision) = pull_res.expect("serve_pull succeeds");
+    restore_res.expect("restore exchange succeeds");
+    assert_eq!(pulled_revision, source_revision);
+    assert_eq!(pull_metrics.stage_peak(), 0, "serve_pull does not stage");
+    assert!(
+        restore_metrics.stage_peak() > 0,
+        "dedicated receiver stages via O_TMPFILE"
+    );
+    assert_eq!(count_visible_rows(&restored).await, 48);
+    assert_eq!(
+        restored
+            .history_revision()
+            .await
+            .expect("restored revision"),
+        source_revision
+    );
+    drop(pull_tx);
+    drop(restore_tx);
+    drop(restored);
+    assert_eq!(
+        fs::read_dir(source_dir.path()).expect("source dir").count(),
+        1
+    );
+    assert_eq!(
+        fs::read_dir(restored_dir.path())
+            .expect("restored dir")
+            .count(),
+        1
+    );
+    assert_eq!(
+        open_tmpfile_stats(&restore_canonical).1,
+        0,
+        "no open O_TMPFILE fds after drop"
+    );
+
+    // (2) Initial bound exchange into empty peer.
+    let peer = Database::open(&peer_path).expect("open empty peer");
+    let ((src_init, src_init_m), (peer_init, peer_init_m)) = run_selected(
+        &source,
+        source_dir.path(),
+        SyncSelection::All,
+        &peer,
+        peer_dir.path(),
+        SyncSelection::All,
+        &SessionConfig::default(),
+    )
+    .await;
+    src_init.expect("source initial exchange");
+    let peer_init = peer_init.expect("peer initial exchange");
+    assert!(peer_init.received_snapshots > 0);
+    assert!(peer_init_m.stage_peak() > 0);
+    assert_eq!(
+        peer.export_history().await.expect("peer history"),
+        source.export_history().await.expect("source history")
+    );
+    assert_eq!(fs::read_dir(peer_dir.path()).expect("peer dir").count(), 1);
+    let initial_wire_bytes = src_init_m.wire_bytes();
+    drop(source);
+    drop(peer);
+
+    // (3) Unchanged data: cold reopen both, broad vs selected empty.
+    let source = Database::open_existing(&source_path).expect("reopen source");
+    let peer = Database::open_existing(&peer_path).expect("reopen peer");
+    let ((broad_src, broad_src_m), (broad_peer, broad_peer_m)) = run_selected(
+        &source,
+        source_dir.path(),
+        SyncSelection::All,
+        &peer,
+        peer_dir.path(),
+        SyncSelection::All,
+        &SessionConfig::default(),
+    )
+    .await;
+    let broad_src = broad_src.expect("unchanged broad source");
+    let broad_peer = broad_peer.expect("unchanged broad peer");
+    assert_eq!(broad_src.sent_snapshots, 0);
+    assert_eq!(broad_src.sent_changes, 0);
+    assert_eq!(broad_peer.received_snapshots, 0);
+    assert_eq!(broad_peer.received_changes, 0);
+    assert_eq!(broad_src_m.stage_peak(), 0);
+    assert_eq!(broad_peer_m.stage_peak(), 0);
+    assert!(
+        broad_src_m.wire_bytes() < initial_wire_bytes / 4,
+        "unchanged broad {} should be < initial/4 {}",
+        broad_src_m.wire_bytes(),
+        initial_wire_bytes / 4
+    );
+
+    let ((empty_src, empty_src_m), (empty_peer, empty_peer_m)) = run_selected(
+        &source,
+        source_dir.path(),
+        SyncSelection::Selected {
+            tables: Vec::new(),
+            rows: Vec::new(),
+        },
+        &peer,
+        peer_dir.path(),
+        SyncSelection::Selected {
+            tables: Vec::new(),
+            rows: Vec::new(),
+        },
+        &SessionConfig::default(),
+    )
+    .await;
+    let empty_src = empty_src.expect("unchanged selected source");
+    let empty_peer = empty_peer.expect("unchanged selected peer");
+    assert_eq!(empty_src.sent_snapshots, 0);
+    assert_eq!(empty_src.sent_changes, 0);
+    assert_eq!(empty_peer.received_snapshots, 0);
+    assert_eq!(empty_peer.received_changes, 0);
+    assert_eq!(empty_src_m.stage_peak(), 0);
+    assert_eq!(empty_peer_m.stage_peak(), 0);
+    assert!(empty_src_m.wire_bytes() < broad_src_m.wire_bytes());
+    drop(source);
+    drop(peer);
+
+    // Clone clean converged state for broad comparison of one small edit.
+    let source_clone_dir = tempfile::tempdir().expect("source clone dir");
+    let peer_clone_dir = tempfile::tempdir().expect("peer clone dir");
+    let source_clone_path = source_clone_dir.path().join("source.redb");
+    let peer_clone_path = peer_clone_dir.path().join("peer.redb");
+    fs::copy(&source_path, &source_clone_path).expect("copy source");
+    fs::copy(&peer_path, &peer_clone_path).expect("copy peer");
+
+    // (4) One small edit after history growth: selected vs broad.
+    let edited_id = ids[20];
+    let edited_body = body_pattern("single-edit", 1024);
+    let source = Database::open_existing(&source_path).expect("reopen source for edit");
+    let peer = Database::open_existing(&peer_path).expect("reopen peer for edit");
+    let mut sub = source.sync_changes().expect("subscribe source changes");
+    source
+        .client()
+        .execute_sql(
+            &format!("UPDATE entries SET body = '{edited_body}', revision = 99 WHERE id = $1"),
+            Some(&uuid_param(edited_id)),
+        )
+        .await
+        .expect("single edit");
+    let work = sub.pending();
+    let ((sel_src, sel_src_m), (sel_peer, _)) = run_selected(
+        &source,
+        source_dir.path(),
+        SyncSelection::Selected {
+            tables: Vec::new(),
+            rows: vec![SyncKey::Row {
+                table: "entries".into(),
+                row: edited_id,
+            }],
+        },
+        &peer,
+        peer_dir.path(),
+        SyncSelection::Selected {
+            tables: Vec::new(),
+            rows: Vec::new(),
+        },
+        &SessionConfig::default(),
+    )
+    .await;
+    let sel_src = sel_src.expect("selected single edit source");
+    sel_peer.expect("selected single edit peer");
+    sub.acknowledge(&work);
+    assert_eq!(sel_src.sent_changes, 1);
+    assert_eq!(sel_src.sent_snapshots, 0);
+
+    let source_clone = Database::open_existing(&source_clone_path).expect("reopen source clone");
+    let peer_clone = Database::open_existing(&peer_clone_path).expect("reopen peer clone");
+    source_clone
+        .client()
+        .execute_sql(
+            &format!("UPDATE entries SET body = '{edited_body}', revision = 99 WHERE id = $1"),
+            Some(&uuid_param(edited_id)),
+        )
+        .await
+        .expect("single edit on clone");
+    let ((brd_src, brd_src_m), (brd_peer, _)) = run_selected(
+        &source_clone,
+        source_clone_dir.path(),
+        SyncSelection::All,
+        &peer_clone,
+        peer_clone_dir.path(),
+        SyncSelection::All,
+        &SessionConfig::default(),
+    )
+    .await;
+    let brd_src = brd_src.expect("broad single edit source");
+    brd_peer.expect("broad single edit peer");
+    assert_eq!(brd_src.sent_changes, 1);
+    assert_eq!(brd_src.sent_snapshots, 0);
+    let selected_wire_bytes = sel_src_m.wire_bytes();
+    let broad_edit_wire_bytes = brd_src_m.wire_bytes();
+    assert!(
+        selected_wire_bytes < broad_edit_wire_bytes,
+        "selected {selected_wire_bytes} < broad {broad_edit_wire_bytes}"
+    );
+    assert!(
+        broad_edit_wire_bytes < initial_wire_bytes / 3,
+        "broad edit {broad_edit_wire_bytes} < initial/3 {}",
+        initial_wire_bytes / 3
+    );
+    drop(source_clone);
+    drop(peer_clone);
+
+    // (5) Independent offline edits with insert, update, and delete.
+    let deleted_id = ids[25];
+    let peer_updated_id = ids[30];
+    source
+        .client()
+        .execute_sql(
+            &format!(
+                "INSERT INTO entries (slug, body, revision) VALUES ('offline-src', '{}', 1)",
+                body_pattern("offline-src", 512),
+            ),
+            None,
+        )
+        .await
+        .expect("offline source insert");
+    source
+        .client()
+        .execute_sql(
+            &format!(
+                "UPDATE entries SET body = '{}', revision = 100 WHERE id = $1",
+                body_pattern("src-update", 512),
+            ),
+            Some(&uuid_param(ids[21])),
+        )
+        .await
+        .expect("offline source update");
+    source
+        .client()
+        .execute_sql(
+            "DELETE FROM entries WHERE id = $1",
+            Some(&uuid_param(deleted_id)),
+        )
+        .await
+        .expect("offline source delete");
+    peer.client()
+        .execute_sql(
+            &format!(
+                "INSERT INTO entries (slug, body, revision) VALUES ('offline-peer', '{}', 1)",
+                body_pattern("offline-peer", 512),
+            ),
+            None,
+        )
+        .await
+        .expect("offline peer insert");
+    peer.client()
+        .execute_sql(
+            &format!(
+                "UPDATE entries SET body = '{}', revision = 101 WHERE id = $1",
+                body_pattern("peer-update", 512),
+            ),
+            Some(&uuid_param(peer_updated_id)),
+        )
+        .await
+        .expect("offline peer update");
+    let ((off_src, _), (off_peer, _)) = run_selected(
+        &source,
+        source_dir.path(),
+        SyncSelection::All,
+        &peer,
+        peer_dir.path(),
+        SyncSelection::All,
+        &SessionConfig::default(),
+    )
+    .await;
+    off_src.expect("offline reconcile source");
+    off_peer.expect("offline reconcile peer");
+    let source_rows = visible_rows_sorted(&source).await;
+    let peer_rows = visible_rows_sorted(&peer).await;
+    assert_eq!(source_rows, peer_rows);
+    assert_eq!(source_rows.len(), 49);
+    assert!(
+        source_rows
+            .iter()
+            .all(|row| !row.contains(&deleted_id.to_string())),
+        "deleted row must stay absent after merge"
+    );
+    assert_eq!(
+        source.export_history().await.expect("source final history"),
+        peer.export_history().await.expect("peer final history")
+    );
+}
+
+#[tokio::test]
+#[allow(
+    clippy::large_futures,
+    clippy::too_many_lines,
+    reason = "one test verifies frame, session, pull, recovery, and guarded publication limits"
+)]
+async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and_recovery() {
+    // Near 1 MiB wire frame bound (~1,100 KiB 62-symbol ASCII deflates to ~820 KiB) syncs cleanly.
+    let near_left_dir = tempfile::tempdir().expect("near left dir");
+    let near_right_dir = tempfile::tempdir().expect("near right dir");
+    let near_left = Database::open(near_left_dir.path().join("left.redb")).expect("near left");
+    let near_right = Database::open(near_right_dir.path().join("right.redb")).expect("near right");
+    near_left
+        .client()
+        .execute_sql(
+            &format!(
+                "CREATE TABLE blobs (id UUID PRIMARY KEY, body TEXT NOT NULL); \
+                 INSERT INTO blobs (body) VALUES ('{}')",
+                body_pattern("near", 1_100 * 1024)
+            ),
+            None,
+        )
+        .await
+        .expect("seed near-limit row");
+    let ((left_res, left_m), (right_res, _)) = run_selected(
+        &near_left,
+        near_left_dir.path(),
+        SyncSelection::All,
+        &near_right,
+        near_right_dir.path(),
+        SyncSelection::All,
+        &SessionConfig::default(),
+    )
+    .await;
+    left_res.expect("near-bound sender succeeds");
+    right_res.expect("near-bound receiver succeeds");
+    let near_max_frame = left_m.max_frame_bytes.load(Ordering::Relaxed);
+    assert!(
+        near_max_frame > 750 * 1024 && near_max_frame <= MAX_MESSAGE_BYTES as u64,
+        "near-bound frame should sit near 1 MiB after deflate, got {near_max_frame}"
+    );
+    assert_eq!(
+        near_right
+            .client()
+            .execute_sql("SELECT id FROM blobs", None)
+            .await
+            .expect("query near row")[0]
+            .rows
+            .len(),
+        1
+    );
+
+    // Beyond 1 MiB wire frame bound (~1,600 KiB 62-symbol ASCII deflates past 1 MiB) fails with
+    // MessageTooLarge; local use continues.
+    let over_left_dir = tempfile::tempdir().expect("over left dir");
+    let over_right_dir = tempfile::tempdir().expect("over right dir");
+    let over_left = Database::open(over_left_dir.path().join("left.redb")).expect("over left");
+    let over_right = Database::open(over_right_dir.path().join("right.redb")).expect("over right");
+    over_left
+        .client()
+        .execute_sql(
+            &format!(
+                "CREATE TABLE blobs (id UUID PRIMARY KEY, body TEXT NOT NULL); \
+                 INSERT INTO blobs (body) VALUES ('{}')",
+                body_pattern("over", 1_600 * 1024)
+            ),
+            None,
+        )
+        .await
+        .expect("seed over-limit row");
+    let ((over_left_res, _), (over_right_res, _)) = run_selected(
+        &over_left,
+        over_left_dir.path(),
+        SyncSelection::All,
+        &over_right,
+        over_right_dir.path(),
+        SyncSelection::All,
+        &SessionConfig::default(),
+    )
+    .await;
+    assert!(
+        matches!(
+            over_left_res,
+            Err(SyncError::MessageTooLarge {
+                max: MAX_MESSAGE_BYTES,
+                ..
+            })
+        ),
+        "expected MessageTooLarge on sender, got {over_left_res:?}"
+    );
+    assert!(over_right_res.is_err(), "receiver fails cleanly");
+    over_left
+        .client()
+        .execute_sql(
+            "INSERT INTO blobs (body) VALUES ('local-after-over-limit')",
+            None,
+        )
+        .await
+        .expect("over-limit sender remains locally writable");
+    assert_eq!(
+        over_left
+            .client()
+            .execute_sql("SELECT id FROM blobs", None)
+            .await
+            .expect("over-limit sender remains locally readable")[0]
+            .rows
+            .len(),
+        2
+    );
+    over_right
+        .client()
+        .execute_sql(
+            "CREATE TABLE local_notes (id UUID PRIMARY KEY, body TEXT NOT NULL); \
+             INSERT INTO local_notes (body) VALUES ('ok')",
+            None,
+        )
+        .await
+        .expect("over-limit receiver remains locally usable");
+
+    // Near vs beyond max_session_bytes on serve_pull with tombstones.
+    let pull_src_dir = tempfile::tempdir().expect("pull src dir");
+    let pull_dst_dir = tempfile::tempdir().expect("pull dst dir");
+    let pull_src = Database::open(pull_src_dir.path().join("src.redb")).expect("pull src");
+    pull_src
+        .client()
+        .execute_sql(
+            "CREATE TABLE chunks (id UUID PRIMARY KEY, body TEXT NOT NULL)",
+            None,
+        )
+        .await
+        .expect("create chunks");
+    let mut chunk_ids = Vec::new();
+    for index in 0..8 {
+        let result = pull_src
+            .client()
+            .execute_sql(
+                &format!(
+                    "INSERT INTO chunks (body) VALUES ('{}') RETURNING id",
+                    body_pattern(&format!("c-{index}"), 60 * 1024)
+                ),
+                None,
+            )
+            .await
+            .expect("insert chunk");
+        let Value::Uuid(id) = result[0].rows[0].values[0] else {
+            panic!("expected UUID");
+        };
+        chunk_ids.push(id);
+    }
+    for &id in chunk_ids.iter().take(4) {
+        pull_src
+            .client()
+            .execute_sql("DELETE FROM chunks WHERE id = $1", Some(&uuid_param(id)))
+            .await
+            .expect("tombstone chunk");
+    }
+    let ok_cfg = SessionConfig {
+        max_session_bytes: 512 * 1024,
+        ..SessionConfig::default()
+    };
+    let pull_ok_dst = Database::open(pull_dst_dir.path().join("ok.redb")).expect("pull ok dst");
+    let (mut ptx, _, mut dtx, _) =
+        MeasuredTransport::pair(pull_src_dir.path(), pull_dst_dir.path());
+    let default_cfg = SessionConfig::default();
+    let (p_res, d_res) = timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            pull_src.history_session().serve_pull(&mut ptx, &ok_cfg),
+            pull_ok_dst.history_session().exchange(
+                &mut dtx,
+                &default_cfg,
+                SyncRole::Initiator,
+                || ready(Ok(())),
+            ),
+        )
+    })
+    .await
+    .expect("pull within limit finishes");
+    p_res.expect("serve_pull succeeds at 512 KiB");
+    d_res.expect("receiver succeeds");
+
+    let tight_cfg = SessionConfig {
+        max_session_bytes: 240 * 1024,
+        ..SessionConfig::default()
+    };
+    let (mut ptx, _, _, _) = MeasuredTransport::pair(pull_src_dir.path(), pull_dst_dir.path());
+    let err = pull_src
+        .history_session()
+        .serve_pull(&mut ptx, &tight_cfg)
+        .await
+        .expect_err("serve_pull fails when tombstones push exported bytes over limit");
+    assert!(
+        matches!(
+            err,
+            SyncError::Engine(ref inner)
+                if inner.to_string().contains("sync session payload size")
+                    || inner.to_string().contains("sync state payload of")
+        ),
+        "expected Engine payload size error, got {err:?}"
+    );
+
+    // Bound exchange_selected into empty Replica fails with SessionTooLarge when receiver budget
+    // is below ~3x wire+retained bytes, stays locally usable, and reconciles on reconnect.
+    let rec_dst_dir = tempfile::tempdir().expect("rec dst dir");
+    let rec_dst = Database::open(rec_dst_dir.path().join("dst.redb")).expect("rec dst");
+    let (mut stx, _, mut rtx, _) = MeasuredTransport::pair(pull_src_dir.path(), rec_dst_dir.path());
+    let (src_over, dst_over) = timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            pull_src.history_session().exchange_selected(
+                &mut stx,
+                &default_cfg,
+                SyncRole::Initiator,
+                SyncSelection::All,
+                || ready(Ok(())),
+            ),
+            rec_dst.history_session().exchange_selected(
+                &mut rtx,
+                &tight_cfg,
+                SyncRole::Responder,
+                SyncSelection::All,
+                || ready(Ok(())),
+            ),
+        )
+    })
+    .await
+    .expect("session-too-large exchange finishes");
+    assert!(
+        matches!(dst_over, Err(SyncError::SessionTooLarge { max, .. }) if max == 240 * 1024),
+        "expected SessionTooLarge on receiver, got {dst_over:?}"
+    );
+    let _ = src_over.expect_err("sender fails on receiver budget");
+    let _ = rec_dst
+        .client()
+        .execute_sql("SELECT id FROM chunks", None)
+        .await;
+    // Destination must still accept local writes and later reconcile cleanly under default budget.
+    pull_src
+        .client()
+        .execute_sql(
+            "INSERT INTO chunks (body) VALUES ('offline-after-limit')",
+            None,
+        )
+        .await
+        .expect("offline write after limit");
+    let ((reconnect_src, _), (reconnect_dst, _)) = run_selected(
+        &pull_src,
+        pull_src_dir.path(),
+        SyncSelection::All,
+        &rec_dst,
+        rec_dst_dir.path(),
+        SyncSelection::All,
+        &SessionConfig::default(),
+    )
+    .await;
+    reconnect_src.expect("reconnect source succeeds");
+    reconnect_dst.expect("reconnect destination succeeds");
+    assert_eq!(
+        rec_dst.export_history().await.expect("reconciled history"),
+        pull_src.export_history().await.expect("source history")
+    );
+
+    // Guarded receive_publication over budget fails before commit with no receipt.
+    let pub_dst_dir = tempfile::tempdir().expect("pub dst dir");
+    let pub_dst = Database::open(pub_dst_dir.path().join("pub.redb")).expect("pub dst");
+    let publication = HistoryPublication {
+        operation: Uuid::now_v7(),
+        expected: pub_dst.history_revision().await.expect("expected rev"),
+        candidate: pull_src.history_revision().await.expect("candidate rev"),
+    };
+    let (mut p_tx, _, mut d_tx, _) =
+        MeasuredTransport::pair(pull_src_dir.path(), pub_dst_dir.path());
+    let (pub_src_res, pub_dst_res) = timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            pull_src.history_session().exchange(
+                &mut p_tx,
+                &default_cfg,
+                SyncRole::Initiator,
+                || ready(Ok(())),
+            ),
+            pub_dst.history_session().receive_publication(
+                &mut d_tx,
+                &tight_cfg,
+                Some(publication),
+                || ready(Ok(())),
+                || ready(Ok(())),
+            ),
+        )
+    })
+    .await
+    .expect("guarded publication finishes");
+    let _ = pub_src_res.expect_err("publication sender fails on receiver budget");
+    assert!(
+        matches!(pub_dst_res, Err(SyncError::SessionTooLarge { .. })),
+        "expected SessionTooLarge on receive_publication, got {pub_dst_res:?}"
+    );
+    assert!(
+        !pub_dst
+            .history_session()
+            .publication_receipt(publication)
+            .await
+            .expect("check publication receipt"),
+        "failed over-budget publication leaves no committed receipt"
+    );
+    assert!(
+        !pub_dst
+            .history_session()
+            .resolve_publication(publication, || ready(Ok(())))
+            .await
+            .expect("resolve cancelled publication"),
+        "over-budget publication resolves as not committed"
+    );
+}

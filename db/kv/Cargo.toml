@@ -165,6 +165,10 @@ tokio = { version = "1.0", default-features = false, features = [
 name = "in_memory"
 required-features = ["in-memory"]
 
+[[example]]
+name = "sync_capacity"
+required-features = ["redb", "sync"]
+
 [[test]]
 name = "embedded_client"
 required-features = ["in-memory"]

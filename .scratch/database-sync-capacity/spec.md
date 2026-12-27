@@ -1,6 +1,7 @@
 # Database sync cost and capacity
 
 Status: ready-for-agent
+Work status: resolved
 
 ## Problem Statement
 

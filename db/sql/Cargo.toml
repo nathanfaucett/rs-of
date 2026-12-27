@@ -185,6 +185,10 @@ required-features = ["sql", "in-memory"]
 name = "redb_automerge"
 required-features = ["sql", "redb"]
 
+[[example]]
+name = "sync_capacity"
+required-features = ["sql", "redb", "native-stage"]
+
 [target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
 # Browser persistence
 engine-indexeddb = { version = "0.1", path = "../sql-engine-indexeddb", package = "ofdb-sql-engine-indexeddb", default-features = false, optional = true }
