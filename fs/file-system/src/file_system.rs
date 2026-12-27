@@ -293,10 +293,14 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid or missing path, a directory, or a storage failure.
+    /// Returns false for an absent or stale entry. Returns an error for an invalid
+    /// path, a directory, or a storage failure.
     pub async fn has_content(&self, path: &str) -> Result<bool, Error> {
-        let (_, stored) = self.access().await?.content_entry(path).await?;
-        Ok(stored)
+        match self.access().await?.content_entry(path).await {
+            Ok((_, stored)) => Ok(stored),
+            Err(Error::NotFound | Error::StaleRevision) => Ok(false),
+            Err(error) => Err(error),
+        }
     }
 
     /// Returns the locally retained content length without fetching remote content.

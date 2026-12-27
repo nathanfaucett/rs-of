@@ -191,3 +191,56 @@ test("filesystem exchanges metadata, then fetches and reads file content separat
   await Promise.all(pages.map((page) => page.evaluate(() => connection.close())));
   expect(await target.evaluate(async () => Array.from(await fs.read("sample")))).toEqual(content);
 });
+
+test("direct filesystem sync completes both turns and reconciles later edits", async ({
+  peers,
+}) => {
+  const { pages } = peers;
+  const [source, target] = pages;
+  await join(peers);
+  await Promise.all(
+    pages.map((page) =>
+      page.evaluate(async () => {
+        const { FileSystem } = await import("/packages/file-system/esm/index.js");
+        window.fs = await FileSystem.open("direct", { peerId: identity.publicKey });
+      })
+    )
+  );
+  await source.evaluate(async () => {
+    await fs.write("\0", Uint8Array.of(1));
+    await fs.write("\uFEFFname", Uint8Array.of(2));
+  });
+  await Promise.all(
+    pages.map((page) =>
+      page.evaluate(async () => {
+        const { fileSystemPeer, watchFileSystemSync } = await import(
+          "/packages/sdk/esm/fs-sync.js"
+        );
+        const controller = new AbortController();
+        window.rounds = 0;
+        window.watcher = watchFileSystemSync(fs, fileSystemPeer({ ...options, room: () => room }), {
+          store: "direct",
+          signal: controller.signal,
+          onStatus: ({ status }) => {
+            if (status === "synced") window.rounds++;
+          },
+        });
+      })
+    )
+  );
+  try {
+    for (const page of pages) {
+      await expect.poll(() => page.evaluate(() => rounds)).toBe(1);
+    }
+    expect(await target.evaluate(async () => Array.from(await fs.read("\0")))).toEqual([1]);
+    expect(await target.evaluate(async () => Array.from(await fs.read("\uFEFFname")))).toEqual([2]);
+
+    await target.evaluate(() => fs.write("\uFEFFname", Uint8Array.of(3)));
+    for (const page of pages) {
+      await expect.poll(() => page.evaluate(() => rounds)).toBe(2);
+    }
+    expect(await source.evaluate(async () => Array.from(await fs.read("\uFEFFname")))).toEqual([3]);
+  } finally {
+    await Promise.all(pages.map((page) => page.evaluate(() => watcher.close())));
+  }
+});

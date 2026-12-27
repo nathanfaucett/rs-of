@@ -62,6 +62,7 @@ pub use stream::ReadStream;
 pub use sync::FileSessions;
 pub use sync::ordered::{
     FILESYSTEM_SYNC_PROTOCOL_VERSION, MAX_FILESYSTEM_SYNC_FRAME_SIZE, OrderedFrames,
-    exchange_ordered_metadata, fetch_ordered_file, serve_ordered_file,
+    exchange_ordered_metadata, exchange_ordered_metadata_selected, fetch_ordered_file,
+    serve_ordered_file,
 };
 pub use transport::{FileSessionService, SessionRequest, SessionResponse};

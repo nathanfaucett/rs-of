@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use ofdb_kv::{ChangeSubscription, ChangeWork, KvInvalidation};
+use ofdb_kv::{ChangeSubscription, ChangeWork, Database, KvInvalidation};
 use ofdb_platform::{MaybeSend, MaybeSync};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -19,6 +19,7 @@ use super::{RETIREMENT_PREFIX, metadata_error, parse_metadata, retirement_key, v
 pub struct ContentChanges {
     owner: Weak<ManagedCopy>,
     subscription: ChangeSubscription,
+    metadata_dirty: bool,
 }
 
 /// Current files selected at one metadata checkpoint.
@@ -32,6 +33,39 @@ pub struct ContentWork<PeerId> {
 }
 
 impl ContentChanges {
+    /// Captures pending metadata changes before exchange.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the checkpoint belongs to another Replica.
+    pub fn begin_metadata<PeerId>(
+        &mut self,
+        fs: &FileSystem<PeerId>,
+        database: &Database,
+    ) -> Result<(ChangeWork, Vec<KvInvalidation>), Error>
+    where
+        PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + 'static,
+    {
+        if !self.owner.ptr_eq(&Arc::downgrade(&fs.owner)) {
+            return Err(Error::PermissionDenied);
+        }
+        let work = self.subscription.pending();
+        let invalidations = if self.metadata_dirty {
+            vec![KvInvalidation::All]
+        } else {
+            database.committed_invalidations(&work)
+        };
+        // A cancelled commit may become visible without a published invalidation.
+        self.metadata_dirty = true;
+        Ok((work, invalidations))
+    }
+
+    /// Acknowledges a completed metadata exchange.
+    pub fn finish_metadata(&mut self, work: &ChangeWork) {
+        self.subscription.acknowledge(work);
+        self.metadata_dirty = false;
+    }
+
     /// Advances progress through this checkpoint after content exchange succeeds.
     /// Returns false if this work belongs to a different attachment.
     pub fn acknowledge<PeerId>(&mut self, work: &ContentWork<PeerId>) -> bool {
@@ -67,6 +101,7 @@ where
         Ok(ContentChanges {
             owner: Arc::downgrade(&self.owner),
             subscription,
+            metadata_dirty: false,
         })
     }
 

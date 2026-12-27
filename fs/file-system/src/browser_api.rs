@@ -14,7 +14,7 @@ use wasm_bindgen::prelude::*;
 use crate::browser_sync::FrameTransport;
 use crate::{
     ContentChanges, ContentWork, Entry, Error, FileEntryMeta, FileSystem, Residency, ScanPage,
-    exchange_ordered_metadata, fetch_ordered_file, serve_ordered_file,
+    exchange_ordered_metadata_selected, fetch_ordered_file, serve_ordered_file,
     sync::ordered::fetch_ordered_file_from_provider,
 };
 impl From<Error> for JsValue {
@@ -167,6 +167,7 @@ struct ContentSelection<'a> {
 #[wasm_bindgen]
 pub struct ContentSyncCursor {
     changes: ContentChanges,
+    metadata: ContentChanges,
     local: broadcast::Receiver<()>,
     work: Option<ContentWork<String>>,
 }
@@ -460,7 +461,8 @@ impl FileSystemHandle {
     ///
     /// # Errors
     ///
-    /// Returns an error if the handle is closed, the path is not a file, or storage fails.
+    /// Returns false for an absent or stale entry. Invalid paths, directories,
+    /// closed handles, and storage failures return an error.
     pub async fn has_content(&self, path: String) -> Result<bool, JsValue> {
         self.borrowed()?
             .has_content(&path)
@@ -498,6 +500,7 @@ impl FileSystemHandle {
         let fs = self.sync_handle()?;
         Ok(ContentSyncCursor {
             changes: fs.content_changes().await.map_err(error_value)?,
+            metadata: fs.content_changes().await.map_err(error_value)?,
             local: fs.subscribe_metadata_changes(),
             work: None,
         })
@@ -569,25 +572,33 @@ impl FileSystemHandle {
         frames: FrameTransport,
         initiator: bool,
     ) -> Result<(), JsValue> {
-        let control = frames.control();
-        let role = if initiator {
-            ofdb_kv::SyncRole::Initiator
-        } else {
-            ofdb_kv::SyncRole::Responder
-        };
-        crate::browser_sync::run_with_deadline(
-            &control,
-            exchange_ordered_metadata(
-                &self.sync_handle()?,
-                peer,
-                frames,
-                control.clone(),
-                role,
-                Default::default(),
-            ),
+        exchange_metadata(self.sync_handle()?, peer, frames, initiator, None).await
+    }
+
+    /// Exchanges metadata selected by the attachment's committed changes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the checkpoint is foreign, access is denied, or reconciliation fails.
+    #[allow(
+        clippy::future_not_send,
+        reason = "browser JS promises stay on the calling thread"
+    )]
+    pub async fn exchange_selected_metadata(
+        &self,
+        peer: String,
+        frames: FrameTransport,
+        initiator: bool,
+        cursor: &mut ContentSyncCursor,
+    ) -> Result<(), JsValue> {
+        exchange_metadata(
+            self.sync_handle()?,
+            peer,
+            frames,
+            initiator,
+            Some(&mut cursor.metadata),
         )
         .await
-        .map_err(error_value)
     }
 
     /// Pulls one file revision from a listed provider over a separate ordered file session.
@@ -704,6 +715,39 @@ impl FileSystemHandle {
     pub fn close(&self) {
         self.inner.borrow_mut().take();
     }
+}
+
+#[allow(
+    clippy::future_not_send,
+    reason = "browser JS promises stay on the calling thread"
+)]
+async fn exchange_metadata(
+    fs: FileSystem<String>,
+    peer: String,
+    frames: FrameTransport,
+    initiator: bool,
+    changes: Option<&mut ContentChanges>,
+) -> Result<(), JsValue> {
+    let control = frames.control();
+    let role = if initiator {
+        ofdb_kv::SyncRole::Initiator
+    } else {
+        ofdb_kv::SyncRole::Responder
+    };
+    crate::browser_sync::run_with_deadline(
+        &control,
+        exchange_ordered_metadata_selected(
+            &fs,
+            peer,
+            frames,
+            control.clone(),
+            role,
+            Default::default(),
+            changes,
+        ),
+    )
+    .await
+    .map_err(error_value)
 }
 
 #[allow(

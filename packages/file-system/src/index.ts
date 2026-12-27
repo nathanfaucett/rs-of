@@ -231,12 +231,20 @@ export class FileSystem {
   }
 
   /** Exchanges metadata only. Both peers call this on the same ordered connection. */
-  exchangeMetadata(peer: string, frames: SyncTransport, role: SyncRole): Promise<void> {
+  exchangeMetadata(
+    peer: string,
+    frames: SyncTransport,
+    role: SyncRole,
+    cursor?: ContentSyncCursor
+  ): Promise<void> {
     return this.run((handle) => {
       if (role !== "initiator" && role !== "responder") {
         throw Object.assign(new Error("Invalid sync role"), { kind: "rejected" });
       }
-      return handle.exchange_metadata(peer, frames, role === "initiator");
+      const initiator = role === "initiator";
+      return cursor
+        ? handle.exchange_selected_metadata(peer, frames, initiator, cursor)
+        : handle.exchange_metadata(peer, frames, initiator);
     });
   }
 

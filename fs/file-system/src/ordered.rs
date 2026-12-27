@@ -16,12 +16,14 @@ use std::collections::{BTreeMap, btree_map::Entry as Binding};
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc};
 
-use ofdb_kv::{SyncConfig, SyncError, SyncRole, SyncTransport, Value, history::Message};
+use ofdb_kv::{
+    KvInvalidation, SyncConfig, SyncError, SyncRole, SyncTransport, Value, history::Message,
+};
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 
 use crate::{
-    Entry, Error, FileFuture, FileHandle, FileHandleId, FileMeta, FileOperation, FileResponse,
-    FileServiceError, FileSessionService, FileSystem, OpenRequest, OperationControl,
+    ContentChanges, Entry, Error, FileFuture, FileHandle, FileHandleId, FileMeta, FileOperation,
+    FileResponse, FileServiceError, FileSessionService, FileSystem, OpenRequest, OperationControl,
     RemoteOperation, ScanPage, SessionRequest,
     file_system::{RETIREMENT_MARKER, RETIREMENT_PREFIX, parse_metadata},
     managed_copy::ManagedCopy,
@@ -264,14 +266,37 @@ where
 /// # Errors
 ///
 /// Returns an error for denied operations, cancellation, incompatible frames, or storage failure.
-#[allow(clippy::too_many_lines, reason = "one checked metadata exchange")]
 pub async fn exchange_ordered_metadata<PeerId, F>(
     fs: &FileSystem<PeerId>,
     peer: PeerId,
     frames: F,
     control: OperationControl<PeerId>,
     role: SyncRole,
+    config: SyncConfig,
+) -> Result<(), Error>
+where
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
+    F: OrderedFrames,
+{
+    exchange_ordered_metadata_selected(fs, peer, frames, control, role, config, None).await
+}
+
+/// Reconciles both peers' pending metadata changes. A missing checkpoint, gap,
+/// or failed exchange requires full reconciliation. Use a separate checkpoint
+/// for content selection.
+///
+/// # Errors
+///
+/// Returns an error for a foreign checkpoint, denial, cancellation, invalid frames, or storage failure.
+#[allow(clippy::too_many_lines, reason = "one checked metadata exchange")]
+pub async fn exchange_ordered_metadata_selected<PeerId, F>(
+    fs: &FileSystem<PeerId>,
+    peer: PeerId,
+    frames: F,
+    control: OperationControl<PeerId>,
+    role: SyncRole,
     mut config: SyncConfig,
+    changes: Option<&mut ContentChanges>,
 ) -> Result<(), Error>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
@@ -283,6 +308,12 @@ where
         .min(MAX_FILESYSTEM_SYNC_FRAME_SIZE)
         .saturating_sub(1);
     let access = fs.owner.wait(control.wait(fs.access())).await???;
+    let (checkpoint, invalidations) = if let Some(changes) = changes {
+        let (work, invalidations) = changes.begin_metadata(fs, access.database())?;
+        (Some((changes, work)), invalidations)
+    } else {
+        (None, vec![KvInvalidation::All])
+    };
     let mut transport = MetadataFrames {
         config,
         owner: &fs.owner,
@@ -347,6 +378,7 @@ where
             &mut transport,
             role,
             config,
+            &invalidations,
             || async {
                 fs.owner
                     .wait(control.admit(peer.clone(), RemoteOperation::ImportSnapshots))
@@ -375,7 +407,11 @@ where
             _ => Error::InvalidSyncFrame(error.to_string()),
         })?;
     drop(access);
-    frames.check()
+    frames.check()?;
+    if let Some((changes, work)) = checkpoint {
+        changes.finish_metadata(&work);
+    }
+    Ok(())
 }
 
 /// Fetches the current revision from this exact authorized connection if it is not stored locally.

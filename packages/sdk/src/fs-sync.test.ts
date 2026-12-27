@@ -122,10 +122,16 @@ function loopbackPair(): [PeerConnection, PeerConnection] {
       role,
       closed: closed.signal,
       canApply: () => !closed.signal.aborted,
-      close: () => closed.abort(),
+      close() {
+        if (closed.signal.aborted) return;
+        closed.abort();
+        conn.peer?.close();
+      },
       async send(frame) {
         if (!conn.peer) throw new Error("loopback not paired");
-        conn.peer.push(frame);
+        setTimeout(() => {
+          if (!closed.signal.aborted) conn.peer?.push(frame);
+        }, 0);
       },
       async receive() {
         const frame = queue.shift();
@@ -236,7 +242,8 @@ describe("watchFileSystemSync", () => {
     const left = new FakeFileSystem();
     const right = new FakeFileSystem();
     await left.write("/a.txt", new Uint8Array([1, 2, 3]));
-    await left.write("/b.txt", new Uint8Array([4, 5]));
+    await left.write("\0", new Uint8Array([4, 5]));
+    await left.write("\uFEFFname", new Uint8Array([6, 7]));
     const a = makeWatcher(left, right, "aa", "bb");
     const b = makeWatcher(right, left, "bb", "aa");
     await waitForRound(a.statuses);
@@ -245,9 +252,9 @@ describe("watchFileSystemSync", () => {
     await b.watcher.close();
     expect(a.scopes).toHaveLength(1);
     expect(b.scopes).toHaveLength(1);
-    // Both sides ran one round: right pulled both files from left.
     expect(await right.read("/a.txt")).toEqual(new Uint8Array([1, 2, 3]));
-    expect(await right.read("/b.txt")).toEqual(new Uint8Array([4, 5]));
+    expect(await right.read("\0")).toEqual(new Uint8Array([4, 5]));
+    expect(await right.read("\uFEFFname")).toEqual(new Uint8Array([6, 7]));
     expect(a.statuses.at(-1)).toEqual({ status: "synced" });
     expect(b.statuses.at(-1)).toEqual({ status: "synced" });
   }, 15_000);

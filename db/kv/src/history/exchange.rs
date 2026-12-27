@@ -316,6 +316,9 @@ async fn inventory<B: BTree<Vec<u8>, Vec<u8>>>(
     store: &KvStore<B>,
     keys: Option<&[String]>,
 ) -> BTreeResult<Vec<KvHistoryInventory>> {
+    if keys.is_some_and(<[String]>::is_empty) {
+        return Ok(Vec::new());
+    }
     let tx = store.transaction().await?;
     let histories = tx.inventories(keys).await?;
     tx.rollback().await?;

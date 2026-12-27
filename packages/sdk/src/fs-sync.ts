@@ -91,12 +91,13 @@ export interface WatchFileSystemSyncOptions {
 }
 
 const METADATA_PROTOCOL = "of/filesystem/metadata";
-const METADATA_SCOPE_VERSION = 3;
+const METADATA_SCOPE_VERSION = 4;
 const DONE = Uint8Array.of(0);
 const READY = Uint8Array.of(1);
+const PATH = 2;
 const SCOPE_KIND = "filesystem";
 const encoder = new TextEncoder();
-const decoder = new TextDecoder("utf-8", { fatal: true });
+const decoder = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true });
 
 function isMarker(frame: Uint8Array, marker: Uint8Array): boolean {
   return frame.length === 1 && frame[0] === marker[0];
@@ -117,7 +118,11 @@ async function pullContent(
   for (const { path, revision, hasContent } of files) {
     signal.throwIfAborted();
     if (hasContent || !(await fileSystem.contentIsCurrent(path, revision))) continue;
-    await connection.send(encoder.encode(path));
+    const encoded = encoder.encode(path);
+    const request = new Uint8Array(1 + encoded.length);
+    request[0] = PATH;
+    request.set(encoded, 1);
+    await connection.send(request);
     const response = await connection.receive();
     if (isMarker(response, DONE)) {
       missing++;
@@ -145,7 +150,8 @@ async function serveContent(
       await connection.send(DONE);
       return;
     }
-    const path = decoder.decode(frame);
+    if (frame[0] !== PATH) throw new Error("Invalid peer content request");
+    const path = decoder.decode(frame.subarray(1));
     if (!(await fileSystem.hasContent(path))) {
       await connection.send(DONE);
       continue;
@@ -218,7 +224,7 @@ export function watchFileSystemSync(
       cursor.begin();
       // An interrupted metadata apply can commit without advancing its change log.
       checkpoint.verify = true;
-      await fileSystem.exchangeMetadata(remote, connection, connection.role);
+      await fileSystem.exchangeMetadata(remote, connection, connection.role, cursor);
       checkpoint.verify = verify;
       const selection = await fileSystem.selectContent(cursor, verify);
       round.throwIfAborted();
@@ -231,9 +237,18 @@ export function watchFileSystemSync(
       if (connection.role === "initiator") {
         missing = await pull();
         await serve();
+        await receipt(connection);
       } else {
         await serve();
         missing = await pull();
+        // Confirm receipt before the initiator closes the connection.
+        await connection.send(DONE);
+        const closed = AbortSignal.any([connection.closed, round]);
+        if (!closed.aborted) {
+          await new Promise<void>((resolve) =>
+            closed.addEventListener("abort", () => resolve(), { once: true })
+          );
+        }
       }
 
       round.throwIfAborted();

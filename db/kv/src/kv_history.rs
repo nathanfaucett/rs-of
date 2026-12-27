@@ -25,54 +25,15 @@ impl Database {
         Q: FnMut() -> U + platform::MaybeSend,
         U: Future<Output = Result<(), String>> + platform::MaybeSend,
     {
-        match &self.storage {
-            #[cfg(feature = "in-memory")]
-            Storage::Memory(store) => {
-                history::synchronize_selected_validated(
-                    store,
-                    invalidations,
-                    transport,
-                    role,
-                    config,
-                    check,
-                    (|| ready(Ok(())), None),
-                )
-                .await
-            }
-            #[cfg(feature = "redb")]
-            Storage::Redb(resource) => resource
-                .session(async {
-                    let store = resource
-                        .read()
-                        .await
-                        .map_err(|error| Error::PreApply(error.to_string()))?;
-                    history::synchronize_selected_validated(
-                        &*store,
-                        invalidations,
-                        transport,
-                        role,
-                        config,
-                        check,
-                        (|| ready(Ok(())), None),
-                    )
-                    .await
-                })
-                .await
-                .map_err(|error| Error::PreApply(error.to_string()))?,
-            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            Storage::IndexedDb(store) => {
-                history::synchronize_selected_validated(
-                    store,
-                    invalidations,
-                    transport,
-                    role,
-                    config,
-                    check,
-                    (|| ready(Ok(())), None),
-                )
-                .await
-            }
-        }
+        self.exchange_history_validated(
+            transport,
+            role,
+            config,
+            invalidations,
+            check,
+            (|| ready(Ok(())), None),
+        )
+        .await
     }
     /// Exchanges native history with a checked transport.
     ///
@@ -92,7 +53,7 @@ impl Database {
         Q: FnMut() -> U + platform::MaybeSend,
         U: Future<Output = Result<(), String>> + platform::MaybeSend,
     {
-        self.exchange_history_validated(transport, role, config, check, (|| ready(Ok(())), None))
+        self.exchange_history_selected(transport, role, config, &[KvInvalidation::All], check)
             .await
     }
 
@@ -107,6 +68,7 @@ impl Database {
         transport: &mut T,
         role: SyncRole,
         config: Config,
+        invalidations: &[KvInvalidation],
         check: Q,
         apply: (L, Option<&dyn CandidateValidator<'_>>),
     ) -> Result<(), Error<T::Error>>
@@ -124,7 +86,7 @@ impl Database {
             Storage::Memory(store) => {
                 history::synchronize_selected_validated(
                     store,
-                    &[KvInvalidation::All],
+                    invalidations,
                     transport,
                     role,
                     config,
@@ -137,7 +99,7 @@ impl Database {
             Storage::IndexedDb(store) => {
                 history::synchronize_selected_validated(
                     store,
-                    &[KvInvalidation::All],
+                    invalidations,
                     transport,
                     role,
                     config,
@@ -155,7 +117,7 @@ impl Database {
                         .map_err(|error| Error::PreApply(error.to_string()))?;
                     history::synchronize_selected_validated(
                         &*store,
-                        &[KvInvalidation::All],
+                        invalidations,
                         transport,
                         role,
                         config,

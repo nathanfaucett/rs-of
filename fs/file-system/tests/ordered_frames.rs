@@ -13,7 +13,10 @@ use std::{
 
 use bytes::Bytes;
 use futures_util::StreamExt;
-use ofdb_kv::{Database, SyncConfig, SyncRole, Value};
+use ofdb_kv::{
+    Database, SyncConfig, SyncRole, Value,
+    history::{Message, decode_frame},
+};
 use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
 use tokio::{
     sync::{Mutex, mpsc},
@@ -22,8 +25,9 @@ use tokio::{
 use uuid::Uuid;
 
 use file_system::{
-    Error, FileSystem, OperationControl, OrderedFrames, RemoteOperation, Residency,
-    exchange_ordered_metadata, fetch_ordered_file, serve_ordered_file,
+    ContentChanges, Error, FileSystem, OperationControl, OrderedFrames, RemoteOperation, Residency,
+    exchange_ordered_metadata, exchange_ordered_metadata_selected, fetch_ordered_file,
+    serve_ordered_file,
 };
 
 const SOURCE: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
@@ -104,6 +108,123 @@ impl OrderedFrames for MemoryFrames {
     fn check(&self) -> Result<(), Error> {
         Ok(())
     }
+}
+
+async fn metadata_manifest_count(
+    left: &FileSystem<String>,
+    right: &FileSystem<String>,
+    left_changes: &mut ContentChanges,
+    right_changes: &mut ContentChanges,
+) -> usize {
+    let (outgoing, incoming) = MemoryFrames::pair();
+    let sent = Arc::clone(&outgoing.sent);
+    let config = SyncConfig::default();
+    tokio::try_join!(
+        Box::pin(exchange_ordered_metadata_selected(
+            left,
+            NATIVE.to_owned(),
+            outgoing,
+            allow_all(),
+            SyncRole::Initiator,
+            config,
+            Some(left_changes),
+        )),
+        Box::pin(exchange_ordered_metadata_selected(
+            right,
+            SOURCE.to_owned(),
+            incoming,
+            allow_all(),
+            SyncRole::Responder,
+            config,
+            Some(right_changes),
+        )),
+    )
+    .expect("exchange selected metadata");
+    sent.lock()
+        .await
+        .iter()
+        .filter_map(|frame| {
+            match decode_frame::<Error>(&frame[1..], config).expect("decode metadata frame") {
+                Message::Manifest(entries) => Some(entries.len()),
+                _ => None,
+            }
+        })
+        .sum()
+}
+
+#[tokio::test]
+async fn selected_metadata_exchanges_changes_from_both_peers_and_recovers() {
+    let root = env::temp_dir().join(format!("offs-ordered-{}", Uuid::now_v7()));
+    let left = FileSystem::open(root.join("left"), SOURCE.to_owned())
+        .await
+        .unwrap();
+    let right = FileSystem::open(root.join("right"), NATIVE.to_owned())
+        .await
+        .unwrap();
+    left.set_residency("", Residency::Full).await.unwrap();
+    right.set_residency("", Residency::Full).await.unwrap();
+    for index in 0..32 {
+        left.write(&format!("image-{index}"), b"original")
+            .await
+            .unwrap();
+    }
+    let mut left_changes = left.content_changes().await.unwrap();
+    let mut right_changes = right.content_changes().await.unwrap();
+    let mut content_changes = left.content_changes().await.unwrap();
+
+    assert_eq!(
+        metadata_manifest_count(&left, &right, &mut left_changes, &mut right_changes).await,
+        32
+    );
+    // A follow-up may advertise changes imported by the previous exchange.
+    metadata_manifest_count(&left, &right, &mut left_changes, &mut right_changes).await;
+    let initial = left
+        .content_work(&mut content_changes, false)
+        .await
+        .unwrap();
+    assert!(content_changes.acknowledge(&initial));
+
+    assert_eq!(
+        metadata_manifest_count(&left, &right, &mut left_changes, &mut right_changes).await,
+        0
+    );
+    assert_eq!(
+        left.content_work(&mut content_changes, false)
+            .await
+            .unwrap()
+            .visited,
+        0
+    );
+    let changed = right.write("image-1", b"updated remotely").await.unwrap();
+    assert_eq!(
+        metadata_manifest_count(&left, &right, &mut left_changes, &mut right_changes).await,
+        1
+    );
+    let selected = left
+        .content_work(&mut content_changes, false)
+        .await
+        .unwrap();
+    assert_eq!(selected.visited, 1);
+    assert_eq!(selected.files[0].meta.revision, changed.meta.revision);
+
+    // A new checkpoint forces a full exchange for both peers.
+    let mut reattached = right.content_changes().await.unwrap();
+    assert_eq!(
+        metadata_manifest_count(&left, &right, &mut left_changes, &mut reattached).await,
+        32
+    );
+
+    left.rename("image-0", "renamed").await.unwrap();
+    assert!(!left.has_content("image-0").await.unwrap());
+    assert!(left.has_content("renamed").await.unwrap());
+    assert!(matches!(
+        left.has_content("../invalid").await,
+        Err(Error::InvalidPath)
+    ));
+    left.delete("renamed").await.unwrap();
+    assert!(!left.has_content("renamed").await.unwrap());
+    drop((left, right));
+    fs::remove_dir_all(root).unwrap();
 }
 
 async fn upload(source: &FileSystem<String>, native: &FileSystem<NativePeer>, revision: Uuid) {
@@ -423,8 +544,6 @@ async fn exchange_bounded(
     target: &FileSystem<String>,
     target_control: OperationControl<String>,
 ) -> Result<(usize, usize), Error> {
-    use ofdb_kv::history::{Message, decode_frame};
-
     let (left, right) = MemoryFrames::pair();
     let left_sent = Arc::clone(&left.sent);
     let right_sent = Arc::clone(&right.sent);
