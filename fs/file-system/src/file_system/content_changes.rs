@@ -12,7 +12,9 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{Entry, Error, FileKind, FileSystem, managed_copy::ManagedCopy};
 
-use super::{RETIREMENT_PREFIX, metadata_error, parse_metadata, retirement_key, visible_metadata};
+use super::{RETIREMENT_PREFIX, is_retired, metadata_error, parse_metadata};
+
+const PAGE_SIZE: usize = 64;
 
 /// In-memory progress for one content synchronization attachment.
 #[derive(Debug)]
@@ -29,6 +31,7 @@ pub struct ContentWork<PeerId> {
     pub full: bool,
     /// Number of path candidates examined, including entries that need no content.
     pub visited: usize,
+    pub next: Option<String>,
     checkpoint: ChangeWork,
 }
 
@@ -106,7 +109,7 @@ where
     }
 
     /// Selects current Content Revisions after metadata reconciliation. A new
-    /// attachment, explicit verification, or a gap uses one full metadata snapshot.
+    /// attachment, explicit verification, or a gap starts a paged metadata scan.
     ///
     /// # Errors
     ///
@@ -116,6 +119,20 @@ where
         changes: &mut ContentChanges,
         verify: bool,
     ) -> Result<ContentWork<PeerId>, Error> {
+        self.content_work_after(changes, verify, None).await
+    }
+
+    /// Selects a page after the previous page's continuation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the attachment belongs to another Replica or metadata is unavailable.
+    pub async fn content_work_after(
+        &self,
+        changes: &mut ContentChanges,
+        verify: bool,
+        after: Option<&str>,
+    ) -> Result<ContentWork<PeerId>, Error> {
         if !changes.owner.ptr_eq(&Arc::downgrade(&self.owner)) {
             return Err(Error::PermissionDenied);
         }
@@ -123,12 +140,29 @@ where
         let execution = self.owner.execution.lock().await;
         let checkpoint = changes.subscription.pending();
         let invalidations = access.database().committed_invalidations(&checkpoint);
-        let full = verify || invalidations.contains(&KvInvalidation::All);
+        let full = after.is_some() || verify || invalidations.contains(&KvInvalidation::All);
         let metadata = access.metadata();
-        let (entries, visited) = if full {
-            let entries = visible_metadata(metadata).await?;
-            let visited = entries.len();
-            (entries, visited)
+        let mut entries = Vec::new();
+        let (visited, next) = if full {
+            let page = access
+                .database()
+                .read_page(after, PAGE_SIZE)
+                .await
+                .map_err(metadata_error)?;
+            let visited = page.len();
+            let next = page
+                .last()
+                .filter(|_| visited == PAGE_SIZE)
+                .map(|(path, _)| path.clone());
+            for (path, value) in page {
+                if let Some(value) = value
+                    && !path.starts_with(RETIREMENT_PREFIX)
+                    && !is_retired(metadata, &path).await?
+                {
+                    entries.push((path, value));
+                }
+            }
+            (visited, next)
         } else {
             let keys: BTreeSet<_> = invalidations
                 .into_iter()
@@ -142,28 +176,14 @@ where
                 })
                 .collect();
             let visited = keys.len();
-            if keys.is_empty() {
-                (Vec::new(), visited)
-            } else {
-                let mut transaction = metadata.transaction().await.map_err(metadata_error)?;
-                let mut entries = Vec::new();
-                for path in keys {
-                    if transaction
-                        .get(&retirement_key(&path))
-                        .await
-                        .map_err(metadata_error)?
-                        .is_none()
-                        && let Some(value) = transaction.get(&path).await.map_err(metadata_error)?
-                    {
-                        entries.push((path, value));
-                    }
+            for path in keys {
+                if !is_retired(metadata, &path).await?
+                    && let Some(value) = metadata.get(&path).await.map_err(metadata_error)?
+                {
+                    entries.push((path, value));
                 }
-                transaction
-                    .rollback()
-                    .await
-                    .map(|()| (entries, visited))
-                    .map_err(metadata_error)?
             }
+            (visited, None)
         };
         drop(execution);
         drop(access);
@@ -178,6 +198,7 @@ where
             files,
             full,
             visited,
+            next,
             checkpoint,
         })
     }

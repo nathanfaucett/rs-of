@@ -719,6 +719,8 @@ function sockets() {
   BrowserSocket.connecting = false;
   vi.stubGlobal("WebSocket", BrowserSocket);
 }
+const metadataReceipt = new TextEncoder().encode("00000000-0000-7000-8000-000000000001");
+
 async function openContentCursor() {
   return { begin() {}, local_changed: () => false, acknowledge() {}, free() {} };
 }
@@ -770,7 +772,7 @@ it("attaches the exact File System root, then waits for the Storage metadata rec
     await vi.waitFor(() => expect(exchangeMetadata).toHaveBeenCalledOnce());
     expect(onSync).not.toHaveBeenCalled();
     expect(selectContent).not.toHaveBeenCalled();
-    socket(0).frame(0);
+    socket(0).frame(...metadataReceipt);
     socket(0).finish();
     await vi.waitFor(() => expect(onSync).toHaveBeenCalledOnce());
     expect(selectContent).toHaveBeenCalledOnce();
@@ -808,13 +810,16 @@ it("starts a Storage round on a local File System write without a caller-supplie
     await vi.waitFor(() => expect(socket(0).sent).toEqual([Uint8Array.of(1, 9)]));
     socket(0).frame(1, 8);
     await vi.waitFor(() => expect(exchangeMetadata).toHaveBeenCalledOnce());
-    socket(0).frame(0);
+    socket(0).frame(...metadataReceipt);
     socket(0).finish();
     await vi.waitFor(() => expect(onSync).toHaveBeenCalledOnce());
     expect(selectContent).toHaveBeenCalledOnce();
     notify?.();
     await vi.waitFor(() => expect(exchangeMetadata).toHaveBeenCalledTimes(2));
     expect(socket(1).sent).toEqual([Uint8Array.of(1, 9)]);
+    expect(new URL(socket(1).url).searchParams.get("checkpoint")).toBe(
+      new TextDecoder().decode(metadataReceipt)
+    );
   } finally {
     await attachment.detach();
     sdk.dispose();
@@ -868,7 +873,7 @@ it("uploads or restores every file using the existing binary sessions and durabl
     return socket(index);
   }
   try {
-    (await endpoint(0, "metadata")).frame(0);
+    (await endpoint(0, "metadata")).frame(...metadataReceipt);
     (await endpoint(1, "upload", "/already.png")).frame(0);
     const upload = await endpoint(2, "upload", "/nested/upload.png");
     upload.frame(0, 42);
@@ -985,7 +990,7 @@ it("reports a failed round and retries on browser and local-change wakeups", asy
         window.dispatchEvent(new Event(wake));
       }
       await vi.waitFor(() => expect(BrowserSocket.instances).toHaveLength(index + 2));
-      socket(index + 1).frame(0);
+      socket(index + 1).frame(...metadataReceipt);
       await vi.waitFor(() => expect(onSync).toHaveBeenCalledTimes(index + 2));
       expect(onStatus).toHaveBeenLastCalledWith({ status: "synced" });
     }

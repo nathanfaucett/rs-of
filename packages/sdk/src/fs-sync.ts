@@ -110,28 +110,35 @@ async function receipt(connection: PeerConnection) {
 async function pullContent(
   fileSystem: FileSystem,
   remote: string,
-  files: Awaited<ReturnType<FileSystem["selectContent"]>>["files"],
+  cursor: Awaited<ReturnType<FileSystem["openContentCursor"]>>,
+  verify: boolean,
   connection: PeerConnection,
   signal: AbortSignal
 ): Promise<number> {
   let missing = 0;
-  for (const { path, revision, hasContent } of files) {
+  let more: boolean | undefined;
+  do {
     signal.throwIfAborted();
-    if (hasContent || !(await fileSystem.contentIsCurrent(path, revision))) continue;
-    const encoded = encoder.encode(path);
-    const request = new Uint8Array(1 + encoded.length);
-    request[0] = PATH;
-    request.set(encoded, 1);
-    await connection.send(request);
-    const response = await connection.receive();
-    if (isMarker(response, DONE)) {
-      missing++;
-      continue;
+    const selection = await fileSystem.selectContent(cursor, verify);
+    more = selection.more;
+    for (const { path, revision, hasContent } of selection.files) {
+      signal.throwIfAborted();
+      if (hasContent || !(await fileSystem.contentIsCurrent(path, revision))) continue;
+      const encoded = encoder.encode(path);
+      const request = new Uint8Array(1 + encoded.length);
+      request[0] = PATH;
+      request.set(encoded, 1);
+      await connection.send(request);
+      const response = await connection.receive();
+      if (isMarker(response, DONE)) {
+        missing++;
+        continue;
+      }
+      if (!isMarker(response, READY)) throw new Error("Invalid peer content response");
+      await fileSystem.fetchFileFrom(path, remote, connection);
+      await connection.send(DONE);
     }
-    if (!isMarker(response, READY)) throw new Error("Invalid peer content response");
-    await fileSystem.fetchFileFrom(path, remote, connection);
-    await connection.send(DONE);
-  }
+  } while (more);
   await connection.send(DONE);
   await receipt(connection);
   return missing;
@@ -226,12 +233,11 @@ export function watchFileSystemSync(
       checkpoint.verify = true;
       await fileSystem.exchangeMetadata(remote, connection, connection.role, cursor);
       checkpoint.verify = verify;
-      const selection = await fileSystem.selectContent(cursor, verify);
       round.throwIfAborted();
 
       // Each role takes a turn requesting its missing content. Their checkpoints
       // may differ after a reconnect, so neither side predicts the other's paths.
-      const pull = () => pullContent(fileSystem, remote, selection.files, connection, round);
+      const pull = () => pullContent(fileSystem, remote, cursor, verify, connection, round);
       const serve = () => serveContent(fileSystem, remote, connection, round);
       let missing: number;
       if (connection.role === "initiator") {

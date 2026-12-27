@@ -17,8 +17,8 @@ use axum::{
 };
 use file_system::{
     Error, FILESYSTEM_SYNC_PROTOCOL_VERSION, FileResponse, FileSystem, FileSystemId,
-    OperationControl, OrderedFrames, Residency, exchange_ordered_metadata, fetch_ordered_file,
-    serve_ordered_file,
+    OperationControl, OrderedFrames, Residency, exchange_ordered_metadata,
+    exchange_ordered_metadata_selected, fetch_ordered_file, serve_ordered_file,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use iroh::{EndpointId, SecretKey};
@@ -50,6 +50,11 @@ use tokio_tungstenite::{
     tungstenite::{Error as WebSocketError, Message, protocol::frame::coding::CloseCode},
 };
 use tower::ServiceExt;
+use uuid::Uuid;
+
+fn receipt_uuid(receipt: &[u8]) -> Uuid {
+    Uuid::try_parse_ascii(receipt).expect("Storage returns a checkpoint")
+}
 
 struct Owner(Id);
 
@@ -394,13 +399,64 @@ async fn exchange_metadata(fs: &FileSystem<String>, url: &str, peer: &str) {
     ))
     .await
     .expect("metadata exchange");
-    assert_eq!(
-        frames
-            .receive(1)
+    let receipt = frames.receive(36).await.expect("metadata receipt");
+    receipt_uuid(&receipt);
+}
+
+#[tokio::test]
+async fn filesystem_metadata_checkpoint_reconciles_only_pending_keys() {
+    let fixture = Fixture::new();
+    let id = fixture.ensure_pictures().await;
+    let (base, server) = fixture.websocket_server().await;
+    let url = format!("{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata");
+    let source = full_replica(fixture.root.join("source")).await;
+    let native = fixture.native_replica(&id).await;
+    for index in 0..32 {
+        source
+            .write(&format!("pictures/{index}"), b"original")
             .await
-            .expect("server metadata acknowledgement"),
-        [0]
+            .expect("seed file");
+    }
+    let mut changes = source.content_changes().await.expect("open checkpoint");
+    let mut checkpoint = String::new();
+    for round in 0..3 {
+        if round == 2 {
+            native
+                .write("pictures/0", b"remote edit")
+                .await
+                .expect("edit remote file");
+        }
+        let frames = ClientFrames::connect(&format!("{url}{checkpoint}")).await;
+        Box::pin(exchange_ordered_metadata_selected(
+            &source,
+            fixture.endpoint.to_string(),
+            frames.clone(),
+            allow_all(),
+            SyncRole::Initiator,
+            SyncConfig::default(),
+            Some(&mut changes),
+        ))
+        .await
+        .expect("metadata exchange");
+        let receipt = frames.receive(36).await.expect("metadata receipt");
+        let next = receipt_uuid(&receipt);
+        checkpoint = format!("&checkpoint={next}");
+    }
+    assert_eq!(
+        source
+            .entry("pictures/0")
+            .await
+            .expect("merged file")
+            .meta
+            .revision,
+        native
+            .entry("pictures/0")
+            .await
+            .expect("remote file")
+            .meta
+            .revision,
     );
+    server.abort();
 }
 
 #[tokio::test]
@@ -589,12 +645,16 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
         .send(vec![FILESYSTEM_SYNC_PROTOCOL_VERSION, 1, 0])
         .await
         .expect("send after revocation");
-    assert!(matches!(
-        timeout(Duration::from_secs(5), client.next_message())
-            .await
-            .expect("denial deadline"),
-        None | Some(Err(_))
-    ));
+    let message = timeout(Duration::from_secs(5), client.next_message())
+        .await
+        .expect("denial deadline");
+    assert!(
+        matches!(
+            message,
+            Some(Ok(Message::Close(Some(ref frame)))) if frame.code == CloseCode::Policy
+        ),
+        "expected policy close, got: {message:?}"
+    );
     server.abort();
 }
 

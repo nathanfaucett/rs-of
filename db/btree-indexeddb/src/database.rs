@@ -1,6 +1,7 @@
 use std::{
     cell::{Cell, RefCell},
     collections::{BTreeMap, BTreeSet},
+    ops::Bound,
     rc::Rc,
     sync::{Arc, Weak},
 };
@@ -102,6 +103,73 @@ impl Database {
             .ok_or_else(|| BTreeError::custom("Invalid IndexedDB revision"))
     }
 
+    pub(crate) async fn range_page(
+        &self,
+        table: &str,
+        lower: Bound<&Vec<u8>>,
+        upper: Bound<&Vec<u8>>,
+        revision: Option<u64>,
+    ) -> BTreeResult<(u64, Table)> {
+        let bound = |bound: Bound<&Vec<u8>>| match bound {
+            Bound::Included(key) | Bound::Excluded(key) => Uint8Array::from(key.as_slice()).into(),
+            Bound::Unbounded => JsValue::UNDEFINED,
+        };
+        let result = JsFuture::from(
+            platform::range_page(
+                &self.handle.0,
+                table,
+                &bound(lower),
+                &bound(upper),
+                matches!(lower, Bound::Excluded(_)),
+                matches!(upper, Bound::Excluded(_)),
+                revision.map(|revision| revision.to_string()),
+            )
+            .map_err(error)?,
+        )
+        .await
+        .map_err(error)?;
+        let result = Array::from(&result);
+        let revision = result
+            .get(0)
+            .as_string()
+            .and_then(|revision| revision.parse().ok())
+            .ok_or_else(|| BTreeError::custom("Invalid IndexedDB revision"))?;
+        let keys = Array::from(&result.get(1));
+        let values = Array::from(&result.get(2));
+        let records = keys
+            .iter()
+            .zip(values.iter())
+            .map(|(key, value)| Ok((bytes(Array::from(&key).get(1))?, bytes(value)?)))
+            .collect::<BTreeResult<Table>>()?;
+        Ok((revision, records))
+    }
+
+    pub(crate) fn check_open(&self) -> BTreeResult<()> {
+        platform::ensure_open(&self.handle.0).map_err(error)
+    }
+
+    pub(crate) async fn apply(
+        &self,
+        revision: u64,
+        tables: Array,
+        records: Array,
+        invalidations: Vec<StorageInvalidation>,
+    ) -> BTreeResult<()> {
+        let promise = platform::commit(&self.handle.0, &revision.to_string(), &tables, &records)
+            .map_err(error)?;
+        let (sender, receiver) = oneshot::channel();
+        let database = self.clone();
+        // An issued commit must publish its invalidations even if the caller drops it.
+        spawn_local(async move {
+            let result = JsFuture::from(promise).await.map_err(error);
+            if result.is_ok() {
+                database.changes.committed_with(invalidations);
+            }
+            let _ = sender.send(result.map(|_| ()));
+        });
+        receiver.await.map_err(|_| BTreeError::CommitFailed)?
+    }
+
     /// Reads and copies the whole database, using O(database size) memory.
     /// BTree reconstruction additionally costs O(record count * log(record count)).
     /// The revision, logical table names and records share one native read transaction.
@@ -157,9 +225,6 @@ pub struct Snapshot {
 }
 
 impl Snapshot {
-    pub(crate) fn original_table_exists(&self, name: &str) -> bool {
-        self.original.contains_key(name)
-    }
     pub fn revision(&self) -> u64 {
         self.revision
     }
@@ -198,7 +263,7 @@ impl Snapshot {
     ///
     /// Returns an error when the connection is closed, the revision conflicts, or persistence fails.
     pub async fn commit_with_events(self, _signal: ChangeSignal) -> BTreeResult<()> {
-        platform::ensure_open(&self.database.handle.0).map_err(error)?;
+        self.database.check_open()?;
         if self.original == self.tables {
             return Ok(());
         }
@@ -246,28 +311,12 @@ impl Snapshot {
                 });
             }
         }
-        let promise = platform::commit(
-            &self.database.handle.0,
-            &self.revision.to_string(),
-            &tables,
-            &records,
-        )
-        .map_err(error)?;
-        drop(self.original);
-        drop(self.tables);
-        let (sender, receiver) = oneshot::channel();
-        let connection = self.database.handle.clone();
-        // Completion owns only the issued persistence and its invalidation, not
-        // the caller's snapshot. Cancellation cannot discard the commit outcome.
-        spawn_local(async move {
-            let result = JsFuture::from(promise).await.map_err(error);
-            drop(connection);
-            if result.is_ok() {
-                self.database.changes.committed_with(invalidations);
-            }
-            let _ = sender.send(result.map(|_| ()));
-        });
-        receiver.await.map_err(|_| BTreeError::CommitFailed)?
+        let Self {
+            database, revision, ..
+        } = self;
+        database
+            .apply(revision, tables, records, invalidations)
+            .await
     }
 }
 

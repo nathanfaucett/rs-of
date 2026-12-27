@@ -353,6 +353,30 @@ impl Database {
         }
     }
 
+    /// Reads a page of local keys, in ascending order, including tombstones.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for storage or document decoding failure.
+    pub async fn read_page(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, Option<Value>)>, Error> {
+        let now = current_time_millis();
+        Ok(match &self.storage {
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            Storage::IndexedDb(store) => store.read_page(after, limit, now).await?,
+            #[cfg(feature = "in-memory")]
+            Storage::Memory(store) => Box::pin(store.read_page(after, limit, now)).await?,
+            #[cfg(feature = "redb")]
+            Storage::Redb(store) => {
+                let store = store.read().await.map_err(btree::BTreeError::custom)?;
+                Box::pin(store.read_page(after, limit, now)).await?
+            }
+        })
+    }
+
     pub(crate) async fn query_set(
         &self,
         key: &str,
@@ -638,10 +662,7 @@ async fn read_get<B: BTree<Vec<u8>, Vec<u8>>>(
     key: &str,
     now: i64,
 ) -> Result<Option<Value>, Error> {
-    let transaction = store.transaction().await?;
-    let result = transaction.get(key, now).await?;
-    transaction.rollback().await?;
-    Ok(result)
+    Ok(store.read_key(key, now).await?)
 }
 
 async fn write_set<B: BTree<Vec<u8>, Vec<u8>>>(

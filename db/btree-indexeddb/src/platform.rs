@@ -16,6 +16,16 @@ extern "C" {
         database: &JsValue,
         inspect: &js_sys::Function,
     ) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = rangePage)]
+    pub fn range_page(
+        database: &JsValue,
+        table: &str,
+        lower: &JsValue,
+        upper: &JsValue,
+        lower_open: bool,
+        upper_open: bool,
+        revision: Option<String>,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(catch)]
     pub fn commit(
         database: &JsValue,

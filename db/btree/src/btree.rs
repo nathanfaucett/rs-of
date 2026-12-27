@@ -74,6 +74,24 @@ where
     }
 }
 
+impl<K, V, T> BTreeRead<K, V> for &T
+where
+    K: BTreeKey + MaybeSend + MaybeSync,
+    V: BTreeValue + MaybeSend + MaybeSync,
+    T: BTreeRead<K, V>,
+{
+    fn get(&self, key: &K) -> impl Future<Output = BTreeResult<Option<V>>> + MaybeSend {
+        T::get(*self, key)
+    }
+
+    fn range<R>(&self, range: R) -> impl Stream<Item = BTreeResult<(K, V)>> + MaybeSend
+    where
+        R: RangeBounds<K> + Clone + MaybeSend,
+    {
+        T::range(*self, range)
+    }
+}
+
 pub trait BTreeTransaction<K, V>: BTreeRead<K, V> + MaybeSend + MaybeSync
 where
     K: BTreeKey + MaybeSend + MaybeSync,

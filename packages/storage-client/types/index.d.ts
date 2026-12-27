@@ -10,6 +10,7 @@ export { Configuration as StorageOwnerConfiguration } from "./generated/runtime.
 export type StorageAction = "read" | "write";
 export type FileSystemSyncTarget = {
     mode: "metadata";
+    checkpoint?: string;
 } | {
     mode: "upload" | "download";
     path: string;

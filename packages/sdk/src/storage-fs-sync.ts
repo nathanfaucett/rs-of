@@ -33,6 +33,7 @@ export function watchStorageFileSystem(
   let running: Promise<void> | undefined;
   let verifyAll = false;
   let content: Awaited<ReturnType<FileSystem["openContentCursor"]>> | undefined;
+  let metadataCheckpoint: string | undefined;
   let resourceId: string | undefined;
   let watermark: string | undefined;
   let needsRound = true;
@@ -55,6 +56,7 @@ export function watchStorageFileSystem(
     if (resourceId !== id) {
       releaseContent();
       resourceId = id;
+      metadataCheckpoint = undefined;
       watermark = undefined;
       detected = undefined;
     }
@@ -98,12 +100,22 @@ export function watchStorageFileSystem(
         connection.close();
       }
     }
+    const checkpoint = verify ? undefined : metadataCheckpoint;
+    metadataCheckpoint = undefined;
     try {
-      await session({ mode: "metadata" }, async (frames) => {
-        await fileSystem.exchangeMetadata(peer, frames, "initiator");
-        await receipt(frames);
-      });
+      await session(
+        checkpoint ? { mode: "metadata", checkpoint } : { mode: "metadata" },
+        async (frames) => {
+          await fileSystem.exchangeMetadata(peer, frames, "initiator", cursor);
+          const next = new TextDecoder().decode(await frames.receive());
+          if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(next)) {
+            throw new Error("Invalid Storage File System metadata checkpoint");
+          }
+          metadataCheckpoint = next;
+        }
+      );
     } catch (cause) {
+      metadataCheckpoint = undefined;
       // An interrupted metadata apply can commit without advancing its change log.
       verifyAll = true;
       throw cause;
@@ -140,40 +152,45 @@ export function watchStorageFileSystem(
       }
     }
 
-    const { files, full } = await fileSystem.selectContent(cursor, verify);
-    requireActive();
-    // An edit during metadata exchange may not have reached Storage. Reconcile
-    // it before accepting a receipt for a path whose server revision may differ.
-    if (cursor.local_changed()) {
-      pending = true;
-      return false;
-    }
-
     let failure: { cause: unknown } | undefined;
-    const batchSize = full ? fullBatchSize : 1;
-    for (let offset = 0; offset < files.length; offset += batchSize) {
-      const batchSignal = attempt();
-      const batch = files.slice(offset, offset + batchSize);
-      const results = await Promise.allSettled(
-        batch.map(async ({ path, revision, hasContent }) => {
-          try {
-            await transfer(path, hasContent, batchSignal);
-          } catch (cause) {
-            requireActive();
-            const kind = syncFailure(cause);
-            if (kind === "access") throw cause;
-            if (!(await fileSystem.contentIsCurrent(path, revision))) {
-              pending = true;
-              return;
-            }
-            if (!failure || kind === "transient") failure = { cause };
-          }
-        })
-      );
-      for (const result of results) {
-        if (result.status === "rejected") throw result.reason;
+    let more: boolean | undefined;
+    do {
+      const selection = await fileSystem.selectContent(cursor, verify);
+      const { files, full } = selection;
+      more = selection.more;
+      requireActive();
+      // An edit during metadata exchange may not have reached Storage. Reconcile
+      // it before accepting a receipt for a path whose server revision may differ.
+      if (cursor.local_changed()) {
+        pending = true;
+        return false;
       }
-    }
+
+      const batchSize = full ? fullBatchSize : 1;
+      for (let offset = 0; offset < files.length; offset += batchSize) {
+        const batchSignal = attempt();
+        const batch = files.slice(offset, offset + batchSize);
+        const results = await Promise.allSettled(
+          batch.map(async ({ path, revision, hasContent }) => {
+            try {
+              await transfer(path, hasContent, batchSignal);
+            } catch (cause) {
+              requireActive();
+              const kind = syncFailure(cause);
+              if (kind === "access") throw cause;
+              if (!(await fileSystem.contentIsCurrent(path, revision))) {
+                pending = true;
+                return;
+              }
+              if (!failure || kind === "transient") failure = { cause };
+            }
+          })
+        );
+        for (const result of results) {
+          if (result.status === "rejected") throw result.reason;
+        }
+      }
+    } while (more && !failure);
     if (failure) throw failure.cause;
     cursor.acknowledge();
     watermark = before;

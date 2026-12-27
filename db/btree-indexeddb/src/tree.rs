@@ -1,9 +1,14 @@
-use std::ops::RangeBounds;
+use std::{
+    collections::BTreeMap,
+    ops::{Bound, RangeBounds},
+};
 
-use btree::{BTree, BTreeRead, BTreeResult, BTreeTransaction};
+use btree::{BTree, BTreeRead, BTreeResult, BTreeTransaction, StorageInvalidation};
 use futures::{Stream, TryStreamExt, stream};
+use js_sys::{Array, Uint8Array};
+use wasm_bindgen::JsValue;
 
-use crate::{Database, Snapshot, Table};
+use crate::Database;
 
 #[derive(Clone, Debug)]
 pub struct ByteBTree {
@@ -19,120 +24,257 @@ impl ByteBTree {
             table: table.into(),
         }
     }
+
+    fn pages<R>(
+        &self,
+        range: R,
+        revision: Option<u64>,
+    ) -> impl Stream<Item = BTreeResult<(Vec<u8>, Vec<u8>)>>
+    where
+        R: RangeBounds<Vec<u8>> + Clone,
+    {
+        stream::try_unfold(Some((range, None, revision)), async move |state| {
+            let Some((range, last, revision)) = state else {
+                return Ok(None);
+            };
+            let lower = last
+                .as_ref()
+                .map_or_else(|| range.start_bound(), Bound::Excluded);
+            let upper = range.end_bound();
+            if let (
+                Bound::Included(start) | Bound::Excluded(start),
+                Bound::Included(end) | Bound::Excluded(end),
+            ) = (lower, upper)
+                && (start > end
+                    || (start == end
+                        && !matches!((lower, upper), (Bound::Included(_), Bound::Included(_)))))
+            {
+                return Ok(None);
+            }
+            let (revision, page) = self
+                .database
+                .range_page(&self.table, lower, upper, revision)
+                .await?;
+            if page.is_empty() {
+                return Ok(None);
+            }
+            // The JS reader also uses this record limit.
+            let next = if page.len() == 128 {
+                let (last, _) = page.last_key_value().expect("full range page");
+                Some((range, Some(last.clone()), Some(revision)))
+            } else {
+                None
+            };
+            Ok(Some((stream::iter(page.into_iter().map(Ok)), next)))
+        })
+        .try_flatten()
+    }
+
+    async fn read(&self, key: &Vec<u8>, revision: Option<u64>) -> BTreeResult<Option<Vec<u8>>> {
+        let (_, page) = self
+            .database
+            .range_page(
+                &self.table,
+                Bound::Included(key),
+                Bound::Included(key),
+                revision,
+            )
+            .await?;
+        Ok(page.into_values().next())
+    }
 }
 
 impl BTreeRead<Vec<u8>, Vec<u8>> for ByteBTree {
     async fn get(&self, key: &Vec<u8>) -> BTreeResult<Option<Vec<u8>>> {
-        self.transaction().await?.get(key).await
+        self.read(key, None).await
     }
+
     fn range<R>(&self, range: R) -> impl Stream<Item = BTreeResult<(Vec<u8>, Vec<u8>)>>
     where
         R: RangeBounds<Vec<u8>> + Clone,
     {
-        stream::once(async move {
-            Ok::<_, btree::BTreeError>(
-                self.transaction()
-                    .await?
-                    .data()
-                    .range(range)
-                    .map(|(k, v)| Ok((k.clone(), v.clone())))
-                    .collect::<Vec<_>>(),
-            )
-        })
-        .map_ok(stream::iter)
-        .try_flatten()
+        self.pages(range, None)
     }
 }
 
 impl BTree<Vec<u8>, Vec<u8>> for ByteBTree {
     type Transaction = Transaction;
+
     async fn transaction(&self) -> BTreeResult<Transaction> {
         Ok(Transaction {
-            snapshot: self.database.snapshot().await?,
-            table: self.table.clone(),
-            empty: Table::new(),
+            tree: self.clone(),
+            revision: self
+                .database
+                .inspect_revision(core::convert::identity)
+                .await?,
+            changes: BTreeMap::new(),
         })
     }
 }
 
 #[derive(Debug)]
+struct RecordChange {
+    original: Option<Vec<u8>>,
+    value: Option<Vec<u8>>,
+}
+
+#[derive(Debug)]
 pub struct Transaction {
-    snapshot: Snapshot,
-    table: String,
-    empty: Table,
+    tree: ByteBTree,
+    revision: u64,
+    changes: BTreeMap<Vec<u8>, RecordChange>,
 }
 
 impl Transaction {
-    fn data(&self) -> &Table {
-        self.snapshot.table(&self.table).unwrap_or(&self.empty)
-    }
-    fn data_mut(&mut self) -> &mut Table {
-        self.snapshot.create_table(&self.table);
-        self.snapshot
-            .table_mut(&self.table)
-            .expect("table was created")
+    async fn stage(&mut self, key: Vec<u8>, value: Option<Vec<u8>>) -> BTreeResult<()> {
+        if let Some(change) = self.changes.get_mut(&key) {
+            change.value = value;
+        } else {
+            let original = self.tree.read(&key, Some(self.revision)).await?;
+            self.changes.insert(key, RecordChange { original, value });
+        }
+        Ok(())
     }
 }
 
 impl BTreeRead<Vec<u8>, Vec<u8>> for Transaction {
     async fn get(&self, key: &Vec<u8>) -> BTreeResult<Option<Vec<u8>>> {
-        Ok(self.data().get(key).cloned())
+        match self.changes.get(key) {
+            Some(change) => Ok(change.value.clone()),
+            None => self.tree.read(key, Some(self.revision)).await,
+        }
     }
+
     fn range<R>(&self, range: R) -> impl Stream<Item = BTreeResult<(Vec<u8>, Vec<u8>)>>
     where
         R: RangeBounds<Vec<u8>> + Clone,
     {
-        stream::iter(
-            self.data()
-                .range(range)
-                .map(|(k, v)| Ok((k.clone(), v.clone())))
-                .collect::<Vec<_>>(),
+        let stored = Box::pin(self.tree.pages(range.clone(), Some(self.revision)));
+        let staged = self
+            .changes
+            .iter()
+            .filter(move |(key, _)| range.contains(key))
+            .peekable();
+        stream::try_unfold(
+            (stored, None, staged),
+            async |(mut stored, mut row, mut staged)| {
+                loop {
+                    if row.is_none() {
+                        row = stored.try_next().await?;
+                    }
+                    if let Some((key, _)) = staged.peek()
+                        && row
+                            .as_ref()
+                            .is_none_or(|(stored_key, _)| *key <= stored_key)
+                    {
+                        let (key, change) = staged.next().expect("peeked staged record");
+                        if row
+                            .as_ref()
+                            .is_some_and(|(stored_key, _)| key == stored_key)
+                        {
+                            row = None;
+                        }
+                        if let Some(value) = &change.value {
+                            return Ok(Some(((key.clone(), value.clone()), (stored, row, staged))));
+                        }
+                        continue;
+                    }
+                    return Ok(row
+                        .take()
+                        .map(|row_value| (row_value, (stored, row, staged))));
+                }
+            },
         )
     }
 }
 
 impl BTreeTransaction<Vec<u8>, Vec<u8>> for Transaction {
     async fn insert(&mut self, key: Vec<u8>, value: Vec<u8>) -> BTreeResult<()> {
-        self.data_mut().insert(key, value);
-        Ok(())
+        self.stage(key, Some(value)).await
     }
-    async fn update<F>(&mut self, key: Vec<u8>, update_fn: F) -> BTreeResult<Option<()>>
+
+    async fn update<F>(&mut self, key: Vec<u8>, update: F) -> BTreeResult<Option<()>>
     where
         F: FnOnce(&mut Vec<u8>) -> BTreeResult<()>,
     {
-        let Some(mut value) = self.data().get(&key).cloned() else {
+        let Some(mut value) = self.get(&key).await? else {
             return Ok(None);
         };
-        update_fn(&mut value)?;
-        self.data_mut().insert(key, value);
+        update(&mut value)?;
+        self.stage(key, Some(value)).await?;
         Ok(Some(()))
     }
+
     async fn remove(&mut self, key: &Vec<u8>) -> BTreeResult<Option<Vec<u8>>> {
-        if !self.data().contains_key(key) {
-            return Ok(None);
+        let previous = self.get(key).await?;
+        if previous.is_some() {
+            self.stage(key.clone(), None).await?;
         }
-        Ok(self.data_mut().remove(key))
+        Ok(previous)
     }
+
     fn remove_range<R>(&mut self, range: R) -> impl Stream<Item = BTreeResult<(Vec<u8>, Vec<u8>)>>
     where
         R: RangeBounds<Vec<u8>> + Clone,
     {
-        let removed = self
-            .data()
-            .range(range)
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect::<Vec<_>>();
-        for (key, _) in &removed {
-            self.data_mut().remove(key);
-        }
-        stream::iter(removed.into_iter().map(Ok))
+        stream::once(async move {
+            let removed: Vec<_> = self.range(range).try_collect().await?;
+            for (key, value) in &removed {
+                if let Some(change) = self.changes.get_mut(key) {
+                    change.value = None;
+                } else {
+                    self.changes.insert(
+                        key.clone(),
+                        RecordChange {
+                            original: Some(value.clone()),
+                            value: None,
+                        },
+                    );
+                }
+            }
+            Ok(stream::iter(removed.into_iter().map(Ok)))
+        })
+        .try_flatten()
     }
-    async fn commit(mut self) -> BTreeResult<()> {
-        if !self.snapshot.original_table_exists(&self.table) && self.data().is_empty() {
-            self.snapshot.drop_table(&self.table);
+
+    async fn commit(self) -> BTreeResult<()> {
+        let Self {
+            tree,
+            revision,
+            changes,
+        } = self;
+        tree.database.check_open()?;
+        let records = Array::new();
+        let mut invalidations = Vec::new();
+        for (key, change) in changes {
+            if change.value == change.original {
+                continue;
+            }
+            let record = Array::new();
+            record.push(&tree.table.as_str().into());
+            record.push(&Uint8Array::from(key.as_slice()));
+            record.push(&change.value.map_or(JsValue::NULL, |bytes| {
+                Uint8Array::from(bytes.as_slice()).into()
+            }));
+            records.push(&record);
+            invalidations.push(StorageInvalidation::Key {
+                table: tree.table.clone(),
+                key,
+            });
         }
-        self.snapshot.commit().await
+        if invalidations.is_empty() {
+            return Ok(());
+        }
+        let tables = Array::new();
+        let table = Array::new();
+        table.push(&tree.table.as_str().into());
+        table.push(&JsValue::TRUE);
+        tables.push(&table);
+        tree.database
+            .apply(revision, tables, records, invalidations)
+            .await
     }
+
     async fn rollback(self) -> BTreeResult<()> {
         Ok(())
     }

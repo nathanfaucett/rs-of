@@ -56,6 +56,7 @@ pub struct ResourceState {
     pub router: RouterState,
     pub databases: Option<Arc<DatabaseRuntime>>,
     pub file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
+    pub metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints,
     pub native_policy: super::native_policy::NativePolicyState,
 }
 
@@ -137,6 +138,7 @@ pub fn resource_router(
         router,
         databases,
         file_systems,
+        metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints::default(),
         native_policy: super::native_policy::NativePolicyState::default(),
     };
     let mut router = Router::new()

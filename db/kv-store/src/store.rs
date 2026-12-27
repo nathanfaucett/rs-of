@@ -9,7 +9,8 @@ use btree::{
     BTree, BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeSignal, StorageInvalidation,
 };
 use btree_automerge::{
-    AutomergeBTreeTransaction, AutomergeChangeStore, DocumentChangeKey, ThresholdPolicy, hash_heads,
+    AutomergeBTreeTransaction, AutomergeChangeStore, DocumentChangeKey, ThresholdPolicy,
+    hash_heads, reconstruct_document_values,
 };
 use futures::{StreamExt, pin_mut};
 use uuid::Uuid;
@@ -98,6 +99,63 @@ where
         result.into_iter().collect()
     }
 
+    /// Reads a single key without opening a write transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for storage or document decoding failure.
+    pub async fn read_key(&self, key: &str, now: i64) -> BTreeResult<Option<Value>> {
+        let changes = AutomergeChangeStore::new(&self.inner);
+        let documents =
+            reconstruct_document_values(changes.range(DocumentChangeKey::map_document_id_range((
+                Bound::Included(lower_id(key)),
+                Bound::Included(upper_id(key)),
+            ))));
+        pin_mut!(documents);
+        let mut value = None;
+        while let Some(document) = documents.next().await {
+            let (id, document) = document?;
+            decode_document_id(&id)?;
+            value = visible_value(&document, now)?;
+        }
+        Ok(value)
+    }
+
+    /// Visits up to `limit` logical keys after the continuation, including tombstones.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for storage or document decoding failure.
+    pub async fn read_page(
+        &self,
+        after: Option<&str>,
+        limit: usize,
+        now: i64,
+    ) -> BTreeResult<Vec<(String, Option<Value>)>> {
+        let start = after.map_or(Bound::Unbounded, |key| Bound::Excluded(upper_id(key)));
+        let changes = AutomergeChangeStore::new(&self.inner);
+        let documents = reconstruct_document_values(changes.range(
+            DocumentChangeKey::map_document_id_range((start, Bound::Unbounded)),
+        ));
+        pin_mut!(documents);
+        let mut page: Vec<(String, Option<Value>)> = Vec::new();
+        while let Some(document) = documents.next().await {
+            let (id, document) = document?;
+            let (key, _) = decode_document_id(&id)?;
+            if let Some((previous, value)) = page.last_mut()
+                && key == *previous
+            {
+                *value = visible_value(&document, now)?;
+                continue;
+            }
+            if page.len() == limit {
+                break;
+            }
+            page.push((key, visible_value(&document, now)?));
+        }
+        Ok(page)
+    }
+
     /// Starts a KV transaction.
     ///
     /// # Errors
@@ -167,11 +225,7 @@ where
         let Some((_, document)) = self.latest(key).await? else {
             return Ok(None);
         };
-        let state = read_document(&document)?;
-        if state.tombstone || state.expires_at.is_some_and(|expiry| now >= expiry) {
-            return Ok(None);
-        }
-        Ok(state.value)
+        visible_value(&document, now)
     }
 
     /// Returns the resulting live value without applying expiry, for owner validation.
@@ -761,6 +815,17 @@ fn validate_snapshot(key: &DocumentChangeKey, payload: &[u8]) -> BTreeResult<Aut
     }
     read_document(&document)?;
     Ok(document)
+}
+
+fn visible_value(document: &AutoCommit, now: i64) -> BTreeResult<Option<Value>> {
+    let state = read_document(document)?;
+    Ok(
+        if state.tombstone || state.expires_at.is_some_and(|expiry| now >= expiry) {
+            None
+        } else {
+            state.value
+        },
+    )
 }
 
 fn validate_generation(generation: Uuid) -> BTreeResult<()> {

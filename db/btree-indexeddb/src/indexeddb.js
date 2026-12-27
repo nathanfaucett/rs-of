@@ -360,3 +360,32 @@ export function commit(db, expected, tables, records) {
     throw storageError(error, "commit");
   });
 }
+
+/** Read a bounded page from one logical table at a fixed commit revision. */
+export function rangePage(db, table, lower, upper, lowerOpen, upperOpen, expected) {
+  return new Promise((resolve, reject) => {
+    ensureOpen(db);
+    const tx = db.transaction(["meta", "records"], "readonly");
+    const [marker, revision, kind] = metadata(tx.objectStore("meta"));
+    const start = lower === undefined ? [table] : [table, lower];
+    // Binary keys sort before arrays in IndexedDB.
+    const end = upper === undefined ? [table, []] : [table, upper];
+    const bounds = IDBKeyRange.bound(start, end, lowerOpen, upperOpen);
+    const records = tx.objectStore("records");
+    const keys = records.getAllKeys(bounds, 128);
+    const values = records.getAll(bounds, 128);
+    observe(tx, resolve, reject, () => {
+      try {
+        valid(marker.result, revision.result, kind.result, connections.get(db).kind);
+        if (expected !== undefined && revision.result !== expected) {
+          throw "ofdb-revision-conflict";
+        }
+        return [revision.result, keys.result, values.result];
+      } catch (error) {
+        reject(error);
+      }
+    });
+  }).catch((error) => {
+    throw storageError(error, "range");
+  });
+}

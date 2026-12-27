@@ -81,3 +81,44 @@ test("browser content checkpoint selects a replacement without a full scan", asy
     files: [{ path: "b", revision: result.revision, hasContent: true }],
   });
 });
+
+test("browser content reconciliation returns bounded pages after reopen", async ({ page }) => {
+  await page.goto("/packages/file-system/README.md");
+  const result = await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const options = {
+      peerId: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    };
+    const fs = await FileSystem.open("content-pages", options);
+    for (let index = 0; index < 70; index++) {
+      await fs.write(`file-${String(index).padStart(2, "0")}`, Uint8Array.of(index));
+    }
+    await fs.delete("file-63");
+    fs.close();
+    const reopened = await FileSystem.open("content-pages", options);
+    const cursor = await reopened.openContentCursor();
+    try {
+      const first = await reopened.selectContent(cursor, false);
+      const second = await reopened.selectContent(cursor, false);
+      cursor.acknowledge();
+      const idle = await reopened.selectContent(cursor, false);
+      return {
+        first: { visited: first.visited, more: first.more },
+        second: { visited: second.visited, more: second.more },
+        paths: [...first.files, ...second.files].map(({ path }) => path),
+        idle: idle.visited,
+      };
+    } finally {
+      cursor.free();
+      reopened.close();
+    }
+  });
+  expect(result.first).toEqual({ visited: 64, more: true });
+  expect(result.second).toEqual({ visited: 6, more: undefined });
+  expect(result.paths).toEqual(
+    Array.from({ length: 70 }, (_, index) => `file-${String(index).padStart(2, "0")}`).filter(
+      (path) => path !== "file-63"
+    )
+  );
+  expect(result.idle).toBe(0);
+});

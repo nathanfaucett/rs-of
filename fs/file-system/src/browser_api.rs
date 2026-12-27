@@ -114,6 +114,7 @@ export interface ContentSelection {
   files: ContentCandidate[];
   full: boolean;
   visited: number;
+  more?: boolean;
 }
 
 export interface ScanPage {
@@ -160,6 +161,8 @@ struct ContentSelection<'a> {
     files: Vec<ContentCandidate<'a>>,
     full: bool,
     visited: usize,
+    #[serde(skip_serializing_if = "core::ops::Not::not")]
+    more: bool,
 }
 
 /// Attachment-local checkpoint and fence for changes during metadata exchange.
@@ -170,6 +173,7 @@ pub struct ContentSyncCursor {
     metadata: ContentChanges,
     local: broadcast::Receiver<()>,
     work: Option<ContentWork<String>>,
+    after: Option<String>,
 }
 
 #[wasm_bindgen]
@@ -178,6 +182,7 @@ impl ContentSyncCursor {
     pub fn begin(&mut self) {
         self.local = self.local.resubscribe();
         self.work = None;
+        self.after = None;
     }
 
     /// Reports local edits made since the metadata exchange began.
@@ -190,7 +195,9 @@ impl ContentSyncCursor {
 
     /// Advances only through the selected checkpoint.
     pub fn acknowledge(&mut self) {
-        if let Some(work) = self.work.take() {
+        if self.after.is_none()
+            && let Some(work) = self.work.take()
+        {
             self.changes.acknowledge(&work);
         }
     }
@@ -503,6 +510,7 @@ impl FileSystemHandle {
             metadata: fs.content_changes().await.map_err(error_value)?,
             local: fs.subscribe_metadata_changes(),
             work: None,
+            after: None,
         })
     }
 
@@ -518,8 +526,8 @@ impl FileSystemHandle {
         verify: bool,
     ) -> Result<JsValue, JsValue> {
         let fs = self.sync_handle()?;
-        let work = fs
-            .content_work(&mut cursor.changes, verify)
+        let mut work = fs
+            .content_work_after(&mut cursor.changes, verify, cursor.after.as_deref())
             .await
             .map_err(error_value)?;
         let access = fs.access().await.map_err(error_value)?;
@@ -535,8 +543,14 @@ impl FileSystemHandle {
             files,
             full: work.full,
             visited: work.visited,
+            more: work.next.is_some(),
         })?;
-        cursor.work = Some(work);
+        let first = cursor.after.is_none();
+        cursor.after = work.next.take();
+        if first {
+            work.files.clear();
+            cursor.work = Some(work);
+        }
         Ok(selection)
     }
 

@@ -52,7 +52,7 @@ const grantAudience = {
 } satisfies Record<ResourceKind, string>;
 
 export type FileSystemSyncTarget =
-  | { mode: "metadata" }
+  | { mode: "metadata"; checkpoint?: string }
   | { mode: "upload" | "download"; path: string };
 
 export interface StorageFileSystemFrames {
@@ -642,7 +642,11 @@ export class StorageClient extends ScopedStorage {
     url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
     url.searchParams.set("access_token", token);
     url.searchParams.set("mode", target.mode);
-    if (target.mode !== "metadata") url.searchParams.set("path", target.path);
+    if (target.mode === "metadata") {
+      if (target.checkpoint) url.searchParams.set("checkpoint", target.checkpoint);
+    } else {
+      url.searchParams.set("path", target.path);
+    }
     signal.throwIfAborted();
     const socket = new WebSocket(url.href);
     const frames = fileSystemFrames(socket, signal);

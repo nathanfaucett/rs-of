@@ -1,4 +1,4 @@
-use std::{sync::Arc, time::Duration};
+use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 use axum::{
     extract::{
@@ -9,9 +9,9 @@ use axum::{
     response::Response,
 };
 use file_system::{
-    Error, FileFuture, FileSystem, FileSystemId, MAX_FILESYSTEM_SYNC_FRAME_SIZE, OperationControl,
-    OrderedFrames, RemoteOperation, exchange_ordered_metadata, fetch_ordered_file,
-    serve_ordered_file,
+    ContentChanges, Error, FileFuture, FileSystem, FileSystemId, MAX_FILESYSTEM_SYNC_FRAME_SIZE,
+    OperationControl, OrderedFrames, RemoteOperation, exchange_ordered_metadata_selected,
+    fetch_ordered_file, serve_ordered_file,
 };
 use iroh::EndpointId;
 use of_model::storage::resource_catalog::ResourceKind;
@@ -20,6 +20,8 @@ use tokio::{
     sync::Mutex,
     time::{Instant, sleep_until, timeout, timeout_at},
 };
+
+use uuid::Uuid;
 
 use storage_service::{
     ResourceOwner, database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
@@ -36,6 +38,64 @@ use super::{
 const RESOURCE: &str = "storage:filesystems";
 const ADMISSION_TIMEOUT: Duration = Duration::from_secs(15);
 const DONE: [u8; 1] = [0];
+const MAX_CHECKPOINTS: usize = 256;
+
+#[derive(Clone, Default)]
+pub struct MetadataCheckpoints(Arc<Mutex<BTreeMap<Uuid, MetadataCheckpoint>>>);
+
+struct MetadataCheckpoint {
+    scope: ResourceOwner,
+    subject: String,
+    id: FileSystemId,
+    replica: std::sync::Weak<FileSystem<EndpointId>>,
+    changes: ContentChanges,
+}
+
+impl MetadataCheckpoints {
+    async fn take(
+        &self,
+        token: Uuid,
+        access: &Access,
+        fs: &Arc<FileSystem<EndpointId>>,
+    ) -> Option<ContentChanges> {
+        let mut checkpoints = self.0.lock().await;
+        let checkpoint = checkpoints.get(&token)?;
+        if checkpoint.scope != access.scope
+            || checkpoint.subject != access.subject
+            || checkpoint.id != access.id
+            || !checkpoint.replica.ptr_eq(&Arc::downgrade(fs))
+        {
+            return None;
+        }
+        checkpoints
+            .remove(&token)
+            .map(|checkpoint| checkpoint.changes)
+    }
+
+    async fn insert(
+        &self,
+        access: &Access,
+        fs: &Arc<FileSystem<EndpointId>>,
+        changes: ContentChanges,
+    ) -> Uuid {
+        let token = Uuid::now_v7();
+        let mut checkpoints = self.0.lock().await;
+        if checkpoints.len() == MAX_CHECKPOINTS {
+            checkpoints.pop_first();
+        }
+        checkpoints.insert(
+            token,
+            MetadataCheckpoint {
+                scope: access.scope.clone(),
+                subject: access.subject.clone(),
+                id: access.id,
+                replica: Arc::downgrade(fs),
+                changes,
+            },
+        );
+        token
+    }
+}
 
 #[derive(Clone, Copy, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -58,12 +118,13 @@ pub struct SyncQuery {
     access_token: String,
     mode: Mode,
     path: Option<String>,
+    checkpoint: Option<Uuid>,
 }
 
 #[utoipa::path(
     get,
     path = "/storage/filesystems/{filesystem_id}/sync",
-    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.",
+    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata returns a UTF-8 UUID checkpoint in a binary frame after server publication. Supply it on the next metadata exchange for the same Replica. A missing or unavailable checkpoint triggers full reconciliation. Upload returns binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.",
     params(
         ("filesystem_id" = String, Path, description = "Filesystem ID in the verified User/Application namespace"),
         ("Upgrade" = String, Header, description = "websocket"),
@@ -72,7 +133,8 @@ pub struct SyncQuery {
         ("Sec-WebSocket-Version" = String, Header, description = "13"),
         ("access_token" = String, Query, description = "User access token"),
         ("mode" = String, Query, description = "metadata, upload, or download"),
-        ("path" = Option<String>, Query, description = "Relative file path; required for upload and download, absent for metadata")
+        ("path" = Option<String>, Query, description = "Relative file path; required for upload and download, absent for metadata"),
+        ("checkpoint" = Option<Uuid>, Query, description = "Previous metadata checkpoint, accepted only for metadata")
     ),
     responses(
         (status = 101, description = "WebSocket connection upgraded"),
@@ -91,12 +153,13 @@ pub async fn upgrade_file_system_sync(
         access_token,
         mode,
         path,
+        checkpoint,
     }): Query<SyncQuery>,
     upgrade: WebSocketUpgrade,
 ) -> Result<Response, StatusCode> {
-    match (mode, path.as_deref()) {
-        (Mode::Metadata, None) => {}
-        (Mode::Upload | Mode::Download, Some(path)) if !path.is_empty() => {}
+    match (mode, path.as_deref(), checkpoint) {
+        (Mode::Metadata, None, _) => {}
+        (Mode::Upload | Mode::Download, Some(path), None) if !path.is_empty() => {}
         _ => return Err(StatusCode::BAD_REQUEST),
     }
     let id = FileSystemId::parse(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
@@ -141,7 +204,16 @@ pub async fn upgrade_file_system_sync(
         .max_frame_size(MAX_FILESYSTEM_SYNC_FRAME_SIZE)
         .write_buffer_size(0)
         .max_write_buffer_size(2 * MAX_FILESYSTEM_SYNC_FRAME_SIZE)
-        .on_upgrade(move |socket| serve(socket, access, fs, mode, path)))
+        .on_upgrade(move |socket| {
+            serve(
+                socket,
+                access,
+                fs,
+                mode,
+                path,
+                (state.metadata_checkpoints, checkpoint),
+            )
+        }))
 }
 
 async fn authorize(
@@ -280,6 +352,7 @@ async fn serve(
     fs: Arc<FileSystem<EndpointId>>,
     mode: Mode,
     path: Option<String>,
+    (checkpoints, checkpoint): (MetadataCheckpoints, Option<Uuid>),
 ) {
     // This alias identifies the connection to offs, not a Device or an advertised provider.
     let peer = EndpointId::from_bytes(&[0; 32]).expect("valid browser connection alias");
@@ -312,14 +385,27 @@ async fn serve(
         timeout_at(deadline, frames.access.recheck())
             .await
             .map_err(|_| Error::Cancelled)??;
+        let mut changes = if matches!(mode, Mode::Metadata) {
+            let cached = match checkpoint {
+                Some(token) => checkpoints.take(token, &frames.access, &fs).await,
+                None => None,
+            };
+            Some(match cached {
+                Some(changes) => changes,
+                None => fs.content_changes().await?,
+            })
+        } else {
+            None
+        };
         let operation: FileFuture<'_, Result<(), Error>> = match (mode, path.as_deref()) {
-            (Mode::Metadata, None) => Box::pin(exchange_ordered_metadata(
+            (Mode::Metadata, None) => Box::pin(exchange_ordered_metadata_selected(
                 &fs,
                 peer,
                 frames.clone(),
                 control.clone(),
                 ofdb_kv::SyncRole::Responder,
                 crate::sync_limits::kv_sync_config(),
+                changes.as_mut(),
             )),
             (Mode::Upload, Some(path)) => Box::pin(fetch_ordered_file(
                 &fs,
@@ -339,7 +425,12 @@ async fn serve(
         };
         operation.await?;
         match mode {
-            Mode::Metadata | Mode::Upload => frames.send(DONE.to_vec()).await?,
+            Mode::Metadata => {
+                let changes = changes.expect("metadata exchange has a checkpoint");
+                let token = checkpoints.insert(&frames.access, &fs, changes).await;
+                frames.send(token.to_string().into_bytes()).await?;
+            }
+            Mode::Upload => frames.send(DONE.to_vec()).await?,
             Mode::Download => {
                 if frames.receive(DONE.len()).await? != DONE {
                     return Err(Error::InvalidSyncFrame(

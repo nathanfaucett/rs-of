@@ -55,11 +55,13 @@ class FakeFileSystem {
   async fetchFileFrom() {}
 }
 
-function fakeConnection(): SyncTransport & { close(): void } {
+const checkpoint = "00000000-0000-7000-8000-000000000001";
+
+function fakeConnection(target?: FileSystemSyncTarget): SyncTransport & { close(): void } {
   return {
     async send() {},
     async receive() {
-      return Uint8Array.of(0);
+      return target?.mode === "metadata" ? new TextEncoder().encode(checkpoint) : Uint8Array.of(0);
     },
     canApply: () => true,
     close() {},
@@ -80,7 +82,7 @@ describe("watchStorageFileSystem", () => {
       },
       async openFileSystemSync(_id: string, target: FileSystemSyncTarget) {
         targets.push(target);
-        return fakeConnection();
+        return fakeConnection(target);
       },
     } as unknown as StorageClient;
     const controller = new AbortController();
@@ -99,14 +101,14 @@ describe("watchStorageFileSystem", () => {
     fileSystem.listener?.();
     await watcher.finished();
     expect(targets).toHaveLength(3);
-    expect(targets[2]).toEqual({ mode: "metadata" });
+    expect(targets[2]).toEqual({ mode: "metadata", checkpoint });
 
     fileSystem.entries.set("/unchanged", { revision: "r2", hasContent: true });
     fileSystem.entries.set("/missing", { revision: "r3", hasContent: false });
     fileSystem.listener?.();
     await watcher.finished();
     expect(targets.slice(3)).toEqual([
-      { mode: "metadata" },
+      { mode: "metadata", checkpoint },
       { mode: "upload", path: "/unchanged" },
       { mode: "download", path: "/missing" },
     ]);
@@ -130,7 +132,9 @@ it("retries a timed-out File System exchange without another local edit", async 
     const open = vi
       .fn()
       .mockRejectedValueOnce(new DOMException("Exchange timed out", "TimeoutError"))
-      .mockResolvedValue(fakeConnection());
+      .mockImplementation(async (_id: string, target: FileSystemSyncTarget) =>
+        fakeConnection(target)
+      );
     const watcher = watchStorageFileSystem(
       { fileSystem: fileSystem as unknown as FileSystem },
       {
@@ -170,7 +174,7 @@ it("reconciles local edits made during metadata exchange before opening content 
       getFileSystemWatermark: async () => "initial",
       async openFileSystemSync(_id: string, target: FileSystemSyncTarget) {
         modes.push(target.mode);
-        return fakeConnection();
+        return fakeConnection(target);
       },
     } as unknown as StorageClient,
     controller.signal,
@@ -199,7 +203,7 @@ it("bounds parallel content sessions on first attachment", async () => {
       ensureFileSystem: async () => ({ id: "resource" }),
       getFileSystemWatermark: async () => "initial",
       async openFileSystemSync(_id: string, target: FileSystemSyncTarget) {
-        const connection = fakeConnection();
+        const connection = fakeConnection(target);
         if (target.mode === "metadata") return connection;
         opened++;
         const reply = new Promise<Uint8Array>((resolve) => {
@@ -234,7 +238,9 @@ it("checks idle File System freshness without opening unchanged exchanges", asyn
   try {
     let revision = "first";
     const getFileSystemWatermark = vi.fn(async () => revision);
-    const openFileSystemSync = vi.fn(async () => fakeConnection());
+    const openFileSystemSync = vi.fn(async (_id: string, target: FileSystemSyncTarget) =>
+      fakeConnection(target)
+    );
     const client = {
       ensureFileSystem: async () => ({ id: "resource" }),
       openFileSystemSync,

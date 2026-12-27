@@ -1060,16 +1060,44 @@ async fn content_sync_selects_only_current_changed_files_and_can_recover() {
     for index in 0..129 {
         fs.create_dir(&format!("later/{index}")).await.unwrap();
     }
-    let lagged = fs.content_work(&mut changes, false).await.unwrap();
-    assert!(lagged.full);
-    assert_eq!(lagged.files.len(), 31);
+    let mut lagged_files = Vec::new();
+    let mut after = None;
+    let mut lagged_full = false;
+    loop {
+        let page = fs
+            .content_work_after(&mut changes, false, after.as_deref())
+            .await
+            .unwrap();
+        lagged_full |= page.full;
+        lagged_files.extend(page.files);
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert!(lagged_full);
+    assert_eq!(lagged_files.len(), 31);
 
     drop(fs);
     let fs = FileSystem::open(&root, 7_u8).await.unwrap();
     let mut changes = fs.content_changes().await.unwrap();
-    let recovered = fs.content_work(&mut changes, false).await.unwrap();
-    assert!(recovered.full);
-    assert_eq!(recovered.files.len(), 31);
+    let mut recovered_files = Vec::new();
+    let mut after = None;
+    let mut recovered_full = false;
+    loop {
+        let page = fs
+            .content_work_after(&mut changes, false, after.as_deref())
+            .await
+            .unwrap();
+        recovered_full |= page.full;
+        recovered_files.extend(page.files);
+        after = page.next;
+        if after.is_none() {
+            break;
+        }
+    }
+    assert!(recovered_full);
+    assert_eq!(recovered_files.len(), 31);
     assert_eq!(fs.read("photos/moved").await.unwrap(), b"replacement");
     drop(fs);
     fs::remove_dir_all(root).unwrap();
