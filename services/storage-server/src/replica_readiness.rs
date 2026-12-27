@@ -3,12 +3,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
+use file_system::{FileSystemId, FileSystemReadiness};
 use of_model::{
     id::Id,
     server::storage::selection::ReplicaReadiness,
     storage::{namespace::StorageNamespace, resource_catalog::ResourceKind},
 };
-use storage_service::database_runtime::DatabaseRuntime;
+
+use crate::router::resources::ResourceState;
 
 type TrackerKey = (String, Id, ResourceKind, Id);
 
@@ -63,12 +65,15 @@ impl ExchangeTracker {
 }
 
 pub(crate) async fn inspect_local_selection(
-    tracker: &ExchangeTracker,
-    databases: &DatabaseRuntime,
-    scope: &impl StorageNamespace,
+    state: &ResourceState,
+    scope: &(impl StorageNamespace + Sync),
     kind: ResourceKind,
     resource_id: Id,
 ) -> ReplicaReadiness {
+    let tracker = &state.readiness;
+    let Some(databases) = state.databases.as_deref() else {
+        return ReplicaReadiness::Pending;
+    };
     match kind {
         ResourceKind::Sql => match databases.open_existing_for_pull(scope, resource_id) {
             Ok(Some(sql)) => {
@@ -107,9 +112,9 @@ pub(crate) async fn inspect_local_selection(
                 }) {
                     ReplicaReadiness::Synchronized
                 } else if kv
-                    .export_snapshots()
+                    .read_page(None, 1)
                     .await
-                    .is_ok_and(|snapshots| !snapshots.is_empty())
+                    .is_ok_and(|entries| !entries.is_empty())
                 {
                     ReplicaReadiness::Local
                 } else {
@@ -118,7 +123,52 @@ pub(crate) async fn inspect_local_selection(
             }
             Ok(None) | Err(_) => ReplicaReadiness::Pending,
         },
-        // Ticket 02 implements local filesystem readiness inspection.
-        ResourceKind::FileSystem => ReplicaReadiness::Unknown,
+        ResourceKind::FileSystem => {
+            let Ok(fs_id) = FileSystemId::parse(&resource_id.to_string()) else {
+                return ReplicaReadiness::Pending;
+            };
+            let Some(file_systems) = state.file_systems.as_ref() else {
+                return ReplicaReadiness::Pending;
+            };
+            match file_systems.open_existing_resource(scope, fs_id).await {
+                Ok(None) | Err(_) => ReplicaReadiness::Pending,
+                Ok(Some(fs)) => {
+                    let before = fs.metadata_watermark().await.ok();
+                    let availability = fs.inspect_offline_readiness().await;
+                    let verified = before.as_deref().is_some_and(|watermark| {
+                        tracker.is_verified(
+                            scope.user_sub(),
+                            scope.application_id(),
+                            ResourceKind::FileSystem,
+                            resource_id,
+                            watermark,
+                        )
+                    });
+                    if fs.metadata_watermark().await.ok() != before {
+                        return ReplicaReadiness::Incomplete;
+                    }
+                    match availability {
+                        Err(_) | Ok(FileSystemReadiness::Incomplete) => {
+                            ReplicaReadiness::Incomplete
+                        }
+                        Ok(FileSystemReadiness::Passthrough) => ReplicaReadiness::ProviderRequired,
+                        Ok(FileSystemReadiness::Empty) => {
+                            if verified {
+                                ReplicaReadiness::Synchronized
+                            } else {
+                                ReplicaReadiness::Pending
+                            }
+                        }
+                        Ok(FileSystemReadiness::AvailableOffline) => {
+                            if verified {
+                                ReplicaReadiness::Synchronized
+                            } else {
+                                ReplicaReadiness::Local
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

@@ -8965,6 +8965,7 @@ dependencies = [
  "management-service",
  "of-db",
  "of-model",
+ "ofdb-kv",
  "ofdb-sql",
  "postcard",
  "reqwest 0.12.28",

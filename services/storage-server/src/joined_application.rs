@@ -80,6 +80,109 @@ pub fn router(
     Ok((router, retained))
 }
 
+#[derive(Clone)]
+struct JoinedSelections {
+    storage: String,
+    client: Client,
+    device_id: Id,
+    resources: crate::router::resources::ResourceState,
+}
+
+pub fn storage_routes(
+    config: &JoinedReplication,
+    retained: RetainedAuthorization,
+    databases: Arc<DatabaseRuntime>,
+    file_systems: Arc<
+        storage_service::scoped_file_system::ScopedFileSystemRuntime<iroh::EndpointId>,
+    >,
+    readiness: crate::replica_readiness::ExchangeTracker,
+    authorizer: crate::local_replication_authorizer::LocalReplicationAuthorizer,
+) -> Router {
+    use crate::router::{residency, resources::ResourceState};
+
+    let local = config.key.public();
+    let resources = ResourceState {
+        router: RouterState::new("", local.to_string()).with_idp_client(issuer_verifier(
+            config,
+            "storage:filesystems",
+            retained,
+        )),
+        databases: Some(databases),
+        file_systems: Some(file_systems),
+        metadata_checkpoints: Default::default(),
+        native_policy: Default::default(),
+        joined_policy: Some((local, authorizer)),
+        readiness,
+    };
+    Router::new()
+        .route(
+            "/storage/filesystems/{filesystem_id}/residency",
+            get(residency::get_file_system_residency).put(residency::put_file_system_residency),
+        )
+        .with_state(resources.clone())
+        .merge(
+            Router::new()
+                .route("/storage/selections", get(joined_selections))
+                .with_state(JoinedSelections {
+                    client: config.client.clone(),
+                    storage: config.storage.clone(),
+                    device_id: config.device_id,
+                    resources,
+                }),
+        )
+}
+
+async fn joined_selections(
+    State(state): State<JoinedSelections>,
+    Query(query): Query<of_model::server::storage::selection::SelectionQuery>,
+    headers: HeaderMap,
+) -> Result<Json<of_model::server::storage::selection::SelectionListResponse>, StatusCode> {
+    use of_model::server::storage::selection::{ReplicaReadiness, SelectionListResponse};
+
+    let bearer = headers.get(AUTHORIZATION).ok_or(StatusCode::UNAUTHORIZED)?;
+    let response = state
+        .client
+        .get(format!("{}/selections", state.storage))
+        .header(AUTHORIZATION, bearer)
+        .query(&[
+            ("deviceId", query.device_id),
+            ("userId", query.user_id),
+            ("applicationId", query.application_id),
+        ])
+        .send()
+        .await
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    if !response.status().is_success() {
+        return Err(match response.status().as_u16() {
+            400 => StatusCode::BAD_REQUEST,
+            401 => StatusCode::UNAUTHORIZED,
+            403 => StatusCode::FORBIDDEN,
+            404 => StatusCode::NOT_FOUND,
+            _ => StatusCode::SERVICE_UNAVAILABLE,
+        });
+    }
+    let mut response: SelectionListResponse =
+        response.json().await.map_err(|_| StatusCode::BAD_GATEWAY)?;
+    let scope = ResourceOwner {
+        user_sub: query.user_id.to_string(),
+        application_id: query.application_id,
+    };
+    for entry in &mut response.readiness {
+        entry.readiness = if query.device_id == state.device_id {
+            crate::replica_readiness::inspect_local_selection(
+                &state.resources,
+                &scope,
+                entry.resource_kind,
+                entry.resource_id,
+            )
+            .await
+        } else {
+            ReplicaReadiness::Unknown
+        };
+    }
+    Ok(Json(response))
+}
+
 fn issuer_verifier(
     config: &JoinedReplication,
     audience: &'static str,

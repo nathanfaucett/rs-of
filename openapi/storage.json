@@ -1682,7 +1682,7 @@
         },
         "responses": {
           "204": {
-            "description": "Local whole-filesystem Residency persisted; not content availability or cleanup completion"
+            "description": "Local whole-filesystem Residency persisted after Full content materialization"
           },
           "401": {
             "description": "Invalid Storage User authorization"

@@ -6,13 +6,10 @@
     } from "@ofsdk/storage-client";
     import { Alert, Button, FormField, Input, Select } from "@ofsdk/ui";
 
-    import { isTauri } from "@tauri-apps/api/core";
     import * as v from "valibot";
-    import { ensureLocalhostBaseUrl } from "$lib/common/state/localhostBaseUrl.svelte";
 
-    let { filesystemId }: { filesystemId: string } = $props();
+    let { filesystemId, storageUrl, onApplied }: { filesystemId: string; storageUrl?: string; onApplied: () => void } = $props();
     let residencyScopeId = $derived(`residency-scope-${filesystemId}`);
-    const desktop = isTauri();
     let accessToken = $state("");
     let requestedMode = $state<ResidencyMode>(ResidencyMode.Full);
     let observed = $state.raw<{ id: string; mode: ResidencyMode } | null>(null);
@@ -23,9 +20,9 @@
         observed?.id === filesystemId ? observed.mode : null,
     );
     const residencyScope =
-        "This controls only this Node's whole filesystem, not the selected remote Device or a Node role. Full permits local content operations but does not prove all content is available. Passthrough is read-only and requires an authorized reachable Full peer for content; this control does not test peer availability or stream content. Cleanup fences remain enforced by Storage.";
+        "Full downloads missing file content to this Node. Passthrough reads content from an authorized provider.";
     const unavailableMessage =
-        "Unavailable outside the native desktop; no local Residency is applied here.";
+        "The local Storage owner is unavailable.";
 
     async function residency(apply: boolean) {
         const id = filesystemId;
@@ -36,7 +33,7 @@
         error = "";
         observed = null;
         try {
-            if (!desktop)
+            if (!storageUrl)
                 throw new Error(
                     "Residency controls require the local desktop owner",
                 );
@@ -49,13 +46,13 @@
             if (
                 apply &&
                 !confirm(
-                    `Set whole filesystem ${id} to ${mode} on this Node? This does not change the selected Device, grant access, complete cleanup, or confirm content availability.`,
+                    `Set whole filesystem ${id} to ${mode} on this Node? This changes Residency on this Node.`,
                 )
             )
                 return;
             const api = new ResourcesResidencyApi(
                 new StorageOwnerConfiguration({
-                    basePath: `${await ensureLocalhostBaseUrl()}/storage`,
+                    basePath: storageUrl,
                     accessToken: token,
                     fetchApi: fetch,
                 }),
@@ -65,7 +62,8 @@
                     { filesystemId: id, resourceResidency: { mode } },
                     { redirect: "error" },
                 );
-                status = `Storage acknowledged local ${mode} for filesystem ${id}. Read current mode to verify it; no content or cleanup readiness is inferred.`;
+                observed = { id, mode };
+                onApplied();
             } else {
                 const result = await api.getFileSystemResidency(
                     { filesystemId: id },
@@ -84,7 +82,7 @@
 </script>
 
 <fieldset
-    disabled={busy || !desktop || !filesystemId}
+    disabled={busy || !storageUrl || !filesystemId}
     class="flex flex-col gap-3"
     aria-describedby={residencyScopeId}
 >
@@ -141,7 +139,7 @@
     </div>
 </fieldset>
 <p id={residencyScopeId}>{residencyScope}</p>
-{#if !desktop}<Alert tone="info">{unavailableMessage}</Alert>{/if}
+{#if !storageUrl}<Alert tone="info">{unavailableMessage}</Alert>{/if}
 {#if currentMode}<Alert tone="info">
         {`Current owner-reported local mode: ${currentMode}.`}
     </Alert>{/if}

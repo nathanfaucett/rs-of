@@ -11,6 +11,7 @@
     } from "@ofsdk/storage-client/generated";
     import { Button, Card, FormField, Select } from "@ofsdk/ui";
 
+    import { invoke, isTauri } from "@tauri-apps/api/core";
     import { onMount } from "svelte";
     import { listDevices } from "$lib/common/state/devices.svelte";
     import {
@@ -18,6 +19,7 @@
         idpAdministration,
     } from "$lib/common/state/idpAdministration";
     import {
+        getIdpApiUrl,
         idpApi,
         ownerAccessToken,
     } from "$lib/common/state/idpClient.svelte";
@@ -26,6 +28,8 @@
         indexSelectionReadiness,
         selectionReadinessKey,
     } from "$lib/common/state/replicaReadiness";
+    import { readNodeDescriptor } from "$lib/common/state/serviceApi";
+    import { setupBase } from "$lib/common/state/setupApi";
     import { getStorageApiUrl } from "$lib/common/state/storageApiUrl.svelte";
     import ResourceResidency from "./ResourceResidency.svelte";
 
@@ -58,6 +62,7 @@
     let denied = $state(false);
     let unavailable = $state(false);
 
+    let localStorageUrl = $state<string>();
     let generation = 0;
     let selectionGeneration = 0;
     const pageSize = 50;
@@ -75,6 +80,25 @@
     });
     const api = new ResourcesApi(configuration);
     const selectionsApi = new SelectionsApi(configuration);
+    const localSelectionsApi = new SelectionsApi(new Configuration({
+        get basePath() {
+            return localStorageUrl;
+        },
+        accessToken: () => ownerAccessToken("idp-management"),
+    }));
+
+    async function findLocalStorage() {
+        if (!isTauri()) return;
+        const origin = setupBase(await invoke<string>("get_localhost_server_base_url"));
+        const descriptor = await readNodeDescriptor(origin);
+        if (
+            descriptor?.state === "ready" &&
+            descriptor.idp === getIdpApiUrl()?.replace(/\/$/, "") &&
+            descriptor.storage === `${origin}/storage`
+        ) {
+            localStorageUrl = descriptor.storage;
+        }
+    }
 
     async function loadSelectors() {
         loading = true;
@@ -182,7 +206,8 @@
         }
         selectionLoading = true;
         try {
-            const response = await selectionsApi.listSelections({
+            const api = localStorageUrl ? localSelectionsApi : selectionsApi;
+            const response = await api.listSelections({
                 deviceId,
                 userId,
                 applicationId,
@@ -300,7 +325,7 @@
     }
 
     onMount(() => {
-        void loadSelectors().catch(() => {
+        void findLocalStorage().catch(() => {}).then(loadSelectors).catch(() => {
             unavailable = true;
             loading = false;
         });
@@ -430,6 +455,8 @@
                                     Select a Device
                                 {:else if selectionLoading}
                                     Loading…
+                                {:else if selectionError}
+                                    Unavailable
                                 {:else}
                                     <div class="flex flex-col gap-2">
                                         <span>
@@ -459,6 +486,8 @@
                                     Select a Device
                                 {:else if selectionLoading}
                                     Loading…
+                                {:else if selectionError}
+                                    Unavailable
                                 {:else if isSelected(item)}
                                     {@const display = formatReplicaReadiness(
                                         readinessByKey.get(
@@ -486,6 +515,8 @@
                                         </summary>
                                         <ResourceResidency
                                             filesystemId={item.id}
+                                            storageUrl={localStorageUrl}
+                                            onApplied={() => void loadSelections()}
                                         />
                                     </details>
                                 {:else}
@@ -508,6 +539,15 @@
                 Previous
             </Button>
             <span>Items {offset + 1}–{offset + items.length}</span>
+            <Button
+                variant="secondary"
+                size="sm"
+                type="button"
+                disabled={!deviceId || selectionLoading || selectionBusyId !== ""}
+                onclick={() => void loadSelections()}
+            >
+                Refresh readiness
+            </Button>
             <Button
                 variant="secondary"
                 size="sm"

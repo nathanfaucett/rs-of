@@ -11,13 +11,16 @@ use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    data_protocol::DataProtocolHandler, database_protocol::DatabaseProtocolHandler,
-    device_client::DeviceClient, local_replication_authorizer::LocalReplicationAuthorizer,
+    data_protocol::{DataProtocolHandler, PeerConnections},
+    database_protocol::DatabaseProtocolHandler,
+    device_client::DeviceClient,
+    local_replication_authorizer::LocalReplicationAuthorizer,
+    replica_readiness::ExchangeTracker,
     storage_protocol::StorageProtocolHandler,
 };
 
 pub struct StorageReplicationRuntime {
-    data_handler: DataProtocolHandler,
+    data_handler: Arc<DataProtocolHandler>,
     network_router: ProtocolRouter,
     host: ReplicationHost,
     changes: watch::Sender<bool>,
@@ -111,12 +114,13 @@ impl StorageReplicationRuntime {
         device_client: Option<DeviceClient>,
         databases: Arc<DatabaseRuntime>,
         file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
-        readiness: crate::replica_readiness::ExchangeTracker,
+        readiness: ExchangeTracker,
         cancellation_token: CancellationToken,
     ) -> Self {
         let lifetime = cancellation_token.child_token();
         let admission = crate::replication_admission::ReplicationAdmission::new(lifetime.clone());
         admission.fence();
+        let peer_connections = PeerConnections::default();
         let mut database = DatabaseProtocolHandler::new(
             server.clone(),
             authorizer.clone(),
@@ -124,6 +128,7 @@ impl StorageReplicationRuntime {
             readiness.clone(),
             lifetime.clone(),
         );
+        database.peer_connections = peer_connections.clone();
         database.admission = admission.clone();
         let mut file_system = StorageProtocolHandler::new(
             server.clone(),
@@ -132,13 +137,21 @@ impl StorageReplicationRuntime {
             readiness,
             lifetime.clone(),
         );
+        file_system.peer_connections = peer_connections.clone();
         file_system.admission = admission;
         file_system
             .install_passthrough_reader()
             .expect("new filesystem content-reader lock is unpoisoned");
-        let data_handler =
-            DataProtocolHandler::new(database.clone(), file_system.clone(), lifetime.clone());
-        let network_router = server.router(data_handler.clone());
+        file_system
+            .install_content_materializer()
+            .expect("new filesystem content-materializer lock is unpoisoned");
+        let data_handler = Arc::new(DataProtocolHandler::new(
+            database.clone(),
+            file_system.clone(),
+            lifetime.clone(),
+        ));
+        peer_connections.set_handler(&data_handler);
+        let network_router = server.router(data_handler.as_ref().clone());
         Self {
             data_handler,
             network_router,
@@ -164,7 +177,16 @@ impl StorageReplicationRuntime {
     }
 
     pub fn data_handler(&self) -> DataProtocolHandler {
-        self.data_handler.clone()
+        self.data_handler.as_ref().clone()
+    }
+
+    pub async fn connect_peer(&self, peer: EndpointId) -> io::Result<()> {
+        self.host
+            .file_system
+            .peer_connections
+            .connect(&self.host.server, peer, iroh_chain::DATA_ALPN)
+            .await
+            .map(|_| ())
     }
 
     /// Install the merged IdP/Management committed-change subscription before starting.

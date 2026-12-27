@@ -453,4 +453,36 @@ mod test {
             fs::remove_file(path).expect("failed to remove database file");
         });
     }
+
+    #[test]
+    fn shared_read_treats_unwritten_table_as_empty() {
+        block_on(async {
+            let path = tmp_path();
+            let db = Arc::new(Database::create(&path).expect("database create failed"));
+            let shared = RedbBTree::<String, Vec<u8>>::with_admission(
+                Arc::clone(&db),
+                "unwritten_shared",
+                Arc::new(Mutex::new(())),
+            );
+            assert_eq!(
+                shared
+                    .get(&"missing".to_string())
+                    .await
+                    .expect("shared get"),
+                None
+            );
+            assert!(shared.is_empty().await.expect("shared is_empty"));
+            let items: Vec<_> = shared.range(..).collect().await;
+            assert!(items.is_empty());
+
+            let standalone = RedbBTree::<String, Vec<u8>>::new(db, "unwritten_standalone");
+            standalone
+                .get(&"missing".to_string())
+                .await
+                .expect_err("an unwritten standalone table is missing");
+            drop(standalone);
+            drop(shared);
+            fs::remove_file(path).expect("failed to remove database file");
+        });
+    }
 }

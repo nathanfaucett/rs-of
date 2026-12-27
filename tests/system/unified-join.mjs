@@ -141,6 +141,7 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
   }
   const owner = await exchange("storage:databases", ["read", "write"]);
   const management = await exchange("idp-management");
+  const kvOwner = await exchange("storage:kv", ["read", "write"]);
   async function storage(path, token, method, body, expected = 200) {
     const response = await fetch(`${ready.storage}${path}`, {
       method,
@@ -163,6 +164,7 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
   });
   const control = await storage("/databases", owner, "POST", { name: "A-only native SQL" }, 201);
   const { applicationId } = await storage(`/databases/${selected.id}`, owner, "GET");
+  const kv = await storage("/kv", kvOwner, "POST", { name: "Selected native KV" }, 201);
   const marker = `native-transfer-${randomUUID()}`;
   for (const { id } of [selected, control]) {
     await storage(`/databases/${id}/sql`, owner, "POST", {
@@ -172,10 +174,12 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
       ],
     });
   }
-  for (const [deviceId, resourceId] of [
-    [aId, control.id],
-    [aId, selected.id],
-    [bId, selected.id],
+  for (const [deviceId, resourceId, resourceKind] of [
+    [aId, control.id, "sql"],
+    [aId, selected.id, "sql"],
+    [bId, selected.id, "sql"],
+    [aId, kv.id, "kv"],
+    [bId, kv.id, "kv"],
   ]) {
     await storage(
       "/selections",
@@ -185,33 +189,112 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
         deviceId,
         userId,
         applicationId,
-        resourceKind: "sql",
+        resourceKind,
         resourceId,
       },
       204
     );
   }
-  const replica = (id) =>
-    join(b.data, "replicas", "databases", userId, applicationId, `${id}.redb`);
-  const deadline = Date.now() + 65_000;
-  while (Date.now() < deadline) {
-    const bytes = await readFile(replica(selected.id)).catch((error) => {
+  const replica = (node, id, extension = "redb") =>
+    join(node.data, "replicas", "databases", userId, applicationId, `${id}.${extension}`);
+  function transferCommand(command, path, ...values) {
+    execFileSync(
+      join(dirname(binary), "examples/check-native-transfer"),
+      [command, path, ...values],
+      { stdio: "inherit", timeout: 15_000 }
+    );
+  }
+  async function hasMarkers(path, ...markers) {
+    const bytes = await readFile(path).catch((error) => {
       if (error.code !== "ENOENT") throw error;
     });
-    if (bytes?.includes(Buffer.from(marker))) {
+    return bytes && markers.every((value) => bytes.includes(Buffer.from(value)));
+  }
+  async function restart() {
+    a.start();
+    b.start();
+    await status(a, "ready");
+    await status(b, "ready");
+  }
+  const deadline = Date.now() + 65_000;
+  while (Date.now() < deadline) {
+    if (await hasMarkers(replica(b, selected.id), marker)) {
       await a.stop();
       await b.stop();
-      await assert.rejects(readFile(replica(control.id)), { code: "ENOENT" });
-      execFileSync(
-        join(dirname(binary), "examples/check-native-transfer"),
-        [replica(selected.id), marker],
-        { stdio: "inherit", timeout: 15_000 }
-      );
-      console.log("Production native SQL transfer passed; A-only Resource absent on B");
-      a.start();
-      b.start();
-      await status(a, "ready");
-      await status(b, "ready");
+      await assert.rejects(readFile(replica(b, control.id)), { code: "ENOENT" });
+      transferCommand("sql-check", replica(b, selected.id), marker);
+      const left = `offline-a-${randomUUID()}`;
+      const right = `offline-b-${randomUUID()}`;
+      transferCommand("sql-write", replica(a, selected.id), left);
+      transferCommand("sql-write", replica(b, selected.id), right);
+      transferCommand("kv-write", replica(a, kv.id, "kv.redb"), "left", left);
+      await restart();
+      const kvDeadline = Date.now() + 65_000;
+      while (!(await hasMarkers(replica(b, kv.id, "kv.redb"), left))) {
+        assert.ok(Date.now() < kvDeadline, "B receives the KV value");
+        await setTimeout(100);
+      }
+      await a.stop();
+      await b.stop();
+      transferCommand("kv-check", replica(b, kv.id, "kv.redb"), "left", left);
+      const kvLeft = `kv-a-${randomUUID()}`;
+      const kvRight = `kv-b-${randomUUID()}`;
+      transferCommand("kv-write", replica(a, kv.id, "kv.redb"), "from-a", kvLeft);
+      transferCommand("kv-write", replica(b, kv.id, "kv.redb"), "from-b", kvRight);
+      await restart();
+      const reconnectDeadline = Date.now() + 65_000;
+      while (
+        !(
+          await Promise.all(
+            [a, b].flatMap((node) => [
+              hasMarkers(replica(node, selected.id), marker, left, right),
+              hasMarkers(replica(node, kv.id, "kv.redb"), kvLeft, kvRight),
+            ])
+          )
+        ).every(Boolean)
+      ) {
+        assert.ok(Date.now() < reconnectDeadline, "SQL and KV edits converge after reconnect");
+        await setTimeout(100);
+      }
+      await a.stop();
+      await b.stop();
+      for (const node of [a, b]) {
+        transferCommand("sql-check", replica(node, selected.id), marker, left, right);
+        transferCommand(
+          "kv-check",
+          replica(node, kv.id, "kv.redb"),
+          "from-a",
+          kvLeft,
+          "from-b",
+          kvRight
+        );
+      }
+      console.log("Production native SQL and KV edits converged after restart");
+      await restart();
+      const selections = (deviceId) => new URLSearchParams({ deviceId, userId, applicationId });
+      async function readReadiness(node, deviceId) {
+        const response = await fetch(`${node.base}/storage/selections?${selections(deviceId)}`, {
+          headers: { Authorization: `Bearer ${management}` },
+          signal: AbortSignal.timeout(15_000),
+          redirect: "error",
+        });
+        assert.equal(response.status, 200);
+        return (await response.json()).readiness;
+      }
+      const readinessDeadline = Date.now() + 30_000;
+      for (;;) {
+        const entries = await readReadiness(b, bId);
+        if (
+          [selected.id, kv.id].every((id) =>
+            entries.some((entry) => entry.resourceId === id && entry.readiness === "synchronized")
+          )
+        )
+          break;
+        assert.ok(Date.now() < readinessDeadline, "Joined Node verifies local SQL and KV exchange");
+        await setTimeout(100);
+      }
+      assert.ok((await readReadiness(a, bId)).every((entry) => entry.readiness === "unknown"));
+      assert.ok((await readReadiness(b, aId)).every((entry) => entry.readiness === "unknown"));
       const lookup = `${b.base}/storage/databases/by-creation-key?creation_key=${creationKey}`;
       async function lookupStatus() {
         const response = await fetch(lookup, {

@@ -1256,3 +1256,267 @@ async fn retirement_waits_for_admitted_rpc_read_and_denies_next_read() {
     drop(fs);
     fs::remove_dir_all(root).expect("cleanup");
 }
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "checks readiness through a sequence of file lifecycle changes"
+)]
+async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_bytes() {
+    use std::collections::BTreeSet;
+
+    use crate::FileSystemReadiness;
+
+    let source_root = root();
+    let target_root = root();
+    let source = FileSystem::open(&source_root, 1_u8)
+        .await
+        .expect("open source");
+    source
+        .set_residency("", Residency::Full)
+        .await
+        .expect("source full");
+    let target = FileSystem::open(&target_root, 2_u8)
+        .await
+        .expect("open target");
+    target
+        .set_residency("", Residency::Full)
+        .await
+        .expect("target full");
+
+    assert_eq!(
+        target
+            .inspect_offline_readiness()
+            .await
+            .expect("empty readiness"),
+        FileSystemReadiness::Empty
+    );
+    assert!(
+        !target
+            .needs_content_materialization("")
+            .await
+            .expect("empty needs no materialization")
+    );
+    let initial_watermark = target
+        .metadata_watermark()
+        .await
+        .expect("initial watermark");
+
+    let created = source.write("note.txt", b"v1").await.expect("write v1");
+    assert_eq!(created.meta.providers, BTreeSet::from([1_u8]));
+
+    crate::exchange_metadata(&source, 1, &target, 2).await;
+
+    let after_sync_watermark = target
+        .metadata_watermark()
+        .await
+        .expect("post-sync watermark");
+    assert_ne!(after_sync_watermark, initial_watermark);
+    assert_eq!(
+        target
+            .inspect_offline_readiness()
+            .await
+            .expect("metadata-only readiness"),
+        FileSystemReadiness::Incomplete
+    );
+    assert!(
+        target
+            .needs_content_materialization("")
+            .await
+            .expect("missing bytes need materialization")
+    );
+
+    target
+        .rename("note.txt", "meta-only.txt")
+        .await
+        .expect("metadata-only rename");
+    assert_eq!(
+        target
+            .entry("meta-only.txt")
+            .await
+            .expect("renamed")
+            .meta
+            .providers,
+        BTreeSet::from([1_u8]),
+        "metadata-only rename preserves original provider"
+    );
+
+    let after_rename_watermark = target
+        .metadata_watermark()
+        .await
+        .expect("post-rename watermark");
+    assert_ne!(after_rename_watermark, after_sync_watermark);
+
+    // Local write on target sets target as provider and satisfies Full readiness.
+    target
+        .write("meta-only.txt", b"v2")
+        .await
+        .expect("target overwrites");
+    let v2 = target.entry("meta-only.txt").await.expect("v2 entry");
+    assert_eq!(v2.meta.providers, BTreeSet::from([2_u8]));
+    assert_eq!(
+        target
+            .inspect_offline_readiness()
+            .await
+            .expect("available offline"),
+        FileSystemReadiness::AvailableOffline
+    );
+    assert!(
+        !target
+            .needs_content_materialization("")
+            .await
+            .expect("local bytes need no materialization")
+    );
+
+    let v2_rev = v2.meta.revision;
+    let v3_written = target
+        .write_at("meta-only.txt", v2_rev, 0, Bytes::from_static(b"V2"))
+        .await
+        .expect("write_at");
+    assert_eq!(v3_written, 2);
+    let v3 = target.entry("meta-only.txt").await.expect("v3 entry");
+    assert_eq!(v3.meta.providers, BTreeSet::from([2_u8]));
+
+    let v4_rev = target
+        .truncate("meta-only.txt", v3.meta.revision, 1)
+        .await
+        .expect("truncate");
+    assert_eq!(
+        target
+            .entry("meta-only.txt")
+            .await
+            .expect("v4")
+            .meta
+            .revision,
+        v4_rev
+    );
+    assert_eq!(
+        target
+            .entry("meta-only.txt")
+            .await
+            .expect("v4")
+            .meta
+            .providers,
+        BTreeSet::from([2_u8])
+    );
+
+    target.append("meta-only.txt", b"!").await.expect("append");
+    assert_eq!(
+        target
+            .entry("meta-only.txt")
+            .await
+            .expect("v5")
+            .meta
+            .providers,
+        BTreeSet::from([2_u8])
+    );
+
+    target
+        .rename("meta-only.txt", "final.txt")
+        .await
+        .expect("local content rename");
+    assert_eq!(
+        target
+            .entry("final.txt")
+            .await
+            .expect("final")
+            .meta
+            .providers,
+        BTreeSet::from([2_u8])
+    );
+    assert_eq!(
+        target
+            .inspect_offline_readiness()
+            .await
+            .expect("still available offline"),
+        FileSystemReadiness::AvailableOffline
+    );
+
+    // Sync target's final.txt metadata back to source (without bytes). Source edits/renames it.
+    crate::exchange_metadata(&target, 2, &source, 1).await;
+    assert_eq!(
+        source
+            .entry("final.txt")
+            .await
+            .expect("source sees final.txt")
+            .meta
+            .providers,
+        BTreeSet::from([2_u8])
+    );
+    source
+        .write("final.txt", b"s1")
+        .await
+        .expect("source edits");
+    assert_eq!(
+        source.entry("final.txt").await.expect("s1").meta.providers,
+        BTreeSet::from([1_u8])
+    );
+    source
+        .rename("final.txt", "source-final.txt")
+        .await
+        .expect("source renames with local bytes");
+    assert_eq!(
+        source
+            .entry("source-final.txt")
+            .await
+            .expect("source final")
+            .meta
+            .providers,
+        BTreeSet::from([1_u8])
+    );
+
+    // Passthrough root reports Passthrough even without local bytes.
+    target
+        .set_residency("", Residency::Passthrough)
+        .await
+        .expect("target passthrough");
+    assert_eq!(
+        target
+            .inspect_offline_readiness()
+            .await
+            .expect("passthrough readiness"),
+        FileSystemReadiness::Passthrough
+    );
+
+    // Full root with one Passthrough child dir and one readable Full file reports Passthrough.
+    target
+        .write("keep.txt", b"x")
+        .await
+        .expect_err("passthrough denies write");
+    target
+        .set_residency("", Residency::Full)
+        .await
+        .expect_err("missing content blocks Full");
+
+    let mixed_root = root();
+    let mixed = FileSystem::open(&mixed_root, 3_u8)
+        .await
+        .expect("open mixed");
+    mixed
+        .set_residency("", Residency::Full)
+        .await
+        .expect("mixed full");
+    mixed.write("full.txt", b"ok").await.expect("full file");
+    mixed
+        .write("remote/r.txt", b"r")
+        .await
+        .expect("remote file");
+    mixed
+        .set_residency("remote", Residency::Passthrough)
+        .await
+        .expect("child passthrough");
+    assert_eq!(
+        mixed
+            .inspect_offline_readiness()
+            .await
+            .expect("mixed readiness"),
+        FileSystemReadiness::Passthrough
+    );
+
+    drop(source);
+    drop(target);
+    drop(mixed);
+    fs::remove_dir_all(source_root).expect("source cleanup");
+    fs::remove_dir_all(target_root).expect("target cleanup");
+    fs::remove_dir_all(mixed_root).expect("mixed cleanup");
+}

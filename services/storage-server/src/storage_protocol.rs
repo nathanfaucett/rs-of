@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use file_system::{
     FileHandle, FileSessionService, FileSystem, FileSystemId, MAX_FILE_READ_LENGTH, OpenRequest,
-    OperationControl,
+    OperationControl, SessionRequest,
 };
 use iroh::{
     EndpointId,
@@ -11,14 +11,19 @@ use iroh::{
 };
 use iroh_chain::{DATA_ALPN, Server};
 
-use of_model::storage::namespace::StorageNamespace;
+use of_model::storage::{namespace::StorageNamespace, resource_catalog::ResourceKind};
 use storage_service::scoped_file_system::ScopedFileSystemRuntime;
+use tokio::sync::broadcast;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    data_protocol::PeerConnections,
     filesystem_residency,
-    filesystem_transport::{FILESYSTEM_STREAM_KIND, IrohFileTransport, IrohResourceDescriptor},
+    filesystem_transport::{
+        FILESYSTEM_STREAM_KIND, IrohFileHandle, IrohFileTransport, IrohResourceDescriptor,
+    },
     local_replication_authorizer::{LocalReplicationAuthorizer, ReplicaResource},
+    replica_readiness::ExchangeTracker,
 };
 
 #[derive(Clone)]
@@ -26,11 +31,8 @@ pub struct StorageProtocolHandler {
     server: Server,
     authorizer: LocalReplicationAuthorizer,
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
-    #[allow(
-        dead_code,
-        reason = "Ticket 02 records filesystem metadata exchange rounds"
-    )]
-    readiness: crate::replica_readiness::ExchangeTracker,
+    pub(crate) peer_connections: PeerConnections,
+    pub(crate) readiness: ExchangeTracker,
     pub(crate) admission: crate::replication_admission::ReplicationAdmission,
     cancellation_token: CancellationToken,
 }
@@ -40,13 +42,14 @@ impl StorageProtocolHandler {
         server: Server,
         authorizer: LocalReplicationAuthorizer,
         file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
-        readiness: crate::replica_readiness::ExchangeTracker,
+        readiness: ExchangeTracker,
         cancellation_token: CancellationToken,
     ) -> Self {
         Self {
             server,
             authorizer,
             file_systems,
+            peer_connections: PeerConnections::default(),
             readiness,
             admission: crate::replication_admission::ReplicationAdmission::new(
                 cancellation_token.clone(),
@@ -59,23 +62,92 @@ impl StorageProtocolHandler {
         let files = Arc::downgrade(&self.file_systems);
         let server = self.server.clone();
         let authorizer = self.authorizer.clone();
+        let peer_connections = self.peer_connections.clone();
         let cancellation = self.cancellation_token.clone();
         let admission = self.admission.clone();
         let readiness = self.readiness.clone();
         self.file_systems.set_content_reader(move |owner, app, id, request: OpenRequest| {
-            let files = files.clone(); let server = server.clone(); let authorizer = authorizer.clone(); let cancellation_token = cancellation.clone(); let admission = admission.clone(); let readiness = readiness.clone();
+            let files = files.clone(); let server = server.clone(); let authorizer = authorizer.clone(); let peer_connections = peer_connections.clone(); let readiness = readiness.clone(); let cancellation_token = cancellation.clone(); let admission = admission.clone();
             async move {
-                let handler = Self { server, authorizer, file_systems: files.upgrade().ok_or("Storage runtime is unavailable")?, readiness, admission, cancellation_token };
+                let handler = Self { server, authorizer, file_systems: files.upgrade().ok_or("Storage runtime is unavailable")?, peer_connections, readiness, admission, cancellation_token };
                 let resource = IrohResourceDescriptor { owner_subject: owner, application_id: app.to_string(), filesystem_id: id.as_uuid().to_string() };
                 let mut failure = "no configured peers".to_owned();
                 for peer in handler.server.peers().ids() {
-                    let connected = tokio::select! { () = handler.cancellation_token.cancelled() => return Err("Storage is shutting down".into()), result = handler.server.connect_direct_with_alpn(peer, DATA_ALPN) => result };
+                    let connected = tokio::select! { () = handler.cancellation_token.cancelled() => return Err("Storage is shutting down".into()), result = handler.peer_connections.connect(&handler.server, peer, DATA_ALPN) => result };
                     let connection = match connected { Ok(connection) => connection, Err(error) => { failure = format!("peer connection failed: {error}"); continue; } };
-                    match handler.read_remote_connection(&connection, resource.clone(), request.clone()).await { Ok(content) => return Ok(content), Err(error) => failure = format!("peer content denied/unavailable: {error}") }
+                    match handler.read_remote_connection(&connection, resource.clone(), request.clone()).await { Ok(content) => return Ok(content), Err(error) => { handler.peer_connections.remove_if_same(peer, &connection); failure = format!("peer content denied/unavailable: {error}"); } }
                 }
                 Err(format!("no authorized reachable Full peer supplies this content: {failure}"))
             }
         })
+    }
+
+    pub(crate) fn install_content_materializer(&self) -> Result<(), String> {
+        let files = Arc::downgrade(&self.file_systems);
+        let server = self.server.clone();
+        let authorizer = self.authorizer.clone();
+        let peer_connections = self.peer_connections.clone();
+        let readiness = self.readiness.clone();
+        let cancellation = self.cancellation_token.clone();
+        let admission = self.admission.clone();
+        self.file_systems
+            .set_content_materializer(move |owner, app, id, filesystem| {
+                let files = files.clone();
+                let server = server.clone();
+                let authorizer = authorizer.clone();
+                let peer_connections = peer_connections.clone();
+                let readiness = readiness.clone();
+                let cancellation_token = cancellation.clone();
+                let admission = admission.clone();
+                async move {
+                    let handler = Self {
+                        server,
+                        authorizer,
+                        file_systems: files
+                            .upgrade()
+                            .ok_or_else(|| "Storage runtime is unavailable".to_owned())?,
+                        peer_connections,
+                        readiness,
+                        admission,
+                        cancellation_token,
+                    };
+                    let resource = IrohResourceDescriptor {
+                        owner_subject: owner,
+                        application_id: app.to_string(),
+                        filesystem_id: id.as_uuid().to_string(),
+                    };
+                    let service = PeerFileSessionService {
+                        handler: handler.clone(),
+                        resource: resource.clone(),
+                    };
+                    let control = handler.peer_operation_control(resource, Arc::clone(&filesystem));
+                    let sessions = filesystem.file_sessions(service, control);
+                    tokio::time::timeout(
+                        crate::sync_limits::SESSION_TIMEOUT,
+                        sessions.materialize_content(""),
+                    )
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .map(|_| ())
+                    .map_err(|error| error.to_string())
+                }
+            })
+    }
+
+    async fn open_authorized_transport(
+        &self,
+        connection: &Connection,
+        resource: IrohResourceDescriptor,
+    ) -> std::io::Result<IrohFileTransport> {
+        self.require_authorized(&resource, connection).await?;
+        let handler = self.clone();
+        let peer_connection = connection.clone();
+        IrohFileTransport::open_authorized(connection, resource, move |resource| {
+            let handler = handler.clone();
+            let connection = peer_connection.clone();
+            async move { handler.authorize(&resource, &connection).await }
+        })
+        .await
     }
 
     async fn read_remote_connection(
@@ -84,15 +156,7 @@ impl StorageProtocolHandler {
         resource: IrohResourceDescriptor,
         request: OpenRequest,
     ) -> std::io::Result<Vec<u8>> {
-        self.require_authorized(&resource, connection).await?;
-        let handler = self.clone();
-        let peer_connection = connection.clone();
-        let transport = IrohFileTransport::open_authorized(connection, resource, move |resource| {
-            let handler = handler.clone();
-            let connection = peer_connection.clone();
-            async move { handler.authorize(&resource, &connection).await }
-        })
-        .await?;
+        let transport = self.open_authorized_transport(connection, resource).await?;
         let mut handle = transport
             .open(connection.remote_id(), request)
             .await
@@ -126,12 +190,14 @@ impl StorageProtocolHandler {
     ) -> std::io::Result<()> {
         let connection = match tokio::select! {
             () = self.cancellation_token.cancelled() => return Err(std::io::ErrorKind::Interrupted.into()),
-            result = self.server.connect_direct_with_alpn(peer, DATA_ALPN) => result,
+            result = self.peer_connections.connect(&self.server, peer, DATA_ALPN) => result,
         } {
             Ok(conn) => conn,
             Err(e) => return Err(std::io::Error::other(e)),
         };
-        self.require_authorized(&resource, &connection).await?;
+        if let Err(error) = self.require_authorized(&resource, &connection).await {
+            return Err(error);
+        }
         let namespace = Namespace {
             owner_subject: resource.owner_subject.clone(),
             application_id: resource
@@ -158,13 +224,29 @@ impl StorageProtocolHandler {
                 biased;
                 () = self.cancellation_token.cancelled() => Err(std::io::ErrorKind::Interrupted.into()),
                 result = tokio::time::timeout(crate::sync_limits::SESSION_TIMEOUT, IrohFileTransport::send_tombstone_authorized(&connection, resource, authorize)) => {
-                    result.map_err(|_| std::io::ErrorKind::TimedOut)?
+                    match result {
+                        Ok(Ok(())) => Ok(()),
+                        Ok(Err(error)) => {
+                            self.peer_connections.remove_if_same(peer, &connection);
+                            Err(error)
+                        }
+                        Err(_) => {
+                            self.peer_connections.remove_if_same(peer, &connection);
+                            Err(std::io::ErrorKind::TimedOut.into())
+                        }
+                    }
                 },
             };
         }
-        let transport = tokio::select! {
+        let transport = match tokio::select! {
             () = self.cancellation_token.cancelled() => return Ok(()),
-            result = IrohFileTransport::open_authorized(&connection, resource.clone(), authorize) => result?,
+            result = IrohFileTransport::open_authorized(&connection, resource.clone(), authorize) => result,
+        } {
+            Ok(transport) => transport,
+            Err(error) => {
+                self.peer_connections.remove_if_same(peer, &connection);
+                return Err(error);
+            }
         };
         self.require_authorized(&resource, &connection).await?;
         self.file_systems
@@ -193,7 +275,30 @@ impl StorageProtocolHandler {
             Arc::clone(&file_system),
         );
         let catalog = self.run_catalog(&transport, &resource, &connection);
-        let run = transport.clone().run_sync(&file_system, control.clone());
+        let on_verified = match (
+            resource.application_id.parse(),
+            FileSystemId::parse(&resource.filesystem_id),
+        ) {
+            (Ok(application_id), Ok(filesystem_id)) => {
+                let readiness = self.readiness.clone();
+                let owner_subject = resource.owner_subject.clone();
+                let resource_id = filesystem_id.as_uuid();
+                Some(Arc::new(move |watermark: String| {
+                    readiness.record(
+                        &owner_subject,
+                        application_id,
+                        ResourceKind::FileSystem,
+                        resource_id,
+                        watermark,
+                    );
+                }) as Arc<dyn Fn(String) + Send + Sync>)
+            }
+            _ => None,
+        };
+        let run =
+            transport
+                .clone()
+                .run_sync_with_verified(&file_system, control.clone(), on_verified);
         tokio::pin!(run);
         tokio::select! {
             result = &mut run => result.map_err(std::io::Error::other),
@@ -277,7 +382,16 @@ impl StorageProtocolHandler {
                 deletion_handler.require_authorized(&resource, &deletion_connection).await?;
                 let namespace = Namespace { owner_subject: resource.owner_subject.clone(), application_id: resource.application_id.parse().map_err(std::io::Error::other)? };
                 let id = FileSystemId::parse(&resource.filesystem_id).map_err(std::io::Error::other)?;
-                deletion_handler.file_systems.apply_deletion_tombstone(&namespace, id).await.map_err(std::io::Error::other)
+                let applied = deletion_handler.file_systems.apply_deletion_tombstone(&namespace, id).await.map_err(std::io::Error::other);
+                if applied.is_ok() {
+                    deletion_handler.readiness.clear(
+                        &namespace.owner_subject,
+                        namespace.application_id,
+                        ResourceKind::FileSystem,
+                        id.as_uuid(),
+                    );
+                }
+                applied
             }) => result,
         };
         let (transport, resource) = match accepted {
@@ -338,14 +452,35 @@ impl StorageProtocolHandler {
         })
     }
 
+    fn peer_operation_control(
+        &self,
+        resource: IrohResourceDescriptor,
+        filesystem: Arc<FileSystem<EndpointId>>,
+    ) -> OperationControl<EndpointId> {
+        let handler = self.clone();
+        OperationControl::new(move |peer, operation| {
+            let handler = handler.clone();
+            let resource = resource.clone();
+            let filesystem = Arc::clone(&filesystem);
+            Box::pin(async move {
+                handler.authorize_peer(&resource, peer).await
+                    && filesystem_residency::allows(&filesystem, &operation).await
+            })
+        })
+    }
+
     pub(super) async fn authorize(
         &self,
         resource: &IrohResourceDescriptor,
         connection: &Connection,
     ) -> bool {
+        self.authorize_peer(resource, connection.remote_id()).await
+    }
+
+    async fn authorize_peer(&self, resource: &IrohResourceDescriptor, peer: EndpointId) -> bool {
         if self.cancellation_token.is_cancelled()
             || !self.admission.allows()
-            || !self.server.peers().contains(connection.remote_id())
+            || !self.server.peers().contains(peer)
         {
             return false;
         }
@@ -369,7 +504,7 @@ impl StorageProtocolHandler {
         self.authorizer
             .authorize(
                 self.server.endpoint().id(),
-                connection.remote_id(),
+                peer,
                 &ReplicaResource {
                     owner_subject: resource.owner_subject.clone(),
                     application_id: resource.application_id.clone(),
@@ -380,7 +515,7 @@ impl StorageProtocolHandler {
             .await
             && !self.cancellation_token.is_cancelled()
             && self.admission.allows()
-            && self.server.peers().contains(connection.remote_id())
+            && self.server.peers().contains(peer)
             && self
                 .file_systems
                 .require_local_copy(&scope, filesystem_id)
@@ -428,6 +563,65 @@ pub fn descriptor(resource: &ReplicaResource) -> IrohResourceDescriptor {
         filesystem_id: resource.resource_id.clone(),
     }
 }
+#[derive(Clone)]
+struct PeerFileSessionService {
+    handler: StorageProtocolHandler,
+    resource: IrohResourceDescriptor,
+}
+
+impl FileSessionService<EndpointId> for PeerFileSessionService {
+    type Error = std::io::Error;
+    type Handle = IrohFileHandle;
+
+    fn peers(&self) -> Vec<EndpointId> {
+        let local = self.handler.server.endpoint().id();
+        self.handler
+            .server
+            .peers()
+            .ids()
+            .into_iter()
+            .filter(|peer| *peer != local)
+            .collect()
+    }
+
+    async fn open(
+        &self,
+        peer: EndpointId,
+        request: OpenRequest,
+    ) -> Result<Self::Handle, std::io::Error> {
+        const OPEN_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+        let connection = tokio::time::timeout(
+            OPEN_TIMEOUT,
+            self.handler
+                .peer_connections
+                .connect(&self.handler.server, peer, DATA_ALPN),
+        )
+        .await
+        .map_err(std::io::Error::other)??;
+        let result = tokio::time::timeout(OPEN_TIMEOUT, async {
+            let transport = self
+                .handler
+                .open_authorized_transport(&connection, self.resource.clone())
+                .await?;
+            transport.open(peer, request).await
+        })
+        .await
+        .map_err(std::io::Error::other)
+        .and_then(std::convert::identity);
+        if result.is_err() {
+            self.handler
+                .peer_connections
+                .remove_if_same(peer, &connection);
+        }
+        result
+    }
+
+    fn subscribe_file_sessions(&self) -> broadcast::Receiver<SessionRequest<EndpointId>> {
+        let (_, receiver) = broadcast::channel(1);
+        receiver
+    }
+}
+
 struct Namespace {
     owner_subject: String,
     application_id: of_model::id::Id,

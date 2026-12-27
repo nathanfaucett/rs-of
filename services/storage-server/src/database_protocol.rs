@@ -42,7 +42,11 @@ use db::database_transport::DatabaseTransport;
 
 use crate::local_replication_authorizer::{LocalReplicationAuthorizer, ReplicaResource};
 
-use crate::{data_protocol::DATABASE_STREAM_KIND, sync_limits::SESSION_TIMEOUT};
+use crate::{
+    data_protocol::{DATABASE_STREAM_KIND, PeerConnections},
+    replica_readiness::ExchangeTracker,
+    sync_limits::SESSION_TIMEOUT,
+};
 
 type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 const MAX_HANDSHAKE_BYTES: usize = 4096;
@@ -76,7 +80,8 @@ pub(crate) struct DatabaseProtocolHandler {
     authorizer: LocalReplicationAuthorizer,
     databases: Arc<DatabaseRuntime>,
     sessions: Arc<crate::database_sessions::DatabaseSessions>,
-    readiness: crate::replica_readiness::ExchangeTracker,
+    pub(crate) peer_connections: PeerConnections,
+    pub(crate) readiness: ExchangeTracker,
     pub(crate) admission: crate::replication_admission::ReplicationAdmission,
     cancellation_token: CancellationToken,
 }
@@ -86,7 +91,7 @@ impl DatabaseProtocolHandler {
         server: Server,
         authorizer: LocalReplicationAuthorizer,
         databases: Arc<DatabaseRuntime>,
-        readiness: crate::replica_readiness::ExchangeTracker,
+        readiness: ExchangeTracker,
         cancellation_token: CancellationToken,
     ) -> Self {
         Self {
@@ -94,6 +99,7 @@ impl DatabaseProtocolHandler {
             authorizer,
             databases,
             sessions: Arc::default(),
+            peer_connections: PeerConnections::default(),
             readiness,
             admission: crate::replication_admission::ReplicationAdmission::new(
                 cancellation_token.clone(),
@@ -156,8 +162,8 @@ impl DatabaseProtocolHandler {
         subscription: &mut Option<ofdb_sync::ChangeSubscription>,
     ) -> io::Result<()> {
         let connection = self
-            .server
-            .connect_direct_with_alpn(peer, DATA_ALPN)
+            .peer_connections
+            .connect(&self.server, peer, DATA_ALPN)
             .await
             .map_err(io::Error::other)?;
         self.require_authorized(&resource, &connection).await?;
@@ -173,7 +179,13 @@ impl DatabaseProtocolHandler {
             DatabaseKind::Sql => self.databases.is_tombstoned(&namespace, database_id)?,
             DatabaseKind::Kv => self.databases.is_kv_tombstoned(&namespace, database_id)?,
         };
-        let (mut send, mut recv) = connection.open_bi().await.map_err(io::Error::other)?;
+        let (mut send, mut recv) = match connection.open_bi().await {
+            Ok(streams) => streams,
+            Err(error) => {
+                self.peer_connections.remove_if_same(peer, &connection);
+                return Err(io::Error::other(error));
+            }
+        };
         self.require_authorized(&resource, &connection).await?;
         send.write_all(&[DATABASE_STREAM_KIND])
             .await
@@ -362,6 +374,7 @@ impl DatabaseProtocolHandler {
                 if subscription.is_none() {
                     *subscription = sql.sync_changes().ok();
                 }
+                let before = sql.change_watermark().ok().flatten();
                 let work = subscription
                     .as_mut()
                     .map(ofdb_sync::ChangeSubscription::pending);
@@ -396,9 +409,7 @@ impl DatabaseProtocolHandler {
                                 ofdb_sql::history::SyncSelection::Selected { tables, rows }
                             }
                         });
-                let before = sql.change_watermark().ok().flatten();
-                let sync_result = sql
-                    .history_session()
+                sql.history_session()
                     .exchange_selected(
                         &mut transport,
                         &SessionConfig::default(),
@@ -410,10 +421,7 @@ impl DatabaseProtocolHandler {
                     .map_err(sql_sync_error)?;
                 let after = sql.change_watermark().ok().flatten();
                 if let Some(after) = after
-                    && (sync_result.received_units > 0
-                        || sync_result.received_changes > 0
-                        || sync_result.received_snapshots > 0
-                        || before.as_deref() == Some(after.as_str()))
+                    && before.as_deref() == Some(after.as_str())
                 {
                     self.readiness.record(
                         &scope.owner_subject,
@@ -436,6 +444,7 @@ impl DatabaseProtocolHandler {
                 if subscription.is_none() {
                     *subscription = kv.sync_changes().ok();
                 }
+                let before = kv.change_watermark();
                 let work = subscription
                     .as_mut()
                     .map(ofdb_sync::ChangeSubscription::pending);
@@ -458,7 +467,9 @@ impl DatabaseProtocolHandler {
                 )
                 .await
                 .map_err(kv_sync_error)?;
-                if let Some(after) = kv.change_watermark() {
+                if let Some(after) = kv.change_watermark()
+                    && before.as_deref() == Some(after.as_str())
+                {
                     self.readiness.record(
                         &scope.owner_subject,
                         scope.application_id,

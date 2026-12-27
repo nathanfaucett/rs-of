@@ -58,7 +58,12 @@ pub struct ResourceState {
     pub file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
     pub metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints,
     pub native_policy: super::native_policy::NativePolicyState,
-    pub readiness: crate::replica_readiness::ExchangeTracker,
+    #[cfg(feature = "network")]
+    pub(crate) joined_policy: Option<(
+        EndpointId,
+        crate::local_replication_authorizer::LocalReplicationAuthorizer,
+    )>,
+    pub(crate) readiness: crate::replica_readiness::ExchangeTracker,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -155,6 +160,8 @@ pub(crate) fn resource_router_with_readiness(
         file_systems,
         metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints::default(),
         native_policy: super::native_policy::NativePolicyState::default(),
+        #[cfg(feature = "network")]
+        joined_policy: None,
         readiness,
     };
     let mut router = Router::new()
@@ -986,6 +993,12 @@ pub async fn delete_file_system(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     authorize_response(&state, &headers, &scope, "storage:filesystems", true).await?;
     if deleted {
+        state.readiness.clear(
+            &access.owner.user_sub,
+            access.owner.application_id,
+            kind,
+            filesystem_id.as_uuid(),
+        );
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(StatusCode::NOT_FOUND)

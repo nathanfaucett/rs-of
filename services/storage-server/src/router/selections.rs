@@ -120,8 +120,7 @@ pub async fn list_selections(
         {
             let status = if is_local_device {
                 crate::replica_readiness::inspect_local_selection(
-                    &state.readiness,
-                    databases,
+                    &state,
                     &scope,
                     selection.resource_kind,
                     selection.resource_id,

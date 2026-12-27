@@ -11,16 +11,109 @@
     clippy::renamed_function_params,
     reason = "trait impl parameter names differ from default"
 )]
-use std::{io, pin::Pin, sync::Arc};
+use std::{
+    collections::BTreeMap,
+    io,
+    pin::Pin,
+    sync::{Arc, Mutex, OnceLock, Weak},
+};
 
 use iroh::{
+    EndpointId,
     endpoint::{Connection, RecvStream, SendStream},
     protocol::{AcceptError, ProtocolHandler},
 };
+use iroh_chain::Server;
 use tokio::{select, task::JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::{database_protocol::DatabaseProtocolHandler, storage_protocol::StorageProtocolHandler};
+
+#[derive(Clone, Default)]
+pub(crate) struct PeerConnections {
+    connections: Arc<Mutex<BTreeMap<EndpointId, Connection>>>,
+    handler: Arc<OnceLock<Weak<DataProtocolHandler>>>,
+}
+
+impl PeerConnections {
+    pub(crate) fn set_handler(&self, handler: &Arc<DataProtocolHandler>) {
+        assert!(self.handler.set(Arc::downgrade(handler)).is_ok());
+    }
+
+    fn insert(&self, peer: EndpointId, connection: Connection) {
+        self.connections
+            .lock()
+            .expect("peer connections lock poisoned")
+            .insert(peer, connection);
+    }
+
+    pub(crate) fn get(&self, server: &Server, peer: EndpointId) -> Option<Connection> {
+        if !server.peers().contains(peer) {
+            self.connections
+                .lock()
+                .expect("peer connections lock poisoned")
+                .remove(&peer);
+            return None;
+        }
+        let mut connections = self
+            .connections
+            .lock()
+            .expect("peer connections lock poisoned");
+        match connections.get(&peer) {
+            Some(connection) if connection.close_reason().is_none() => Some(connection.clone()),
+            Some(_) => {
+                connections.remove(&peer);
+                None
+            }
+            None => None,
+        }
+    }
+
+    pub(crate) fn remove_if_same(&self, peer: EndpointId, connection: &Connection) {
+        let mut connections = self
+            .connections
+            .lock()
+            .expect("peer connections lock poisoned");
+        if connections
+            .get(&peer)
+            .is_some_and(|existing| existing.stable_id() == connection.stable_id())
+        {
+            connections.remove(&peer);
+        }
+    }
+
+    pub(crate) async fn connect(
+        &self,
+        server: &Server,
+        peer: EndpointId,
+        alpn: &[u8],
+    ) -> io::Result<Connection> {
+        if !server.peers().contains(peer) {
+            self.connections
+                .lock()
+                .expect("peer connections lock poisoned")
+                .remove(&peer);
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "endpoint is not allowed",
+            ));
+        }
+        if let Some(connection) = self.get(server, peer) {
+            return Ok(connection);
+        }
+        let connection = server.connect_direct_with_alpn(peer, alpn).await?;
+        self.insert(peer, connection.clone());
+        if let Some(handler) = self.handler.get().and_then(Weak::upgrade) {
+            let connection = connection.clone();
+            tokio::spawn(async move {
+                if let Err(error) = handler.accept(connection).await {
+                    log::debug!("outbound peer data session ended: {error}");
+                }
+            });
+        }
+        Ok(connection)
+    }
+}
 
 pub(crate) const DATABASE_STREAM_KIND: u8 = 1;
 pub(crate) const FILESYSTEM_STREAM_KIND: u8 = crate::filesystem_transport::FILESYSTEM_STREAM_KIND;
@@ -72,12 +165,16 @@ impl DataProtocolHandler {
 
 impl ProtocolHandler for DataProtocolHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
+        let peer = connection.remote_id();
+        let connections = &self.file_system.peer_connections;
+        connections.insert(peer, connection.clone());
         let mut streams = JoinSet::new();
-        loop {
+        let result = loop {
             let (send, mut recv) = select! {
                 () = self.cancellation_token.cancelled() => {
+                    connection.close(0_u32.into(), b"Storage shutdown");
                     streams.shutdown().await;
-                    return Ok(());
+                    break Ok(());
                 },
                 result = streams.join_next(), if !streams.is_empty() => {
                     if let Some(Err(error)) = result {
@@ -89,7 +186,7 @@ impl ProtocolHandler for DataProtocolHandler {
                     Ok(stream) => stream,
                     Err(error) => {
                         streams.shutdown().await;
-                        return Err(error.into());
+                        break Err(error.into());
                     }
                 },
             };
@@ -119,7 +216,9 @@ impl ProtocolHandler for DataProtocolHandler {
                     } => {}
                 }
             });
-        }
+        };
+        connections.remove_if_same(peer, &connection);
+        result
     }
 }
 

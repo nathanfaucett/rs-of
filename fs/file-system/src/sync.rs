@@ -107,15 +107,15 @@ where
         if has_content {
             return Ok(());
         }
-        self.fetch_entry(&entry, peer).await
-    }
-
-    async fn fetch_entry(&self, entry: &Entry<PeerId>, peer: Option<PeerId>) -> Result<(), Error> {
-        let revision = entry.meta.revision;
         let provider = match peer {
             Some(peer) => peer,
             None => self.provider(&entry.meta)?,
         };
+        self.fetch_entry(&entry, provider).await
+    }
+
+    async fn fetch_entry(&self, entry: &Entry<PeerId>, provider: PeerId) -> Result<(), Error> {
+        let revision = entry.meta.revision;
         let admission = RemoteOperation::PublishContent {
             file_id: entry.meta.file_id,
             revision,
@@ -175,6 +175,24 @@ where
         if residency == Residency::Passthrough {
             return self.file_system.set_residency(path, residency).await;
         }
+        let entries = self.materialize_content(path).await?;
+        // Recheck under the execution lock: transfers must not hold it across network I/O.
+        self.wait(async {
+            self.file_system
+                .access()
+                .await?
+                .set_residency_checked(path, residency, Some(&entries), || Ok(()))
+                .await
+        })
+        .await?
+    }
+
+    /// Fetches missing current revisions for a path and its descendants.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if a revision changes, no peer can serve it, or storage fails.
+    pub async fn materialize_content(&self, path: &str) -> Result<Vec<Entry<PeerId>>, Error> {
         let entries = self
             .wait(async {
                 self.file_system
@@ -196,18 +214,25 @@ where
                     })
                     .await??
             {
-                self.fetch_entry(entry, None).await?;
+                let mut peers = self.transport.peers();
+                peers.sort_by_key(|peer| !entry.meta.providers.contains(peer));
+                let mut result = Err(Error::NoReachableProvider);
+                for peer in peers {
+                    match self.fetch_entry(entry, peer).await {
+                        Ok(()) => {
+                            result = Ok(());
+                            break;
+                        }
+                        Err(error @ (Error::Cancelled | Error::StaleRevision)) => {
+                            return Err(error);
+                        }
+                        Err(error) => result = Err(error),
+                    }
+                }
+                result?;
             }
         }
-        // Recheck under the execution lock: transfers must not hold it across network I/O.
-        self.wait(async {
-            self.file_system
-                .access()
-                .await?
-                .set_residency_checked(path, residency, Some(&entries), || Ok(()))
-                .await
-        })
-        .await?
+        Ok(entries)
     }
 
     /// Runs synchronization until cancellation or channel closure.

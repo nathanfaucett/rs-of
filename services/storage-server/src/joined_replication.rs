@@ -51,7 +51,7 @@ pub struct JoinedReplication {
 }
 
 impl JoinedReplication {
-    /// Runs native SQL replication, without mounting application or authority routes.
+    /// Runs native replication and publishes the Joined Node application routes.
     pub async fn run(
         self,
         database: &EmbeddedDatabase,
@@ -105,13 +105,14 @@ impl JoinedReplication {
                 async move { result }
             }
         });
+        let readiness = crate::replica_readiness::ExchangeTracker::default();
         let mut runtime = StorageReplicationRuntime::start(
             server.clone(),
-            authorizer,
+            authorizer.clone(),
             None,
             Arc::clone(&databases),
-            filesystems,
-            crate::replica_readiness::ExchangeTracker::default(),
+            Arc::clone(&filesystems),
+            readiness.clone(),
             shutdown.clone(),
         );
         let (changes, receiver) = watch::channel(());
@@ -119,8 +120,17 @@ impl JoinedReplication {
         runtime.start_sync(shutdown.clone())?;
         #[cfg(feature = "sync")]
         let application = {
-            let (router, retained) = application::router(&self, database.clone(), databases)?;
-            publish_application(router);
+            let (router, retained) =
+                application::router(&self, database.clone(), Arc::clone(&databases))?;
+            let local_storage = application::storage_routes(
+                &self,
+                retained.clone(),
+                databases,
+                filesystems,
+                readiness,
+                authorizer,
+            );
+            publish_application(router.merge(local_storage));
             retained
         };
         #[cfg(not(feature = "sync"))]
@@ -170,6 +180,15 @@ impl JoinedReplication {
                     Ok(addr) => {
                         addresses.set_endpoint_info(addr);
                         server.peers().replace(Some(accepting));
+                        let connection = tokio::select! {
+                            () = shutdown.cancelled() => break,
+                            result = runtime.connect_peer(accepting) => result,
+                        };
+                        if let Err(error) = connection {
+                            log::debug!(
+                                "Joined accepting endpoint connection unavailable: {error}"
+                            );
+                        }
                     }
                     Err(error) => {
                         log::debug!("Joined accepting endpoint address unavailable: {error}");

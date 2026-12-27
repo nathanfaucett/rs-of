@@ -1,6 +1,6 @@
 # Native Storage replication lifecycle
 
-This document describes low-level native replication behavior, not qualification of every deployment or convergence case. Storage-owned SQL, KV, and filesystem Selection are implemented. Focused runtime coverage exercises connected-peer SQL/KV replication, local filesystem namespace isolation/deselection/Residency boundaries, and Storage-authorized connected-peer filesystem metadata exchange. Broader filesystem synchronization, offline convergence, and complete revocation are not qualified. Target ownership and current limits are in [Storage design](../storage-service/docs/design.md).
+Storage owns native replication for selected SQL, KV, and filesystem Resources. The runtime checks current policy before exchange and uses owner history to recover pending work after restart.
 
 ## Low-level runtime mechanisms
 
@@ -10,7 +10,7 @@ Each admitted peer and selected Resource has its own worker. A SQL or KV exchang
 
 A per-peer, kind, and Resource ID session gate serializes incoming and outgoing database sessions. Simultaneous initiation yields to the lower endpoint ID. Incoming work queues rather than being rejected merely because outbound work is active.
 
-Each selected filesystem has a metadata worker. Filesystem content and Residency reads use separate authorized paths. Metadata completion alone does not prove that all content is present locally.
+Each selected filesystem has a metadata worker. A Full Residency request fetches missing revisions through authorized peers, checks their content, and rechecks access before saving the mode. If a fetch fails, the prior rule stays in effect. A retry can reuse verified bytes from the earlier attempt.
 
 ## Restart and delivery
 
@@ -24,7 +24,7 @@ A policy invalidation fences accepted streams and outbound work before a new adm
 
 Handshake admission, endpoint allowlisting, and queued bytes do not authorize later mutation. Transport, frame, send, receive, and apply paths recheck current trusted policy at their execution boundaries. An admitted operation may finish; learned denial blocks later operations.
 
-The Device API does not expose Resource Selection. Storage owns SQL, KV, and filesystem Selection. The Management app shows desired Selection separately from Resource access, local Residency, and Replica readiness, which is not reported. Device revocation stops later authorized work when learned, but does not transfer Resource ownership or remotely erase copies.
+The Device API does not expose Resource Selection. Storage owns SQL, KV, and filesystem Selection. Management shows readiness for the Node that serves the Selection request. A remote Device has unknown readiness. An unchanged local state through a successful exchange can report synchronized. A Full filesystem also requires locally readable current file revisions. Passthrough requires a reachable provider. Learned Device revocation stops later authorized work.
 
 ## Host requirements and limits
 

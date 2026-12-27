@@ -22,6 +22,7 @@ use crate::{
     device_client::DeviceClient,
     idp_client::IdpClient,
     local_replication_authorizer::LocalReplicationAuthorizer,
+    replica_readiness::ExchangeTracker,
     replication_runtime::StorageReplicationRuntime,
     router::{
         openapi_router::openapi_router, resources::resource_router_with_readiness,
@@ -398,7 +399,7 @@ fn build_runtime_inner(
         }
         _ => None,
     };
-    let readiness = crate::replica_readiness::ExchangeTracker::default();
+    let readiness = ExchangeTracker::default();
     let replication = match (server, authorizer, file_systems.clone()) {
         (Some(server), Some(authorizer), Some(file_systems)) => {
             Some(StorageReplicationRuntime::start(
