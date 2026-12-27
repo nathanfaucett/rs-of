@@ -101,19 +101,17 @@ pub fn storage_routes(
     use crate::router::{residency, resources::ResourceState};
 
     let local = config.key.public();
-    let resources = ResourceState {
-        router: RouterState::new("", local.to_string()).with_idp_client(issuer_verifier(
+    let mut resources = ResourceState::new(
+        RouterState::new("", local.to_string()).with_idp_client(issuer_verifier(
             config,
             "storage:filesystems",
             retained,
         )),
-        databases: Some(databases),
-        file_systems: Some(file_systems),
-        metadata_checkpoints: Default::default(),
-        native_policy: Default::default(),
-        joined_policy: Some((local, authorizer)),
+        Some(databases),
+        Some(file_systems),
         readiness,
-    };
+    );
+    resources.joined_policy = Some((local, authorizer));
     Router::new()
         .route(
             "/storage/filesystems/{filesystem_id}/residency",

@@ -963,6 +963,7 @@ where
                 .await
         }
         .map_err(|error| error.to_string())?;
+        drop(resources);
         Ok(Some(Arc::new(file_system)))
     }
 

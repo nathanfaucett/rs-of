@@ -66,6 +66,26 @@ pub struct ResourceState {
     pub(crate) readiness: crate::replica_readiness::ExchangeTracker,
 }
 
+impl ResourceState {
+    pub(crate) fn new(
+        router: RouterState,
+        databases: Option<Arc<DatabaseRuntime>>,
+        file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
+        readiness: crate::replica_readiness::ExchangeTracker,
+    ) -> Self {
+        Self {
+            router,
+            databases,
+            file_systems,
+            metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints::default(),
+            native_policy: super::native_policy::NativePolicyState::default(),
+            #[cfg(feature = "network")]
+            joined_policy: None,
+            readiness,
+        }
+    }
+}
+
 #[derive(Debug, Eq, PartialEq)]
 pub struct StorageNamespace {
     pub(super) user_sub: String,
@@ -154,16 +174,7 @@ pub(crate) fn resource_router_with_readiness(
     file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
     readiness: crate::replica_readiness::ExchangeTracker,
 ) -> Router {
-    let state = ResourceState {
-        router,
-        databases,
-        file_systems,
-        metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints::default(),
-        native_policy: super::native_policy::NativePolicyState::default(),
-        #[cfg(feature = "network")]
-        joined_policy: None,
-        readiness,
-    };
+    let state = ResourceState::new(router, databases, file_systems, readiness);
     let mut router = Router::new()
         .merge(super::grants::router())
         .route("/storage/catalog/resources", get(list_storage_inventory))
