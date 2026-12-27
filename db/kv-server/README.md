@@ -14,14 +14,14 @@ database file in one process at a time. The adapter uses the existing KV value,
 expiry, generation, tombstone, and history formats. Existing KV files require no
 conversion.
 
-| Command | Behavior |
-| --- | --- |
-| `PING [message]` | Returns PONG or the message. |
-| `GET key` | Returns Blob or UTF-8 Text bytes. Missing and expired keys return null. Other KV values return `WRONGTYPE`. |
-| `SET key value [EX seconds\|PX milliseconds]` | Stores binary-safe Blob bytes. Replaces the entire value and clears any previous expiry unless an expiry is supplied. |
-| `DEL key [key ...]` | Tombstones visible keys of any type and returns their count. Missing, expired, and duplicate keys do not add to the count. |
-| `SCAN 0` | Returns cursor `0` and all visible UTF-8 keys in key order if the scan fits its budget. |
-| `MULTI`, `EXEC`, `DISCARD` | Queues supported commands, executes them in one KV transaction, or discards the queue. |
+| Command                                       | Behavior                                                                                                                   |
+| --------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `PING [message]`                              | Returns PONG or the message.                                                                                               |
+| `GET key`                                     | Returns Blob or UTF-8 Text bytes. Missing and expired keys return null. Other KV values return `WRONGTYPE`.                |
+| `SET key value [EX seconds\|PX milliseconds]` | Stores binary-safe Blob bytes. Replaces the entire value and clears any previous expiry unless an expiry is supplied.      |
+| `DEL key [key ...]`                           | Tombstones visible keys of any type and returns their count. Missing, expired, and duplicate keys do not add to the count. |
+| `SCAN 0`                                      | Returns cursor `0` and all visible UTF-8 keys in key order if the scan fits its budget.                                    |
+| `MULTI`, `EXEC`, `DISCARD`                    | Queues supported commands, executes them in one KV transaction, or discards the queue.                                     |
 
 The server applies expiry through the KV clock at the start of each command or
 batch. Expiry hides data without a tombstone. Explicit deletion and recreation
@@ -57,3 +57,58 @@ Run the TCP acceptance test with a Redis CLI available on the test host.
 ```sh
 OF_TEST_REDIS_CLI=redis-cli cargo test -p ofdb-kv-server-cli --test redis -- --ignored
 ```
+
+## Docker
+
+The `ofdb-kv-server` Docker image (target `ofdb-kv-server` in the root `Dockerfile`) builds `kv-server-cli` with the `redb` and `server` features enabled. It exposes the database on port `8080` and accepts the `--redis` flag to serve the RESP2 subset.
+
+Because `serve_redis` binds to loopback only, the container must use **host networking** (`--network host`) so that clients on the same machine can reach `127.0.0.1:6379`.
+
+```sh
+docker run --rm --network host \
+  -v kv-data:/app/data \
+  ghcr.io/nathanfaucett/rs-of/ofdb-kv-server:main \
+  --database /app/data/ofdb.redb \
+  --address 127.0.0.1:6379 \
+  --redis
+```
+
+Or with docker compose (host networking):
+
+```yaml
+services:
+  kv-redis:
+    image: ghcr.io/nathanfaucett/rs-of/ofdb-kv-server:main
+    build:
+      context: .
+      dockerfile: Dockerfile
+      target: ofdb-kv-server
+    network_mode: host
+    environment:
+      OFDB_DATA: /app/data/ofdb.redb
+    volumes:
+      - kv-data:/app/data
+    command:
+      - --database
+      - /app/data/ofdb.redb
+      - --address
+      - 127.0.0.1:6379
+      - --redis
+```
+
+Clients on the host can then use any Redis client:
+
+```sh
+redis-cli -h 127.0.0.1 -p 6379 PING
+redis-cli -h 127.0.0.1 -p 6379 SET greeting hello
+redis-cli -h 127.0.0.1 -p 6379 GET greeting
+```
+
+### Limitations
+
+- No handshake commands (`HELLO`, `AUTH`, `SELECT`, `CLIENT SETINFO`) are supported; configure your client to skip them.
+- No pubsub, blocking ops, WATCH, Lua, or server info.
+- 64 KiB values, 1 KiB UTF-8 keys, 16 args, 8 commands per transaction.
+- Expiry, SCAN patterns, and COUNT hints are unsupported.
+
+The subset excludes RESP3 negotiation, authentication, database selection, WATCH, Lua, clustering, eviction, Redis replication, and collection operations.
