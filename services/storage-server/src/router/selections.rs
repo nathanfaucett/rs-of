@@ -5,12 +5,15 @@ use axum::{
 };
 use of_model::{
     contract::{principal_type::PrincipalType, token_type::TokenType, token_use::TokenUse},
+    device::contract::device_endpoint_identity::DeviceEndpointIdentity,
     id::Id,
     idp::contract::permission_evaluation::{
         IdentityAction, IdentityResource, MANAGEMENT_APPLICATION_URI, PermissionEvaluationRequest,
         PermissionSubject, PermissionTarget,
     },
-    server::storage::selection::{Selection, SelectionListResponse, SelectionQuery},
+    server::storage::selection::{
+        ReplicaReadiness, Selection, SelectionListResponse, SelectionQuery, SelectionReadiness,
+    },
     storage::resource_catalog::ResourceKind,
 };
 
@@ -92,7 +95,9 @@ pub async fn list_selections(
 ) -> Result<Json<SelectionListResponse>, StatusCode> {
     validate_query(&query)?;
     let actor = management_actor(&state, &headers).await?;
-    require_device(&state, query.device_id).await?;
+    let initial_device = require_device(&state, query.device_id).await?;
+    let is_local_device = !state.router.endpoint_id.is_empty()
+        && initial_device.endpoint_id == state.router.endpoint_id;
     let scope = scope(query.user_id, query.application_id)?;
     let databases = state
         .databases
@@ -103,6 +108,7 @@ pub async fn list_selections(
         .list(query.device_id, &scope)
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     let mut items = Vec::with_capacity(selections.len());
+    let mut readiness = Vec::with_capacity(selections.len());
     for selection in selections {
         if has_resource(
             &state,
@@ -112,12 +118,32 @@ pub async fn list_selections(
         )
         .await?
         {
+            let status = if is_local_device {
+                crate::replica_readiness::inspect_local_selection(
+                    &state.readiness,
+                    databases,
+                    &scope,
+                    selection.resource_kind,
+                    selection.resource_id,
+                )
+                .await
+            } else {
+                ReplicaReadiness::Unknown
+            };
+            readiness.push(SelectionReadiness {
+                resource_kind: selection.resource_kind,
+                resource_id: selection.resource_id,
+                readiness: status,
+            });
             items.push(selection);
         }
     }
     require_management_permission(&state, actor).await?;
-    require_device(&state, query.device_id).await?;
-    Ok(Json(SelectionListResponse { items }))
+    let final_device = require_device(&state, query.device_id).await?;
+    if final_device.endpoint_id != initial_device.endpoint_id {
+        return Err(StatusCode::FORBIDDEN);
+    }
+    Ok(Json(SelectionListResponse { items, readiness }))
 }
 
 #[utoipa::path(
@@ -186,6 +212,12 @@ pub async fn delete_selection(
             false,
         )
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    state.readiness.clear(
+        &scope.user_sub,
+        scope.application_id,
+        selection.resource_kind,
+        selection.resource_id,
+    );
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -256,7 +288,10 @@ async fn require_management_permission(state: &ResourceState, actor: Id) -> Resu
     }
 }
 
-async fn require_device(state: &ResourceState, device_id: Id) -> Result<(), StatusCode> {
+async fn require_device(
+    state: &ResourceState,
+    device_id: Id,
+) -> Result<DeviceEndpointIdentity, StatusCode> {
     let device = state
         .router
         .device_client
@@ -270,7 +305,7 @@ async fn require_device(state: &ResourceState, device_id: Id) -> Result<(), Stat
             DeviceIdentityFailure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
         })?;
     if device.admin_allowed {
-        Ok(())
+        Ok(device)
     } else {
         Err(StatusCode::FORBIDDEN)
     }
@@ -302,7 +337,7 @@ async fn has_resource(
                 .file_systems
                 .as_ref()
                 .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-                .list_resources(scope)
+                .list_registered_resources(scope)
                 .await
                 .map(|resources| resources.iter().any(|resource| resource.id == id))
                 .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)

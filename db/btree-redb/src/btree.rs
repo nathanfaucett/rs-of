@@ -68,9 +68,11 @@ where
     fn get(&self, key: &K) -> impl Future<Output = BTreeResult<Option<V>>> {
         ready((|| {
             let db = self.db.begin_read().map_err(BTreeError::custom)?;
-            let table = db
-                .open_table(table_definition::<K, V>(&self.name))
-                .map_err(BTreeError::custom)?;
+            let table = match db.open_table(table_definition::<K, V>(&self.name)) {
+                Ok(table) => table,
+                Err(redb::TableError::TableDoesNotExist(_)) if self.shared => return Ok(None),
+                Err(error) => return Err(BTreeError::custom(error)),
+            };
             let Some(guard) = table
                 .get(Key::new(key.clone()))
                 .map_err(BTreeError::custom)?
@@ -88,9 +90,14 @@ where
     {
         stream!({
             let db = self.db.begin_read().map_err(BTreeError::custom)?;
-            let table = db
-                .open_table(table_definition::<K, V>(&self.name))
-                .map_err(BTreeError::custom)?;
+            let table = match db.open_table(table_definition::<K, V>(&self.name)) {
+                Ok(table) => table,
+                Err(redb::TableError::TableDoesNotExist(_)) if self.shared => return,
+                Err(error) => {
+                    yield Err(BTreeError::custom(error));
+                    return;
+                }
+            };
 
             let mapped_range = Key::range(range);
             let results = table.range(mapped_range).map_err(BTreeError::custom)?;
@@ -107,9 +114,11 @@ where
     fn is_empty(&self) -> impl Future<Output = BTreeResult<bool>> {
         ready((|| {
             let db = self.db.begin_read().map_err(BTreeError::custom)?;
-            let table = db
-                .open_table(table_definition::<K, V>(&self.name))
-                .map_err(BTreeError::custom)?;
+            let table = match db.open_table(table_definition::<K, V>(&self.name)) {
+                Ok(table) => table,
+                Err(redb::TableError::TableDoesNotExist(_)) if self.shared => return Ok(true),
+                Err(error) => return Err(BTreeError::custom(error)),
+            };
             table.is_empty().map_err(BTreeError::custom)
         })())
     }

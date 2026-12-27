@@ -20,6 +20,13 @@ import {
     SelectionToJSON,
     SelectionToJSONTyped,
 } from './Selection.js';
+import type { SelectionReadiness } from './SelectionReadiness.js';
+import {
+    SelectionReadinessFromJSON,
+    SelectionReadinessFromJSONTyped,
+    SelectionReadinessToJSON,
+    SelectionReadinessToJSONTyped,
+} from './SelectionReadiness.js';
 
 /**
  * 
@@ -31,6 +38,10 @@ export interface SelectionListResponse {
      * 
      */
     items: Array<Selection>;
+    /**
+     * 
+     */
+    readiness: Array<SelectionReadiness>;
 }
 
 /**
@@ -38,6 +49,7 @@ export interface SelectionListResponse {
  */
 export function instanceOfSelectionListResponse(value: object): value is SelectionListResponse {
     if (!('items' in value) || value['items'] === undefined) return false;
+    if (!('readiness' in value) || value['readiness'] === undefined) return false;
     return true;
 }
 
@@ -52,6 +64,7 @@ export function SelectionListResponseFromJSONTyped(json: any, ignoreDiscriminato
     return {
         
         'items': ((json['items'] as Array<any>).map(SelectionFromJSON)),
+        'readiness': ((json['readiness'] as Array<any>).map(SelectionReadinessFromJSON)),
     };
 }
 
@@ -67,6 +80,7 @@ export function SelectionListResponseToJSONTyped(value?: SelectionListResponse |
     return {
         
         'items': ((value['items'] as Array<any>).map(SelectionToJSON)),
+        'readiness': ((value['readiness'] as Array<any>).map(SelectionReadinessToJSON)),
     };
 }
 

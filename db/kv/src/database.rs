@@ -50,6 +50,8 @@ pub enum Storage {
 pub struct Database {
     pub(super) storage: Storage,
     #[cfg(feature = "sync")]
+    change_epoch: Uuid,
+    #[cfg(feature = "sync")]
     changes: Option<btree::ChangeSignal>,
 }
 
@@ -174,9 +176,19 @@ impl Database {
         self.changes.as_ref().map(btree::ChangeSignal::revision)
     }
 
+    /// Returns an opaque process-local watermark for this KV database.
+    #[cfg(feature = "sync")]
+    #[must_use]
+    pub fn change_watermark(&self) -> Option<String> {
+        self.change_revision()
+            .map(|rev| format!("{}:{rev}", self.change_epoch))
+    }
+
     pub(crate) fn clone_shared(&self) -> Self {
         Self {
             storage: self.storage.clone(),
+            #[cfg(feature = "sync")]
+            change_epoch: self.change_epoch,
             #[cfg(feature = "sync")]
             changes: self.changes.clone(),
         }
@@ -202,6 +214,8 @@ impl Database {
         Ok(Self {
             storage: Storage::IndexedDb(store),
             #[cfg(feature = "sync")]
+            change_epoch: Uuid::now_v7(),
+            #[cfg(feature = "sync")]
             changes,
         })
     }
@@ -213,6 +227,8 @@ impl Database {
         let changes = Some(store.change_signal().clone());
         Self {
             storage: Storage::Memory(store),
+            #[cfg(feature = "sync")]
+            change_epoch: Uuid::now_v7(),
             #[cfg(feature = "sync")]
             changes,
         }
@@ -236,6 +252,8 @@ impl Database {
         let changes = Some(resource.inspect(|store| store.change_signal().clone())?);
         Ok(Self {
             storage: Storage::Redb(resource),
+            #[cfg(feature = "sync")]
+            change_epoch: Uuid::now_v7(),
             #[cfg(feature = "sync")]
             changes,
         })
@@ -326,6 +344,8 @@ impl Database {
                 NativeResource::new(path, store)
                     .map_err(|error| Error::from(btree::BTreeError::custom(error)))?,
             ),
+            #[cfg(feature = "sync")]
+            change_epoch: Uuid::now_v7(),
             #[cfg(feature = "sync")]
             changes,
         })

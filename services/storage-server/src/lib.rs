@@ -108,6 +108,7 @@ pub mod joined_replication;
 mod local_replication_authorizer;
 #[cfg(feature = "network")]
 mod provisioning;
+mod replica_readiness;
 #[cfg(feature = "network")]
 mod replication_admission;
 #[cfg(feature = "network")]

@@ -31,6 +31,7 @@ use iroh_chain::{DATA_ALPN, Server};
 
 use of_model::storage::database_resource::DatabaseId;
 use of_model::storage::namespace::StorageNamespace;
+use of_model::storage::resource_catalog::ResourceKind;
 use ofdb_sql::{SessionConfig, SyncRole, SyncTransport};
 use serde::{Deserialize, Serialize};
 use storage_service::database_runtime::DatabaseRuntime;
@@ -75,6 +76,7 @@ pub(crate) struct DatabaseProtocolHandler {
     authorizer: LocalReplicationAuthorizer,
     databases: Arc<DatabaseRuntime>,
     sessions: Arc<crate::database_sessions::DatabaseSessions>,
+    readiness: crate::replica_readiness::ExchangeTracker,
     pub(crate) admission: crate::replication_admission::ReplicationAdmission,
     cancellation_token: CancellationToken,
 }
@@ -84,6 +86,7 @@ impl DatabaseProtocolHandler {
         server: Server,
         authorizer: LocalReplicationAuthorizer,
         databases: Arc<DatabaseRuntime>,
+        readiness: crate::replica_readiness::ExchangeTracker,
         cancellation_token: CancellationToken,
     ) -> Self {
         Self {
@@ -91,6 +94,7 @@ impl DatabaseProtocolHandler {
             authorizer,
             databases,
             sessions: Arc::default(),
+            readiness,
             admission: crate::replication_admission::ReplicationAdmission::new(
                 cancellation_token.clone(),
             ),
@@ -130,16 +134,18 @@ impl DatabaseProtocolHandler {
         };
         let id = resource.database_id.parse().map_err(io::Error::other)?;
         match resource.kind {
-            DatabaseKind::Sql => self
-                .databases
-                .open_selected(&scope, id)?
-                .map(|database| database.sync_changes())
-                .transpose(),
-            DatabaseKind::Kv => self
-                .databases
-                .open_kv_selected(&scope, id)?
-                .map(|database| database.sync_changes())
-                .transpose(),
+            DatabaseKind::Sql => match self.databases.open_existing_for_pull(&scope, id) {
+                Ok(Some(database)) => database.sync_changes().map(Some),
+                Ok(None) => Ok(None),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            },
+            DatabaseKind::Kv => match self.databases.open_kv_existing(&scope, id) {
+                Ok(Some(database)) => database.sync_changes().map(Some),
+                Ok(None) => Ok(None),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            },
         }
     }
 
@@ -287,8 +293,24 @@ impl DatabaseProtocolHandler {
                 if handshake.deleted {
                     self.require_authorized(&handshake.resource, &connection).await?;
                     match handshake.resource.kind {
-                        DatabaseKind::Sql => self.databases.apply_tombstone(&namespace, database_id)?,
-                        DatabaseKind::Kv => self.databases.apply_kv_tombstone(&namespace, database_id)?,
+                        DatabaseKind::Sql => {
+                            self.databases.apply_tombstone(&namespace, database_id)?;
+                            self.readiness.clear(
+                                &namespace.owner_subject,
+                                namespace.application_id,
+                                ResourceKind::Sql,
+                                database_id,
+                            );
+                        }
+                        DatabaseKind::Kv => {
+                            self.databases.apply_kv_tombstone(&namespace, database_id)?;
+                            self.readiness.clear(
+                                &namespace.owner_subject,
+                                namespace.application_id,
+                                ResourceKind::Kv,
+                                database_id,
+                            );
+                        }
                     }
                     self.require_authorized(&handshake.resource, &connection).await?;
                     return write_frame(&mut send, b"OK").await;
@@ -374,7 +396,8 @@ impl DatabaseProtocolHandler {
                                 ofdb_sql::history::SyncSelection::Selected { tables, rows }
                             }
                         });
-                let result = sql
+                let before = sql.change_watermark().ok().flatten();
+                let sync_result = sql
                     .history_session()
                     .exchange_selected(
                         &mut transport,
@@ -384,14 +407,26 @@ impl DatabaseProtocolHandler {
                         || check_apply(authorize.clone(), self.cancellation_token.clone()),
                     )
                     .await
-                    .map(std::mem::drop)
-                    .map_err(sql_sync_error);
-                if result.is_ok()
-                    && let (Some(subscription), Some(work)) = (subscription.as_mut(), work.as_ref())
+                    .map_err(sql_sync_error)?;
+                let after = sql.change_watermark().ok().flatten();
+                if let Some(after) = after
+                    && (sync_result.received_units > 0
+                        || sync_result.received_changes > 0
+                        || sync_result.received_snapshots > 0
+                        || before.as_deref() == Some(after.as_str()))
                 {
+                    self.readiness.record(
+                        &scope.owner_subject,
+                        scope.application_id,
+                        ResourceKind::Sql,
+                        id,
+                        after,
+                    );
+                }
+                if let (Some(subscription), Some(work)) = (subscription.as_mut(), work.as_ref()) {
                     subscription.acknowledge(work);
                 }
-                result
+                Ok(())
             }
             DatabaseKind::Kv => {
                 let kv = self
@@ -412,25 +447,30 @@ impl DatabaseProtocolHandler {
                     SyncRole::Initiator => ofdb_kv::history::SyncRole::Initiator,
                     SyncRole::Responder => ofdb_kv::history::SyncRole::Responder,
                 };
-                let result = kv
-                    .exchange_history_selected(
-                        &mut KvAuthorizedTransport {
-                            transport: &mut transport,
-                        },
-                        role,
-                        crate::sync_limits::kv_sync_config(),
-                        &invalidations,
-                        || check_apply(authorize.clone(), self.cancellation_token.clone()),
-                    )
-                    .await
-                    .map(std::mem::drop)
-                    .map_err(kv_sync_error);
-                if result.is_ok()
-                    && let (Some(subscription), Some(work)) = (subscription.as_mut(), work.as_ref())
-                {
+                kv.exchange_history_selected(
+                    &mut KvAuthorizedTransport {
+                        transport: &mut transport,
+                    },
+                    role,
+                    crate::sync_limits::kv_sync_config(),
+                    &invalidations,
+                    || check_apply(authorize.clone(), self.cancellation_token.clone()),
+                )
+                .await
+                .map_err(kv_sync_error)?;
+                if let Some(after) = kv.change_watermark() {
+                    self.readiness.record(
+                        &scope.owner_subject,
+                        scope.application_id,
+                        ResourceKind::Kv,
+                        id,
+                        after,
+                    );
+                }
+                if let (Some(subscription), Some(work)) = (subscription.as_mut(), work.as_ref()) {
                     subscription.acknowledge(work);
                 }
-                result
+                Ok(())
             }
         }
     }

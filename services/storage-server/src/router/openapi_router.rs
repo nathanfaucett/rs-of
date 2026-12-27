@@ -64,8 +64,10 @@ use of_model::server::storage::resources::{
         of_model::storage::resource_catalog::ResourceKind,
         StorageInventoryResponse,
         ResourceSummary,
+        of_model::server::storage::selection::ReplicaReadiness,
         of_model::server::storage::selection::Selection,
         of_model::server::storage::selection::SelectionListResponse,
+        of_model::server::storage::selection::SelectionReadiness,
         ResidencyMode,
         ResourceResidency
     )),

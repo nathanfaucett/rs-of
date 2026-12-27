@@ -26,6 +26,11 @@ pub struct StorageProtocolHandler {
     server: Server,
     authorizer: LocalReplicationAuthorizer,
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
+    #[allow(
+        dead_code,
+        reason = "Ticket 02 records filesystem metadata exchange rounds"
+    )]
+    readiness: crate::replica_readiness::ExchangeTracker,
     pub(crate) admission: crate::replication_admission::ReplicationAdmission,
     cancellation_token: CancellationToken,
 }
@@ -35,12 +40,14 @@ impl StorageProtocolHandler {
         server: Server,
         authorizer: LocalReplicationAuthorizer,
         file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
+        readiness: crate::replica_readiness::ExchangeTracker,
         cancellation_token: CancellationToken,
     ) -> Self {
         Self {
             server,
             authorizer,
             file_systems,
+            readiness,
             admission: crate::replication_admission::ReplicationAdmission::new(
                 cancellation_token.clone(),
             ),
@@ -54,10 +61,11 @@ impl StorageProtocolHandler {
         let authorizer = self.authorizer.clone();
         let cancellation = self.cancellation_token.clone();
         let admission = self.admission.clone();
+        let readiness = self.readiness.clone();
         self.file_systems.set_content_reader(move |owner, app, id, request: OpenRequest| {
-            let files = files.clone(); let server = server.clone(); let authorizer = authorizer.clone(); let cancellation_token = cancellation.clone(); let admission = admission.clone();
+            let files = files.clone(); let server = server.clone(); let authorizer = authorizer.clone(); let cancellation_token = cancellation.clone(); let admission = admission.clone(); let readiness = readiness.clone();
             async move {
-                let handler = Self { server, authorizer, file_systems: files.upgrade().ok_or("Storage runtime is unavailable")?, admission, cancellation_token };
+                let handler = Self { server, authorizer, file_systems: files.upgrade().ok_or("Storage runtime is unavailable")?, readiness, admission, cancellation_token };
                 let resource = IrohResourceDescriptor { owner_subject: owner, application_id: app.to_string(), filesystem_id: id.as_uuid().to_string() };
                 let mut failure = "no configured peers".to_owned();
                 for peer in handler.server.peers().ids() {

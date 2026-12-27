@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     io,
     path::Path,
     sync::{Arc, RwLock},
@@ -22,7 +22,7 @@ use of_model::{
 use reqwest::{Client, RequestBuilder};
 use serde::{Deserialize, de::DeserializeOwned};
 use storage_service::{
-    database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
+    ResourceOwner, database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
 };
 use tokio::sync::watch;
 use tokio_util::sync::CancellationToken;
@@ -111,6 +111,7 @@ impl JoinedReplication {
             None,
             Arc::clone(&databases),
             filesystems,
+            crate::replica_readiness::ExchangeTracker::default(),
             shutdown.clone(),
         );
         let (changes, receiver) = watch::channel(());
@@ -130,15 +131,17 @@ impl JoinedReplication {
                 result = retry_interrupted(|| self.fetch_policy()) => result,
             };
             let next = match result {
-                Ok(next) => {
+                Ok((next, live_sql)) => {
                     #[cfg(feature = "sync")]
-                    application.update_policy(next.get(&local), next.get(&accepting));
+                    application.update_policy(next.get(&local), next.get(&accepting), &live_sql);
+                    #[cfg(not(feature = "sync"))]
+                    let _ = live_sql;
                     Some(next)
                 }
                 Err(error) => {
                     #[cfg(feature = "sync")]
                     if !authority_unreachable(&error) {
-                        application.update_policy(None, None);
+                        application.update_policy(None, None, &BTreeSet::new());
                     }
                     log::debug!("Joined Storage policy unavailable: {error}");
                     None
@@ -184,7 +187,12 @@ impl JoinedReplication {
         Ok(())
     }
 
-    async fn fetch_policy(&self) -> io::Result<BTreeMap<EndpointId, DeviceReplicationPolicy>> {
+    async fn fetch_policy(
+        &self,
+    ) -> io::Result<(
+        BTreeMap<EndpointId, DeviceReplicationPolicy>,
+        BTreeSet<(ResourceOwner, Id)>,
+    )> {
         let endpoint = self.key.public();
         let url = format!("{}/native/replication/policy", self.storage);
         let challenge: NativeReplicationChallengeResponse =
@@ -226,15 +234,13 @@ impl JoinedReplication {
                 .resources
                 .iter()
                 .filter(|resource| {
-                    resource.resource_kind == ResourceKind::Sql
-                        && !resource.deleted
-                        && response.selections.iter().any(|selection| {
-                            selection.device_id == device_id
-                                && selection.user_id == resource.user_id
-                                && selection.application_id == resource.application_id
-                                && selection.resource_kind == resource.resource_kind
-                                && selection.resource_id == resource.resource_id
-                        })
+                    response.selections.iter().any(|selection| {
+                        selection.device_id == device_id
+                            && selection.user_id == resource.user_id
+                            && selection.application_id == resource.application_id
+                            && selection.resource_kind == resource.resource_kind
+                            && selection.resource_id == resource.resource_id
+                    })
                 })
                 .map(|resource| ReplicaResource {
                     owner_subject: resource.user_id.to_string(),
@@ -254,7 +260,21 @@ impl JoinedReplication {
                 },
             );
         }
-        Ok(policy)
+        let live_sql = response
+            .resources
+            .iter()
+            .filter(|resource| !resource.deleted && resource.resource_kind == ResourceKind::Sql)
+            .map(|resource| {
+                (
+                    ResourceOwner {
+                        user_sub: resource.user_id.to_string(),
+                        application_id: resource.application_id,
+                    },
+                    resource.resource_id,
+                )
+            })
+            .collect();
+        Ok((policy, live_sql))
     }
 
     async fn fetch_address(&self) -> io::Result<EndpointAddr> {

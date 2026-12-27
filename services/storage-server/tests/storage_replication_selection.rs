@@ -1677,6 +1677,601 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
     fs::remove_dir_all(root).expect("remove test state");
 }
 
+fn readiness_for<'a>(body: &'a Value, kind: &str, resource_id: &str) -> Option<&'a str> {
+    body["readiness"].as_array()?.iter().find_map(|entry| {
+        (entry["resourceKind"] == kind && entry["resourceId"] == resource_id)
+            .then(|| entry["readiness"].as_str())
+            .flatten()
+    })
+}
+
+async fn get_selections_body(
+    router: &Router,
+    device_id: Id,
+    user_id: Id,
+    application_id: Id,
+) -> Value {
+    let (status, body) = request(
+        router,
+        "GET",
+        &format!(
+            "/storage/selections?deviceId={device_id}&userId={user_id}&applicationId={application_id}"
+        ),
+        "management",
+        None,
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK, "list selections: {body}");
+    body
+}
+
+async fn wait_for_readiness(
+    router: &Router,
+    device_id: Id,
+    user_id: Id,
+    application_id: Id,
+    kind: &str,
+    resource_id: &str,
+    expected: &str,
+) {
+    let mut last = Value::Null;
+    let reached = timeout(Duration::from_secs(30), async {
+        loop {
+            let body = get_selections_body(router, device_id, user_id, application_id).await;
+            if readiness_for(&body, kind, resource_id) == Some(expected) {
+                return;
+            }
+            last = body;
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    if reached.is_err() {
+        panic!(
+            "readiness for {kind}:{resource_id} on {device_id} did not reach {expected}; last response: {last}"
+        );
+    }
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "covers SQL and KV readiness states, disconnected concurrent edit/delete, restart, and reconnect"
+)]
+async fn storage_runtime_reports_sql_and_kv_readiness_across_restart_and_reconnect() {
+    let root = env::temp_dir().join(format!("storage-readiness-{}", Id::now_v7()));
+    fs::create_dir_all(&root).expect("create test root");
+    let manager = Id::now_v7();
+    let management_application = Id::now_v7();
+    let user_one = Id::now_v7();
+    let user_two = Id::now_v7();
+    let application = Id::now_v7();
+    let device_one = Id::now_v7();
+    let device_two = Id::now_v7();
+
+    let database_one = EmbeddedDatabase::open(root.join("device-one/control"))
+        .await
+        .expect("open first owner database");
+    let client_one = database_one.client();
+    up(&client_one).await.expect("first Management schema");
+    provision_initial_operator(&client_one, manager, management_application)
+        .await
+        .expect("first Management administrator policy");
+
+    let replica_root_one = root.join("device-one/replicas");
+    fs::create_dir_all(&replica_root_one).expect("create first Replica root");
+    let kv_scope = KvNamespace {
+        user: user_one.to_string(),
+        application,
+    };
+    let seed_runtime = DatabaseRuntime::with_shared_control(
+        database_one.storage.clone(),
+        client_one,
+        replica_root_one,
+    )
+    .expect("open seed runtime");
+    let kv_id = seed_kv(&seed_runtime, &kv_scope, "initial-kv").await;
+    drop(seed_runtime);
+
+    let database_two = EmbeddedDatabase::open(root.join("device-two/control"))
+        .await
+        .expect("open second owner database");
+    database_two
+        .database
+        .import_history(
+            database_one
+                .database
+                .export_history()
+                .await
+                .expect("export initial catalog history"),
+        )
+        .await
+        .expect("import initial catalog history");
+
+    let lookup = MemoryLookup::new();
+    let endpoint_one = bind_endpoint(&lookup).await;
+    let endpoint_two = bind_endpoint(&lookup).await;
+    for endpoint in [&endpoint_one, &endpoint_two] {
+        lookup.add_endpoint_info(endpoint.addr());
+    }
+    let directory = DeviceDirectory::default();
+    for (device_id, endpoint) in [(device_one, &endpoint_one), (device_two, &endpoint_two)] {
+        directory.identities.write().await.insert(
+            device_id,
+            DeviceEndpointIdentity {
+                device_id,
+                endpoint_id: endpoint.id().to_string(),
+                admin_allowed: true,
+            },
+        );
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("Device mock listener");
+    let mock_base = format!("http://{}", listener.local_addr().expect("mock address"));
+    let mock_router = Router::new()
+        .route("/idp/oauth2/token", post(issue_device_token))
+        .route(
+            "/device/devices/endpoints",
+            get(list_approved_device_endpoints),
+        )
+        .route(
+            "/device/devices/endpoints/{endpoint_id}",
+            get(lookup_device_endpoint),
+        )
+        .route(
+            "/device/devices/identities/{device_id}",
+            get(lookup_device_identity),
+        )
+        .with_state(directory.clone());
+    let mock_server = tokio::spawn(async move {
+        axum::serve(listener, mock_router)
+            .await
+            .expect("serve Device API fixture");
+    });
+
+    let root_one = root.join("device-one");
+    let root_two = root.join("device-two");
+    let runtime_one = build_storage_runtime_with_database(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        &database_one,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        false,
+    )
+    .await;
+    let router_one = runtime_one.router();
+    let sql_id = ensure_database(&router_one, "user-one", "readiness-sql").await;
+    let kv_id_str = kv_id.to_string();
+
+    let runtime_two = build_storage_runtime_with_database(
+        &root_two,
+        &mock_base,
+        Server::new(endpoint_two.clone(), EndpointIdStore::default()),
+        &database_two,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        false,
+    )
+    .await;
+    let router_two = runtime_two.router();
+    assert_eq!(
+        ensure_database(&router_two, "user-one", "readiness-sql").await,
+        sql_id,
+        "creation key resolves the same SQL Resource on both Devices"
+    );
+
+    for router in [&router_one, &router_two] {
+        for device_id in [device_one, device_two] {
+            select_resource(router, device_id, user_one, application, &sql_id).await;
+            select_kv_resource(router, device_id, user_one, application, &kv_id_str).await;
+        }
+    }
+
+    // Remote Device readiness is always unknown; local SQL without data is pending; local KV with data is local.
+    let node_one_local = get_selections_body(&router_one, device_one, user_one, application).await;
+    assert_eq!(
+        readiness_for(&node_one_local, "sql", &sql_id),
+        Some("pending")
+    );
+    assert_eq!(
+        readiness_for(&node_one_local, "kv", &kv_id_str),
+        Some("local")
+    );
+    let node_one_remote = get_selections_body(&router_one, device_two, user_one, application).await;
+    assert_eq!(
+        readiness_for(&node_one_remote, "sql", &sql_id),
+        Some("unknown")
+    );
+    assert_eq!(
+        readiness_for(&node_one_remote, "kv", &kv_id_str),
+        Some("unknown")
+    );
+    let node_two_local = get_selections_body(&router_two, device_two, user_one, application).await;
+    assert_eq!(
+        readiness_for(&node_two_local, "sql", &sql_id),
+        Some("pending")
+    );
+    assert_eq!(
+        readiness_for(&node_two_local, "kv", &kv_id_str),
+        Some("pending")
+    );
+
+    // Seed SQL rows on Node one and confirm local before exchange.
+    for stmt in [
+        "CREATE TABLE notes (id TEXT PRIMARY KEY, value TEXT NOT NULL)",
+        "INSERT INTO notes (id, value) VALUES ('keep', 'base')",
+        "INSERT INTO notes (id, value) VALUES ('drop', 'before-delete')",
+    ] {
+        let (status, body) = execute_sql(&router_one, "user-one", &sql_id, stmt).await;
+        assert_eq!(status, StatusCode::OK, "seed SQL: {body}");
+    }
+    let seeded = get_selections_body(&router_one, device_one, user_one, application).await;
+    assert_eq!(readiness_for(&seeded, "sql", &sql_id), Some("local"));
+
+    // Start replication via restart with background tasks enabled.
+    let endpoint_one_key = endpoint_one.secret_key().clone();
+    let endpoint_two_key = endpoint_two.secret_key().clone();
+    runtime_one.shutdown().await.expect("stop node one");
+    runtime_two.shutdown().await.expect("stop node two");
+    drop(router_one);
+    drop(router_two);
+    endpoint_one.close().await;
+    endpoint_two.close().await;
+
+    let endpoint_one = bind_endpoint_with_key(&lookup, endpoint_one_key.clone()).await;
+    let endpoint_two = bind_endpoint_with_key(&lookup, endpoint_two_key.clone()).await;
+    for endpoint in [&endpoint_one, &endpoint_two] {
+        lookup.add_endpoint_info(endpoint.addr());
+    }
+    let runtime_one = build_storage_runtime_with_database(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        &database_one,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        true,
+    )
+    .await;
+    let runtime_two = build_storage_runtime_with_database(
+        &root_two,
+        &mock_base,
+        Server::new(endpoint_two.clone(), EndpointIdStore::default()),
+        &database_two,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        true,
+    )
+    .await;
+    let router_one = runtime_one.router();
+    let router_two = runtime_two.router();
+
+    wait_for_sql_values(
+        &router_two,
+        "user-one",
+        &sql_id,
+        "SELECT value FROM notes",
+        &["base", "before-delete"],
+    )
+    .await;
+    wait_for_readiness(
+        &router_one,
+        device_one,
+        user_one,
+        application,
+        "sql",
+        &sql_id,
+        "synchronized",
+    )
+    .await;
+    wait_for_readiness(
+        &router_one,
+        device_one,
+        user_one,
+        application,
+        "kv",
+        &kv_id_str,
+        "synchronized",
+    )
+    .await;
+    wait_for_readiness(
+        &router_two,
+        device_two,
+        user_one,
+        application,
+        "sql",
+        &sql_id,
+        "synchronized",
+    )
+    .await;
+    wait_for_readiness(
+        &router_two,
+        device_two,
+        user_one,
+        application,
+        "kv",
+        &kv_id_str,
+        "synchronized",
+    )
+    .await;
+    // Node one still cannot verify remote Device two.
+    let remote_after_sync =
+        get_selections_body(&router_one, device_two, user_one, application).await;
+    assert_eq!(
+        readiness_for(&remote_after_sync, "sql", &sql_id),
+        Some("unknown")
+    );
+    assert_eq!(
+        readiness_for(&remote_after_sync, "kv", &kv_id_str),
+        Some("unknown")
+    );
+
+    // Stop both nodes, perform disconnected concurrent SQL and KV edits and deletes.
+    runtime_one.shutdown().await.expect("stop node one offline");
+    runtime_two.shutdown().await.expect("stop node two offline");
+    drop(router_one);
+    drop(router_two);
+    endpoint_one.close().await;
+    endpoint_two.close().await;
+    drop(database_one);
+    drop(database_two);
+
+    let database_one = EmbeddedDatabase::open(root_one.join("control"))
+        .await
+        .expect("reopen node one control");
+    let database_two = EmbeddedDatabase::open(root_two.join("control"))
+        .await
+        .expect("reopen node two control");
+    let sql_uuid: Id = sql_id.parse().expect("sql uuid");
+    {
+        let rt_one = DatabaseRuntime::with_shared_control(
+            database_one.storage.clone(),
+            database_one.client(),
+            root_one.join("replicas"),
+        )
+        .expect("open node one offline runtime");
+        let sql_one = rt_one
+            .open_existing(&kv_scope, sql_uuid)
+            .expect("open sql one")
+            .expect("sql one exists");
+        sql_one
+            .client()
+            .execute_sql(
+                "INSERT INTO notes (id, value) VALUES ('from-one', 'offline-one')",
+                None,
+            )
+            .await
+            .expect("insert on node one");
+        sql_one
+            .client()
+            .execute_sql("DELETE FROM notes WHERE id = 'drop'", None)
+            .await
+            .expect("delete on node one");
+        let kv_one = rt_one
+            .open_kv_existing(&kv_scope, kv_id)
+            .expect("open kv one")
+            .expect("kv one exists");
+        kv_one
+            .client()
+            .set("from-one", KvValue::Text("kv-one".into()), None)
+            .await
+            .expect("kv set on node one");
+        kv_one
+            .client()
+            .delete("replica-proof")
+            .await
+            .expect("kv delete on node one");
+    }
+    {
+        let rt_two = DatabaseRuntime::with_shared_control(
+            database_two.storage.clone(),
+            database_two.client(),
+            root_two.join("replicas"),
+        )
+        .expect("open node two offline runtime");
+        let sql_two = rt_two
+            .open_existing(&kv_scope, sql_uuid)
+            .expect("open sql two")
+            .expect("sql two exists");
+        sql_two
+            .client()
+            .execute_sql(
+                "INSERT INTO notes (id, value) VALUES ('from-two', 'offline-two')",
+                None,
+            )
+            .await
+            .expect("insert on node two");
+        sql_two
+            .client()
+            .execute_sql("UPDATE notes SET value = 'updated-two' WHERE id = 'keep'", None)
+            .await
+            .expect("update on node two");
+        let kv_two = rt_two
+            .open_kv_existing(&kv_scope, kv_id)
+            .expect("open kv two")
+            .expect("kv two exists");
+        kv_two
+            .client()
+            .set("from-two", KvValue::Text("kv-two".into()), None)
+            .await
+            .expect("kv set on node two");
+    }
+
+    // Restart without replication first: readiness must be local (not synchronized).
+    let endpoint_one = bind_endpoint_with_key(&lookup, endpoint_one_key.clone()).await;
+    let endpoint_two = bind_endpoint_with_key(&lookup, endpoint_two_key.clone()).await;
+    for endpoint in [&endpoint_one, &endpoint_two] {
+        lookup.add_endpoint_info(endpoint.addr());
+    }
+    let runtime_one_cold = build_storage_runtime_with_database(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        &database_one,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        false,
+    )
+    .await;
+    let cold_body =
+        get_selections_body(&runtime_one_cold.router(), device_one, user_one, application).await;
+    assert_eq!(readiness_for(&cold_body, "sql", &sql_id), Some("local"));
+    assert_eq!(readiness_for(&cold_body, "kv", &kv_id_str), Some("local"));
+    runtime_one_cold.shutdown().await.expect("stop cold node one");
+    endpoint_one.close().await;
+
+    // Restart both nodes with replication enabled and verify convergence + synchronized readiness.
+    let endpoint_one = bind_endpoint_with_key(&lookup, endpoint_one_key).await;
+    lookup.add_endpoint_info(endpoint_one.addr());
+    let runtime_one = build_storage_runtime_with_database(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        &database_one,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        true,
+    )
+    .await;
+    let runtime_two = build_storage_runtime_with_database(
+        &root_two,
+        &mock_base,
+        Server::new(endpoint_two.clone(), EndpointIdStore::default()),
+        &database_two,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        true,
+    )
+    .await;
+    let router_one = runtime_one.router();
+    let router_two = runtime_two.router();
+
+    for router in [&router_one, &router_two] {
+        wait_for_sql_values(
+            router,
+            "user-one",
+            &sql_id,
+            "SELECT value FROM notes",
+            &["updated-two", "offline-one", "offline-two"],
+        )
+        .await;
+        let (_, body) = execute_sql(router, "user-one", &sql_id, "SELECT id FROM notes").await;
+        assert!(
+            !result_contains(&body, "drop"),
+            "concurrent delete of 'drop' must propagate: {body}"
+        );
+    }
+    wait_for_readiness(
+        &router_one,
+        device_one,
+        user_one,
+        application,
+        "sql",
+        &sql_id,
+        "synchronized",
+    )
+    .await;
+    wait_for_readiness(
+        &router_one,
+        device_one,
+        user_one,
+        application,
+        "kv",
+        &kv_id_str,
+        "synchronized",
+    )
+    .await;
+    wait_for_readiness(
+        &router_two,
+        device_two,
+        user_one,
+        application,
+        "sql",
+        &sql_id,
+        "synchronized",
+    )
+    .await;
+    wait_for_readiness(
+        &router_two,
+        device_two,
+        user_one,
+        application,
+        "kv",
+        &kv_id_str,
+        "synchronized",
+    )
+    .await;
+
+    runtime_one.shutdown().await.expect("stop node one final");
+    runtime_two.shutdown().await.expect("stop node two final");
+    drop(router_one);
+    drop(router_two);
+
+    for node_root in [&root_one, &root_two] {
+        let db = if node_root == &root_one {
+            &database_one
+        } else {
+            &database_two
+        };
+        let rt = DatabaseRuntime::with_shared_control(
+            db.storage.clone(),
+            db.client(),
+            node_root.join("replicas"),
+        )
+        .expect("reopen runtime for KV verification");
+        let kv = rt
+            .open_kv_existing(&kv_scope, kv_id)
+            .expect("open converged kv")
+            .expect("converged kv exists");
+        assert_eq!(
+            kv.client().get("from-one").await.expect("get from-one"),
+            Some(KvValue::Text("kv-one".into()))
+        );
+        assert_eq!(
+            kv.client().get("from-two").await.expect("get from-two"),
+            Some(KvValue::Text("kv-two".into()))
+        );
+        assert_eq!(
+            kv.client()
+                .get("replica-proof")
+                .await
+                .expect("get deleted key"),
+            None
+        );
+    }
+
+    endpoint_one.close().await;
+    endpoint_two.close().await;
+    mock_server.abort();
+    drop(database_one);
+    drop(database_two);
+    fs::remove_dir_all(root).expect("remove test state");
+}
+
 #[tokio::test]
 #[allow(
     clippy::too_many_lines,

@@ -58,6 +58,7 @@ pub struct ResourceState {
     pub file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
     pub metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints,
     pub native_policy: super::native_policy::NativePolicyState,
+    pub readiness: crate::replica_readiness::ExchangeTracker,
 }
 
 #[derive(Debug, Eq, PartialEq)]
@@ -134,12 +135,27 @@ pub fn resource_router(
     databases: Option<Arc<DatabaseRuntime>>,
     file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
 ) -> Router {
+    resource_router_with_readiness(
+        router,
+        databases,
+        file_systems,
+        crate::replica_readiness::ExchangeTracker::default(),
+    )
+}
+
+pub(crate) fn resource_router_with_readiness(
+    router: RouterState,
+    databases: Option<Arc<DatabaseRuntime>>,
+    file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
+    readiness: crate::replica_readiness::ExchangeTracker,
+) -> Router {
     let state = ResourceState {
         router,
         databases,
         file_systems,
         metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints::default(),
         native_policy: super::native_policy::NativePolicyState::default(),
+        readiness,
     };
     let mut router = Router::new()
         .merge(super::grants::router())

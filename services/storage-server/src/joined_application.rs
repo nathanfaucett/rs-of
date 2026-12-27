@@ -369,16 +369,16 @@ impl RetainedAuthorization {
         &self,
         local: Option<&DeviceReplicationPolicy>,
         source: Option<&DeviceReplicationPolicy>,
+        live_sql: &BTreeSet<(ResourceOwner, Id)>,
     ) {
         self.update(|state| {
             state.selected = local
                 .zip(source)
                 .into_iter()
                 .flat_map(|(local, source)| {
-                    local
-                        .resources
-                        .iter()
-                        .filter(|resource| source.resources.contains(resource))
+                    local.resources.iter().filter(|resource| {
+                        resource.kind == "sql" && source.resources.contains(resource)
+                    })
                 })
                 .filter_map(|resource| {
                     Some((
@@ -389,6 +389,7 @@ impl RetainedAuthorization {
                         resource.resource_id.parse().ok()?,
                     ))
                 })
+                .filter(|entry| live_sql.contains(entry))
                 .collect();
             state.lookups.retain(|lookup| {
                 state

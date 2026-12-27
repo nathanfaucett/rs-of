@@ -17,11 +17,16 @@ use serde::{Deserialize, Serialize};
 pub struct SelectionListResponse {
     #[serde(rename = "items")]
     pub items: Vec<models::Selection>,
+    #[serde(rename = "readiness")]
+    pub readiness: Vec<models::SelectionReadiness>,
 }
 
 impl SelectionListResponse {
     #[must_use]
-    pub const fn new(items: Vec<models::Selection>) -> Self {
-        Self { items }
+    pub const fn new(
+        items: Vec<models::Selection>,
+        readiness: Vec<models::SelectionReadiness>,
+    ) -> Self {
+        Self { items, readiness }
     }
 }

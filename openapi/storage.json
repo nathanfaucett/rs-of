@@ -182,6 +182,10 @@
         "required": ["operation", "recipient", "registration", "challenge"],
         "type": "object"
       },
+      "ReplicaReadiness": {
+        "enum": ["unknown", "pending", "incomplete", "provider-required", "local", "synchronized"],
+        "type": "string"
+      },
       "ResidencyMode": {
         "enum": ["full", "passthrough"],
         "type": "string"
@@ -325,9 +329,31 @@
               "$ref": "#/components/schemas/Selection"
             },
             "type": "array"
+          },
+          "readiness": {
+            "items": {
+              "$ref": "#/components/schemas/SelectionReadiness"
+            },
+            "type": "array"
           }
         },
-        "required": ["items"],
+        "required": ["items", "readiness"],
+        "type": "object"
+      },
+      "SelectionReadiness": {
+        "additionalProperties": false,
+        "properties": {
+          "readiness": {
+            "$ref": "#/components/schemas/ReplicaReadiness"
+          },
+          "resourceId": {
+            "type": "string"
+          },
+          "resourceKind": {
+            "$ref": "#/components/schemas/ResourceKind"
+          }
+        },
+        "required": ["resourceKind", "resourceId", "readiness"],
         "type": "object"
       },
       "SqlChangeWatermark": {
@@ -1687,7 +1713,7 @@
     },
     "/filesystems/{filesystem_id}/sync": {
       "get": {
-        "description": "One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.",
+        "description": "One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata returns a UTF-8 UUID checkpoint in a binary frame after server publication. Supply it on the next metadata exchange for the same Replica. A missing or unavailable checkpoint triggers full reconciliation. Upload returns binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.",
         "operationId": "upgrade_file_system_sync",
         "parameters": [
           {
@@ -1758,6 +1784,16 @@
             "name": "path",
             "required": false,
             "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Previous metadata checkpoint, accepted only for metadata",
+            "in": "query",
+            "name": "checkpoint",
+            "required": false,
+            "schema": {
+              "format": "uuid",
               "type": "string"
             }
           }

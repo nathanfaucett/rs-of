@@ -202,16 +202,19 @@ mod tests {
             )
             .expect("open filesystems"),
         );
+        let readiness = crate::replica_readiness::ExchangeTracker::default();
         let database = DatabaseProtocolHandler::new(
             server.clone(),
             authorizer.clone(),
             databases,
+            readiness.clone(),
             cancellation_token.clone(),
         );
         let file_system = StorageProtocolHandler::new(
             server.clone(),
             authorizer,
             file_systems,
+            readiness,
             cancellation_token.clone(),
         );
         let handler = DataProtocolHandler::new(database, file_system, cancellation_token.clone())

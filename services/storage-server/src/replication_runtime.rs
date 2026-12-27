@@ -105,12 +105,13 @@ impl Drop for Jobs {
 
 impl StorageReplicationRuntime {
     #[allow(clippy::needless_pass_by_value, reason = "Only child_token() is used")]
-    pub fn start(
+    pub(crate) fn start(
         server: Server,
         authorizer: LocalReplicationAuthorizer,
         device_client: Option<DeviceClient>,
         databases: Arc<DatabaseRuntime>,
         file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
+        readiness: crate::replica_readiness::ExchangeTracker,
         cancellation_token: CancellationToken,
     ) -> Self {
         let lifetime = cancellation_token.child_token();
@@ -120,6 +121,7 @@ impl StorageReplicationRuntime {
             server.clone(),
             authorizer.clone(),
             databases.clone(),
+            readiness.clone(),
             lifetime.clone(),
         );
         database.admission = admission.clone();
@@ -127,6 +129,7 @@ impl StorageReplicationRuntime {
             server.clone(),
             authorizer.clone(),
             file_systems.clone(),
+            readiness,
             lifetime.clone(),
         );
         file_system.admission = admission;

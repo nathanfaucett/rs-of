@@ -126,6 +126,8 @@ pub struct UpgradeFileSystemSyncParams {
     pub mode: String,
     /// Relative file path; required for upload and download, absent for metadata
     pub path: Option<String>,
+    /// Previous metadata checkpoint, accepted only for metadata
+    pub checkpoint: Option<String>,
 }
 
 /// struct for typed errors of method [`create_database`]
@@ -1210,7 +1212,7 @@ pub async fn list_storage_inventory(
     }
 }
 
-/// One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.
+/// One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata returns a UTF-8 UUID checkpoint in a binary frame after server publication. Supply it on the next metadata exchange for the same Replica. A missing or unavailable checkpoint triggers full reconciliation. Upload returns binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 /// Builds the WebSocket upgrade request without executing it.
@@ -1232,6 +1234,9 @@ pub fn upgrade_file_system_sync_request(
     req_builder = req_builder.query(&[("mode", params.mode.as_str())]);
     if let Some(ref param_value) = params.path {
         req_builder = req_builder.query(&[("path", param_value.as_str())]);
+    }
+    if let Some(ref param_value) = params.checkpoint {
+        req_builder = req_builder.query(&[("checkpoint", param_value.as_str())]);
     }
     if let Some(ref user_agent) = configuration.user_agent {
         req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
