@@ -31,14 +31,21 @@ const tileClass = $derived(
 $effect(() => {
   void application.imageRevision;
   url = undefined;
+  unavailable = false;
   let cancelled = false;
   let objectUrl: string | undefined;
-  void readAttachment(attachment.id).then((result) => {
-    if (cancelled) return;
-    if (result?.content) objectUrl = URL.createObjectURL(result.content);
-    url = objectUrl;
-    unavailable = !objectUrl;
-  });
+  void readAttachment(attachment.id)
+    .then((result) => {
+      if (cancelled) return;
+      if (result?.content) objectUrl = URL.createObjectURL(result.content);
+      url = objectUrl;
+      unavailable = !objectUrl;
+    })
+    .catch(() => {
+      if (cancelled) return;
+      url = undefined;
+      unavailable = true;
+    });
   return () => {
     cancelled = true;
     if (objectUrl) URL.revokeObjectURL(objectUrl);

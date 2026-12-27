@@ -320,3 +320,19 @@ it("ensures the explicit remote File System name when local storageName differs"
     controller.abort();
   }
 });
+
+it.each(["", "   ", " logger-attachments", "logger-attachments ", 123 as unknown as string])(
+  "rejects invalid explicit File System name: %j",
+  (name) => {
+    const controller = new AbortController();
+    expect(() =>
+      watchStorageFileSystem(
+        { fileSystem: new FakeFileSystem() as unknown as FileSystem, name },
+        {} as StorageClient,
+        controller.signal,
+        () => {},
+        new StorageFreshness()
+      )
+    ).toThrow("File System name");
+  }
+);

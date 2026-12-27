@@ -51,18 +51,20 @@ class LoggerState {
 
   /** Hide the previous workspace's view state immediately while switching accounts. */
   beginWorkspaceSwitch(): void {
+    this.stop();
     this.ready = false;
     this.logs = [];
     this.logStats = new Map();
     this.groupingOverrides = {};
     this.pendingImageCleanup = 0;
     this.error = null;
+    for (const listener of this.listeners) listener();
   }
 
   /** Open the local store. Never requires Node discovery, OIDC, or a network. */
   start(): Promise<LoggerStore> {
     return this.enqueue(async () => {
-      if (this.store) return this.store;
+      if (this.store && this.ready) return this.store;
       try {
         return (await this.applyWorkspace(await readActiveWorkspace())).store;
       } catch (cause) {
@@ -117,10 +119,13 @@ class LoggerState {
     }
 
     const previousFs = current?.fileSystemName;
-    this.stop();
     this.store = undefined;
+    this.workspace = undefined;
     this.beginWorkspaceSwitch();
-    if (current) current.close();
+    if (current) {
+      current.close();
+      await current.drainAttachments();
+    }
     if (previousFs) await closeAttachmentsFileSystem(previousFs);
 
     const store = await LoggerStore.open({
@@ -242,6 +247,8 @@ export class LogController {
   error = $state<string | null>(null);
 
   private unsubscribe: (() => void) | undefined;
+  private stopped: boolean = false;
+  private loadSeq = 0;
 
   readonly logId: string;
 
@@ -266,20 +273,34 @@ export class LogController {
 
   async start(): Promise<void> {
     await loggerState.start();
+    if (this.stopped) return;
     await this.load();
+    if (this.stopped) return;
     this.unsubscribe = loggerState.onChange(() => void this.load());
   }
 
   stop(): void {
+    this.stopped = true;
+    this.loadSeq += 1;
     this.unsubscribe?.();
     this.unsubscribe = undefined;
   }
 
   async load(): Promise<void> {
+    const seq = ++this.loadSeq;
+    const store = loggerState.store;
+    if (!store || !loggerState.ready) {
+      this.history = undefined;
+      this.error = loggerState.error;
+      return;
+    }
     try {
-      this.history = await this.store.readHistory(this.logId);
+      const history = await store.readHistory(this.logId);
+      if (this.stopped || seq !== this.loadSeq || loggerState.store !== store) return;
+      this.history = history;
       this.error = null;
     } catch (cause) {
+      if (this.stopped || seq !== this.loadSeq || loggerState.store !== store) return;
       this.history = undefined;
       this.error = message(cause, "Could not load this Log.");
     }

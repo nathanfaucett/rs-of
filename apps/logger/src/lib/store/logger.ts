@@ -117,6 +117,8 @@ export class LoggerStore {
   private readonly db: Database;
   private readonly client: Client;
   private readonly attachmentsName: string;
+  private closed: boolean = false;
+  private readonly pendingAttachments = new Set<Promise<unknown>>();
 
   private constructor(db: Database, client: Client, attachmentsName: string) {
     this.db = db;
@@ -144,8 +146,22 @@ export class LoggerStore {
   }
 
   close(): void {
+    this.closed = true;
     this.client.close();
     this.db.close();
+  }
+
+  async drainAttachments(): Promise<void> {
+    await Promise.allSettled([...this.pendingAttachments]);
+  }
+
+  private trackAttachment<T>(run: () => Promise<T>): Promise<T> {
+    if (this.closed) return Promise.reject(new Error("Logger store is closed."));
+    const task = run();
+    this.pendingAttachments.add(task);
+    return task.finally(() => {
+      this.pendingAttachments.delete(task);
+    });
   }
 
   /**
@@ -510,7 +526,7 @@ export class LoggerStore {
       tx.close();
     }
     // The intent is gone, so no live reference can exist for this immutable path.
-    await retireAttachmentPath(intent.path, this.attachmentsName);
+    await this.trackAttachment(() => retireAttachmentPath(intent.path, this.attachmentsName));
   }
 
   async getAttachment(attachmentId: string): Promise<Attachment | undefined> {
@@ -531,7 +547,9 @@ export class LoggerStore {
   ): Promise<{ attachment: Attachment; content: Blob | undefined } | undefined> {
     const attachment = await this.getAttachment(attachmentId);
     if (!attachment) return undefined;
-    const bytes = await readAttachmentContent(attachment.path, this.attachmentsName);
+    const bytes = await this.trackAttachment(() =>
+      readAttachmentContent(attachment.path, this.attachmentsName)
+    );
     return {
       attachment,
       content: bytes
@@ -665,7 +683,9 @@ export class LoggerStore {
           entryId: entry.id,
           caption: attachment.caption?.trim() || noteCaption || null,
         });
-        await writeAttachmentContent(attachment, bytes, this.attachmentsName);
+        await this.trackAttachment(() =>
+          writeAttachmentContent(attachment, bytes, this.attachmentsName)
+        );
       }
       // Removing an image writes no Entry row: its reference is the Attachment
       // row. A Concurrent edit to a different field therefore survives, and the

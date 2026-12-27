@@ -453,3 +453,50 @@ it("isolates SQL rows, attachment bytes, and retirements between two store works
     await closeAttachmentsFileSystem(namesB.fileSystemName);
   }
 });
+
+it("rejects attachment reads started after close and drains in-flight attachment work", async () => {
+  const store = await LoggerStore.open();
+  try {
+    const item = await fixture(store);
+    const fs = await openAttachmentsFileSystem(store.fileSystemName);
+    let releaseRead!: () => void;
+    const readGate = new Promise<void>((resolve) => {
+      releaseRead = resolve;
+    });
+    const originalRead = fs.read.bind(fs);
+    const readSpy = vi.spyOn(fs, "read").mockImplementation(async (path) => {
+      await readGate;
+      return originalRead(path);
+    });
+    try {
+      const inFlight = store.readAttachment(item.id);
+      await vi.waitFor(() => expect(readSpy).toHaveBeenCalledOnce());
+      let drained = false;
+      const drainPromise = store.drainAttachments().then(() => {
+        drained = true;
+      });
+      await Promise.resolve();
+      expect(drained).toBe(false);
+      releaseRead();
+      await drainPromise;
+      expect(drained).toBe(true);
+      expect((await inFlight)?.content).toBeDefined();
+    } finally {
+      readSpy.mockRestore();
+    }
+
+    const attachment = await store.getAttachment(item.id);
+    if (!attachment) throw new Error("Expected fixture attachment");
+    const getSpy = vi.spyOn(store, "getAttachment").mockImplementation(async () => {
+      store.close();
+      return attachment;
+    });
+    try {
+      await expect(store.readAttachment(item.id)).rejects.toThrow("Logger store is closed.");
+    } finally {
+      getSpy.mockRestore();
+    }
+  } finally {
+    store.close();
+  }
+});

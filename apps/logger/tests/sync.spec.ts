@@ -1959,12 +1959,25 @@ async function signOutManagement(page: Page) {
   await expect(page).toHaveURL(`${managementOrigin}/signin`);
 }
 
-async function canReadStoredPhoto(
+function snapshotStorageIdentity(
+  identity: CapturedStorageIdentity
+): Readonly<CapturedStorageIdentity> {
+  if (!identity.clientId || !identity.subjectToken) {
+    throw new Error("Logger did not request a Storage database token");
+  }
+  return Object.freeze({
+    clientId: identity.clientId,
+    subjectToken: identity.subjectToken,
+    exchangeCount: identity.exchangeCount,
+  });
+}
+
+async function expectStoredPhotoAbsent(
   page: Page,
-  identity: CapturedStorageIdentity,
+  identity: Readonly<CapturedStorageIdentity>,
   path: string
-): Promise<boolean> {
-  return page.evaluate(
+): Promise<void> {
+  const response = await page.evaluate(
     async ({ url, nodeOrigin, identity, path }) => {
       const { StorageClient } = (await import(url)) as typeof import("@ofsdk/storage-client");
       const client = new StorageClient({
@@ -1976,10 +1989,10 @@ async function canReadStoredPhoto(
       const files = (await client.listFileSystems()).find(
         ({ name }) => name === "logger-attachments"
       );
-      if (!files) return false;
+      if (!files) return { missingFileSystem: true as const };
       const socket = await client.openSocket(files.id, AbortSignal.timeout(5_000));
       try {
-        return (await socket.request({ type: "read", path })).type === "read";
+        return await socket.request({ type: "read", path });
       } finally {
         socket.close();
       }
@@ -1991,6 +2004,10 @@ async function canReadStoredPhoto(
       path,
     }
   );
+  expect(response, "Expected logger-attachments File System to exist").not.toEqual({
+    missingFileSystem: true,
+  });
+  expect(response).toMatchObject({ type: "error" });
 }
 
 async function readImageDigest(image: ReturnType<Page["getByRole"]>): Promise<number[]> {
@@ -2074,24 +2091,27 @@ test("Logger isolates synced photos and offline edits between two accounts in on
     await expect(
       sharedPage.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
     ).toBeVisible({ timeout: 60_000 });
-    const clientA = storageClient(sharedContext, sharedIdentity);
+    const identityA1 = snapshotStorageIdentity(sharedIdentity);
+    const clientA = storageClient(sharedContext, identityA1);
     const snapshotA1 = await waitForRemote(
       clientA,
       (snapshot) => snapshot.attachments.length === 1,
       "Account A pre-sign-in photo did not sync to Storage"
     );
-    await expectStoredPhotos(sharedPage, sharedIdentity, snapshotA1);
+    await expectStoredPhotos(sharedPage, identityA1, snapshotA1);
     const photoA1Path = text(snapshotA1.attachments[0] as SqlRow, "path");
 
     // Sign out; verify local owner message and offline edit stays local.
     await sharedPage.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(sharedPage.getByText(`Showing local data for ${accountAName}.`)).toBeVisible();
+    const exchangesBeforeSignedOutA = sharedIdentity.exchangeCount;
     await sharedPage.getByRole("link", { name: /^Meals/ }).click();
     const photoA2 = await addOfflineMealPhoto(sharedPage, "#16a34a", "Account A signed-out photo");
     const digestA2 = await readImageDigest(photoA2);
     await sharedPage.waitForTimeout(1500);
     const afterSignedOutA = await readRemote(clientA);
     expect(afterSignedOutA?.attachments).toHaveLength(1);
+    expect(sharedIdentity.exchangeCount).toBe(exchangesBeforeSignedOutA);
 
     // Switch browser profile to Account B; verify complete isolation from Account A.
     await signOutManagement(sharedPage);
@@ -2100,7 +2120,9 @@ test("Logger isolates synced photos and offline edits between two accounts in on
     await expect.poll(() => sharedIdentity.subjectToken, { timeout: 60_000 }).toBeTruthy();
     await expect(sharedPage.getByText(`Signed in as ${accountBName}.`)).toBeVisible();
     await expect(
-      sharedPage.getByText(`Switched local data from ${accountAName} to ${accountBName}.`)
+      sharedPage
+        .getByRole("main")
+        .getByText(`Switched local data from ${accountAName} to ${accountBName}.`)
     ).toBeVisible();
     await expect(
       sharedPage.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
@@ -2109,13 +2131,15 @@ test("Logger isolates synced photos and offline edits between two accounts in on
     await expect(sharedPage.getByText("Start Your First Log")).toBeVisible();
     await expect(sharedPage.getByRole("link", { name: /^Meals/ })).toHaveCount(0);
 
-    const clientB = storageClient(sharedContext, sharedIdentity);
+    const identityB = snapshotStorageIdentity(sharedIdentity);
+    const clientB = storageClient(sharedContext, identityB);
     const remoteBInitial = await readRemote(clientB);
     if (remoteBInitial) {
       expect(remoteBInitial.logs).toHaveLength(0);
+      expect(remoteBInitial.entries).toHaveLength(0);
       expect(remoteBInitial.attachments).toHaveLength(0);
     }
-    expect(await canReadStoredPhoto(sharedPage, sharedIdentity, photoA1Path)).toBe(false);
+    await expectStoredPhotoAbsent(sharedPage, identityB, photoA1Path);
 
     // Add Photo B1 in Account B and confirm Storage receives only Account B's photo.
     await sharedPage.getByRole("button", { name: "New Log" }).click();
@@ -2127,7 +2151,7 @@ test("Logger isolates synced photos and offline edits between two accounts in on
       (snapshot) => snapshot.attachments.length === 1,
       "Account B photo did not sync to Storage"
     );
-    await expectStoredPhotos(sharedPage, sharedIdentity, snapshotB1);
+    await expectStoredPhotos(sharedPage, identityB, snapshotB1);
     const photoB1Path = text(snapshotB1.attachments[0] as SqlRow, "path");
     expect(photoB1Path).not.toBe(photoA1Path);
 
@@ -2181,14 +2205,25 @@ test("Logger isolates synced photos and offline edits between two accounts in on
     await expect(sharedPage.getByRole("img", { name: "Account B photo", exact: true })).toHaveCount(
       0
     );
-    const clientAReturned = storageClient(sharedContext, sharedIdentity);
+    const identityA2 = snapshotStorageIdentity(sharedIdentity);
+    const clientAReturned = storageClient(sharedContext, identityA2);
     const snapshotA2 = await waitForRemote(
       clientAReturned,
       (snapshot) => snapshot.attachments.length === 2,
       "Account A signed-out photo did not sync after returning to Account A"
     );
-    await expectStoredPhotos(sharedPage, sharedIdentity, snapshotA2);
-    expect(await canReadStoredPhoto(sharedPage, sharedIdentity, photoB1Path)).toBe(false);
+    await expectStoredPhotos(sharedPage, identityA2, snapshotA2);
+    const photoA2Path = snapshotA2.attachments
+      .map((row) => text(row, "path"))
+      .find((path) => path !== photoA1Path);
+    expect(photoA2Path).toBeDefined();
+    await expectStoredPhotoAbsent(sharedPage, identityA2, photoB1Path);
+    const remoteBAfterA2 = await readRemote(clientB);
+    expect(remoteBAfterA2, "Expected Account B remote database to exist").toBeDefined();
+    if (!remoteBAfterA2) throw new Error("Account B remote database disappeared");
+    expect(remoteBAfterA2.attachments.map((row) => text(row, "path"))).toEqual([photoB1Path]);
+    await expectStoredPhotoAbsent(sharedPage, identityB, photoA1Path);
+    await expectStoredPhotoAbsent(sharedPage, identityB, photoA2Path as string);
     expect(selectionRequests).toEqual([]);
   } finally {
     await Promise.all(contexts.map((context) => context.close().catch(() => {})));

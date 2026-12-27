@@ -10,7 +10,11 @@ import type { Database, HistoryRecord } from "@ofsdk/sql";
 import { ScopedStorage, StorageClient } from "@ofsdk/storage-client";
 import { type SqlNamedSyncStatus, storageSqlPeer, watchSqlSync } from "./sql-sync.js";
 import { StorageFreshness } from "./storage-freshness.js";
-import { type AttachFileSystemOptions, watchStorageFileSystem } from "./storage-fs-sync.js";
+import {
+  type AttachFileSystemOptions,
+  assertFileSystemName,
+  watchStorageFileSystem,
+} from "./storage-fs-sync.js";
 
 export type {
   PutResourceGrantRequest,
@@ -147,6 +151,9 @@ export class ApplicationSdk {
   }
   get session(): Session {
     return this.#session;
+  }
+  get storageBaseUrl(): string {
+    return this.#options.storageBaseUrl;
   }
   subscribe(listener: (session: Session) => void): () => void {
     if (this.#session.status === "disposed") return () => {};
@@ -355,8 +362,16 @@ export class ApplicationSdk {
     if (!identity || !loginState) throw new Error("Sign in before attaching a SQL database");
     const databaseName = database.storageName;
     if (!databaseName) throw new Error("Attach a persistent SQL database");
-    if (creationKey !== undefined && !creationKey.trim())
-      throw new Error("SQL creation key must be non-empty");
+    if (resourceId !== undefined && creationKey !== undefined)
+      throw new Error("Specify either resourceId or creationKey, not both");
+    if (
+      creationKey !== undefined &&
+      (typeof creationKey !== "string" ||
+        !creationKey.trim() ||
+        creationKey !== creationKey.trim() ||
+        new TextEncoder().encode(creationKey).byteLength > 128)
+    )
+      throw new Error("SQL creation key must be a trimmed non-empty string of at most 128 bytes");
     const epoch = this.#epoch;
     const controller = new AbortController();
     const signal = AbortSignal.any([this.#controller.signal, controller.signal]);
@@ -448,8 +463,7 @@ export class ApplicationSdk {
     this.#active();
     const { identity } = this.#session;
     if (!identity) throw new Error("Sign in before attaching a File System");
-    if (options.name !== undefined && !options.name.trim())
-      throw new Error("File System name must be non-empty");
+    assertFileSystemName(options.name);
     const epoch = this.#epoch;
     const controller = new AbortController();
     const signal = AbortSignal.any([this.#controller.signal, controller.signal]);

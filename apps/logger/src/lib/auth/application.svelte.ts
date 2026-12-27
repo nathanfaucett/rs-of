@@ -40,7 +40,9 @@ import {
 import {
   accountLabelOf,
   accountScopeOf,
-  activateAccountWorkspace,
+  commitAccountWorkspace,
+  type LoggerAccountBinding,
+  planAccountWorkspace,
   readActiveWorkspace,
 } from "$lib/store/workspace";
 import {
@@ -50,6 +52,10 @@ import {
   saveNodeOrigin,
 } from "./node-origin";
 
+type WorkspaceSettlement = {
+  resolve: () => void;
+  reject: (cause: unknown) => void;
+};
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
 type Status = "idle" | "connecting" | "syncing" | "synced" | "error" | "signaling";
 let direct = $state.raw<DirectSyncSession | undefined>(undefined);
@@ -130,15 +136,19 @@ function getSdk() {
       sdk.subscribe((session) => {
         currentSession = session;
         authenticated = session.status === "authenticated";
+        if (!authenticated) accountSwitchNotice = null;
+        const next = authenticated ? session.generation : undefined;
+        if (cloudGeneration === next) return;
         if (
+          !mode &&
           authenticated &&
           session.identity &&
-          accountScopeOf(session.identity) !== loggerState.workspace?.account?.scope
+          loggerState.workspace?.account !== undefined &&
+          accountScopeOf(session.identity, sdk.storageBaseUrl) !==
+            loggerState.workspace.account.scope
         ) {
           loggerState.beginWorkspaceSwitch();
         }
-        const next = authenticated ? session.generation : undefined;
-        if (cloudGeneration === next) return;
         cloudGeneration = next;
         if (!mode) retryRoom();
       });
@@ -158,54 +168,86 @@ function untilStopped(signal: AbortSignal): Promise<void> {
   );
 }
 
-async function runStorage(signal: AbortSignal, resolveWorkspace: () => void) {
+function applyWorkspaceSwitchUi(
+  previousAccount: LoggerAccountBinding | undefined,
+  nextAccount: LoggerAccountBinding | undefined
+) {
+  imageRevision += 1;
+  if (previousAccount && nextAccount && previousAccount.scope !== nextAccount.scope) {
+    const from = previousAccount.label;
+    const to = nextAccount.label;
+    accountSwitchNotice = `Switched local data from ${from} to ${to}. ${from}’s local logs and images remain stored separately in this browser.`;
+    notifications.add(accountSwitchNotice, "info");
+  } else {
+    accountSwitchNotice = null;
+  }
+  if (typeof location !== "undefined" && location.pathname.startsWith(resolve("/logs/"))) {
+    void goto(resolve("/"), { replaceState: true });
+  }
+}
+
+async function runStorage(signal: AbortSignal, settleWorkspace: WorkspaceSettlement) {
+  const session = currentSession;
   if (!authenticated || !sdkPromise) {
     try {
+      const previousAccount = loggerState.workspace?.account;
       const workspace = await readActiveWorkspace();
       signal.throwIfAborted();
       const { switched } = await loggerState.openWorkspace(workspace);
-      if (switched) imageRevision += 1;
-    } finally {
-      resolveWorkspace();
+      if (switched) applyWorkspaceSwitchUi(previousAccount, workspace.account);
+      settleWorkspace.resolve();
+    } catch (cause) {
+      if (!signal.aborted) settleWorkspace.reject(cause);
     }
     return;
   }
   const sdk = await sdkPromise;
   signal.throwIfAborted();
+  if (session?.status !== "authenticated" || !session.identity) {
+    if (!signal.aborted) {
+      settleWorkspace.reject(new Error("Authenticated session is missing verified identity."));
+    }
+    return;
+  }
+  if (sdk.session.status !== "authenticated" || sdk.session.generation !== session.generation) {
+    return;
+  }
+  let store: LoggerStore;
+  try {
+    const planned = await planAccountWorkspace({
+      scope: accountScopeOf(session.identity, sdk.storageBaseUrl),
+      label: accountLabelOf(session),
+    });
+    signal.throwIfAborted();
+    const previousAccount =
+      planned.previousAccount ??
+      (loggerState.workspace?.account?.scope !== planned.workspace.account?.scope
+        ? loggerState.workspace?.account
+        : undefined);
+    const opened = await loggerState.openWorkspace(planned.workspace);
+    signal.throwIfAborted();
+    if (sdk.session.status !== "authenticated" || sdk.session.generation !== session.generation) {
+      return;
+    }
+    await commitAccountWorkspace(planned.workspace);
+    if (planned.switched || opened.switched) {
+      applyWorkspaceSwitchUi(previousAccount, planned.workspace.account);
+    }
+    if (planned.changed) {
+      roomChannel().postMessage("refresh");
+    }
+    store = opened.store;
+    settleWorkspace.resolve();
+  } catch (cause) {
+    if (!signal.aborted) settleWorkspace.reject(cause);
+    return;
+  }
   let records: Attachment | undefined;
   let images: ReturnType<ApplicationSdk["attachFileSystem"]> | undefined;
   recordStatus = "connecting";
   imageStatus = "connecting";
   try {
-    let store: LoggerStore;
-    if (currentSession?.identity) {
-      const activation = await activateAccountWorkspace({
-        scope: accountScopeOf(currentSession.identity),
-        label: accountLabelOf(currentSession),
-      });
-      signal.throwIfAborted();
-      const opened = await loggerState.openWorkspace(activation.workspace);
-      store = opened.store;
-      if (activation.switched || opened.switched) {
-        imageRevision += 1;
-        if (activation.previousAccount && activation.workspace.account) {
-          const from = activation.previousAccount.label;
-          const to = activation.workspace.account.label;
-          accountSwitchNotice = `Switched local data from ${from} to ${to}. ${from}’s local logs and images remain stored separately in this browser.`;
-          notifications.add(accountSwitchNotice, "info");
-        } else {
-          accountSwitchNotice = null;
-        }
-        roomChannel().postMessage("refresh");
-        if (typeof location !== "undefined" && location.pathname.startsWith(resolve("/logs/"))) {
-          void goto(resolve("/"), { replaceState: true });
-        }
-      }
-    } else {
-      store = await loggerState.start();
-    }
     signal.throwIfAborted();
-    resolveWorkspace();
     cloudDatabase = store.databaseName;
     records = sdk.attachSqlDatabase({
       database: store.database,
@@ -242,7 +284,6 @@ async function runStorage(signal: AbortSignal, resolveWorkspace: () => void) {
       console.warn("Logger record sync is unavailable", cause);
     }
   } finally {
-    resolveWorkspace();
     cloudDatabase = undefined;
     await Promise.allSettled([records?.detach(), images?.detach()]);
   }
@@ -272,10 +313,26 @@ function retryRoom() {
   roomRun?.abort();
   const run = new AbortController();
   roomRun = run;
-  let resolveWorkspace = () => {};
-  workspaceSettled = new Promise<void>((resolve) => {
-    resolveWorkspace = resolve;
+  let settled = false;
+  let resolvePromise = () => {};
+  let rejectPromise: (cause: unknown) => void = () => {};
+  workspaceSettled = new Promise<void>((resolve, reject) => {
+    resolvePromise = resolve;
+    rejectPromise = reject;
   });
+  workspaceSettled.catch(() => {});
+  const settleWorkspace: WorkspaceSettlement = {
+    resolve() {
+      if (settled) return;
+      settled = true;
+      resolvePromise();
+    },
+    reject(cause) {
+      if (settled) return;
+      settled = true;
+      rejectPromise(cause);
+    },
+  };
   roomChannel();
   void (async () => {
     await navigator.locks.request(
@@ -284,19 +341,24 @@ function retryRoom() {
       async () => {
         await (activeRoom ?? Promise.resolve());
         run.signal.throwIfAborted();
-        const task = runRoom(run.signal, resolveWorkspace).catch(() => {
-          if (!run.signal.aborted) roomNeedsRepair = true;
+        const task = runRoom(run.signal, settleWorkspace).catch((cause: unknown) => {
+          settleWorkspace.reject(cause);
+          if (!run.signal.aborted && mode?.kind === "direct") roomNeedsRepair = true;
         });
         activeRoom = task;
         return task.finally(() => {
-          resolveWorkspace();
+          settleWorkspace.resolve();
           activeRoom = undefined;
         });
       }
     );
-  })().catch(() => {
-    resolveWorkspace();
-    if (!run.signal.aborted) roomNeedsRepair = true;
+  })().catch((cause: unknown) => {
+    if (!run.signal.aborted) {
+      settleWorkspace.reject(cause);
+      if (mode?.kind === "direct") roomNeedsRepair = true;
+    } else {
+      settleWorkspace.resolve();
+    }
   });
 }
 
@@ -326,24 +388,30 @@ async function changeRoomSettings<T>(change: () => Promise<T>): Promise<T> {
   }
 }
 
-async function runRoom(signal: AbortSignal, resolveWorkspace: () => void) {
-  const bound = await readLoggerSyncMode();
+async function runRoom(signal: AbortSignal, settleWorkspace: WorkspaceSettlement) {
+  let bound: LoggerSyncMode | undefined;
+  try {
+    bound = await readLoggerSyncMode();
+  } catch (cause) {
+    if (!signal.aborted) roomNeedsRepair = true;
+    throw cause;
+  }
   signal.throwIfAborted();
   mode = bound;
   roomNeedsRepair = false;
-  if (!bound) return runStorage(signal, resolveWorkspace);
+  if (!bound) return runStorage(signal, settleWorkspace);
   const store = await getBrowserPeerStore();
   const settings = await store.reloadSettings();
   if (settings.roomId !== bound.roomId) {
     await store.saveSettings({ ...settings, roomId: bound.roomId });
   }
   if (!settings.signalingUrl) {
-    resolveWorkspace();
+    settleWorkspace.resolve();
     return;
   }
   const loggerStore = await loggerState.start();
   const fileSystem = await openAttachmentsFileSystem(loggerStore.fileSystemName);
-  resolveWorkspace();
+  settleWorkspace.resolve();
   signal.throwIfAborted();
   const { database } = loggerStore;
   const roomId = bound.roomId;
@@ -494,6 +562,9 @@ export const application = {
   get workspaceAccount() {
     return workspaceAccount;
   },
+  get workspaceReady() {
+    return loggerState.workspace !== undefined;
+  },
   get accountSwitchNotice() {
     return accountSwitchNotice;
   },
@@ -570,7 +641,12 @@ export const application = {
   },
   async handleSigninCallback(url: URL) {
     if (await loadSyncMode()) throw new Error("This browser profile uses direct sync.");
-    await (await getSdk()).handleSigninCallback(url);
+    const sdk = await getSdk();
+    await sdk.handleSigninCallback(url);
+    if (await readLoggerSyncMode()) {
+      await sdk.signout().catch(() => {});
+      throw new Error("This browser profile uses direct sync.");
+    }
     await workspaceSettled;
     startup = Promise.resolve();
   },

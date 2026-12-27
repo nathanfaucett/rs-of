@@ -4,6 +4,7 @@ import Notebook from "@lucide/svelte/icons/notebook";
 import Plus from "@lucide/svelte/icons/plus";
 import { Alert, Button, ConfirmDialog, Dialog, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 import { resolve } from "$app/paths";
+import { application } from "$lib/auth/application.svelte";
 import type { Log } from "$lib/domain";
 import { createLogDialog } from "$lib/state/create-log-dialog.svelte";
 import { loggerState } from "$lib/state/logger.svelte";
@@ -117,6 +118,12 @@ async function confirmDelete() {
     {/snippet}
   </PageHeader>
 
+  {#if !application.isAuthenticated && application.workspaceAccount && !application.syncMode}
+    <p class="text-xs text-muted-foreground">
+      Showing local data for <span class="font-medium text-foreground">{application.workspaceAccount.label}</span>. Manage accounts in <a class="underline underline-offset-4 hover:text-foreground" href={resolve("/settings")}>Settings</a>.
+    </p>
+  {/if}
+
   {#if loggerState.error}
     <Alert tone="danger">{loggerState.error} Reload Logger to try again.</Alert>
   {:else if loggerState.pendingImageCleanup > 0}
@@ -143,7 +150,15 @@ async function confirmDelete() {
         <Plus class="size-4" aria-hidden="true" />
         Create Your First Log
       </Button>
-      <p class="mt-4 text-xs text-muted-foreground">No account needed. Your data stays on this device.</p>
+      <p class="mt-4 text-xs text-muted-foreground">
+        {#if application.isAuthenticated && application.activeAccountLabel}
+          Signed in as {application.activeAccountLabel}.
+        {:else if !application.isAuthenticated && application.workspaceAccount}
+          Local workspace for {application.workspaceAccount.label}.
+        {:else}
+          No account needed. Your data stays on this device.
+        {/if}
+      </p>
     </section>
   {:else}
     <ul class="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">

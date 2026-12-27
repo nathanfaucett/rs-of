@@ -22,6 +22,12 @@ async function receipt(frames: SyncTransport) {
   if (!isDone(await frames.receive())) throw new Error("Invalid Storage File System sync receipt");
 }
 
+export function assertFileSystemName(name: string | undefined): void {
+  if (name !== undefined && (typeof name !== "string" || !name.trim() || name !== name.trim())) {
+    throw new Error("File System name must be a trimmed non-empty string");
+  }
+}
+
 export function watchStorageFileSystem(
   { fileSystem, name, onStatus, onSync }: AttachFileSystemOptions,
   client: StorageClient,
@@ -29,6 +35,7 @@ export function watchStorageFileSystem(
   requireActive: () => void,
   freshness: StorageFreshness
 ): { finished: () => Promise<void>; verify: () => void } {
+  assertFileSystemName(name);
   const lifetime = new AbortController();
   const signal = AbortSignal.any([loginSignal, lifetime.signal]);
   let pending = false;

@@ -36,7 +36,7 @@ async function toggleReminders() {
         <p class="text-sm text-muted-foreground">
           Showing local data for {application.workspaceAccount.label}. Sign in as {application.workspaceAccount.label} to sync offline edits, or sign in with another account to use separate local storage.
         </p>
-      {:else}
+      {:else if application.workspaceReady}
         <p class="text-sm text-muted-foreground">
           Local logs and images in this browser are not linked to an account yet. The first account that signs in syncs them.
         </p>

@@ -16,7 +16,11 @@
 <DeviceSettings
 	settingsPath={resolve("/settings")}
 	mode={application.syncMode}
-	serverSyncNotice={application.isAuthenticated ? "Data you bind to this Room will stop syncing with the server." : undefined}
+	serverSyncNotice={application.isAuthenticated
+		? "Data you bind to this Room will stop syncing with the server."
+		: application.workspaceAccount
+			? `Binding this Room shares the local workspace for ${application.workspaceAccount.label}.`
+			: undefined}
 	directStatus={application.directStatus}
 	directSession={application.directSession}
 	unifiedOrigin={env["PUBLIC_UNIFIED_ORIGIN"]}

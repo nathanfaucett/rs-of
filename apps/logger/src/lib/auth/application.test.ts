@@ -9,6 +9,8 @@ import { getTemplate, instantiateTemplate } from "$lib/domain/templates";
 import {
   accountScopeOf,
   clearLoggerWorkspaces,
+  commitAccountWorkspace,
+  readActiveWorkspace,
   workspaceNamesForScope,
 } from "$lib/store/workspace";
 import { application } from "./application.svelte";
@@ -16,19 +18,27 @@ import { application } from "./application.svelte";
 const roomId = "4bf0569dd7a2c8764df73525224b5f319e1845af7d0ffe8dfee5ff91213d3c0c";
 const phrase = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const testPeerId = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+const defaultIdentity: Identity = {
+  issuer: "https://node.test/idp",
+  subject: "user-default",
+  application: "https://logger.test",
+  clientId: "client-default",
+};
+
+type MockSession = {
+  status: string;
+  generation: number;
+  identity?: Identity;
+  userName?: string;
+  userEmail?: string;
+};
 
 const sdk = vi.hoisted(() => ({
   roomSelected: false,
+  storageBaseUrl: "https://node.test/storage",
+  currentSession: { status: "unauthenticated", generation: 0 } as MockSession,
   onCallback: undefined as (() => void) | undefined,
-  publishSession: undefined as
-    | ((session: {
-        status: string;
-        generation: number;
-        identity?: Identity;
-        userName?: string;
-        userEmail?: string;
-      }) => void)
-    | undefined,
+  publishSession: undefined as ((session: MockSession) => void) | undefined,
   reportRecords: undefined as ((status: ApplicationSyncStatus) => void) | undefined,
   attachSqlDatabase: vi.fn((_options: unknown) => ({ detach: async () => {} })),
   attachFileSystem: vi.fn(
@@ -79,11 +89,21 @@ vi.mock("@ofsdk/sdk", () => {
       sdk.reportRecords = options.onSyncStatus;
       return {
         ...sdk,
-        subscribe(listener: typeof sdk.publishSession) {
-          sdk.publishSession = listener;
+        get session() {
+          return sdk.currentSession;
+        },
+        subscribe(listener: (session: MockSession) => void) {
+          sdk.publishSession = (session: MockSession) => {
+            sdk.currentSession = session;
+            listener(session);
+          };
         },
         async restore() {
-          sdk.publishSession?.({ status: "authenticated", generation: 1 });
+          sdk.publishSession?.({
+            status: "authenticated",
+            generation: 1,
+            identity: defaultIdentity,
+          });
         },
         async handleSigninCallback() {
           sdk.onCallback?.();
@@ -189,13 +209,13 @@ it("shows cloud attachment progress and ignores retired image callbacks", async 
     sdk.attachFileSystem.mockImplementationOnce(() => {
       throw new Error("Could not attach images");
     });
-    sdk.publishSession?.({ status: "authenticated", generation: 2 });
+    sdk.publishSession?.({ status: "authenticated", generation: 2, identity: defaultIdentity });
     await expect.poll(() => application.syncError).toBe("Images need sync");
     sdk.reportRecords?.({ status: "synced", databaseName });
     attached.options.onStatus?.({ status: "synced" });
     expect(application.syncStatus).toBe("error");
 
-    sdk.publishSession?.({ status: "authenticated", generation: 3 });
+    sdk.publishSession?.({ status: "authenticated", generation: 3, identity: defaultIdentity });
     await expect.poll(() => sdk.attachFileSystem.mock.calls.length).toBe(3);
     const current = sdk.attachFileSystem.mock.results[2]?.value;
     if (!current) throw new Error("Replacement image attachment did not start");
@@ -218,10 +238,10 @@ it("shows cloud attachment progress and ignores retired image callbacks", async 
     sdk.attachSqlDatabase.mockImplementationOnce(() => {
       throw new Error("Could not attach records");
     });
-    sdk.publishSession?.({ status: "authenticated", generation: 5 });
+    sdk.publishSession?.({ status: "authenticated", generation: 5, identity: defaultIdentity });
     await expect.poll(() => application.syncError).toBe("Records need sync");
 
-    sdk.publishSession?.({ status: "authenticated", generation: 6 });
+    sdk.publishSession?.({ status: "authenticated", generation: 6, identity: defaultIdentity });
     await expect.poll(() => sdk.attachFileSystem.mock.calls.length).toBe(4);
     const retired = sdk.attachFileSystem.mock.results[3]?.value;
     if (!retired) throw new Error("Image attachment did not start before the Room claim");
@@ -308,8 +328,8 @@ it("isolates logs and images across accounts while keeping local editing and cle
     application: "https://logger.test",
     clientId: "client-a",
   };
-  const scopeA = accountScopeOf(identityA);
-  const scopeB = accountScopeOf(identityB);
+  const scopeA = accountScopeOf(identityA, sdk.storageBaseUrl);
+  const scopeB = accountScopeOf(identityB, sdk.storageBaseUrl);
   const namesB = await workspaceNamesForScope(scopeB);
 
   await clearLoggerWorkspaces();
@@ -417,6 +437,171 @@ it("isolates logs and images across accounts while keeping local editing and cle
     expect(await loggerState.store?.getAttachment(photoB1.id)).toBeUndefined();
     expect(await loggerState.store?.getAttachment(photoB2.id)).toBeUndefined();
     expect(await readAttachmentContent(photoB1.path, "logger-attachments")).toBeUndefined();
+  } finally {
+    sdk.onCallback = undefined;
+    await application.signout();
+    await clearLoggerWorkspaces();
+  }
+});
+
+it("keeps previous workspace committed and avoids sync or room repair errors when open fails during switch", async () => {
+  const { LoggerStore } = await import("$lib/store/logger");
+  const { loggerState } = await import("$lib/state/logger.svelte");
+  const identityA: Identity = {
+    issuer: "https://node.test/idp",
+    subject: "fail-open-a",
+    application: "https://logger.test",
+    clientId: "client-a",
+  };
+  const identityB: Identity = {
+    issuer: "https://node.test/idp",
+    subject: "fail-open-b",
+    application: "https://logger.test",
+    clientId: "client-a",
+  };
+  const scopeA = accountScopeOf(identityA, sdk.storageBaseUrl);
+  await clearLoggerWorkspaces();
+  sdk.roomSelected = false;
+  try {
+    sdk.onCallback = () =>
+      sdk.publishSession?.({
+        status: "authenticated",
+        generation: 20,
+        identity: identityA,
+        userName: "alice",
+      });
+    await application.handleSigninCallback(new URL("https://logger.test/callback?code=fail-a"));
+    expect((await readActiveWorkspace()).account?.scope).toBe(scopeA);
+
+    const openSpy = vi.spyOn(LoggerStore, "open").mockRejectedValueOnce(new Error("Disk full"));
+    try {
+      sdk.onCallback = () =>
+        sdk.publishSession?.({
+          status: "authenticated",
+          generation: 21,
+          identity: identityB,
+          userName: "bob",
+        });
+      await expect(
+        application.handleSigninCallback(new URL("https://logger.test/callback?code=fail-b"))
+      ).rejects.toThrow("Disk full");
+    } finally {
+      openSpy.mockRestore();
+    }
+
+    expect((await readActiveWorkspace()).account?.scope).toBe(scopeA);
+    expect(loggerState.error).toBe("Disk full");
+    expect(application.workspaceReady).toBe(false);
+    expect(application.syncError).toBeUndefined();
+    expect(application.roomNeedsRepair).toBe(false);
+  } finally {
+    sdk.onCallback = undefined;
+    await application.signout();
+    await clearLoggerWorkspaces();
+  }
+});
+
+it("redirects /logs routes to / and updates notice on cross-tab refresh while signed out", async () => {
+  const { goto } = await import("$app/navigation");
+  const { loggerRoomLock } = await import("$lib/devices/sync-binding");
+  const { loggerState } = await import("$lib/state/logger.svelte");
+  const identityA: Identity = {
+    issuer: "https://node.test/idp",
+    subject: "tab-a",
+    application: "https://logger.test",
+    clientId: "client-a",
+  };
+  const identityB: Identity = {
+    issuer: "https://node.test/idp",
+    subject: "tab-b",
+    application: "https://logger.test",
+    clientId: "client-a",
+  };
+  const scopeB = accountScopeOf(identityB, sdk.storageBaseUrl);
+  const namesB = await workspaceNamesForScope(scopeB);
+  const previousPath = location.pathname;
+  await clearLoggerWorkspaces();
+  sdk.roomSelected = false;
+  const channel = new BroadcastChannel(loggerRoomLock);
+  try {
+    sdk.onCallback = () =>
+      sdk.publishSession?.({
+        status: "authenticated",
+        generation: 30,
+        identity: identityA,
+        userName: "alice",
+      });
+    await application.handleSigninCallback(new URL("https://logger.test/callback?code=tab-a"));
+    await application.signout();
+    await commitAccountWorkspace({
+      databaseName: namesB.databaseName,
+      fileSystemName: namesB.fileSystemName,
+      account: { scope: scopeB, label: "bob" },
+    });
+    vi.mocked(goto).mockClear();
+    history.replaceState(null, "", "/logs/old-log-id");
+    channel.postMessage("refresh");
+
+    await expect.poll(() => loggerState.workspace?.account?.scope).toBe(scopeB);
+    expect(goto).toHaveBeenCalledWith("/", { replaceState: true });
+    expect(application.accountSwitchNotice).toContain("Switched local data from alice to bob.");
+  } finally {
+    channel.close();
+    history.replaceState(null, "", previousPath);
+    sdk.onCallback = undefined;
+    await application.signout();
+    await clearLoggerWorkspaces();
+  }
+});
+
+it("discards stale LogController.load results after a workspace switch", async () => {
+  const { LogController, loggerState } = await import("$lib/state/logger.svelte");
+  await clearLoggerWorkspaces();
+  const store = await loggerState.start();
+  const { log } = await createLogWithImage("meals");
+  const controller = new LogController(log.id);
+  await controller.start();
+  expect(controller.log?.id).toBe(log.id);
+
+  let releaseHistory!: (value: Awaited<ReturnType<typeof store.readHistory>>) => void;
+  const pendingHistory = new Promise<Awaited<ReturnType<typeof store.readHistory>>>((resolve) => {
+    releaseHistory = resolve;
+  });
+  const staleHistory = await store.readHistory(log.id);
+  const readSpy = vi.spyOn(store, "readHistory").mockReturnValueOnce(pendingHistory);
+  try {
+    const staleLoad = controller.load();
+    await vi.waitFor(() => expect(readSpy).toHaveBeenCalledOnce());
+    loggerState.beginWorkspaceSwitch();
+    expect(controller.history).toBeUndefined();
+    releaseHistory(staleHistory);
+    await staleLoad;
+    expect(controller.history).toBeUndefined();
+  } finally {
+    readSpy.mockRestore();
+    controller.stop();
+    await clearLoggerWorkspaces();
+  }
+});
+
+it("fails closed without attaching when an authenticated session is missing verified identity", async () => {
+  await clearLoggerWorkspaces();
+  sdk.roomSelected = false;
+  sdk.attachSqlDatabase.mockClear();
+  sdk.attachFileSystem.mockClear();
+  try {
+    sdk.onCallback = () =>
+      sdk.publishSession?.({
+        status: "authenticated",
+        generation: 40,
+      });
+    await expect(
+      application.handleSigninCallback(new URL("https://logger.test/callback?code=no-id"))
+    ).rejects.toThrow("missing verified identity");
+    expect(sdk.attachSqlDatabase).not.toHaveBeenCalled();
+    expect(sdk.attachFileSystem).not.toHaveBeenCalled();
+    expect(application.syncError).toBeUndefined();
+    expect(application.roomNeedsRepair).toBe(false);
   } finally {
     sdk.onCallback = undefined;
     await application.signout();

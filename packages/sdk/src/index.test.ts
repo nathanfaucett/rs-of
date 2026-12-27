@@ -1703,6 +1703,7 @@ it("uses explicit creationKey for SQL sync while reporting local databaseName", 
     },
   });
   await sdk.handleSigninCallback(await callback(sdk));
+  expect(sdk.storageBaseUrl).toBe("https://files.test/storage");
   const database = {
     storageName: "logger-local-account",
     onCommit: () => () => {},
@@ -1722,11 +1723,32 @@ it("uses explicit creationKey for SQL sync while reporting local databaseName", 
     );
     expect(lookup).toHaveBeenCalledTimes(2);
     expect(ensure).toHaveBeenCalledOnce();
+    expect(() => sdk.attachSqlDatabase({ database, resourceId, creationKey: "logger" })).toThrow(
+      "resourceId"
+    );
     expect(() => sdk.attachSqlDatabase({ database, creationKey: "   " })).toThrow();
+    expect(() => sdk.attachSqlDatabase({ database, creationKey: " logger " })).toThrow();
+    expect(() =>
+      sdk.attachSqlDatabase({ database, creationKey: 123 as unknown as string })
+    ).toThrow();
+    expect(() => sdk.attachSqlDatabase({ database, creationKey: "a".repeat(129) })).toThrow();
+    expect(() => sdk.attachSqlDatabase({ database, creationKey: "é".repeat(65) })).toThrow();
     expect(() =>
       sdk.attachFileSystem({
         fileSystem: { storageName: "logger-attachments-local" } as unknown as FileSystem,
         name: "   ",
+      })
+    ).toThrow();
+    expect(() =>
+      sdk.attachFileSystem({
+        fileSystem: { storageName: "logger-attachments-local" } as unknown as FileSystem,
+        name: " logger-attachments ",
+      })
+    ).toThrow();
+    expect(() =>
+      sdk.attachFileSystem({
+        fileSystem: { storageName: "logger-attachments-local" } as unknown as FileSystem,
+        name: 123 as unknown as string,
       })
     ).toThrow();
   } finally {
