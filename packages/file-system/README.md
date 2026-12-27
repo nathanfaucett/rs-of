@@ -6,6 +6,10 @@ Private workspace TypeScript wrapper for the browser file system. It uses OPFS
 for content and IndexedDB for metadata. The WASM module is built from
 `fs/file-system-wasm`. This package is not published to npm.
 
+Browser roots start with Full Residency. A root can reopen after metadata arrives
+without its content. Reads of missing content fail until sync retrieves the current
+revision.
+
 ## Main export
 
 `FileSystem` opens a named file system and provides file, directory, scan,

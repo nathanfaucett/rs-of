@@ -120,11 +120,11 @@ Signed-in SQL and File System attachments run one exchange at a time. After a tr
 
 ## Direct-peer File System sync
 
-`watchFileSystemSync(fileSystem, peer, options)` attaches an open [`@ofsdk/file-system`](../file-system/README.md) handle to approved peers over the generic frame transport. KV exchanges file metadata. Read-only File System sessions transfer file bytes separately. `fileSystemPeer({ room, identity, approvals, watchRoom? })` builds the peer from approved direct-peer connections. Supply `watchRoom` if the room can change, for example after reconnect. Both ends must use the same `store`.
+`watchFileSystemSync(fileSystem, peer, options)` attaches an open [`@ofsdk/file-system`](../file-system/README.md) handle to approved peers over the generic frame transport. Each round exchanges KV metadata, then both peers request missing Content Revisions on the same connection. The File System owner selects work from committed changes and validates each transfer. Only one file transfer runs at a time on that connection. `fileSystemPeer({ room, identity, approvals, watchRoom? })` builds the peer from approved direct-peer connections. Supply `watchRoom` if the room can change, for example after reconnect. Both ends must use the same `store`. Direct File System sync scope version 3 requires both peers to update together. Local File System data needs no migration.
 
 The watcher runs at attach and wakes on browser online, focus, page show, visibility, approved-peer changes, and local File System writes. An idle remote watcher wakes on a signed connect request from an approved peer in the same metadata scope. The request does not grant access or replace the transport handshake. No application wake call is needed. `close()` cancels the round, waits for it to finish, and does not delete local files.
 
-The direct-peer adapter is experimental. Two-profile Chromium loopback covers an encoded photo corpus larger than 100 MiB. More than two peers and recovery after loss of confirmation state are not qualified. This path is separate from signed-in Storage restore.
+The direct-peer adapter is experimental. Two-profile Chromium loopback covers an encoded photo corpus larger than 100 MiB. A new attachment starts with full reconciliation. More than two peers are unqualified. This path is separate from signed-in Storage restore.
 
 ## Checks and limits
 

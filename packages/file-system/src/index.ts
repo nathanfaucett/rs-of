@@ -97,13 +97,7 @@ export class FileSystem {
         const handle = await (peerId === undefined
           ? FileSystemHandle.open_local(root)
           : FileSystemHandle.open(root, peerId));
-        try {
-          await handle.set_residency("", "full");
-          return new FileSystem(handle, root);
-        } catch (error) {
-          handle.free();
-          throw error;
-        }
+        return new FileSystem(handle, root);
       } catch (error) {
         const lockHeld = error instanceof Error && "code" in error && error.code === "root-locked";
         if (!lockHeld || attempt >= maxAttempts) throw error;

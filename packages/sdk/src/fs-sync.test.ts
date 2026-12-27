@@ -28,27 +28,37 @@ class FakeFileSystem {
     for (const listener of [...this.listeners]) listener();
   }
 
-  async scan(_path: string, cursor?: string, limit?: number) {
-    const all = [...this.files.keys()].sort().map((path) => ({
-      path,
-      meta: { kind: "File" as const },
-    }));
-    const start = cursor ? all.findIndex((entry) => entry.path === cursor) + 1 : 0;
-    const slice = all.slice(start, start + (limit ?? all.length));
-    const next = start + slice.length < all.length ? slice.at(-1)?.path : undefined;
-    return { entries: slice, ...(next ? { next } : {}) };
-  }
-
   async read(path: string): Promise<Uint8Array> {
     const file = this.files.get(path);
     if (!file?.content) throw new Error("content unavailable");
     return file.content;
   }
 
-  async revision(path: string): Promise<string> {
-    const file = this.files.get(path);
-    if (!file) throw new Error("not found");
-    return file.revision;
+  async hasContent(path: string): Promise<boolean> {
+    return this.files.get(path)?.content !== undefined;
+  }
+
+  async contentIsCurrent(path: string, revision: string): Promise<boolean> {
+    return this.files.get(path)?.revision === revision;
+  }
+
+  async openContentCursor() {
+    return {
+      begin() {},
+      local_changed: () => false,
+      acknowledge() {},
+      free() {},
+    };
+  }
+
+  async selectContent() {
+    return {
+      files: [...this.files].map(([path, { revision, content }]) => ({
+        path,
+        revision,
+        hasContent: content !== undefined,
+      })),
+    };
   }
 
   async exchangeMetadata(_peer: string, frames: SyncTransport): Promise<void> {
@@ -61,7 +71,7 @@ class FakeFileSystem {
     }
   }
 
-  async fetchFile(path: string, _peer: string, frames: SyncTransport): Promise<void> {
+  async fetchFileFrom(path: string, _peer: string, frames: SyncTransport): Promise<void> {
     if (this.files.get(path)?.content) return;
     await frames.send(encode({ kind: "fetch", path }));
     const message = decode(await frames.receive());
@@ -104,12 +114,12 @@ type Loopback = PeerConnection & {
 };
 
 function loopbackPair(): [PeerConnection, PeerConnection] {
-  const make = (): Loopback => {
+  const make = (role: PeerConnection["role"]): Loopback => {
     const queue: Uint8Array[] = [];
     let waiting: ((frame: Uint8Array) => void) | undefined;
     const closed = new AbortController();
     const conn: Loopback = {
-      role: "initiator",
+      role,
       closed: closed.signal,
       canApply: () => !closed.signal.aborted,
       close: () => closed.abort(),
@@ -133,8 +143,8 @@ function loopbackPair(): [PeerConnection, PeerConnection] {
     };
     return conn;
   };
-  const left = make();
-  const right = make();
+  const left = make("initiator");
+  const right = make("responder");
   left.peer = right;
   right.peer = left;
   return [left, right];
@@ -188,14 +198,20 @@ function pump() {
 
 function makeWatcher(fs: FakeFileSystem, other: FakeFileSystem, id: string, otherId: string) {
   const statuses: FileSystemSyncStatus[] = [];
+  const scopes: string[] = [];
   const peer = fakePeer(fs, other, id, otherId);
+  const connect = peer.connect;
+  peer.connect = (remote, scope, signal) => {
+    scopes.push(scope.protocol);
+    return connect(remote, scope, signal);
+  };
   const controller = new AbortController();
   const watcher = watchFileSystemSync(fs as unknown as FileSystem, peer, {
     store: "test-store",
     signal: controller.signal,
     onStatus: (status) => statuses.push(status),
   });
-  return { watcher, statuses, controller };
+  return { watcher, statuses, controller, scopes };
 }
 
 async function waitForFile(files: FakeFileSystem, path: string): Promise<void> {
@@ -227,6 +243,8 @@ describe("watchFileSystemSync", () => {
     await waitForRound(b.statuses);
     await a.watcher.close();
     await b.watcher.close();
+    expect(a.scopes).toHaveLength(1);
+    expect(b.scopes).toHaveLength(1);
     // Both sides ran one round: right pulled both files from left.
     expect(await right.read("/a.txt")).toEqual(new Uint8Array([1, 2, 3]));
     expect(await right.read("/b.txt")).toEqual(new Uint8Array([4, 5]));
@@ -262,11 +280,11 @@ describe("watchFileSystemSync", () => {
     const resumed = new Promise<void>((resolve) => {
       resume = resolve;
     });
-    const revision = fs.revision.bind(fs);
-    fs.revision = async (path) => {
+    const select = fs.selectContent.bind(fs);
+    fs.selectContent = async () => {
       enter();
       await resumed;
-      return revision(path);
+      return select();
     };
     const [metadata, remote] = loopbackPair();
     await remote.send(encode({ kind: "meta", files: [] }));

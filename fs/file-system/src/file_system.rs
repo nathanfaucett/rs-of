@@ -168,7 +168,14 @@ where
     #[cfg(all(target_arch = "wasm32", feature = "browser"))]
     pub async fn open_browser(root: String, node_id: PeerId) -> Result<Self, Error> {
         let owner = crate::browser::open(root).await?;
-        Ok(Self::new(owner, node_id))
+        let file_system = Self::new(owner, node_id);
+        // Browser roots retain content by default, including after an interrupted fetch.
+        file_system
+            .residency
+            .lock()
+            .expect("residency lock poisoned")
+            .set("", Residency::Full)?;
+        Ok(file_system)
     }
 
     #[cfg_attr(

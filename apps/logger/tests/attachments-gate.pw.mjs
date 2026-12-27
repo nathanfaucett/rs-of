@@ -116,7 +116,7 @@ test("an approved File System peer can connect after the first request", async (
             protocol: "of/filesystem/metadata",
             kind: "filesystem",
             store: "logger-attachments",
-            version: 1,
+            version: 3,
           },
           AbortSignal.timeout(5_000)
         );
@@ -134,6 +134,26 @@ async function openFileSystem(page, peerId) {
       const { FileSystem } = await import("/packages/file-system/esm/index.js");
       const { hex } = await import("/packages/sdk/esm/peer-identity.js");
       window.fs = await FileSystem.open(name, { peerId });
+      const select = fs.selectContent.bind(fs);
+      fs.selectContent = async (...args) => {
+        const result = await select(...args);
+        work.visited += result.visited;
+        return result;
+      };
+      const fetch = fs.fetchFileFrom.bind(fs);
+      fs.fetchFileFrom = (path, peer, frames) => {
+        work.requests++;
+        if (!window.interruptContent) return fetch(path, peer, frames);
+        return fetch(path, peer, {
+          ...frames,
+          async receive() {
+            await frames.receive();
+            window.interruptContent = false;
+            controller.abort();
+            throw new Error("Test interrupted the content response");
+          },
+        });
+      };
       window.fingerprint = async (path, bytes) => ({
         path,
         size: bytes.byteLength,
@@ -230,10 +250,10 @@ async function attachFileSystems(pages, timeout = 90_000) {
       window.rounds = [];
       const peer = fileSystemPeer({ room: () => room, approvals, identity });
       let lastScope;
-
+      window.work = { visited: 0, sessions: 0, sentBytes: 0, requests: 0 };
       window.syncProgress = () => ({
         lastScope,
-        confirmed: JSON.parse(localStorage.getItem(store) ?? "[]").length,
+        work,
         rounds,
         roomClosed: room.closed.aborted,
       });
@@ -241,18 +261,22 @@ async function attachFileSystems(pages, timeout = 90_000) {
         fs,
         {
           ...peer,
-          connect(remote, scope, signal) {
+          async connect(remote, scope, signal) {
             lastScope = scope;
-            return peer.connect(remote, scope, signal);
+            work.sessions++;
+            const connection = await peer.connect(remote, scope, signal);
+            return {
+              ...connection,
+              send(frame) {
+                work.sentBytes += frame.byteLength;
+                return connection.send(frame);
+              },
+            };
           },
         },
         {
           store,
           signal: controller.signal,
-          // Keep revision confirmations across detach, as the Logger does.
-          loadConfirmed: () => new Map(JSON.parse(localStorage.getItem(store) ?? "[]")),
-          persistConfirmed: (confirmed) =>
-            localStorage.setItem(store, JSON.stringify([...confirmed])),
           onStatus: ({ status, error }) => {
             if (status === "synced") rounds.push({ status });
             if (status === "error") rounds.push({ status, error: error.message });
@@ -264,10 +288,14 @@ async function attachFileSystems(pages, timeout = 90_000) {
   const statuses = await Promise.all(
     pages.map(async (page) => {
       try {
-        const result = await page.waitForFunction(() => rounds[0], undefined, {
-          polling: 100,
-          timeout,
-        });
+        const result = await page.waitForFunction(
+          () => rounds.find(({ status }) => status === "synced"),
+          undefined,
+          {
+            polling: 100,
+            timeout,
+          }
+        );
         const status = await result.jsonValue();
         return status.status === "synced" ? status : page.evaluate(() => syncProgress());
       } catch (cause) {
@@ -277,6 +305,23 @@ async function attachFileSystems(pages, timeout = 90_000) {
     })
   );
   expect(statuses).toEqual([{ status: "synced" }, { status: "synced" }]);
+}
+
+async function recordWork(pages, testInfo, label, started) {
+  const metrics = await Promise.all(
+    pages.map((page) =>
+      page.evaluate(async () => {
+        const { default: init } = await import("/packages/file-system/pkg/file_system_wasm.js");
+        const { memory } = await init();
+        return { ...work, wasmHeapBytes: memory.buffer.byteLength };
+      })
+    )
+  );
+  testInfo.annotations.push({
+    type: label,
+    description: JSON.stringify({ ms: Math.round(performance.now() - started), metrics }),
+  });
+  return metrics;
 }
 
 async function disconnect(page) {
@@ -308,6 +353,91 @@ test("one idle approved peer write transfers bytes without a manual wake", async
       { timeout: 12_000 }
     )
     .toEqual([7, 13]);
+  await Promise.all(peers.pages.map(disconnect));
+});
+
+test("approved peers visit only changed files and recover current bytes after reopen", async ({
+  peers,
+}, testInfo) => {
+  const [source, target] = peers.pages;
+  const keys = await Promise.all(peers.pages.map(prepare));
+  await Promise.all(peers.pages.map((page, i) => openFileSystem(page, keys[i])));
+  await source.evaluate(async () => {
+    await fs.createDir("images");
+    for (let i = 0; i < 160; i++) await fs.write(`images/${i}.jpg`, Uint8Array.of(i));
+    await fs.createDir("album");
+    await fs.write("album/cover.jpg", Uint8Array.of(159));
+  });
+  await join(peers, keys);
+  const started = performance.now();
+  await attachFileSystems(peers.pages, 180_000);
+  const initial = await recordWork(peers.pages, testInfo, "initial restore", started);
+  expect(initial.map(({ sessions, requests }) => [sessions, requests])).toEqual([
+    [1, 0],
+    [1, 161],
+  ]);
+
+  const round = async (label, action) => {
+    await Promise.all(
+      peers.pages.map((page) =>
+        page.evaluate(() => {
+          rounds.length = 0;
+          work.visited = work.sessions = work.sentBytes = work.requests = 0;
+        })
+      )
+    );
+    const started = performance.now();
+    await action();
+    await Promise.all(
+      peers.pages.map((page) =>
+        page.waitForFunction(() => rounds.at(-1)?.status === "synced", undefined, {
+          timeout: 20_000,
+        })
+      )
+    );
+    return recordWork(peers.pages, testInfo, label, started);
+  };
+  const idle = await round("idle", () => source.evaluate(() => dispatchEvent(new Event("online"))));
+  expect(idle.map(({ visited, requests }) => [visited, requests])).toEqual([
+    [0, 0],
+    [0, 0],
+  ]);
+  const changed = await round("one edit", () =>
+    source.evaluate(() => fs.write("images/0.jpg", Uint8Array.of(9, 8)))
+  );
+  expect(changed.reduce((sum, entry) => sum + entry.requests, 0)).toBe(1);
+  expect(changed.every(({ visited }) => visited > 0 && visited < 20)).toBe(true);
+  expect(await target.evaluate(async () => [...(await fs.read("images/0.jpg"))])).toEqual([9, 8]);
+
+  await target.evaluate(() => {
+    window.interruptContent = true;
+  });
+  await source.evaluate(() => fs.write("images/0.jpg", Uint8Array.of(1, 2, 3)));
+  await target.waitForFunction(() => window.interruptContent === false, undefined, {
+    timeout: 20_000,
+  });
+  await expect(target.evaluate(() => fs.read("images/0.jpg"))).rejects.toThrow();
+  await Promise.all(peers.pages.map(disconnect));
+  await Promise.all(
+    peers.pages.map(async (page, i) => {
+      await page.evaluate(() => fs.close());
+      await openFileSystem(page, keys[i]);
+    })
+  );
+  await source.evaluate(async () => {
+    await fs.rename("album", "moved");
+    await fs.write("images/0.jpg", Uint8Array.of(4, 6));
+  });
+  await target.evaluate(() => fs.write("other.jpg", Uint8Array.of(7, 3)));
+  await join(peers, keys);
+  await attachFileSystems(peers.pages);
+  expect(await target.evaluate(async () => [...(await fs.read("images/0.jpg"))])).toEqual([4, 6]);
+  expect(await source.evaluate(async () => [...(await fs.read("other.jpg"))])).toEqual([7, 3]);
+  await expect(target.evaluate(() => fs.read("album/cover.jpg"))).rejects.toThrow();
+  expect(await target.evaluate(async () => [...(await fs.read("moved/cover.jpg"))])).toEqual([159]);
+
+  await round("delete", () => source.evaluate(() => fs.delete("images/0.jpg")));
+  await expect(target.evaluate(() => fs.read("images/0.jpg"))).rejects.toThrow();
   await Promise.all(peers.pages.map(disconnect));
 });
 
@@ -349,7 +479,9 @@ test("approved Chromium peers restore a JPEG corpus, add images, merge offline a
   });
 
   await test.step("transfer the initial corpus into the clean profile", async () => {
+    const started = performance.now();
     await attachFileSystems(responderFirst, 305_000);
+    await recordWork(pages, testInfo, "JPEG restore", started);
     await expectFiles(target, corpus);
   });
 
