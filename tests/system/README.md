@@ -38,7 +38,7 @@ cargo build --locked -p unified-server --bin unified-server --example check-nati
 node tests/system/unified-join.mjs target/debug/unified-server --transfer
 ```
 
-This check approves B through the Device API while B is stopped and verifies that protected Resume completes Join for that exact Device. It restarts B with retained approval before placement. It writes SQL through A’s public Storage API, selects the Resource for A and B, and selects a control Resource only for A. It stops both Nodes and reads the exact row from B through the SQL database API. It checks that B has no control Replica and that B applies deselection while A’s address discovery returns 502. The Ubuntu CI run uses the same command. This does not test opening a Password Manager vault or offline convergence.
+The test approves B while it is stopped and resumes Join for the same Device. It selects SQL and KV Resources for both Nodes and a control Resource for A only. It edits both Replicas while the Nodes are disconnected, then verifies the data after restart. It also checks readiness on both Nodes and verifies that B applies deselection while A's address discovery returns 502. Ubuntu CI runs the same command.
 
 ## Ignored independent-process scenarios
 

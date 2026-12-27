@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 ## Problem Statement
 
 Management can show an approved Device and a Resource Selection without knowing whether the Device has finished replication. A filesystem can exchange metadata while file bytes are absent. Existing native checks cover selected paths and some reconnect cases. They do not establish that a User can rely on a full filesystem Replica after going offline.

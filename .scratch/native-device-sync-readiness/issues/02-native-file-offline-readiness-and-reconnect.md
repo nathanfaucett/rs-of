@@ -6,7 +6,9 @@
 
 **Status:** ready-for-agent
 
-- [ ] Show incomplete availability when metadata has arrived without bytes. Show Passthrough's provider dependency and unknown readiness for an unverified remote Device.
-- [ ] Materialize current Full content. Interrupt and resume, then take the provider offline and read the bytes from the selected Device.
-- [ ] Verify offline add, rename, and delete through reconnect. With work queued, verify that deselection and learned revocation block later unauthorized work.
-- [ ] Exercise readiness against the composed backend. Update generated clients if the public response changes.
+Work status: resolved
+
+- [x] Show incomplete availability when metadata has arrived without bytes. Show Passthrough's provider dependency and unknown readiness for an unverified remote Device.
+- [x] Materialize current Full content. Interrupt and resume, then take the provider offline and read the bytes from the selected Device.
+- [x] Verify offline add, rename, and delete through reconnect. With work queued, verify that deselection and learned revocation block later unauthorized work.
+- [x] Exercise readiness against the composed backend. Update generated clients if the public response changes.

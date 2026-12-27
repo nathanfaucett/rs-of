@@ -6,6 +6,8 @@
 
 **Status:** ready-for-agent
 
-- [ ] Distinguish Selection, locally usable data, and verified exchange completion. Show unknown for a remote Device whose readiness the Node cannot verify.
-- [ ] Extend two-Node process checks for SQL and KV. Edit while disconnected, restart, reconnect, and verify results including a concurrent edit or delete.
-- [ ] Verify the readiness shown by Management against the composed backend. If the public response changes, regenerate the OpenAPI clients.
+Work status: resolved
+
+- [x] Distinguish Selection, locally usable data, and verified exchange completion. Show unknown for a remote Device whose readiness the Node cannot verify.
+- [x] Extend two-Node process checks for SQL and KV. Edit while disconnected, restart, reconnect, and verify results including a concurrent edit or delete.
+- [x] Verify the readiness shown by Management against the composed backend. If the public response changes, regenerate the OpenAPI clients.

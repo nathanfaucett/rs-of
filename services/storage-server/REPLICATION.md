@@ -24,7 +24,7 @@ A policy invalidation fences accepted streams and outbound work before a new adm
 
 Handshake admission, endpoint allowlisting, and queued bytes do not authorize later mutation. Transport, frame, send, receive, and apply paths recheck current trusted policy at their execution boundaries. An admitted operation may finish; learned denial blocks later operations.
 
-The Device API does not expose Resource Selection. Storage owns SQL, KV, and filesystem Selection. Management shows readiness for the Node that serves the Selection request. A remote Device has unknown readiness. An unchanged local state through a successful exchange can report synchronized. A Full filesystem also requires locally readable current file revisions. Passthrough requires a reachable provider. Learned Device revocation stops later authorized work.
+The Device API does not expose Resource Selection. Storage owns SQL, KV, and filesystem Selection. Management shows readiness for the Node that serves the Selection request. A Joined Node checks the current Selection with the accepting Node before it reports local readiness. It checks its learned Selection before a local Residency change. A remote Device has unknown readiness. An unchanged local state through a successful exchange can report synchronized. A Full filesystem also requires locally readable current file revisions. Passthrough requires a reachable provider. Learned Device revocation stops later authorized work.
 
 ## Host requirements and limits
 
