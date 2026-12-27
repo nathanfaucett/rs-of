@@ -2083,7 +2083,7 @@ async fn storage_runtime_reports_sql_and_kv_readiness_across_restart_and_reconne
             .set("from-one", KvValue::Text("kv-one".into()), None)
             .await
             .expect("kv set on node one");
-        kv_one
+        let () = kv_one
             .client()
             .delete("replica-proof")
             .await
@@ -2120,7 +2120,7 @@ async fn storage_runtime_reports_sql_and_kv_readiness_across_restart_and_reconne
             .open_kv_existing(&kv_scope, kv_id)
             .expect("open kv two")
             .expect("kv two exists");
-        kv_two
+        let () = kv_two
             .client()
             .set("from-two", KvValue::Text("kv-two".into()), None)
             .await
