@@ -175,7 +175,7 @@ where
         if residency == Residency::Passthrough {
             return self.file_system.set_residency(path, residency).await;
         }
-        let entries = self.materialize_content(path).await?;
+        let entries = self.materialize(path, false).await?;
         // Recheck under the execution lock: transfers must not hold it across network I/O.
         self.wait(async {
             self.file_system
@@ -187,12 +187,20 @@ where
         .await?
     }
 
-    /// Fetches missing current revisions for a path and its descendants.
+    /// Fetches missing current revisions from authorized peers, preferring listed providers.
     ///
     /// # Errors
     ///
     /// Returns an error if a revision changes, no peer can serve it, or storage fails.
-    pub async fn materialize_content(&self, path: &str) -> Result<Vec<Entry<PeerId>>, Error> {
+    pub async fn materialize_content(&self, path: &str) -> Result<(), Error> {
+        self.materialize(path, true).await.map(|_| ())
+    }
+
+    async fn materialize(
+        &self,
+        path: &str,
+        allow_unlisted_peers: bool,
+    ) -> Result<Vec<Entry<PeerId>>, Error> {
         let entries = self
             .wait(async {
                 self.file_system
@@ -214,6 +222,10 @@ where
                     })
                     .await??
             {
+                if !allow_unlisted_peers {
+                    self.fetch_entry(entry, self.provider(&entry.meta)?).await?;
+                    continue;
+                }
                 let mut peers = self.transport.peers();
                 peers.sort_by_key(|peer| !entry.meta.providers.contains(peer));
                 let mut result = Err(Error::NoReachableProvider);

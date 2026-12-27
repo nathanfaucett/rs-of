@@ -128,7 +128,6 @@ impl StorageProtocolHandler {
                     )
                     .await
                     .map_err(|error| error.to_string())?
-                    .map(|_| ())
                     .map_err(|error| error.to_string())
                 }
             })
