@@ -1,195 +1,17 @@
 #![cfg(all(target_os = "linux", feature = "redb", feature = "sync"))]
 
-use core::{
-    future::ready,
-    sync::atomic::{AtomicU64, Ordering},
-    time::Duration,
-};
-use std::{
-    collections::BTreeMap,
-    fs, io,
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+#[path = "sync_capacity_support/mod.rs"]
+mod support;
+
+use core::{future::ready, time::Duration};
+use std::{collections::BTreeMap, fs, io, path::Path, sync::Arc};
 
 use ofdb_kv::{
-    Database, JsonNumber, JsonValue, KvInvalidation, SyncConfig, SyncError, SyncRole,
-    SyncTransport, Value,
+    Database, JsonNumber, JsonValue, KvInvalidation, SyncConfig, SyncError, SyncRole, Value,
 };
-use tokio::{
-    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-    time::timeout,
-};
+use tokio::time::timeout;
 
-const STORAGE_KV_CONFIG: SyncConfig = SyncConfig {
-    max_frame_bytes: 1024 * 1024,
-    max_snapshots_per_batch: 128,
-    max_session_bytes: 256 * 1024 * 1024,
-    max_inventory_bytes: 64 * 1024 * 1024,
-    max_inventory_entries: 65_536,
-};
-
-#[allow(
-    clippy::struct_field_names,
-    reason = "metric fields are explicitly denominated in bytes"
-)]
-#[derive(Default)]
-struct Metrics {
-    sent_bytes: AtomicU64,
-    received_bytes: AtomicU64,
-    max_frame_bytes: AtomicU64,
-    stage_peak_bytes: AtomicU64,
-}
-
-impl Metrics {
-    fn sample_stage(&self, replica_dir: &Path) {
-        self.stage_peak_bytes
-            .fetch_max(open_tmpfile_bytes(replica_dir), Ordering::Relaxed);
-    }
-
-    fn wire_bytes(&self) -> u64 {
-        self.sent_bytes
-            .load(Ordering::Relaxed)
-            .saturating_add(self.received_bytes.load(Ordering::Relaxed))
-    }
-
-    fn stage_peak(&self) -> u64 {
-        self.stage_peak_bytes.load(Ordering::Relaxed)
-    }
-}
-
-struct MeasuredTransport {
-    tx: UnboundedSender<Vec<u8>>,
-    rx: UnboundedReceiver<Vec<u8>>,
-    replica_dir: PathBuf,
-    max_frame_bytes: usize,
-    metrics: Arc<Metrics>,
-}
-
-impl MeasuredTransport {
-    fn pair(
-        left_dir: &Path,
-        right_dir: &Path,
-        max_frame_bytes: usize,
-    ) -> (Self, Arc<Metrics>, Self, Arc<Metrics>) {
-        let (tx_lr, rx_lr) = unbounded_channel();
-        let (tx_rl, rx_rl) = unbounded_channel();
-        let left_metrics = Arc::new(Metrics::default());
-        let right_metrics = Arc::new(Metrics::default());
-        (
-            Self {
-                tx: tx_lr,
-                rx: rx_rl,
-                replica_dir: left_dir.canonicalize().expect("canonical left dir"),
-                max_frame_bytes,
-                metrics: Arc::clone(&left_metrics),
-            },
-            left_metrics,
-            Self {
-                tx: tx_rl,
-                rx: rx_lr,
-                replica_dir: right_dir.canonicalize().expect("canonical right dir"),
-                max_frame_bytes,
-                metrics: Arc::clone(&right_metrics),
-            },
-            right_metrics,
-        )
-    }
-}
-
-impl SyncTransport for MeasuredTransport {
-    type Error = io::Error;
-
-    async fn receive(&mut self) -> io::Result<Vec<u8>> {
-        self.metrics.sample_stage(&self.replica_dir);
-        let frame = self
-            .rx
-            .recv()
-            .await
-            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
-        self.metrics.sample_stage(&self.replica_dir);
-        if frame.len() > self.max_frame_bytes {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "frame exceeds configured max_frame_bytes",
-            ));
-        }
-        self.metrics
-            .received_bytes
-            .fetch_add(frame.len() as u64, Ordering::Relaxed);
-        self.metrics
-            .max_frame_bytes
-            .fetch_max(frame.len() as u64, Ordering::Relaxed);
-        Ok(frame)
-    }
-
-    fn send(&mut self, frame: Vec<u8>) -> impl Future<Output = io::Result<()>> {
-        if frame.len() > self.max_frame_bytes {
-            return ready(Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "frame exceeds configured max_frame_bytes",
-            )));
-        }
-        self.metrics
-            .sent_bytes
-            .fetch_add(frame.len() as u64, Ordering::Relaxed);
-        self.metrics
-            .max_frame_bytes
-            .fetch_max(frame.len() as u64, Ordering::Relaxed);
-        ready(
-            self.tx
-                .send(frame)
-                .map_err(|_error| io::Error::from(io::ErrorKind::BrokenPipe)),
-        )
-    }
-}
-
-fn open_tmpfile_bytes(canonical_dir: &Path) -> u64 {
-    let Ok(entries) = fs::read_dir("/proc/self/fd") else {
-        return 0;
-    };
-    let mut total_bytes = 0u64;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(target) = fs::read_link(&path) else {
-            continue;
-        };
-        if !target.starts_with(canonical_dir) {
-            continue;
-        }
-        if let Ok(meta) = fs::metadata(&path)
-            && meta.nlink() == 0
-        {
-            total_bytes = total_bytes.saturating_add(meta.len());
-        }
-    }
-    total_bytes
-}
-
-fn text_pattern(tag: &str, len: usize) -> String {
-    const ALPHABET: &[u8; 62] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let mut state = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in tag.bytes() {
-        state ^= u64::from(byte);
-        state = state.wrapping_mul(0x0100_0000_01b3);
-    }
-    if state == 0 {
-        state = 0x9e37_79b9_7f4a_7c15;
-    }
-    let mut out = String::with_capacity(len);
-    out.push_str(tag);
-    out.push(':');
-    while out.len() < len {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        let idx = usize::from(u8::try_from(state % (ALPHABET.len() as u64)).expect("fits u8"));
-        out.push(char::from(ALPHABET[idx]));
-    }
-    out.truncate(len);
-    out
-}
+use support::{MeasuredTransport, Metrics, ascii_payload, storage_kv_config};
 
 fn json_value(tag: &str, rev: i64, payload_len: usize) -> Value {
     let mut map = BTreeMap::new();
@@ -197,7 +19,7 @@ fn json_value(tag: &str, rev: i64, payload_len: usize) -> Value {
     map.insert("rev".to_owned(), JsonValue::Number(JsonNumber::from(rev)));
     map.insert(
         "body".to_owned(),
-        JsonValue::String(text_pattern(tag, payload_len)),
+        JsonValue::String(ascii_payload(tag, payload_len)),
     );
     Value::Json(JsonValue::Object(map))
 }
@@ -209,7 +31,7 @@ async fn seed_kv(database: &Database) {
         let value = if index % 2 == 0 {
             json_value(&format!("init-{index:04}"), 0, 960)
         } else {
-            Value::Text(text_pattern(&format!("init-{index:04}"), 1024))
+            Value::Text(ascii_payload(&format!("init-{index:04}"), 1024))
         };
         client.set(&key, value, None).await.expect("seed key");
     }
@@ -220,7 +42,7 @@ async fn seed_kv(database: &Database) {
         let value = if index % 2 == 0 {
             json_value(&format!("upd-{index:04}-r{rev}"), rev, 960)
         } else {
-            Value::Text(text_pattern(&format!("upd-{index:04}-r{rev}"), 1024))
+            Value::Text(ascii_payload(&format!("upd-{index:04}-r{rev}"), 1024))
         };
         client.set(&key, value, None).await.expect("update key");
     }
@@ -235,7 +57,7 @@ async fn seed_kv(database: &Database) {
         client
             .set(
                 &key,
-                Value::Text(text_pattern(&format!("recreated-{index:04}"), 1024)),
+                Value::Text(ascii_payload(&format!("recreated-{index:04}"), 1024)),
                 None,
             )
             .await
@@ -257,7 +79,7 @@ async fn run_kv_exchange(
     (Result<(), SyncError<io::Error>>, Arc<Metrics>),
 ) {
     let max_frame = left_cfg.max_frame_bytes.max(right_cfg.max_frame_bytes);
-    let (l_tx, l_m, r_tx, r_m) = MeasuredTransport::pair(left_dir, right_dir, max_frame);
+    let (l_tx, l_m, r_tx, r_m) = MeasuredTransport::pair(left_dir, right_dir, max_frame, true);
     let (l_res, r_res) = timeout(Duration::from_secs(30), async {
         let left_fut = async move {
             let mut l_tx = l_tx;
@@ -299,6 +121,7 @@ async fn run_kv_exchange(
     reason = "one fixture covers initial, unchanged, single-edit, and offline-edit KV workloads"
 )]
 async fn bound_kv_workloads_measure_retained_wire_and_tombstone_costs() {
+    let storage_cfg = storage_kv_config();
     let source_dir = tempfile::tempdir().expect("source dir");
     let peer_dir = tempfile::tempdir().expect("peer dir");
     let source_path = source_dir.path().join("source.kv.redb");
@@ -315,11 +138,11 @@ async fn bound_kv_workloads_measure_retained_wire_and_tombstone_costs() {
         &source,
         source_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
         &peer,
         peer_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
     )
     .await;
     s_init.expect("source initial KV exchange");
@@ -351,11 +174,11 @@ async fn bound_kv_workloads_measure_retained_wire_and_tombstone_costs() {
         &source,
         source_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
         &peer,
         peer_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
     )
     .await;
     broad_src.expect("unchanged broad source");
@@ -375,11 +198,11 @@ async fn bound_kv_workloads_measure_retained_wire_and_tombstone_costs() {
         &source,
         source_dir.path(),
         &[],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
         &peer,
         peer_dir.path(),
         &[],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
     )
     .await;
     e_s.expect("unchanged selected source");
@@ -414,11 +237,11 @@ async fn bound_kv_workloads_measure_retained_wire_and_tombstone_costs() {
         &source,
         source_dir.path(),
         &invalidations,
-        STORAGE_KV_CONFIG,
+        storage_cfg,
         &peer,
         peer_dir.path(),
         &[],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
     )
     .await;
     sel_s.expect("selected single edit source");
@@ -436,11 +259,11 @@ async fn bound_kv_workloads_measure_retained_wire_and_tombstone_costs() {
         &source_clone,
         source_clone_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
         &peer_clone,
         peer_clone_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
     )
     .await;
     brd_s.expect("broad single edit source");
@@ -494,11 +317,11 @@ async fn bound_kv_workloads_measure_retained_wire_and_tombstone_costs() {
         &source,
         source_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
         &peer,
         peer_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
     )
     .await;
     off_s.expect("offline source");
@@ -524,6 +347,7 @@ async fn bound_kv_workloads_measure_retained_wire_and_tombstone_costs() {
     reason = "one test verifies KV frame, tombstone retention, generation reset, inventory, and session limits"
 )]
 async fn bound_kv_enforces_storage_frame_inventory_and_session_limits_and_recovers() {
+    let storage_cfg = storage_kv_config();
     // Near 1 MiB wire frame (~1,150 KiB 62-symbol ASCII deflates to ~860 KiB) syncs cleanly.
     let near_left_dir = tempfile::tempdir().expect("near left dir");
     let near_right_dir = tempfile::tempdir().expect("near right dir");
@@ -534,7 +358,7 @@ async fn bound_kv_enforces_storage_frame_inventory_and_session_limits_and_recove
         .client()
         .set(
             "near",
-            Value::Text(text_pattern("near", 1_150 * 1024)),
+            Value::Text(ascii_payload("near", 1_150 * 1024)),
             None,
         )
         .await
@@ -543,23 +367,23 @@ async fn bound_kv_enforces_storage_frame_inventory_and_session_limits_and_recove
         &near_left,
         near_left_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
         &near_right,
         near_right_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
     )
     .await;
     l_res.expect("near-frame KV sender");
     r_res.expect("near-frame KV receiver");
-    let near_max_frame = l_m.max_frame_bytes.load(Ordering::Relaxed);
+    let near_max_frame = l_m.max_frame_bytes();
     assert!(
-        near_max_frame > 750 * 1024 && near_max_frame <= STORAGE_KV_CONFIG.max_frame_bytes as u64,
+        near_max_frame > 750 * 1024 && near_max_frame <= storage_cfg.max_frame_bytes as u64,
         "near-bound KV frame should sit near 1 MiB after deflate, got {near_max_frame}"
     );
     assert_eq!(
         near_right.client().get("near").await.expect("get near"),
-        Some(Value::Text(text_pattern("near", 1_150 * 1024)))
+        Some(Value::Text(ascii_payload("near", 1_150 * 1024)))
     );
 
     // Beyond 1 MiB wire frame (~1,600 KiB 62-symbol ASCII deflates past 1 MiB) fails FrameTooLarge;
@@ -574,7 +398,7 @@ async fn bound_kv_enforces_storage_frame_inventory_and_session_limits_and_recove
         .client()
         .set(
             "oversized",
-            Value::Text(text_pattern("over", 1_600 * 1024)),
+            Value::Text(ascii_payload("over", 1_600 * 1024)),
             None,
         )
         .await
@@ -583,11 +407,11 @@ async fn bound_kv_enforces_storage_frame_inventory_and_session_limits_and_recove
         &over_left,
         over_left_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
         &over_right,
         over_right_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
     )
     .await;
     assert!(
@@ -629,11 +453,11 @@ async fn bound_kv_enforces_storage_frame_inventory_and_session_limits_and_recove
         &over_left,
         over_left_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
         &over_right,
         over_right_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
     )
     .await;
     assert!(
@@ -652,11 +476,11 @@ async fn bound_kv_enforces_storage_frame_inventory_and_session_limits_and_recove
         &over_left,
         over_left_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
         &over_right,
         over_right_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
     )
     .await;
     rst_l.expect("reset KV sender succeeds");
@@ -691,13 +515,13 @@ async fn bound_kv_enforces_storage_frame_inventory_and_session_limits_and_recove
     }
     let inv_cfg = SyncConfig {
         max_inventory_entries: 4,
-        ..STORAGE_KV_CONFIG
+        ..storage_cfg
     };
     let ((inv_sender_res, _), (inv_receiver_res, _)) = run_kv_exchange(
         &inv_left,
         inv_left_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
         &inv_right,
         inv_right_dir.path(),
         &[KvInvalidation::All],
@@ -712,7 +536,7 @@ async fn bound_kv_enforces_storage_frame_inventory_and_session_limits_and_recove
 
     // Multi-key store with max_snapshots_per_batch: 1 and tight max_session_bytes commits first
     // batch, fails later with SessionTooLarge, keeps committed progress across reopen, stays
-    // locally writable, and converges on reconnect with STORAGE_KV_CONFIG.
+    // locally writable, and converges on reconnect with storage_kv_config().
     let ses_left_dir = tempfile::tempdir().expect("ses left dir");
     let ses_right_dir = tempfile::tempdir().expect("ses right dir");
     let ses_right_path = ses_right_dir.path().join("right.kv.redb");
@@ -723,7 +547,7 @@ async fn bound_kv_enforces_storage_frame_inventory_and_session_limits_and_recove
             .client()
             .set(
                 &format!("batch-{index}"),
-                Value::Text(text_pattern(&format!("b-{index}"), 40 * 1024)),
+                Value::Text(ascii_payload(&format!("b-{index}"), 40 * 1024)),
                 None,
             )
             .await
@@ -732,7 +556,7 @@ async fn bound_kv_enforces_storage_frame_inventory_and_session_limits_and_recove
     let tight_cfg = SyncConfig {
         max_snapshots_per_batch: 1,
         max_session_bytes: 90 * 1024,
-        ..STORAGE_KV_CONFIG
+        ..storage_cfg
     };
     let ((session_src_res, _), (session_dst_res, _)) = run_kv_exchange(
         &ses_left,
@@ -771,11 +595,11 @@ async fn bound_kv_enforces_storage_frame_inventory_and_session_limits_and_recove
         &ses_left,
         ses_left_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
         &ses_right,
         ses_right_dir.path(),
         &[KvInvalidation::All],
-        STORAGE_KV_CONFIG,
+        storage_cfg,
     )
     .await;
     retry_src_res.expect("reconnect source succeeds");

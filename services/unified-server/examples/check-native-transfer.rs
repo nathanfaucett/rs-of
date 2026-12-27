@@ -43,7 +43,13 @@ async fn sql_write_sized(path: String, mut args: impl Iterator<Item = String>) {
     let value = sized_value(&prefix, bytes);
     database
         .client()
-        .execute_sql(&format!("INSERT INTO acceptance VALUES ('{value}')"), None)
+        .execute_sql(
+            &format!(
+                "CREATE TABLE IF NOT EXISTS acceptance (value TEXT PRIMARY KEY); \
+                 INSERT INTO acceptance VALUES ('{value}')"
+            ),
+            None,
+        )
         .await
         .expect("write sized offline SQL row");
 }

@@ -4,7 +4,13 @@
     reason = "integration test follows storage_replication_selection conventions"
 )]
 
-use std::{collections::HashMap, env, fs, path::Path, sync::Arc, time::Duration};
+use std::{
+    collections::HashMap,
+    env, fs,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Duration,
+};
 
 use axum::{
     Json, Router,
@@ -419,6 +425,28 @@ fn sized_text(prefix: &str, len: usize) -> String {
     out
 }
 
+struct TempRoot {
+    path: PathBuf,
+}
+
+impl TempRoot {
+    fn new(prefix: &str) -> Self {
+        use std::os::unix::fs::DirBuilderExt;
+        let path = env::temp_dir().join(format!("{prefix}-{}", Id::now_v7()));
+        fs::DirBuilder::new()
+            .mode(0o700)
+            .create(&path)
+            .expect("create private temp root");
+        Self { path }
+    }
+}
+
+impl Drop for TempRoot {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.path);
+    }
+}
+
 fn assert_no_stage_files(replica_dir: &Path) {
     fn visit(dir: &Path) {
         for entry in fs::read_dir(dir).expect("read replica dir") {
@@ -436,6 +464,30 @@ fn assert_no_stage_files(replica_dir: &Path) {
         }
     }
     visit(replica_dir);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::MetadataExt;
+        let canonical_dir = replica_dir.canonicalize().expect("canonical replica dir");
+        let entries = fs::read_dir("/proc/self/fd").expect("read /proc/self/fd");
+        for entry in entries.flatten() {
+            let fd_path = entry.path();
+            let Ok(target) = fs::read_link(&fd_path) else {
+                continue;
+            };
+            if !target.starts_with(&canonical_dir) {
+                continue;
+            }
+            if let Ok(meta) = fs::metadata(&fd_path) {
+                assert_ne!(
+                    meta.nlink(),
+                    0,
+                    "unexpected open O_TMPFILE descriptor under {}: {}",
+                    canonical_dir.display(),
+                    target.display()
+                );
+            }
+        }
+    }
 }
 
 #[tokio::test]
@@ -444,8 +496,7 @@ fn assert_no_stage_files(replica_dir: &Path) {
     reason = "verifies near-bound replication, over-bound isolation, offline edits, and KV generation recovery across restart"
 )]
 async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generation() {
-    let root = env::temp_dir().join(format!("storage-sync-capacity-{}", Id::now_v7()));
-    fs::create_dir_all(&root).expect("create root");
+    let root = TempRoot::new("storage-sync-capacity");
     let manager = Id::now_v7();
     let management_application = Id::now_v7();
     let user = Id::now_v7();
@@ -457,8 +508,8 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
         application,
     };
 
-    let root_one = root.join("node-one");
-    let root_two = root.join("node-two");
+    let root_one = root.path.join("node-one");
+    let root_two = root.path.join("node-two");
     let db_one = EmbeddedDatabase::open(root_one.join("control"))
         .await
         .expect("open db one");
@@ -954,6 +1005,54 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
             node_root.join("replicas"),
         )
         .expect("verify runtime");
+        let near_sql = rt
+            .open_existing(&scope, near_sql_uuid)
+            .expect("open near sql")
+            .expect("near sql exists");
+        let rows = near_sql
+            .client()
+            .execute_sql("SELECT id, body FROM notes ORDER BY id", None)
+            .await
+            .expect("read merged near sql rows");
+        let actual_sql_rows: Vec<_> = rows[0].rows.iter().map(|row| row.values.clone()).collect();
+        assert_eq!(
+            actual_sql_rows,
+            vec![
+                vec![
+                    ofdb_sql::Value::Text("big".into()),
+                    ofdb_sql::Value::Text(sized_text("near-sql", 1_100 * 1024)),
+                ],
+                vec![
+                    ofdb_sql::Value::Text("off-one".into()),
+                    ofdb_sql::Value::Text("from-one".into()),
+                ],
+                vec![
+                    ofdb_sql::Value::Text("off-two".into()),
+                    ofdb_sql::Value::Text("from-two".into()),
+                ],
+            ]
+        );
+        let near_kv = rt
+            .open_kv_existing(&scope, near_kv_id)
+            .expect("open near kv")
+            .expect("near kv exists");
+        assert_eq!(
+            near_kv.client().get("drop").await.expect("get drop"),
+            None,
+            "near_kv tombstone must remain absent"
+        );
+        assert_eq!(
+            near_kv.client().get("big").await.expect("get big"),
+            Some(KvValue::Text(sized_text("near-kv", 1_150 * 1024)))
+        );
+        assert_eq!(
+            near_kv.client().get("off-one").await.expect("get off-one"),
+            Some(KvValue::Text("kv-one".into()))
+        );
+        assert_eq!(
+            near_kv.client().get("off-two").await.expect("get off-two"),
+            Some(KvValue::Text("kv-two".into()))
+        );
         let over_kv = rt
             .open_kv_existing(&scope, over_kv_id)
             .expect("open over kv")
@@ -978,5 +1077,5 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
 
     drop(db_one);
     drop(db_two);
-    fs::remove_dir_all(root).expect("cleanup test root");
+    drop(root);
 }

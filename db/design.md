@@ -88,45 +88,45 @@ Deterministic fixtures count public reconciler/backend operations, not elapsed t
 
 Bound SQL (protocol v8) and KV (protocol v5) sessions run with different limits and staging behavior:
 
-- **SQL limits:** `MAX_MESSAGE_BYTES` and `MAX_APPLY_BATCH_BYTES` are 1 MiB (`1,048,576` bytes); `DEFAULT_MAX_SESSION_BYTES` is 64 MiB (`67,108,864` bytes). Dedicated Linux Redb Replicas stage incoming records in unnamed `O_TMPFILE` files beside the Replica; `serve_pull` sends a captured snapshot without staging. The receiver budget charges received wire bytes plus an estimate of retained decoded messages (about 3x wire + retained state), separate from engine decompression and process memory.
-- **KV limits:** Storage configures `max_frame_bytes = 1 MiB` (`1,048,576` bytes) over `SyncConfig::default()` (`max_snapshots_per_batch = 128`, `max_session_bytes = 256 MiB`, `max_inventory_bytes = 64 MiB`, `max_inventory_entries = 65,536`). KV uses no SQL stage files.
-- **Compression and tombstones:** Automerge compresses saved chunks with `flate2` deflate. Wire size depends on payload entropy as well as text length. In the 62-symbol pseudo-random ASCII fixtures below, `1,100 KiB`–`1,150 KiB` of text deflates to `~845–882 KiB` on the wire, and `1,600 KiB` deflates to `~1.23 MiB` (exceeding 1 MiB). Both stores retain tombstones in exported history and manifests. Deleting an oversized KV value alone retains the oversized tombstoned generation and still fails `FrameTooLarge`; a new `set` creates a newer UUIDv7 generation and recovers.
-- **SQL manifest ceiling:** Measured Postcard `SyncManifest` frames for the `entries` fixture grew from `431` bytes (7 catalog entries) to `29,432` bytes (7 catalog entries + 500 user rows), or `58` bytes per user row (`(29,432 - 431) / 500`). Accounting for the 1-byte `SyncMessage::Manifest` tag and a 3-byte vector-length varint, one 1 MiB manifest frame fits up to `18,071` `entries` rows alongside those 7 catalog entries.
-- **Over-limit SQL errors:** `serve_pull` rejects over-budget exports with `SyncError::Engine` reporting either `"sync session payload size ..."` (session overhead check) or `"sync state payload of ..."` (per-row codec check). Bound `exchange_selected` and `receive_publication` return `SyncError::SessionTooLarge` or `SyncError::MessageTooLarge` and leave existing data and uncommitted publication receipts intact.
-- **Storage HTTP SQL cap:** `POST /storage/databases/{id}/sql` rejects statements over 16 KiB, responses over 1 MiB, and transaction reads over 65,536 entries / 8 MiB with `413 {"code":"limitExceeded"}`. Large native Replica fixtures seed rows through `DatabaseRuntime`.
+- **SQL limits:** `MAX_MESSAGE_BYTES` and `MAX_APPLY_BATCH_BYTES` are 1 MiB (`1,048,576` bytes); `DEFAULT_MAX_SESSION_BYTES` is 64 MiB (`67,108,864` bytes). Dedicated Linux Redb Replicas stage incoming records in unnamed `O_TMPFILE` files beside the Replica; `serve_pull` checks `O_TMPFILE` location requirements via `native_stage_factory` and sends a captured snapshot without creating a stage file. SQL `ReceiveBudget` cumulatively charges `1x` wire frame bytes before decode plus `~2x` decoded payload, metadata, and identity (`~3x` payload for `State`/`Changes`), excludes existing local Replica state, does not refund staged or committed batches, and is separate from engine decompression and process memory.
+- **KV limits:** Storage configures `max_frame_bytes = 1 MiB` (`1,048,576` bytes) over `SyncConfig::default()` (`max_snapshots_per_batch = 128`, `max_session_bytes = 256 MiB`, `max_inventory_bytes = 64 MiB`, `max_inventory_entries = 65,536`). `receive_manifest`, `receive_inventory`, and recovery buffering each enforce `max_inventory_bytes` (`64 MiB`) separately, while `max_session_bytes` (`256 MiB`) bounds the cumulative session. KV uses no SQL stage files.
+- **Compression and tombstones:** Automerge compresses saved chunks with `flate2` deflate. Wire size depends on payload entropy as well as text length. In the 62-symbol pseudo-random ASCII fixtures below, `1,100–1,150 KiB` of text deflates to `844,771–881,912` bytes (`~825–861 KiB`) in retained history/snapshots, and `1,600 KiB` deflates to `1,226,918–1,228,109` bytes (`~1.17 MiB`), exceeding 1 MiB. Both stores retain tombstones in exported history and manifests. Deleting an oversized KV value alone retains the oversized tombstoned generation and still fails `FrameTooLarge`; a new `set` creates a newer UUIDv7 generation and recovers.
+- **SQL manifest ceiling:** Measured Postcard `SyncManifest` **payloads** for the `entries` fixture grew from `431` bytes (7 catalog entries) to `29,432` bytes (7 catalog entries + 500 user rows), or `58` bytes per user row (`(29,432 - 431) / 500`). Full wire frames are `432` and `29,433` bytes with the 1-byte `SyncMessage::Manifest` tag. Accounting for that tag and a 3-byte vector-length varint, one 1 MiB manifest frame fits up to `18,071` `entries` rows alongside those 7 catalog entries; longer table names shrink that ceiling by 1 byte per row.
+- **Over-limit SQL errors:** `serve_pull` rejects over-budget exports with `SyncError::Engine` reporting `"sync session payload size ..."` or `"sync state payload of ..."`. In `exchange_selected`, sender-side export budget errors return `SyncError::Engine`, receiver-side budget errors return `SyncError::SessionTooLarge` or `SyncError::MessageTooLarge`, and earlier complete outbound batches persist if `receive_recovery` fails. `receive_publication` stages in private memory, so any failure returns the error and leaves destination data and uncommitted receipts intact.
+- **Storage HTTP SQL cap:** `POST /storage/databases/{id}/sql` returns `400 {"code":"invalidRequest"}` for statements over 16 KiB or more than 128 parameters, and returns `413 {"code":"limitExceeded"}` for request bodies over 256 KiB, results over 1,000 rows, responses over 1 MiB, or transaction reads over 65,536 entries / 8 MiB. Large native Replica fixtures seed rows through `DatabaseRuntime`.
 
 ### Measured SQL workloads (`--release`)
 
-Fixture: dedicated Linux Redb Replicas, 500 inserted rows (512-byte pseudo-random 62-symbol ASCII body + metadata), 1,500 updates, 100 deletes (400 live + 100 tombstones), one child process per workload. `near-frame-bound` uses 1,100 KiB of text; `beyond-frame-bound` uses 1,600 KiB of text; `beyond-session-bound` sets receiver `max_session_bytes = retained_history_bytes`.
+Fixture: dedicated Linux Redb Replicas, 500 inserted rows (512-byte pseudo-random 62-symbol ASCII body + metadata), 1,500 updates, 100 deletes (400 live + 100 tombstones), one child process per workload. `near-frame-bound` uses 1,100 KiB of text; `beyond-frame-bound` uses 1,600 KiB of text; `beyond-session-bound` sets receiver `max_session_bytes = retained_history_bytes`. Wire bytes list sender `left_sent + left_received`; on aborted `beyond-session-bound`, the sender buffered `1,143,452` bytes into the unbounded in-process channel while the receiver received `386,041` bytes (plus `68` bytes returned) before aborting.
 
 | Workload | Peak RSS (KiB) | Redb bytes | Retained history (bytes) | Wire bytes | Max frame (bytes) | Stage peak (bytes) | Time (ms) | Outcome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `cold-pull-restore` | 17,172 | 2,342,912 | 1,015,062 | 1,031,350 | 128,088 | 1,006,950 | 493 | `ok` |
-| `initial-exchange` | 16,420 | 2,342,912 | 1,015,062 | 1,143,532 | 128,073 | 1,006,950 | 587 | `ok` |
-| `unchanged-broad` | 14,664 | 2,342,912 | 1,015,062 | 58,892 | 29,433 | 0 | 279 | `ok` |
-| `unchanged-selected` | 12,176 | 2,342,912 | 1,015,062 | 34 | 5 | 0 | 130 | `ok` |
-| `single-edit-selected` | 14,528 | 4,681,728 | 1,015,489 | 1,365 | 710 | 718 | 347 | `ok` |
-| `single-edit-broad` | 15,744 | 4,681,728 | 1,015,489 | 60,081 | 29,433 | 718 | 526 | `ok` |
-| `offline-edits` | 16,496 | 3,514,368 | 1,016,314 | 67,669 | 29,491 | 3,535 | 1,292 | `ok` |
-| `near-frame-bound` | 22,568 | 2,170,880 | 844,765 | 845,337 | 844,664 | 844,702 | 189 | `ok` |
-| `beyond-frame-bound` | 28,856 | 4,268,032 | 1,228,108 | 1,673 | 959 | 987 | 184 | `MessageTooLarge` (1,227,050 > 1,048,576) |
-| `beyond-session-bound` | 12,688 | 2,342,912 | 1,015,062 | 1,143,582 | 128,073 | 117,069 | 358 | `SessionTooLarge` (1,158,915 > 1,015,062) |
+| `cold-pull-restore` | 17,348 | 2,306,048 | 1,015,000 | 1,031,288 | 128,098 | 1,006,888 | 475 | `ok` |
+| `initial-exchange` | 16,308 | 2,306,048 | 1,015,000 | 1,143,470 | 127,978 | 1,006,888 | 612 | `ok` |
+| `unchanged-broad` | 14,576 | 2,306,048 | 1,015,000 | 58,892 | 29,433 | 0 | 293 | `ok` |
+| `unchanged-selected` | 12,308 | 2,306,048 | 1,015,000 | 34 | 5 | 0 | 157 | `ok` |
+| `single-edit-selected` | 14,492 | 4,608,000 | 1,015,425 | 1,365 | 710 | 718 | 396 | `ok` |
+| `single-edit-broad` | 16,116 | 4,608,000 | 1,015,425 | 60,081 | 29,433 | 718 | 491 | `ok` |
+| `offline-edits` | 16,592 | 4,608,000 | 1,016,248 | 67,661 | 29,491 | 3,529 | 1,338 | `ok` |
+| `near-frame-bound` | 22,720 | 2,170,880 | 844,771 | 845,343 | 844,670 | 844,708 | 180 | `ok` |
+| `beyond-frame-bound` | 29,052 | 4,268,032 | 1,228,109 | 1,673 | 959 | 987 | 181 | `MessageTooLarge` (1,227,051 > 1,048,576) |
+| `beyond-session-bound` | 12,736 | 2,306,048 | 1,015,000 | 1,143,520 (rx 386,041) | 127,978 | 117,084 | 398 | `SessionTooLarge` (1,158,675 > 1,015,000) |
 
 ### Measured KV workloads (`--release`)
 
-Fixture: dedicated Linux Redb Replicas under Storage KV limits (`max_frame_bytes = 1 MiB`, `max_session_bytes = 256 MiB`, `max_inventory_bytes = 64 MiB`, `max_inventory_entries = 65,536`), 500 keys (512-byte JSON or text pseudo-random 62-symbol ASCII values), 1,500 updates, 100 deletes, 25 recreates (425 live + 75 tombstones), one child process per workload. `near-storage-frame-bound` uses 1,150 KiB of text; `beyond-storage-frame-bound` uses 1,600 KiB of text; `beyond-session-bound` sets receiver `max_session_bytes = retained_snapshot_bytes`.
+Fixture: dedicated Linux Redb Replicas under Storage KV limits (`max_frame_bytes = 1 MiB`, `max_session_bytes = 256 MiB`, `max_inventory_bytes = 64 MiB`, `max_inventory_entries = 65,536`), 500 keys (512-byte JSON or text pseudo-random 62-symbol ASCII values), 1,500 updates, 100 deletes, 25 recreates (425 live + 75 tombstones), one child process per workload. `near-storage-frame-bound` uses 1,150 KiB of text; `beyond-storage-frame-bound` uses 1,600 KiB of text; `beyond-session-bound` sets receiver `max_session_bytes = retained_snapshot_bytes`. On KV `beyond-session-bound`, sender bytes matched receiver bytes (`591,460` sent / `7` returned).
 
 | Workload | Peak RSS (KiB) | Redb bytes | Retained snapshots (bytes) | Wire bytes | Max frame (bytes) | Stage peak (bytes) | Time (ms) | Outcome |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `initial-exchange` | 17,264 | 10,031,104 | 923,732 | 1,065,285 | 248,555 | 0 | 661 | `ok` |
-| `unchanged-broad` | 18,244 | 10,031,104 | 923,732 | 59,038 | 7,555 | 0 | 387 | `ok` |
-| `unchanged-selected` | 17,460 | 10,031,104 | 923,732 | 18 | 3 | 0 | 191 | `ok` |
-| `single-edit-selected` | 17,312 | 10,031,104 | 924,117 | 1,310 | 748 | 0 | 198 | `ok` |
-| `single-edit-broad` | 18,272 | 10,031,104 | 924,117 | 60,199 | 7,555 | 0 | 389 | `ok` |
-| `offline-edits` | 17,860 | 10,031,104 | 924,232 | 64,713 | 7,555 | 0 | 401 | `ok` |
-| `near-storage-frame-bound` | 16,364 | 2,170,880 | 881,912 | 882,115 | 881,951 | 0 | 259 | `ok` |
-| `beyond-storage-frame-bound` | 21,204 | 4,268,032 | 1,226,918 | 159 | 90 | 0 | 196 | `FrameTooLarge` |
-| `beyond-session-bound` | 17,228 | 10,031,104 | 923,732 | 591,467 | 248,555 | 0 | 454 | `SessionTooLarge` (975,490 > 923,732) |
+| `initial-exchange` | 17,340 | 10,031,104 | 923,732 | 1,065,285 | 248,555 | 0 | 620 | `ok` |
+| `unchanged-broad` | 18,428 | 10,031,104 | 923,732 | 59,038 | 7,555 | 0 | 368 | `ok` |
+| `unchanged-selected` | 17,128 | 10,031,104 | 923,732 | 18 | 3 | 0 | 183 | `ok` |
+| `single-edit-selected` | 17,300 | 10,031,104 | 924,117 | 1,310 | 748 | 0 | 191 | `ok` |
+| `single-edit-broad` | 18,016 | 10,031,104 | 924,117 | 60,199 | 7,555 | 0 | 393 | `ok` |
+| `offline-edits` | 17,780 | 10,031,104 | 924,232 | 64,713 | 7,555 | 0 | 375 | `ok` |
+| `near-storage-frame-bound` | 16,508 | 2,170,880 | 881,912 | 882,115 | 881,951 | 0 | 198 | `ok` |
+| `beyond-storage-frame-bound` | 21,088 | 4,268,032 | 1,226,918 | 159 | 90 | 0 | 177 | `FrameTooLarge` |
+| `beyond-session-bound` | 17,436 | 10,031,104 | 923,732 | 591,467 | 248,555 | 0 | 435 | `SessionTooLarge` (975,490 > 923,732) |
 
 ### Reproduction and scope
 
@@ -135,7 +135,7 @@ cargo run --release -p ofdb-sql --features sql,redb,native-stage --example sync_
 cargo run --release -p ofdb-kv --features redb,sync --example sync_capacity
 cargo test -p ofdb-sql --features sql,redb,native-stage --test sync_capacity
 cargo test -p ofdb-kv --features redb,sync --test sync_capacity
-cargo test -p storage-server --features sync --test database_sync_capacity
+cargo test -p storage-server --features network --test database_sync_capacity
 ```
 
 These measurements cover Linux dedicated Redb Replicas over in-process channels with the fixtures above. Process RSS includes both peers and the Tokio runtime in one child process. They do not qualify WAN latency, browser WASM/IndexedDB memory, shared Redb hosts, or concurrent multi-Resource load.

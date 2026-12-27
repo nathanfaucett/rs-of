@@ -168,7 +168,7 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
   const kv = await storage("/kv", kvOwner, "POST", { name: "Selected native KV" }, 201);
   const overKv = await storage("/kv", kvOwner, "POST", { name: "Over-bound native KV" }, 201);
   const marker = `native-transfer-${randomUUID()}`;
-  for (const { id } of [selected, control, overSql]) {
+  for (const { id } of [selected, control]) {
     await storage(`/databases/${id}/sql`, owner, "POST", {
       statements: [
         { sql: "CREATE TABLE acceptance (value TEXT PRIMARY KEY)" },

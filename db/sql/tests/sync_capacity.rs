@@ -5,203 +5,23 @@
     feature = "native-stage"
 ))]
 
-use core::{
-    future::ready,
-    sync::atomic::{AtomicU64, AtomicUsize, Ordering},
-    time::Duration,
-};
-use std::{
-    fs, io,
-    os::unix::fs::MetadataExt,
-    path::{Path, PathBuf},
-    sync::Arc,
-};
+#[path = "sync_capacity_support/mod.rs"]
+mod support;
+
+use core::{future::ready, time::Duration};
+use std::{fs, io, path::Path, sync::Arc};
 
 use ofdb_sql::{
     Database, QueryParams, Value,
     history::{
         HistoryPublication, MAX_MESSAGE_BYTES, SessionConfig, SyncError, SyncKey, SyncResult,
-        SyncRole, SyncSelection, SyncTransport,
+        SyncRole, SyncSelection,
     },
 };
-use tokio::{
-    sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel},
-    time::timeout,
-};
+use tokio::time::timeout;
 use uuid::Uuid;
 
-#[derive(Default)]
-struct Metrics {
-    sent_bytes: AtomicU64,
-    received_bytes: AtomicU64,
-    sent_frames: AtomicUsize,
-    received_frames: AtomicUsize,
-    max_frame_bytes: AtomicU64,
-    stage_peak_bytes: AtomicU64,
-    rss_peak_kib: AtomicU64,
-}
-
-impl Metrics {
-    fn record_frame_len(&self, len: usize) {
-        self.max_frame_bytes
-            .fetch_max(len as u64, Ordering::Relaxed);
-    }
-
-    fn sample_stage(&self, replica_dir: &Path) {
-        let bytes = open_tmpfile_stats(replica_dir).0;
-        self.stage_peak_bytes.fetch_max(bytes, Ordering::Relaxed);
-        if let Some((_, hwm)) = read_proc_memory_kib() {
-            self.rss_peak_kib.fetch_max(hwm, Ordering::Relaxed);
-        }
-    }
-
-    fn wire_bytes(&self) -> u64 {
-        self.sent_bytes
-            .load(Ordering::Relaxed)
-            .saturating_add(self.received_bytes.load(Ordering::Relaxed))
-    }
-
-    fn stage_peak(&self) -> u64 {
-        self.stage_peak_bytes.load(Ordering::Relaxed)
-    }
-}
-
-struct MeasuredTransport {
-    tx: UnboundedSender<Vec<u8>>,
-    rx: UnboundedReceiver<Vec<u8>>,
-    replica_dir: PathBuf,
-    metrics: Arc<Metrics>,
-}
-
-impl MeasuredTransport {
-    fn pair(left_dir: &Path, right_dir: &Path) -> (Self, Arc<Metrics>, Self, Arc<Metrics>) {
-        let (tx_lr, rx_lr) = unbounded_channel();
-        let (tx_rl, rx_rl) = unbounded_channel();
-        let left_metrics = Arc::new(Metrics::default());
-        let right_metrics = Arc::new(Metrics::default());
-        let left = Self {
-            tx: tx_lr,
-            rx: rx_rl,
-            replica_dir: left_dir.canonicalize().expect("canonical left dir"),
-            metrics: Arc::clone(&left_metrics),
-        };
-        let right = Self {
-            tx: tx_rl,
-            rx: rx_lr,
-            replica_dir: right_dir.canonicalize().expect("canonical right dir"),
-            metrics: Arc::clone(&right_metrics),
-        };
-        (left, left_metrics, right, right_metrics)
-    }
-}
-
-impl SyncTransport for MeasuredTransport {
-    type Error = io::Error;
-
-    async fn receive(&mut self) -> io::Result<Vec<u8>> {
-        self.metrics.sample_stage(&self.replica_dir);
-        let frame = self
-            .rx
-            .recv()
-            .await
-            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
-        self.metrics.sample_stage(&self.replica_dir);
-        if frame.len() > MAX_MESSAGE_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "frame exceeds MAX_MESSAGE_BYTES",
-            ));
-        }
-        self.metrics
-            .received_bytes
-            .fetch_add(frame.len() as u64, Ordering::Relaxed);
-        self.metrics.received_frames.fetch_add(1, Ordering::Relaxed);
-        self.metrics.record_frame_len(frame.len());
-        Ok(frame)
-    }
-
-    fn send(&mut self, frame: Vec<u8>) -> impl Future<Output = io::Result<()>> {
-        if frame.len() > MAX_MESSAGE_BYTES {
-            return ready(Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "frame exceeds MAX_MESSAGE_BYTES",
-            )));
-        }
-        self.metrics
-            .sent_bytes
-            .fetch_add(frame.len() as u64, Ordering::Relaxed);
-        self.metrics.sent_frames.fetch_add(1, Ordering::Relaxed);
-        self.metrics.record_frame_len(frame.len());
-        ready(
-            self.tx
-                .send(frame)
-                .map_err(|_error| io::Error::from(io::ErrorKind::BrokenPipe)),
-        )
-    }
-}
-
-fn open_tmpfile_stats(canonical_dir: &Path) -> (u64, usize) {
-    let Ok(entries) = fs::read_dir("/proc/self/fd") else {
-        return (0, 0);
-    };
-    let mut total_bytes = 0u64;
-    let mut count = 0usize;
-    for entry in entries.flatten() {
-        let path = entry.path();
-        let Ok(target) = fs::read_link(&path) else {
-            continue;
-        };
-        if !target.starts_with(canonical_dir) {
-            continue;
-        }
-        let Ok(meta) = fs::metadata(&path) else {
-            continue;
-        };
-        if meta.nlink() == 0 {
-            total_bytes = total_bytes.saturating_add(meta.len());
-            count = count.saturating_add(1);
-        }
-    }
-    (total_bytes, count)
-}
-
-fn read_proc_memory_kib() -> Option<(u64, u64)> {
-    let status = fs::read_to_string("/proc/self/status").ok()?;
-    let mut rss = None;
-    let mut hwm = None;
-    for line in status.lines() {
-        if let Some(rest) = line.strip_prefix("VmRSS:") {
-            rss = rest.split_whitespace().next()?.parse().ok();
-        } else if let Some(rest) = line.strip_prefix("VmHWM:") {
-            hwm = rest.split_whitespace().next()?.parse().ok();
-        }
-    }
-    Some((rss?, hwm?))
-}
-
-fn body_pattern(tag: &str, len: usize) -> String {
-    const ALPHABET: &[u8; 62] = b"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    let mut state = 0xcbf2_9ce4_8422_2325_u64;
-    for byte in tag.bytes() {
-        state ^= u64::from(byte);
-        state = state.wrapping_mul(0x0100_0000_01b3);
-    }
-    if state == 0 {
-        state = 0x9e37_79b9_7f4a_7c15;
-    }
-    let mut out = String::with_capacity(len);
-    out.push_str(tag);
-    out.push(':');
-    while out.len() < len {
-        state ^= state << 13;
-        state ^= state >> 7;
-        state ^= state << 17;
-        let idx = usize::from(u8::try_from(state % (ALPHABET.len() as u64)).expect("fits u8"));
-        out.push(char::from(ALPHABET[idx]));
-    }
-    out.truncate(len);
-    out
-}
+use support::{MeasuredTransport, Metrics, ascii_payload, open_tmpfile_stats};
 
 fn uuid_param(id: Uuid) -> QueryParams {
     QueryParams::Positional(vec![Value::Uuid(id)])
@@ -225,7 +45,7 @@ async fn seed_entries(
     let mut ids = Vec::with_capacity(inserts);
     for index in 0..inserts {
         let slug = format!("slug-{index:04}");
-        let body = body_pattern(&format!("row-{index:04}"), 1024);
+        let body = ascii_payload(&format!("row-{index:04}"), 1024);
         let result = client
             .execute_sql(
                 &format!(
@@ -244,7 +64,7 @@ async fn seed_entries(
         let index = step % inserts;
         let id = ids[index];
         let revision = step / inserts + 1;
-        let body = body_pattern(&format!("upd-{index:04}-r{revision}"), 1024);
+        let body = ascii_payload(&format!("upd-{index:04}-r{revision}"), 1024);
         client
             .execute_sql(
                 &format!("UPDATE entries SET body = '{body}', revision = {revision} WHERE id = $1"),
@@ -521,7 +341,7 @@ async fn bound_sql_workloads_measure_retained_wire_stage_and_tombstone_costs() {
 
     // (4) One small edit after history growth: selected vs broad.
     let edited_id = ids[20];
-    let edited_body = body_pattern("single-edit", 1024);
+    let edited_body = ascii_payload("single-edit", 1024);
     let source = Database::open_existing(&source_path).expect("reopen source for edit");
     let peer = Database::open_existing(&peer_path).expect("reopen peer for edit");
     let mut sub = source.sync_changes().expect("subscribe source changes");
@@ -534,6 +354,11 @@ async fn bound_sql_workloads_measure_retained_wire_stage_and_tombstone_costs() {
         .await
         .expect("single edit");
     let work = sub.pending();
+    // ofdb-sql does not re-export StorageInvalidation, so SyncSelection::Selected uses edited_id directly.
+    assert!(
+        !work.invalidations().is_empty(),
+        "single edit must record pending invalidation"
+    );
     let ((sel_src, sel_src_m), (sel_peer, _)) = run_selected(
         &source,
         source_dir.path(),
@@ -605,7 +430,7 @@ async fn bound_sql_workloads_measure_retained_wire_stage_and_tombstone_costs() {
         .execute_sql(
             &format!(
                 "INSERT INTO entries (slug, body, revision) VALUES ('offline-src', '{}', 1)",
-                body_pattern("offline-src", 512),
+                ascii_payload("offline-src", 512),
             ),
             None,
         )
@@ -616,7 +441,7 @@ async fn bound_sql_workloads_measure_retained_wire_stage_and_tombstone_costs() {
         .execute_sql(
             &format!(
                 "UPDATE entries SET body = '{}', revision = 100 WHERE id = $1",
-                body_pattern("src-update", 512),
+                ascii_payload("src-update", 512),
             ),
             Some(&uuid_param(ids[21])),
         )
@@ -634,7 +459,7 @@ async fn bound_sql_workloads_measure_retained_wire_stage_and_tombstone_costs() {
         .execute_sql(
             &format!(
                 "INSERT INTO entries (slug, body, revision) VALUES ('offline-peer', '{}', 1)",
-                body_pattern("offline-peer", 512),
+                ascii_payload("offline-peer", 512),
             ),
             None,
         )
@@ -644,7 +469,7 @@ async fn bound_sql_workloads_measure_retained_wire_stage_and_tombstone_costs() {
         .execute_sql(
             &format!(
                 "UPDATE entries SET body = '{}', revision = 101 WHERE id = $1",
-                body_pattern("peer-update", 512),
+                ascii_payload("peer-update", 512),
             ),
             Some(&uuid_param(peer_updated_id)),
         )
@@ -696,7 +521,7 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
             &format!(
                 "CREATE TABLE blobs (id UUID PRIMARY KEY, body TEXT NOT NULL); \
                  INSERT INTO blobs (body) VALUES ('{}')",
-                body_pattern("near", 1_100 * 1024)
+                ascii_payload("near", 1_100 * 1024)
             ),
             None,
         )
@@ -714,7 +539,7 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
     .await;
     left_res.expect("near-bound sender succeeds");
     right_res.expect("near-bound receiver succeeds");
-    let near_max_frame = left_m.max_frame_bytes.load(Ordering::Relaxed);
+    let near_max_frame = left_m.max_frame_bytes();
     assert!(
         near_max_frame > 750 * 1024 && near_max_frame <= MAX_MESSAGE_BYTES as u64,
         "near-bound frame should sit near 1 MiB after deflate, got {near_max_frame}"
@@ -742,7 +567,7 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
             &format!(
                 "CREATE TABLE blobs (id UUID PRIMARY KEY, body TEXT NOT NULL); \
                  INSERT INTO blobs (body) VALUES ('{}')",
-                body_pattern("over", 1_600 * 1024)
+                ascii_payload("over", 1_600 * 1024)
             ),
             None,
         )
@@ -816,7 +641,7 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
             .execute_sql(
                 &format!(
                     "INSERT INTO chunks (body) VALUES ('{}') RETURNING id",
-                    body_pattern(&format!("c-{index}"), 60 * 1024)
+                    ascii_payload(&format!("c-{index}"), 60 * 1024)
                 ),
                 None,
             )
@@ -878,10 +703,24 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
         "expected Engine payload size error, got {err:?}"
     );
 
-    // Bound exchange_selected into empty Replica fails with SessionTooLarge when receiver budget
-    // is below ~3x wire+retained bytes, stays locally usable, and reconciles on reconnect.
+    // Bound exchange_selected fails with SessionTooLarge when ReceiveBudget (1x wire frame bytes
+    // plus ~2x decoded payload/metadata/identity for State/Changes) exceeds 240 KiB; existing
+    // local data remains intact and local reads/writes continue.
     let rec_dst_dir = tempfile::tempdir().expect("rec dst dir");
     let rec_dst = Database::open(rec_dst_dir.path().join("dst.redb")).expect("rec dst");
+    rec_dst
+        .client()
+        .execute_sql(
+            "CREATE TABLE local_only (id UUID PRIMARY KEY, body TEXT NOT NULL); \
+             INSERT INTO local_only (body) VALUES ('keep-rec')",
+            None,
+        )
+        .await
+        .expect("seed rec_dst local_only");
+    let rec_before_history = rec_dst
+        .export_history()
+        .await
+        .expect("rec_dst history before");
     let (mut stx, _, mut rtx, _) = MeasuredTransport::pair(pull_src_dir.path(), rec_dst_dir.path());
     let (src_over, dst_over) = timeout(Duration::from_secs(30), async {
         tokio::join!(
@@ -908,11 +747,48 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
         "expected SessionTooLarge on receiver, got {dst_over:?}"
     );
     let _ = src_over.expect_err("sender fails on receiver budget");
-    let _ = rec_dst
+    let rec_after_history = rec_dst
+        .export_history()
+        .await
+        .expect("rec_dst history after");
+    assert!(
+        rec_before_history
+            .iter()
+            .all(|unit| rec_after_history.contains(unit)),
+        "pre-existing rec_dst history must remain intact after SessionTooLarge"
+    );
+    let rec_local = rec_dst
         .client()
-        .execute_sql("SELECT id FROM chunks", None)
-        .await;
-    // Destination must still accept local writes and later reconcile cleanly under default budget.
+        .execute_sql("SELECT body FROM local_only", None)
+        .await
+        .expect("rec_dst local read succeeds");
+    assert_eq!(rec_local[0].rows.len(), 1);
+    assert_eq!(
+        rec_local[0].rows[0].values[0],
+        Value::Text("keep-rec".into())
+    );
+    rec_dst
+        .client()
+        .execute_sql("INSERT INTO local_only (body) VALUES ('after-limit')", None)
+        .await
+        .expect("rec_dst local write succeeds");
+    let rec_local_after = rec_dst
+        .client()
+        .execute_sql("SELECT body FROM local_only ORDER BY body", None)
+        .await
+        .expect("rec_dst local read after write succeeds");
+    assert_eq!(
+        rec_local_after[0]
+            .rows
+            .iter()
+            .map(|row| row.values[0].clone())
+            .collect::<Vec<_>>(),
+        vec![
+            Value::Text("after-limit".into()),
+            Value::Text("keep-rec".into())
+        ]
+    );
+    // Destination and source reconcile cleanly under default budget.
     pull_src
         .client()
         .execute_sql(
@@ -938,9 +814,23 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
         pull_src.export_history().await.expect("source history")
     );
 
-    // Guarded receive_publication over budget fails before commit with no receipt.
+    // Guarded receive_publication over budget fails before commit, preserving existing data and
+    // leaving no committed receipt.
     let pub_dst_dir = tempfile::tempdir().expect("pub dst dir");
     let pub_dst = Database::open(pub_dst_dir.path().join("pub.redb")).expect("pub dst");
+    pub_dst
+        .client()
+        .execute_sql(
+            "CREATE TABLE local_only (id UUID PRIMARY KEY, body TEXT NOT NULL); \
+             INSERT INTO local_only (body) VALUES ('keep-pub')",
+            None,
+        )
+        .await
+        .expect("seed pub_dst local_only");
+    let pub_before_history = pub_dst
+        .export_history()
+        .await
+        .expect("pub_dst history before");
     let publication = HistoryPublication {
         operation: Uuid::now_v7(),
         expected: pub_dst.history_revision().await.expect("expected rev"),
@@ -971,6 +861,24 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
     assert!(
         matches!(pub_dst_res, Err(SyncError::SessionTooLarge { .. })),
         "expected SessionTooLarge on receive_publication, got {pub_dst_res:?}"
+    );
+    assert_eq!(
+        pub_dst
+            .export_history()
+            .await
+            .expect("pub_dst history after"),
+        pub_before_history,
+        "failed receive_publication must leave destination history intact"
+    );
+    let pub_local = pub_dst
+        .client()
+        .execute_sql("SELECT body FROM local_only", None)
+        .await
+        .expect("pub_dst local read succeeds");
+    assert_eq!(pub_local[0].rows.len(), 1);
+    assert_eq!(
+        pub_local[0].rows[0].values[0],
+        Value::Text("keep-pub".into())
     );
     assert!(
         !pub_dst

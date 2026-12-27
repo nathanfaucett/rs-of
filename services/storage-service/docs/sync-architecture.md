@@ -14,7 +14,7 @@ The native Storage runtime reacts to trusted policy, catalog, Selection, and pee
 
 Staging is transient work, not a Resource or a second Replica. Storage creates no shared staging directory and does not place Resource content in the Node control store.
 
-Each Resource replicates on its own worker. If one SQL or KV Resource exceeds frame or session limits, that Resource stays `local` on the source Node and `pending` on the destination Node while other Resources continue to synchronize. Local reads and writes continue to work on the oversized Resource, and replacing a deleted oversized KV key with a new generation lets it synchronize again. See [bound SQL and KV cost and capacity](../../../db/design.md#bound-sql-and-kv-cost-and-capacity).
+Each Resource replicates on its own worker. If one SQL or KV Resource exceeds frame or session limits, it stays `local` on the source Node. On the destination Node, it stays `pending` if it has not yet replicated the Resource, or `local` if it already holds prior data. Other Resources continue to synchronize. The native replication worker retries limit errors with jittered exponential backoff capped at 30 seconds until data changes or Selection is removed. Local reads and writes continue to work on the oversized Resource, and replacing a deleted oversized KV key with a new generation lets it synchronize again. See [bound SQL and KV cost and capacity](../../../db/design.md#bound-sql-and-kv-cost-and-capacity).
 
 Policy invalidation fences both directions. Execution checks protect later reads, sends, receives, and applies on existing connections. See [native replication lifecycle](../../storage-server/REPLICATION.md).
 
