@@ -172,13 +172,23 @@ impl OrderedFrames for RoundFrames {
 }
 
 impl IrohFileTransport {
+    #[cfg(test)]
     pub async fn run_sync(
         self,
         fs: &file_system::FileSystem<EndpointId>,
         control: file_system::OperationControl<EndpointId>,
     ) -> Result<(), file_system::Error> {
+        self.run_sync_with_verified(fs, control, None).await
+    }
+
+    pub(crate) async fn run_sync_with_verified(
+        self,
+        fs: &file_system::FileSystem<EndpointId>,
+        control: file_system::OperationControl<EndpointId>,
+        on_verified: Option<Arc<dyn Fn(String) + Send + Sync>>,
+    ) -> Result<(), file_system::Error> {
         let sessions = fs.file_sessions(self.clone(), control.clone()).run();
-        let metadata = self.run_metadata(fs, &control);
+        let metadata = self.run_metadata(fs, &control, on_verified);
         tokio::pin!(sessions, metadata);
         let (result, metadata_result) = tokio::select! {
             result = &mut metadata => {
@@ -206,6 +216,7 @@ impl IrohFileTransport {
         &self,
         fs: &file_system::FileSystem<EndpointId>,
         control: &file_system::OperationControl<EndpointId>,
+        on_verified: Option<Arc<dyn Fn(String) + Send + Sync>>,
     ) -> Result<(), file_system::Error> {
         use ofdb_kv::SyncRole;
         let mut changes = fs.subscribe_metadata_changes();
@@ -267,6 +278,11 @@ impl IrohFileTransport {
                         return Err(Error::new(ErrorKind::TimedOut, "filesystem metadata round deadline expired").into());
                     }
                     result = &mut exchange => result?,
+                }
+                if let Some(on_verified) = &on_verified
+                    && let Ok(watermark) = fs.metadata_watermark().await
+                {
+                    on_verified(watermark);
                 }
                 if self.inner.initiator {
                     tokio::select! {

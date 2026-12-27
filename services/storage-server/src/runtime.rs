@@ -22,8 +22,12 @@ use crate::{
     device_client::DeviceClient,
     idp_client::IdpClient,
     local_replication_authorizer::LocalReplicationAuthorizer,
+    replica_readiness::ExchangeTracker,
     replication_runtime::StorageReplicationRuntime,
-    router::{openapi_router::openapi_router, resources::resource_router, state::RouterState},
+    router::{
+        openapi_router::openapi_router, resources::resource_router_with_readiness,
+        state::RouterState,
+    },
 };
 
 pub struct StorageRuntime {
@@ -395,22 +399,28 @@ fn build_runtime_inner(
         }
         _ => None,
     };
+    let readiness = ExchangeTracker::default();
     let replication = match (server, authorizer, file_systems.clone()) {
         (Some(server), Some(authorizer), Some(file_systems)) => {
-            Some(StorageReplicationRuntime::start(
+            Some(StorageReplicationRuntime::start_with_readiness(
                 server,
                 authorizer,
                 state.device_client.clone(),
                 Arc::clone(&databases),
                 file_systems,
+                readiness.clone(),
                 cancellation_token.clone(),
             ))
         }
         _ => None,
     };
 
-    let resource_routes =
-        resource_router(state.clone(), Some(Arc::clone(&databases)), file_systems);
+    let resource_routes = resource_router_with_readiness(
+        state.clone(),
+        Some(Arc::clone(&databases)),
+        file_systems,
+        readiness,
+    );
     let resource_routes = if resource_prefix.is_empty() {
         resource_routes
     } else {

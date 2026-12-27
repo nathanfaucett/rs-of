@@ -110,6 +110,7 @@ mod local_replication_authorizer;
 mod provisioning;
 #[cfg(feature = "network")]
 mod replication_admission;
+pub mod replica_readiness;
 #[cfg(feature = "network")]
 mod replication_runtime;
 pub mod router;

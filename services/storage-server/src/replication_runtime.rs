@@ -2,7 +2,8 @@ use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
 use crate::local_replication_authorizer::ReplicaResource;
 use iroh::EndpointId;
-use iroh::protocol::Router as ProtocolRouter;
+use iroh::endpoint::Connection;
+use iroh::protocol::{ProtocolHandler, Router as ProtocolRouter};
 use iroh_chain::Server;
 use storage_service::{
     database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
@@ -11,8 +12,11 @@ use tokio::{sync::watch, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    data_protocol::DataProtocolHandler, database_protocol::DatabaseProtocolHandler,
-    device_client::DeviceClient, local_replication_authorizer::LocalReplicationAuthorizer,
+    data_protocol::{DataProtocolHandler, PeerConnections},
+    database_protocol::DatabaseProtocolHandler,
+    device_client::DeviceClient,
+    local_replication_authorizer::LocalReplicationAuthorizer,
+    replica_readiness::ExchangeTracker,
     storage_protocol::StorageProtocolHandler,
 };
 
@@ -113,15 +117,39 @@ impl StorageReplicationRuntime {
         file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
         cancellation_token: CancellationToken,
     ) -> Self {
+        Self::start_with_readiness(
+            server,
+            authorizer,
+            device_client,
+            databases,
+            file_systems,
+            ExchangeTracker::default(),
+            cancellation_token,
+        )
+    }
+
+    #[allow(clippy::needless_pass_by_value, reason = "Only child_token() is used")]
+    pub fn start_with_readiness(
+        server: Server,
+        authorizer: LocalReplicationAuthorizer,
+        device_client: Option<DeviceClient>,
+        databases: Arc<DatabaseRuntime>,
+        file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
+        readiness: ExchangeTracker,
+        cancellation_token: CancellationToken,
+    ) -> Self {
         let lifetime = cancellation_token.child_token();
         let admission = crate::replication_admission::ReplicationAdmission::new(lifetime.clone());
         admission.fence();
+        let peer_connections = PeerConnections::default();
         let mut database = DatabaseProtocolHandler::new(
             server.clone(),
             authorizer.clone(),
             databases.clone(),
             lifetime.clone(),
         );
+        database.peer_connections = peer_connections.clone();
+        database.readiness = readiness.clone();
         database.admission = admission.clone();
         let mut file_system = StorageProtocolHandler::new(
             server.clone(),
@@ -129,10 +157,15 @@ impl StorageReplicationRuntime {
             file_systems.clone(),
             lifetime.clone(),
         );
+        file_system.peer_connections = peer_connections;
+        file_system.readiness = readiness;
         file_system.admission = admission;
         file_system
             .install_passthrough_reader()
             .expect("new filesystem content-reader lock is unpoisoned");
+        file_system
+            .install_content_materializer()
+            .expect("new filesystem content-materializer lock is unpoisoned");
         let data_handler =
             DataProtocolHandler::new(database.clone(), file_system.clone(), lifetime.clone());
         let network_router = server.router(data_handler.clone());
@@ -162,6 +195,27 @@ impl StorageReplicationRuntime {
 
     pub fn data_handler(&self) -> DataProtocolHandler {
         self.data_handler.clone()
+    }
+
+    pub(crate) fn has_peer_connection(&self, peer: EndpointId) -> bool {
+        self.host
+            .file_system
+            .peer_connections
+            .get(&self.host.server, peer)
+            .is_some()
+    }
+
+    pub(crate) fn spawn_peer_connection(&self, peer: EndpointId, connection: Connection) {
+        self.host
+            .file_system
+            .peer_connections
+            .insert(peer, connection.clone());
+        let handler = self.data_handler.clone();
+        tokio::spawn(async move {
+            if let Err(error) = handler.accept(connection).await {
+                log::debug!("outbound peer data session ended: {error}");
+            }
+        });
     }
 
     /// Install the merged IdP/Management committed-change subscription before starting.

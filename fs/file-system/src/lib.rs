@@ -47,7 +47,7 @@ pub use file_service::{
     DEFAULT_SCAN_LIMIT, FileFuture, FileHandle, FileHandleId, FileOperation, FileResponse,
     FileServiceError, LocalFileHandle, MAX_FILE_READ_LENGTH, OpenRequest, ScanPage,
 };
-pub use file_system::{ContentChanges, ContentWork, Entry, FileSystem};
+pub use file_system::{ContentChanges, ContentWork, Entry, FileSystem, FileSystemReadiness};
 
 #[cfg(test)]
 pub(crate) use memory_transport::{

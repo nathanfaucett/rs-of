@@ -167,6 +167,21 @@ impl JoinedReplication {
                     Ok(addr) => {
                         addresses.set_endpoint_info(addr);
                         server.peers().replace(Some(accepting));
+                        if !runtime.has_peer_connection(accepting) {
+                            match server
+                                .connect_direct_with_alpn(accepting, iroh_chain::DATA_ALPN)
+                                .await
+                            {
+                                Ok(connection) => {
+                                    runtime.spawn_peer_connection(accepting, connection);
+                                }
+                                Err(error) => {
+                                    log::debug!(
+                                        "Joined accepting endpoint connection unavailable: {error}"
+                                    );
+                                }
+                            }
+                        }
                     }
                     Err(error) => {
                         log::debug!("Joined accepting endpoint address unavailable: {error}");

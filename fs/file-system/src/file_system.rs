@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, BTreeSet},
     fmt::{self, Debug, Display},
     io,
     ops::Deref,
@@ -36,6 +36,14 @@ use crate::staged_content::{ContentAction, ContentStep};
 mod content_changes;
 
 pub use content_changes::{ContentChanges, ContentWork};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileSystemReadiness {
+    Empty,
+    Incomplete,
+    Passthrough,
+    AvailableOffline,
+}
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(bound(deserialize = "PeerId: Ord + Deserialize<'de>"))]
@@ -301,6 +309,67 @@ where
             Err(Error::NotFound | Error::StaleRevision) => Ok(false),
             Err(error) => Err(error),
         }
+    }
+
+    /// Inspects whether the visible filesystem content is readable offline.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid metadata, content integrity mismatch, or storage failures.
+    pub async fn inspect_offline_readiness(&self) -> Result<FileSystemReadiness, Error> {
+        let access = self.access().await?;
+        let _execution = self.owner.execution.lock().await;
+        let root_residency = access.residency("")?;
+        let raw_entries = visible_metadata(access.metadata()).await?;
+        let mut has_passthrough = root_residency == Residency::Passthrough;
+        for (path, value) in &raw_entries {
+            let meta = parse_metadata(path, value.clone(), self.valid_provider)?;
+            if access.residency(path)? == Residency::Passthrough {
+                has_passthrough = true;
+            } else if meta.kind == FileKind::File {
+                let Some(expected) = meta.content_digest else {
+                    return Ok(FileSystemReadiness::Incomplete);
+                };
+                if !access
+                    .content_store()
+                    .has(meta.file_id, meta.revision)
+                    .await?
+                {
+                    return Ok(FileSystemReadiness::Incomplete);
+                }
+                access
+                    .verify_retained_digest(meta.file_id, meta.revision, expected)
+                    .await?;
+            }
+        }
+        if has_passthrough {
+            Ok(FileSystemReadiness::Passthrough)
+        } else if raw_entries.is_empty() {
+            Ok(FileSystemReadiness::Empty)
+        } else {
+            Ok(FileSystemReadiness::AvailableOffline)
+        }
+    }
+
+    /// Returns whether any file under `path` is missing its current local content bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid/missing paths or storage failures.
+    pub async fn needs_content_materialization(&self, path: &str) -> Result<bool, Error> {
+        let access = self.access().await?;
+        let _execution = self.owner.execution.lock().await;
+        directory(path)?;
+        let entries = access.residency_entries(path).await?;
+        if !path.is_empty() && !entries.iter().any(|entry| entry.path == path) {
+            return Err(Error::NotFound);
+        }
+        for entry in entries {
+            if entry.meta.kind == FileKind::File && !access.has_entry_content(&entry).await? {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     /// Returns the locally retained content length without fetching remote content.
@@ -677,6 +746,7 @@ where
             None => FileMeta::file(Uuid::now_v7(), self.node_id.clone()),
         };
         meta.revision = Uuid::now_v7();
+        meta.providers = BTreeSet::from([self.node_id.clone()]);
         let mut stage = self.stage(meta.file_id, meta.revision).await?;
         self.stage_write(&mut *stage, content).await?;
         meta.content_digest = Some(stage.digest().await?);
@@ -730,6 +800,7 @@ where
         usize::try_from(end).map_err(|_error| invalid_input("write offset is too large"))?;
         let mut meta = entry.meta.clone();
         meta.revision = Uuid::now_v7();
+        meta.providers = BTreeSet::from([self.node_id.clone()]);
         let mut stage = self.stage(meta.file_id, meta.revision).await?;
         stage.copy_from(meta.file_id, entry.meta.revision).await?;
         self.stage_write_at(&mut *stage, offset, &data).await?;
@@ -765,6 +836,7 @@ where
         })?;
         let mut meta = entry.meta.clone();
         meta.revision = Uuid::now_v7();
+        meta.providers = BTreeSet::from([self.node_id.clone()]);
         let revision = meta.revision;
         let mut stage = self.stage(meta.file_id, meta.revision).await?;
         stage.copy_from(meta.file_id, entry.meta.revision).await?;
@@ -787,6 +859,7 @@ where
         }
         let mut meta = entry.meta.clone();
         meta.revision = Uuid::now_v7();
+        meta.providers = BTreeSet::from([self.node_id.clone()]);
         let mut stage = self.stage(meta.file_id, meta.revision).await?;
         stage.copy_from(meta.file_id, entry.meta.revision).await?;
         self.stage_write_end(&mut *stage, content).await?;
@@ -965,6 +1038,7 @@ where
                     .has(meta.file_id, source_revision)
                     .await?
             {
+                meta.providers = BTreeSet::from([self.node_id.clone()]);
                 let mut stage = self.stage(meta.file_id, meta.revision).await?;
                 stage.copy_from(meta.file_id, source_revision).await?;
                 if Some(stage.digest().await?) != meta.content_digest {

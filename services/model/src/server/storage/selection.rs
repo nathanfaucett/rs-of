@@ -20,11 +20,34 @@ pub struct Selection {
     pub resource_id: Id,
 }
 
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "kebab-case")]
+pub enum ReplicaReadiness {
+    Unknown,
+    Pending,
+    Incomplete,
+    ProviderRequired,
+    Local,
+    Synchronized,
+}
+
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct SelectionReadiness {
+    pub resource_kind: ResourceKind,
+    #[cfg_attr(feature = "utoipa", schema(value_type = String))]
+    pub resource_id: Id,
+    pub readiness: ReplicaReadiness,
+}
+
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(rename_all = "camelCase")]
 pub struct SelectionListResponse {
     pub items: Vec<Selection>,
+    pub readiness: Vec<SelectionReadiness>,
 }
 
 #[derive(Debug, Deserialize)]

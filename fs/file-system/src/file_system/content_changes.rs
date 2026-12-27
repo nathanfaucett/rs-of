@@ -94,6 +94,19 @@ where
         Ok(format!("{}:{metadata}:{content}", self.owner.change_epoch))
     }
 
+    /// Returns an opaque watermark of metadata commits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the Replica or committed change signal is unavailable.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn metadata_watermark(&self) -> Result<String, Error> {
+        let access = self.access().await?;
+        let metadata = access.database().change_revision().ok_or(Error::Offline)?;
+        drop(access);
+        Ok(format!("{}:{metadata}", self.owner.change_epoch))
+    }
+
     /// Starts a content attachment. Its first selection reads the current metadata.
     ///
     /// # Errors

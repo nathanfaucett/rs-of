@@ -2771,3 +2771,608 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
     drop(database_one);
     fs::remove_dir_all(root).expect("remove test state");
 }
+
+async fn selection_readiness(
+    router: &Router,
+    device_id: Id,
+    user_id: Id,
+    application_id: Id,
+    resource_id: &str,
+) -> String {
+    let uri = format!(
+        "/storage/selections?deviceId={device_id}&userId={user_id}&applicationId={application_id}"
+    );
+    let (status, body) = request(router, "GET", &uri, "management", None).await;
+    assert_eq!(status, StatusCode::OK, "list selections readiness: {body}");
+    body["readiness"]
+        .as_array()
+        .expect("readiness array in SelectionListResponse")
+        .iter()
+        .find(|entry| {
+            entry["resourceKind"] == "filesystem" && entry["resourceId"] == resource_id
+        })
+        .expect("matching filesystem readiness entry")["readiness"]
+        .as_str()
+        .expect("readiness string")
+        .to_owned()
+}
+
+async fn wait_for_readiness(
+    step: &str,
+    router: &Router,
+    device_id: Id,
+    user_id: Id,
+    application_id: Id,
+    resource_id: &str,
+    expected: &str,
+) {
+    let mut last = String::new();
+    let result = timeout(Duration::from_secs(30), async {
+        loop {
+            last = selection_readiness(router, device_id, user_id, application_id, resource_id).await;
+            if last == expected {
+                return;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await;
+    assert!(
+        result.is_ok(),
+        "{step}: expected readiness {expected} for {resource_id}, last was {last}"
+    );
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "exercises filesystem readiness, Full materialization, offline mutations, and revocation end to end"
+)]
+async fn storage_runtime_reports_filesystem_readiness_and_materializes_offline_content() {
+    let root = env::temp_dir().join(format!("storage-fs-offline-readiness-{}", Id::now_v7()));
+    fs::create_dir_all(&root).expect("create test root");
+    let manager = Id::now_v7();
+    let management_application = Id::now_v7();
+    let user_one = Id::now_v7();
+    let user_two = Id::now_v7();
+    let application = Id::now_v7();
+    let device_one = Id::now_v7();
+    let device_two = Id::now_v7();
+
+    let lookup = MemoryLookup::new();
+    let endpoint_one = bind_endpoint(&lookup).await;
+    let endpoint_two = bind_endpoint(&lookup).await;
+    for endpoint in [&endpoint_one, &endpoint_two] {
+        lookup.add_endpoint_info(endpoint.addr());
+    }
+    let key_one = endpoint_one.secret_key().clone();
+    let key_two = endpoint_two.secret_key().clone();
+
+    let directory = DeviceDirectory::default();
+    for (device_id, endpoint) in [(device_one, &endpoint_one), (device_two, &endpoint_two)] {
+        directory.identities.write().await.insert(
+            device_id,
+            DeviceEndpointIdentity {
+                device_id,
+                endpoint_id: endpoint.id().to_string(),
+                admin_allowed: true,
+            },
+        );
+    }
+    let listener = TcpListener::bind("127.0.0.1:0")
+        .await
+        .expect("Device mock listener");
+    let mock_base = format!("http://{}", listener.local_addr().expect("mock address"));
+    let mock_router = Router::new()
+        .route("/idp/oauth2/token", post(issue_device_token))
+        .route(
+            "/device/devices/endpoints",
+            get(list_approved_device_endpoints),
+        )
+        .route(
+            "/device/devices/endpoints/{endpoint_id}",
+            get(lookup_device_endpoint),
+        )
+        .route(
+            "/device/devices/identities/{device_id}",
+            get(lookup_device_identity),
+        )
+        .with_state(directory.clone());
+    let mock_server = tokio::spawn(async move {
+        axum::serve(listener, mock_router)
+            .await
+            .expect("serve Device API fixture");
+    });
+
+    let root_one = root.join("device-one");
+    let root_two = root.join("device-two");
+    let database_one = EmbeddedDatabase::open(root_one.join("control"))
+        .await
+        .expect("open source database");
+    let database_two = EmbeddedDatabase::open(root_two.join("control"))
+        .await
+        .expect("open target database");
+    let mut runtime_one = build_storage_runtime_with_database(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        &database_one,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        false,
+    )
+    .await;
+    let mut runtime_two = build_storage_runtime_with_database(
+        &root_two,
+        &mock_base,
+        Server::new(endpoint_two.clone(), EndpointIdStore::default()),
+        &database_two,
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+        false,
+    )
+    .await;
+    let router_one = runtime_one.router();
+    let router_two = runtime_two.router();
+    let namespace = KvNamespace {
+        user: user_one.to_string(),
+        application,
+    };
+
+    let fs_id =
+        create_file_system_resource(&router_one, "filesystem-user-one", "offline-docs").await;
+    let revoked_fs_id =
+        create_file_system_resource(&router_one, "filesystem-user-one", "revoked-docs").await;
+    for id in [&fs_id, &revoked_fs_id] {
+        register_file_system_replica(
+            &database_two,
+            &root_two.join("replicas"),
+            endpoint_two.id(),
+            &namespace,
+            id,
+        )
+        .await;
+        for router in [&router_one, &router_two] {
+            for device_id in [device_one, device_two] {
+                select_file_system_resource(router, "setup", device_id, user_one, application, id)
+                    .await;
+            }
+        }
+    }
+
+    let (http_one, http_server_one) = serve_storage_router(router_one.clone()).await;
+    let (http_two, http_server_two) = serve_storage_router(router_two.clone()).await;
+    for (path, bytes) in [
+        ("notes/a.txt", b"alpha-content".as_slice()),
+        ("notes/b.txt", b"beta-content".as_slice()),
+    ] {
+        assert!(matches!(
+            storage_socket_request(
+                http_one,
+                "filesystem-user-one",
+                &fs_id,
+                StorageRequest::Write {
+                    path: path.into(),
+                    content: bytes.to_vec(),
+                },
+            )
+            .await,
+            StorageResponse::Written { .. }
+        ));
+    }
+
+    runtime_one
+        .start_background_tasks()
+        .expect("start source replication");
+    runtime_two
+        .start_background_tasks()
+        .expect("start target replication");
+
+    wait_for_readiness("initial-incomplete", &router_two, device_two, user_one, application, &fs_id, "incomplete").await;
+    assert_eq!(
+        selection_readiness(&router_two, device_one, user_one, application, &fs_id).await,
+        "unknown"
+    );
+
+    // Stop source so Full materialization fails cleanly with 503 and stays incomplete.
+    runtime_one.shutdown().await.expect("stop source");
+    http_server_one.abort();
+    let _ = http_server_one.await;
+    drop(router_one);
+    drop(database_one);
+    endpoint_one.close().await;
+
+    let residency_uri = format!("/storage/filesystems/{fs_id}/residency");
+    let (status, _) = request(
+        &router_two,
+        "PUT",
+        &residency_uri,
+        "filesystem-user-one",
+        Some(json!({ "mode": "full" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        selection_readiness(&router_two, device_two, user_one, application, &fs_id).await,
+        "incomplete"
+    );
+
+    // Restart source, resume Full materialization, and verify synchronized readiness.
+    let endpoint_one = bind_endpoint_with_key(&lookup, key_one.clone()).await;
+    lookup.add_endpoint_info(endpoint_one.addr());
+    let (database_one, runtime_one) = build_storage_runtime(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+    )
+    .await;
+    let router_one = runtime_one.router();
+    let (_http_one, http_server_one) = serve_storage_router(router_one.clone()).await;
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let (status, _) = request(
+                &router_two,
+                "PUT",
+                &residency_uri,
+                "filesystem-user-one",
+                Some(json!({ "mode": "full" })),
+            )
+            .await;
+            if status == StatusCode::NO_CONTENT {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("resume Full materialization succeeds after provider returns");
+    wait_for_readiness(
+        "after-materialization",
+        &router_two,
+        device_two,
+        user_one,
+        application,
+        &fs_id,
+        "synchronized",
+    )
+    .await;
+
+    // Take provider offline and read materialized bytes from target.
+    runtime_one.shutdown().await.expect("stop provider");
+    http_server_one.abort();
+    let _ = http_server_one.await;
+    drop(router_one);
+    drop(database_one);
+    endpoint_one.close().await;
+
+    for (path, expected) in [
+        ("notes/a.txt", b"alpha-content".as_slice()),
+        ("notes/b.txt", b"beta-content".as_slice()),
+    ] {
+        assert_eq!(
+            storage_socket_request(
+                http_two,
+                "filesystem-user-one",
+                &fs_id,
+                StorageRequest::Read { path: path.into() },
+            )
+            .await,
+            StorageResponse::Read {
+                content: expected.to_vec()
+            }
+        );
+    }
+
+    // Offline add, rename, and delete drop readiness to local until reconnect.
+    assert!(matches!(
+        storage_socket_request(
+            http_two,
+            "filesystem-user-one",
+            &fs_id,
+            StorageRequest::Write {
+                path: "notes/c.txt".into(),
+                content: b"gamma-content".to_vec(),
+            },
+        )
+        .await,
+        StorageResponse::Written { .. }
+    ));
+    assert!(matches!(
+        storage_socket_request(
+            http_two,
+            "filesystem-user-one",
+            &fs_id,
+            StorageRequest::Rename {
+                from: "notes/a.txt".into(),
+                to: "notes/a-renamed.txt".into(),
+            },
+        )
+        .await,
+        StorageResponse::Renamed
+    ));
+    assert!(matches!(
+        storage_socket_request(
+            http_two,
+            "filesystem-user-one",
+            &fs_id,
+            StorageRequest::Delete {
+                path: "notes/b.txt".into(),
+            },
+        )
+        .await,
+        StorageResponse::Deleted
+    ));
+    assert_eq!(
+        selection_readiness(&router_two, device_two, user_one, application, &fs_id).await,
+        "local"
+    );
+
+    // Reconnect converges metadata and restores synchronized readiness.
+    let endpoint_one = bind_endpoint_with_key(&lookup, key_one.clone()).await;
+    lookup.add_endpoint_info(endpoint_one.addr());
+    let (database_one, runtime_one) = build_storage_runtime(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+    )
+    .await;
+    let router_one = runtime_one.router();
+    let (http_one, http_server_one) = serve_storage_router(router_one.clone()).await;
+    timeout(Duration::from_secs(30), async {
+        loop {
+            let added = storage_socket_request(
+                http_one,
+                "filesystem-user-one",
+                &fs_id,
+                StorageRequest::Entry {
+                    path: "notes/c.txt".into(),
+                },
+            )
+            .await;
+            let renamed = storage_socket_request(
+                http_one,
+                "filesystem-user-one",
+                &fs_id,
+                StorageRequest::Entry {
+                    path: "notes/a-renamed.txt".into(),
+                },
+            )
+            .await;
+            let deleted = storage_socket_request(
+                http_one,
+                "filesystem-user-one",
+                &fs_id,
+                StorageRequest::Entry {
+                    path: "notes/b.txt".into(),
+                },
+            )
+            .await;
+            if matches!(added, StorageResponse::Error { code: StorageErrorCode::ContentUnavailable })
+                && matches!(
+                    renamed,
+                    StorageResponse::Error {
+                        code: StorageErrorCode::ContentUnavailable
+                    }
+                )
+                && matches!(deleted, StorageResponse::Error { .. })
+            {
+                break;
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+    })
+    .await
+    .expect("offline add, rename, and delete converge on reconnect");
+    wait_for_readiness(
+        "after-reconnect",
+        &router_two,
+        device_two,
+        user_one,
+        application,
+        &fs_id,
+        "synchronized",
+    )
+    .await;
+
+    // Source materializes target's offline content using updated providers metadata.
+    let (status, _) = request(
+        &router_one,
+        "PUT",
+        &residency_uri,
+        "filesystem-user-one",
+        Some(json!({ "mode": "full" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        storage_socket_request(
+            http_one,
+            "filesystem-user-one",
+            &fs_id,
+            StorageRequest::Read {
+                path: "notes/c.txt".into(),
+            },
+        )
+        .await,
+        StorageResponse::Read {
+            content: b"gamma-content".to_vec()
+        }
+    );
+    assert_eq!(
+        storage_socket_request(
+            http_one,
+            "filesystem-user-one",
+            &fs_id,
+            StorageRequest::Read {
+                path: "notes/a-renamed.txt".into(),
+            },
+        )
+        .await,
+        StorageResponse::Read {
+            content: b"alpha-content".to_vec()
+        }
+    );
+
+    // Demote target to Passthrough and verify provider-required readiness.
+    let (status, _) = request(
+        &router_two,
+        "PUT",
+        &residency_uri,
+        "filesystem-user-one",
+        Some(json!({ "mode": "passthrough" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        selection_readiness(&router_two, device_two, user_one, application, &fs_id).await,
+        "provider-required"
+    );
+
+    // Promote back to Full while provider is online so offline queued revocation write works.
+    let (status, _) = request(
+        &router_two,
+        "PUT",
+        &residency_uri,
+        "filesystem-user-one",
+        Some(json!({ "mode": "full" })),
+    )
+    .await;
+    assert_eq!(status, StatusCode::NO_CONTENT);
+
+    // Queued offline work is blocked by deselection.
+    runtime_one.shutdown().await.expect("stop source before deselect");
+    http_server_one.abort();
+    let _ = http_server_one.await;
+    drop(router_one);
+    drop(database_one);
+    endpoint_one.close().await;
+
+    assert!(matches!(
+        storage_socket_request(
+            http_two,
+            "filesystem-user-one",
+            &revoked_fs_id,
+            StorageRequest::Write {
+                path: "queued-deselect.txt".into(),
+                content: b"blocked".to_vec(),
+            },
+        )
+        .await,
+        StorageResponse::Written { .. }
+    ));
+    deselect_file_system_resource(&router_two, device_two, user_one, application, &revoked_fs_id)
+        .await;
+
+    let endpoint_one = bind_endpoint_with_key(&lookup, key_one.clone()).await;
+    lookup.add_endpoint_info(endpoint_one.addr());
+    let (database_one, runtime_one) = build_storage_runtime(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+    )
+    .await;
+    let router_one = runtime_one.router();
+    let (http_one, http_server_one) = serve_storage_router(router_one.clone()).await;
+    sleep(Duration::from_millis(500)).await;
+    assert!(matches!(
+        storage_socket_request(
+            http_one,
+            "filesystem-user-one",
+            &revoked_fs_id,
+            StorageRequest::Entry {
+                path: "queued-deselect.txt".into(),
+            },
+        )
+        .await,
+        StorageResponse::Error { .. }
+    ));
+
+    // Queued offline work is blocked by learned revocation.
+    runtime_one.shutdown().await.expect("stop source before revoke");
+    http_server_one.abort();
+    let _ = http_server_one.await;
+    drop(router_one);
+    drop(database_one);
+    endpoint_one.close().await;
+
+    assert!(matches!(
+        storage_socket_request(
+            http_two,
+            "filesystem-user-one",
+            &fs_id,
+            StorageRequest::Write {
+                path: "queued-revoke.txt".into(),
+                content: b"blocked".to_vec(),
+            },
+        )
+        .await,
+        StorageResponse::Written { .. }
+    ));
+    directory.identities.write().await.remove(&device_two);
+
+    let endpoint_one = bind_endpoint_with_key(&lookup, key_one).await;
+    lookup.add_endpoint_info(endpoint_one.addr());
+    let (database_one, runtime_one) = build_storage_runtime(
+        &root_one,
+        &mock_base,
+        Server::new(endpoint_one.clone(), EndpointIdStore::default()),
+        manager,
+        management_application,
+        user_one,
+        user_two,
+        application,
+    )
+    .await;
+    let router_one = runtime_one.router();
+    let (http_one, http_server_one) = serve_storage_router(router_one.clone()).await;
+    sleep(Duration::from_millis(500)).await;
+    assert!(matches!(
+        storage_socket_request(
+            http_one,
+            "filesystem-user-one",
+            &fs_id,
+            StorageRequest::Entry {
+                path: "queued-revoke.txt".into(),
+            },
+        )
+        .await,
+        StorageResponse::Error { .. }
+    ));
+
+    runtime_one.shutdown().await.expect("stop source");
+    runtime_two.shutdown().await.expect("stop target");
+    http_server_one.abort();
+    http_server_two.abort();
+    let _ = http_server_one.await;
+    let _ = http_server_two.await;
+    drop(router_one);
+    drop(router_two);
+    drop(database_one);
+    drop(database_two);
+    drop(key_two);
+    endpoint_one.close().await;
+    endpoint_two.close().await;
+    mock_server.abort();
+    fs::remove_dir_all(root).expect("remove test state");
+}

@@ -65,6 +65,8 @@ use of_model::server::storage::resources::{
         StorageInventoryResponse,
         ResourceSummary,
         of_model::server::storage::selection::Selection,
+        of_model::server::storage::selection::ReplicaReadiness,
+        of_model::server::storage::selection::SelectionReadiness,
         of_model::server::storage::selection::SelectionListResponse,
         ResidencyMode,
         ResourceResidency

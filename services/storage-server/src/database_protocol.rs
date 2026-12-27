@@ -41,7 +41,11 @@ use db::database_transport::DatabaseTransport;
 
 use crate::local_replication_authorizer::{LocalReplicationAuthorizer, ReplicaResource};
 
-use crate::{data_protocol::DATABASE_STREAM_KIND, sync_limits::SESSION_TIMEOUT};
+use crate::{
+    data_protocol::{DATABASE_STREAM_KIND, PeerConnections},
+    replica_readiness::ExchangeTracker,
+    sync_limits::SESSION_TIMEOUT,
+};
 
 type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 const MAX_HANDSHAKE_BYTES: usize = 4096;
@@ -75,6 +79,8 @@ pub(crate) struct DatabaseProtocolHandler {
     authorizer: LocalReplicationAuthorizer,
     databases: Arc<DatabaseRuntime>,
     sessions: Arc<crate::database_sessions::DatabaseSessions>,
+    pub(crate) peer_connections: PeerConnections,
+    pub(crate) readiness: ExchangeTracker,
     pub(crate) admission: crate::replication_admission::ReplicationAdmission,
     cancellation_token: CancellationToken,
 }
@@ -91,6 +97,8 @@ impl DatabaseProtocolHandler {
             authorizer,
             databases,
             sessions: Arc::default(),
+            peer_connections: PeerConnections::default(),
+            readiness: ExchangeTracker::default(),
             admission: crate::replication_admission::ReplicationAdmission::new(
                 cancellation_token.clone(),
             ),
@@ -150,8 +158,8 @@ impl DatabaseProtocolHandler {
         subscription: &mut Option<ofdb_sync::ChangeSubscription>,
     ) -> io::Result<()> {
         let connection = self
-            .server
-            .connect_direct_with_alpn(peer, DATA_ALPN)
+            .peer_connections
+            .connect(&self.server, peer, DATA_ALPN)
             .await
             .map_err(io::Error::other)?;
         self.require_authorized(&resource, &connection).await?;
@@ -167,7 +175,13 @@ impl DatabaseProtocolHandler {
             DatabaseKind::Sql => self.databases.is_tombstoned(&namespace, database_id)?,
             DatabaseKind::Kv => self.databases.is_kv_tombstoned(&namespace, database_id)?,
         };
-        let (mut send, mut recv) = connection.open_bi().await.map_err(io::Error::other)?;
+        let (mut send, mut recv) = match connection.open_bi().await {
+            Ok(streams) => streams,
+            Err(error) => {
+                self.peer_connections.remove_if_same(peer, &connection);
+                return Err(io::Error::other(error));
+            }
+        };
         self.require_authorized(&resource, &connection).await?;
         send.write_all(&[DATABASE_STREAM_KIND])
             .await

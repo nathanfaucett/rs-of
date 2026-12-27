@@ -22,7 +22,11 @@ struct ResidencyUpdateError(StatusCode);
 impl From<String> for ResidencyUpdateError {
     fn from(error: String) -> Self {
         log::warn!("Storage Residency owner update failed: {error}");
-        Self(StatusCode::INTERNAL_SERVER_ERROR)
+        if error.starts_with(storage_service::scoped_file_system::CONTENT_UNAVAILABLE_PREFIX) {
+            Self(StatusCode::SERVICE_UNAVAILABLE)
+        } else {
+            Self(StatusCode::INTERNAL_SERVER_ERROR)
+        }
     }
 }
 

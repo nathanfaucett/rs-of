@@ -68,9 +68,11 @@ where
     fn get(&self, key: &K) -> impl Future<Output = BTreeResult<Option<V>>> {
         ready((|| {
             let db = self.db.begin_read().map_err(BTreeError::custom)?;
-            let table = db
-                .open_table(table_definition::<K, V>(&self.name))
-                .map_err(BTreeError::custom)?;
+            let table = match db.open_table(table_definition::<K, V>(&self.name)) {
+                Ok(table) => table,
+                Err(redb::TableError::TableDoesNotExist(_)) if self.shared => return Ok(None),
+                Err(error) => return Err(BTreeError::custom(error)),
+            };
             let Some(guard) = table
                 .get(Key::new(key.clone()))
                 .map_err(BTreeError::custom)?
@@ -88,9 +90,14 @@ where
     {
         stream!({
             let db = self.db.begin_read().map_err(BTreeError::custom)?;
-            let table = db
-                .open_table(table_definition::<K, V>(&self.name))
-                .map_err(BTreeError::custom)?;
+            let table = match db.open_table(table_definition::<K, V>(&self.name)) {
+                Ok(table) => table,
+                Err(redb::TableError::TableDoesNotExist(_)) if self.shared => return,
+                Err(error) => {
+                    yield Err(BTreeError::custom(error));
+                    return;
+                }
+            };
 
             let mapped_range = Key::range(range);
             let results = table.range(mapped_range).map_err(BTreeError::custom)?;
@@ -107,9 +114,11 @@ where
     fn is_empty(&self) -> impl Future<Output = BTreeResult<bool>> {
         ready((|| {
             let db = self.db.begin_read().map_err(BTreeError::custom)?;
-            let table = db
-                .open_table(table_definition::<K, V>(&self.name))
-                .map_err(BTreeError::custom)?;
+            let table = match db.open_table(table_definition::<K, V>(&self.name)) {
+                Ok(table) => table,
+                Err(redb::TableError::TableDoesNotExist(_)) if self.shared => return Ok(true),
+                Err(error) => return Err(BTreeError::custom(error)),
+            };
             table.is_empty().map_err(BTreeError::custom)
         })())
     }
@@ -441,6 +450,32 @@ mod test {
                 Some(vec![9, 10])
             );
             drop(tree);
+            fs::remove_file(path).expect("failed to remove database file");
+        });
+    }
+
+    #[test]
+    fn shared_read_treats_unwritten_table_as_empty() {
+        block_on(async {
+            let path = tmp_path();
+            let db = Arc::new(Database::create(&path).expect("database create failed"));
+            let shared = RedbBTree::<String, Vec<u8>>::with_admission(
+                Arc::clone(&db),
+                "unwritten_shared",
+                Arc::new(Mutex::new(())),
+            );
+            assert_eq!(
+                shared.get(&"missing".to_string()).await.expect("shared get"),
+                None
+            );
+            assert!(shared.is_empty().await.expect("shared is_empty"));
+            let items: Vec<_> = shared.range(..).collect().await;
+            assert!(items.is_empty());
+
+            let standalone = RedbBTree::<String, Vec<u8>>::new(db, "unwritten_standalone");
+            assert!(standalone.get(&"missing".to_string()).await.is_err());
+            drop(standalone);
+            drop(shared);
             fs::remove_file(path).expect("failed to remove database file");
         });
     }

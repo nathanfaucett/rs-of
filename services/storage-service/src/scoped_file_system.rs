@@ -31,6 +31,8 @@ use crate::{
 
 type StorageNamespaceId = ResourceOwner;
 
+pub const CONTENT_UNAVAILABLE_PREFIX: &str = "content unavailable:";
+
 pub(crate) type ContentReader = Arc<
     dyn Fn(
             String,
@@ -38,6 +40,17 @@ pub(crate) type ContentReader = Arc<
             FileSystemId,
             OpenRequest,
         ) -> Pin<Box<dyn Future<Output = Result<Vec<u8>, String>> + Send>>
+        + Send
+        + Sync,
+>;
+
+type ContentMaterializer<PeerId> = Arc<
+    dyn Fn(
+            String,
+            Id,
+            FileSystemId,
+            Arc<ScopedFileSystem<PeerId>>,
+        ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send>>
         + Send
         + Sync,
 >;
@@ -59,6 +72,7 @@ where
     local_peer: PeerId,
     pub(crate) local_copies: Arc<LocalCopyPolicy>,
     pub(crate) content_reader: Arc<StdMutex<Option<ContentReader>>>,
+    content_materializer: Arc<StdMutex<Option<ContentMaterializer<PeerId>>>>,
 
     catalogs: StdMutex<BTreeMap<StorageNamespaceId, Arc<FileSystemCatalog>>>,
     resources: Mutex<ScopedResources<PeerId>>,
@@ -135,6 +149,7 @@ where
             local_peer,
             local_copies: Arc::new(local_copies),
             content_reader: Arc::new(StdMutex::new(None)),
+            content_materializer: Arc::new(StdMutex::new(None)),
             catalogs: StdMutex::new(BTreeMap::new()),
             resources: Mutex::new(BTreeMap::new()),
             residency_updates: StdMutex::new(BTreeMap::new()),
@@ -238,6 +253,29 @@ where
             .map_err(|_error| "content reader lock poisoned".to_owned())? =
             Some(Arc::new(move |owner, app, id, path| {
                 Box::pin(reader(owner, app, id, path))
+            }));
+        Ok(())
+    }
+
+    /// Installs the authorized content materializer used when promoting a Replica to Full.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the content materializer lock is poisoned.
+    pub fn set_content_materializer<F, U>(&self, materializer: F) -> Result<(), String>
+    where
+        F: Fn(String, Id, FileSystemId, Arc<ScopedFileSystem<PeerId>>) -> U
+            + Send
+            + Sync
+            + 'static,
+        U: Future<Output = Result<(), String>> + Send + 'static,
+    {
+        *self
+            .content_materializer
+            .lock()
+            .map_err(|_error| "content materializer lock poisoned".to_owned())? =
+            Some(Arc::new(move |owner, app, id, filesystem| {
+                Box::pin(materializer(owner, app, id, filesystem))
             }));
         Ok(())
     }
@@ -814,6 +852,31 @@ where
             .open_resource(scope, resource_id)
             .await
             .map_err(E::from)?;
+        if residency == Residency::Full
+            && filesystem
+                .needs_content_materialization("")
+                .await
+                .map_err(|error| E::from(error.to_string()))?
+        {
+            let materializer = self
+                .content_materializer
+                .lock()
+                .map_err(|_error| E::from("content materializer lock poisoned".to_owned()))?
+                .clone()
+                .ok_or_else(|| {
+                    E::from(format!(
+                        "{CONTENT_UNAVAILABLE_PREFIX} no content materializer is configured"
+                    ))
+                })?;
+            materializer(
+                key.0.user_sub.clone(),
+                key.0.application_id,
+                resource_id,
+                Arc::clone(&filesystem),
+            )
+            .await
+            .map_err(|error| E::from(format!("{CONTENT_UNAVAILABLE_PREFIX} {error}")))?;
+        }
         let resources = self.resources.lock().await;
         self.local_copies
             .require_generation(scope, resource_id.as_uuid(), generation)
@@ -835,9 +898,79 @@ where
                     .map_err(file_system::Error::from)
             })
             .await
-            .map_err(|error| E::from(error.to_string()))?;
+            .map_err(|error| match error {
+                file_system::Error::ContentUnavailable => {
+                    E::from(format!("{CONTENT_UNAVAILABLE_PREFIX} {error}"))
+                }
+                other => E::from(other.to_string()),
+            })?;
         drop(resources);
         Ok(())
+    }
+
+    /// Opens an existing local filesystem Resource without creating directories or mutating state.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the namespace, local copy metadata, or Replica cannot be read.
+    #[allow(
+        clippy::future_not_send,
+        reason = "Send is conditional on the caller's namespace type; preserve the public API"
+    )]
+    pub async fn open_existing_resource<S: StorageNamespace + Sync>(
+        &self,
+        scope: &S,
+        resource_id: FileSystemId,
+    ) -> Result<Option<Arc<ScopedFileSystem<PeerId>>>, String> {
+        let id = storage_namespace_id(scope)?;
+        let resources = self.resources.lock().await;
+        if self
+            .local_copies
+            .require_available(scope, resource_id.as_uuid())
+            .is_err()
+        {
+            return Ok(None);
+        }
+        if !self
+            .list_registered_resources(scope)
+            .await?
+            .iter()
+            .any(|resource| resource.id == resource_id)
+        {
+            return Ok(None);
+        }
+        if let Some(cached) = resources.get(&(id.clone(), resource_id)) {
+            cached.residency("").map_err(|error| error.to_string())?;
+            return Ok(Some(Arc::clone(cached)));
+        }
+        let ready = self
+            .local_copies
+            .filesystem_ready(scope, resource_id.as_uuid())
+            .map_err(|error| error.to_string())?;
+        if ready != Some(true) {
+            return Ok(None);
+        }
+        let path = self.replica_path(&id, resource_id)?;
+        if !path.is_dir() {
+            return Ok(None);
+        }
+        let passthrough = self
+            .local_copies
+            .passthrough(scope, resource_id.as_uuid())
+            .map_err(|error| error.to_string())?;
+        drop(resources);
+        let file_system = if passthrough {
+            FileSystem::open_existing(path, self.local_peer.clone()).await
+        } else {
+            FileSystem::open_existing_with_residency(
+                path,
+                self.local_peer.clone(),
+                Residency::Full,
+            )
+            .await
+        }
+        .map_err(|error| error.to_string())?;
+        Ok(Some(Arc::new(file_system)))
     }
 
     /// Opens a local filesystem Resource and applies its retained Residency.

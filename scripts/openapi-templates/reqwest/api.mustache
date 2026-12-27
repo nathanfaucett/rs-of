@@ -168,7 +168,7 @@ pub {{#supportAsync}}async {{/supportAsync}}fn {{{operationId}}}(configuration: 
     {{/isArray}}
     {{^isArray}}
     {{^isNullable}}
-    req_builder = req_builder.query(&[("{{{baseName}}}", {{#isString}}{{{vendorExtensions.x-rust-param-identifier}}}.as_str(){{/isString}}{{#isUuid}}{{{vendorExtensions.x-rust-param-identifier}}}.as_str(){{/isUuid}}{{^isString}}{{^isUuid}}&{{{vendorExtensions.x-rust-param-identifier}}}.to_string(){{/isUuid}}{{/isString}})]);
+    req_builder = req_builder.query(&[("{{{baseName}}}", {{#isString}}{{{vendorExtensions.x-rust-param-identifier}}}.as_str(){{/isString}}{{^isString}}{{#isUuid}}{{{vendorExtensions.x-rust-param-identifier}}}.as_str(){{/isUuid}}{{^isUuid}}&{{{vendorExtensions.x-rust-param-identifier}}}.to_string(){{/isUuid}}{{/isString}})]);
     {{/isNullable}}
     {{#isNullable}}
     {{#isDeepObject}}
@@ -209,7 +209,7 @@ pub {{#supportAsync}}async {{/supportAsync}}fn {{{operationId}}}(configuration: 
     {{^isEnumRef}}
     {{#isPrimitiveType}}
     if let Some(ref param_value) = {{{vendorExtensions.x-rust-param-identifier}}} {
-        req_builder = req_builder.query(&[("{{{baseName}}}", {{#isString}}param_value.as_str(){{/isString}}{{#isUuid}}param_value.as_str(){{/isUuid}}{{^isString}}{{^isUuid}}&param_value.to_string(){{/isUuid}}{{/isString}})]);
+        req_builder = req_builder.query(&[("{{{baseName}}}", {{#isString}}param_value.as_str(){{/isString}}{{^isString}}{{#isUuid}}param_value.as_str(){{/isUuid}}{{^isUuid}}&param_value.to_string(){{/isUuid}}{{/isString}})]);
     }
     {{/isPrimitiveType}}
     {{^isPrimitiveType}}
@@ -279,7 +279,7 @@ pub {{#supportAsync}}async {{/supportAsync}}fn {{{operationId}}}(configuration: 
         {{^isEnum}}
         {{^isEnumRef}}
         {{#isPrimitiveType}}
-        req_builder = req_builder.query(&[("{{{baseName}}}", {{#isString}}param_value.as_str(){{/isString}}{{#isUuid}}param_value.as_str(){{/isUuid}}{{^isString}}{{^isUuid}}&param_value.to_string(){{/isUuid}}{{/isString}})]);
+        req_builder = req_builder.query(&[("{{{baseName}}}", {{#isString}}param_value.as_str(){{/isString}}{{^isString}}{{#isUuid}}param_value.as_str(){{/isUuid}}{{^isUuid}}&param_value.to_string(){{/isUuid}}{{/isString}})]);
         {{/isPrimitiveType}}
         {{^isPrimitiveType}}
         req_builder = req_builder.query(&[("{{{baseName}}}", &serde_json::to_string(param_value)?)]);
