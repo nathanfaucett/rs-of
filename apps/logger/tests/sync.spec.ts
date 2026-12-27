@@ -1935,3 +1935,262 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
     await other.close();
   }
 });
+
+async function createManagementUser(page: Page, name: string, email: string, password: string) {
+  await page.goto(`${managementOrigin}/users`);
+  await page.getByRole("button", { name: "Add user" }).click();
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeVisible();
+  await dialog.getByLabel("Name").fill(name);
+  await dialog.getByLabel("Email").fill(email);
+  await dialog.getByLabel("Password").fill(password);
+  await dialog.getByRole("button", { name: "Create", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("link", { name, exact: true })).toBeVisible();
+}
+
+async function signOutManagement(page: Page) {
+  await page.goto(managementOrigin);
+  await page
+    .getByRole("button", { name: "Sign out", exact: true })
+    .filter({ visible: true })
+    .first()
+    .click();
+  await expect(page).toHaveURL(`${managementOrigin}/signin`);
+}
+
+async function canReadStoredPhoto(
+  page: Page,
+  identity: CapturedStorageIdentity,
+  path: string
+): Promise<boolean> {
+  return page.evaluate(
+    async ({ url, nodeOrigin, identity, path }) => {
+      const { StorageClient } = (await import(url)) as typeof import("@ofsdk/storage-client");
+      const client = new StorageClient({
+        idpBaseUrl: `${nodeOrigin}/idp`,
+        storageBaseUrl: `${nodeOrigin}/storage`,
+        clientId: identity.clientId as string,
+        bearerToken: () => identity.subjectToken as string,
+      });
+      const files = (await client.listFileSystems()).find(
+        ({ name }) => name === "logger-attachments"
+      );
+      if (!files) return false;
+      const socket = await client.openSocket(files.id, AbortSignal.timeout(5_000));
+      try {
+        return (await socket.request({ type: "read", path })).type === "read";
+      } finally {
+        socket.close();
+      }
+    },
+    {
+      url: `/@fs${repositoryRoot}/packages/storage-client/esm/index.js`,
+      nodeOrigin,
+      identity,
+      path,
+    }
+  );
+}
+
+async function readImageDigest(image: ReturnType<Page["getByRole"]>): Promise<number[]> {
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    try {
+      return await image.evaluate(async (img: HTMLImageElement) => {
+        const bytes = await (await fetch(img.src)).arrayBuffer();
+        return Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)));
+      });
+    } catch (cause) {
+      if (attempt === 2) throw cause;
+    }
+  }
+  throw new Error("Could not read the rendered image bytes.");
+}
+
+test("Logger isolates synced photos and offline edits between two accounts in one browser profile", async ({
+  browser,
+}) => {
+  const suffix = randomUUID().slice(0, 8);
+  const accountAName = `Logger Account A ${suffix}`;
+  const accountAEmail = `logger-a-${suffix}@example.test`;
+  const accountAPassword = `account-a-${randomUUID()}`;
+  const accountBName = `Logger Account B ${suffix}`;
+  const accountBEmail = `logger-b-${suffix}@example.test`;
+  const accountBPassword = `account-b-${randomUUID()}`;
+  const selectionRequests: string[] = [];
+  const contexts: BrowserContext[] = [];
+
+  try {
+    // 1. Disposable admin context: create two Users and capture Logger's registered OAuth client.
+    const adminContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    let clientEntry: { key: string; value: string };
+    try {
+      const adminPage = await adminContext.newPage();
+      await adminPage.goto(`${managementOrigin}/signin`);
+      await adminPage.getByLabel("Username").fill(adminName);
+      await adminPage.getByLabel("Password").fill(adminPassword);
+      await adminPage.getByRole("button", { name: "Sign in", exact: true }).click();
+      await expect(adminPage).toHaveURL(`${managementOrigin}/`, { timeout: 60_000 });
+      await createManagementUser(adminPage, accountAName, accountAEmail, accountAPassword);
+      await createManagementUser(adminPage, accountBName, accountBEmail, accountBPassword);
+      await signInFromLogger(adminPage, adminName, adminPassword);
+      const saved = await adminPage.evaluate(() => {
+        for (let index = 0; index < localStorage.length; index += 1) {
+          const key = localStorage.key(index);
+          if (key?.endsWith(":client")) {
+            const value = localStorage.getItem(key);
+            if (value !== null) return { key, value };
+          }
+        }
+        return null;
+      });
+      if (!saved) throw new Error("Logger did not persist its registered OAuth client entry");
+      clientEntry = saved;
+    } finally {
+      await adminContext.close();
+    }
+
+    // 2. Single shared browser profile with the registered Logger OAuth client seeded.
+    const sharedContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    contexts.push(sharedContext);
+    const sharedPage = await sharedContext.newPage();
+    const sharedIdentity = captureStorageIdentity(sharedPage, selectionRequests);
+    await sharedPage.goto(loggerOrigin);
+    await sharedPage.evaluate(({ key, value }) => localStorage.setItem(key, value), clientEntry);
+
+    // Pre-sign-in: create Meals Log and Photo A1 locally.
+    await sharedPage.goto(loggerOrigin);
+    await sharedPage.getByRole("button", { name: "New Log" }).click();
+    await sharedPage.getByRole("button", { name: /^Meals/ }).click();
+    await expect(sharedPage.getByRole("heading", { name: "Meals" })).toBeVisible();
+    const photoA1 = await addOfflineMealPhoto(sharedPage, "#2563eb", "Account A pre-signin photo");
+    const digestA1 = await readImageDigest(photoA1);
+
+    // Sign in as Account A; verify it claims and syncs the pre-sign-in photo.
+    sharedIdentity.subjectToken = undefined;
+    await signInFromLogger(sharedPage, accountAEmail, accountAPassword);
+    await expect.poll(() => sharedIdentity.subjectToken, { timeout: 60_000 }).toBeTruthy();
+    await expect(sharedPage.getByText(`Signed in as ${accountAName}.`)).toBeVisible();
+    await expect(
+      sharedPage.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+    ).toBeVisible({ timeout: 60_000 });
+    const clientA = storageClient(sharedContext, sharedIdentity);
+    const snapshotA1 = await waitForRemote(
+      clientA,
+      (snapshot) => snapshot.attachments.length === 1,
+      "Account A pre-sign-in photo did not sync to Storage"
+    );
+    await expectStoredPhotos(sharedPage, sharedIdentity, snapshotA1);
+    const photoA1Path = text(snapshotA1.attachments[0] as SqlRow, "path");
+
+    // Sign out; verify local owner message and offline edit stays local.
+    await sharedPage.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(sharedPage.getByText(`Showing local data for ${accountAName}.`)).toBeVisible();
+    await sharedPage.getByRole("link", { name: /^Meals/ }).click();
+    const photoA2 = await addOfflineMealPhoto(sharedPage, "#16a34a", "Account A signed-out photo");
+    const digestA2 = await readImageDigest(photoA2);
+    await sharedPage.waitForTimeout(1500);
+    const afterSignedOutA = await readRemote(clientA);
+    expect(afterSignedOutA?.attachments).toHaveLength(1);
+
+    // Switch browser profile to Account B; verify complete isolation from Account A.
+    await signOutManagement(sharedPage);
+    sharedIdentity.subjectToken = undefined;
+    await signInFromLogger(sharedPage, accountBEmail, accountBPassword);
+    await expect.poll(() => sharedIdentity.subjectToken, { timeout: 60_000 }).toBeTruthy();
+    await expect(sharedPage.getByText(`Signed in as ${accountBName}.`)).toBeVisible();
+    await expect(
+      sharedPage.getByText(`Switched local data from ${accountAName} to ${accountBName}.`)
+    ).toBeVisible();
+    await expect(
+      sharedPage.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+    ).toBeVisible({ timeout: 60_000 });
+    await sharedPage.goto(loggerOrigin);
+    await expect(sharedPage.getByText("Start Your First Log")).toBeVisible();
+    await expect(sharedPage.getByRole("link", { name: /^Meals/ })).toHaveCount(0);
+
+    const clientB = storageClient(sharedContext, sharedIdentity);
+    const remoteBInitial = await readRemote(clientB);
+    if (remoteBInitial) {
+      expect(remoteBInitial.logs).toHaveLength(0);
+      expect(remoteBInitial.attachments).toHaveLength(0);
+    }
+    expect(await canReadStoredPhoto(sharedPage, sharedIdentity, photoA1Path)).toBe(false);
+
+    // Add Photo B1 in Account B and confirm Storage receives only Account B's photo.
+    await sharedPage.getByRole("button", { name: "New Log" }).click();
+    await sharedPage.getByRole("button", { name: /^Meals/ }).click();
+    await expect(sharedPage.getByRole("heading", { name: "Meals" })).toBeVisible();
+    await addOfflineMealPhoto(sharedPage, "#dc2626", "Account B photo");
+    const snapshotB1 = await waitForRemote(
+      clientB,
+      (snapshot) => snapshot.attachments.length === 1,
+      "Account B photo did not sync to Storage"
+    );
+    await expectStoredPhotos(sharedPage, sharedIdentity, snapshotB1);
+    const photoB1Path = text(snapshotB1.attachments[0] as SqlRow, "path");
+    expect(photoB1Path).not.toBe(photoA1Path);
+
+    // Verify a clean browser profile signed in as Account B restores Photo B1 without Account A.
+    const cleanB = await createSignedInProfile(
+      browser,
+      accountBEmail,
+      accountBPassword,
+      selectionRequests,
+      contexts,
+      async (cleanPage) => {
+        await cleanPage.goto(loggerOrigin);
+        await cleanPage.evaluate(({ key, value }) => localStorage.setItem(key, value), clientEntry);
+      }
+    );
+    await cleanB.page.goto(loggerOrigin);
+    await cleanB.page.getByRole("link", { name: /^Meals/ }).click();
+    await expect(
+      cleanB.page.getByRole("img", { name: "Account B photo", exact: true })
+    ).toBeVisible({ timeout: 60_000 });
+    await expect(
+      cleanB.page.getByRole("img", { name: "Account A pre-signin photo", exact: true })
+    ).toHaveCount(0);
+    await expect(
+      cleanB.page.getByRole("img", { name: "Account A signed-out photo", exact: true })
+    ).toHaveCount(0);
+
+    // Return to Account A in shared profile; verify Photo A1 and offline Photo A2 restore and sync.
+    await sharedPage.goto(`${loggerOrigin}/settings`);
+    await sharedPage.getByRole("button", { name: "Sign out", exact: true }).click();
+    await expect(sharedPage.getByText(`Showing local data for ${accountBName}.`)).toBeVisible();
+    await signOutManagement(sharedPage);
+    sharedIdentity.subjectToken = undefined;
+    await signInFromLogger(sharedPage, accountAEmail, accountAPassword);
+    await expect.poll(() => sharedIdentity.subjectToken, { timeout: 60_000 }).toBeTruthy();
+    await expect(sharedPage.getByText(`Signed in as ${accountAName}.`)).toBeVisible();
+    await sharedPage.goto(loggerOrigin);
+    await sharedPage.getByRole("link", { name: /^Meals/ }).click();
+    const restoredA1 = sharedPage.getByRole("img", {
+      name: "Account A pre-signin photo",
+      exact: true,
+    });
+    const restoredA2 = sharedPage.getByRole("img", {
+      name: "Account A signed-out photo",
+      exact: true,
+    });
+    await expect(restoredA1).toBeVisible();
+    await expect(restoredA2).toBeVisible();
+    expect(await readImageDigest(restoredA1)).toEqual(digestA1);
+    expect(await readImageDigest(restoredA2)).toEqual(digestA2);
+    await expect(sharedPage.getByRole("img", { name: "Account B photo", exact: true })).toHaveCount(
+      0
+    );
+    const clientAReturned = storageClient(sharedContext, sharedIdentity);
+    const snapshotA2 = await waitForRemote(
+      clientAReturned,
+      (snapshot) => snapshot.attachments.length === 2,
+      "Account A signed-out photo did not sync after returning to Account A"
+    );
+    await expectStoredPhotos(sharedPage, sharedIdentity, snapshotA2);
+    expect(await canReadStoredPhoto(sharedPage, sharedIdentity, photoB1Path)).toBe(false);
+    expect(selectionRequests).toEqual([]);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});

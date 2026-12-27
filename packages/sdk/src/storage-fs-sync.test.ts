@@ -291,3 +291,32 @@ it("checks idle File System freshness without opening unchanged exchanges", asyn
     vi.useRealTimers();
   }
 });
+
+it("ensures the explicit remote File System name when local storageName differs", async () => {
+  const controller = new AbortController();
+  const ensureFileSystem = vi.fn(async () => ({ id: "resource" }));
+  const fileSystem = Object.assign(new FakeFileSystem(), {
+    storageName: "logger-attachments-local-account",
+  });
+  const watcher = watchStorageFileSystem(
+    {
+      fileSystem: fileSystem as unknown as FileSystem,
+      name: "logger-attachments",
+    },
+    {
+      ensureFileSystem,
+      getFileSystemWatermark: async () => "initial",
+      openFileSystemSync: async (_id: string, target: FileSystemSyncTarget) =>
+        fakeConnection(target),
+    } as unknown as StorageClient,
+    controller.signal,
+    () => {},
+    new StorageFreshness()
+  );
+  try {
+    await watcher.finished();
+    expect(ensureFileSystem).toHaveBeenCalledWith("logger-attachments", expect.any(AbortSignal));
+  } finally {
+    controller.abort();
+  }
+});

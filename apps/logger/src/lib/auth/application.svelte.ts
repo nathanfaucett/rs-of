@@ -10,10 +10,12 @@ import {
   NodeSetupRequiredError,
   type PeerConnection,
   type PeerStoreSettings,
+  type Session,
   type SqlNamedSyncStatus,
   startDirectSyncSession,
   watchFileSystemSync,
 } from "@ofsdk/sdk";
+import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
 import {
@@ -25,10 +27,22 @@ import {
   restartLoggerSyncMode,
   saveDeviceSettings,
 } from "$lib/devices/sync-binding";
+import { attachmentsRoot } from "$lib/domain/attachment";
 import { loggerState } from "$lib/state/logger.svelte";
 import { notifications } from "$lib/state/notifications.svelte";
 import { openAttachmentsFileSystem } from "$lib/store/attachments";
-import { loggerHistoryRecords, validateLoggerDatabase } from "$lib/store/logger";
+import {
+  LOGGER_DATABASE_NAME,
+  type LoggerStore,
+  loggerHistoryRecords,
+  validateLoggerDatabase,
+} from "$lib/store/logger";
+import {
+  accountLabelOf,
+  accountScopeOf,
+  activateAccountWorkspace,
+  readActiveWorkspace,
+} from "$lib/store/workspace";
 import {
   clearNodeOrigin,
   loadNodeOrigin,
@@ -42,6 +56,7 @@ let direct = $state.raw<DirectSyncSession | undefined>(undefined);
 let roomEvents: BroadcastChannel | undefined;
 let roomRun: AbortController | undefined;
 let activeRoom: Promise<void> | undefined;
+let workspaceSettled: Promise<void> = Promise.resolve();
 let roomNeedsRepair = $state(false);
 let mode = $state.raw<LoggerSyncMode | undefined>(undefined);
 let directStatus = $state<Status>("idle");
@@ -50,7 +65,17 @@ let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
 let cloudGeneration: number | undefined;
 let cloudDatabase: string | undefined;
+let currentSession = $state.raw<Session | undefined>(undefined);
 let authenticated = $state(false);
+let accountSwitchNotice = $state<string | null>(null);
+const workspaceAccount = $derived(loggerState.workspace?.account);
+const activeAccountLabel = $derived(
+  authenticated && currentSession
+    ? currentSession.identity
+      ? accountLabelOf(currentSession)
+      : workspaceAccount?.label
+    : undefined
+);
 type CloudStatus = SqlNamedSyncStatus["status"];
 let recordStatus = $state<CloudStatus>("idle");
 let imageStatus = $state<CloudStatus>("idle");
@@ -103,7 +128,15 @@ function getSdk() {
   })
     .then((sdk) => {
       sdk.subscribe((session) => {
+        currentSession = session;
         authenticated = session.status === "authenticated";
+        if (
+          authenticated &&
+          session.identity &&
+          accountScopeOf(session.identity) !== loggerState.workspace?.account?.scope
+        ) {
+          loggerState.beginWorkspaceSwitch();
+        }
         const next = authenticated ? session.generation : undefined;
         if (cloudGeneration === next) return;
         cloudGeneration = next;
@@ -125,8 +158,18 @@ function untilStopped(signal: AbortSignal): Promise<void> {
   );
 }
 
-async function runStorage(signal: AbortSignal) {
-  if (!authenticated || !sdkPromise) return;
+async function runStorage(signal: AbortSignal, resolveWorkspace: () => void) {
+  if (!authenticated || !sdkPromise) {
+    try {
+      const workspace = await readActiveWorkspace();
+      signal.throwIfAborted();
+      const { switched } = await loggerState.openWorkspace(workspace);
+      if (switched) imageRevision += 1;
+    } finally {
+      resolveWorkspace();
+    }
+    return;
+  }
   const sdk = await sdkPromise;
   signal.throwIfAborted();
   let records: Attachment | undefined;
@@ -134,19 +177,48 @@ async function runStorage(signal: AbortSignal) {
   recordStatus = "connecting";
   imageStatus = "connecting";
   try {
-    const store = await loggerState.start();
+    let store: LoggerStore;
+    if (currentSession?.identity) {
+      const activation = await activateAccountWorkspace({
+        scope: accountScopeOf(currentSession.identity),
+        label: accountLabelOf(currentSession),
+      });
+      signal.throwIfAborted();
+      const opened = await loggerState.openWorkspace(activation.workspace);
+      store = opened.store;
+      if (activation.switched || opened.switched) {
+        imageRevision += 1;
+        if (activation.previousAccount && activation.workspace.account) {
+          const from = activation.previousAccount.label;
+          const to = activation.workspace.account.label;
+          accountSwitchNotice = `Switched local data from ${from} to ${to}. ${from}’s local logs and images remain stored separately in this browser.`;
+          notifications.add(accountSwitchNotice, "info");
+        } else {
+          accountSwitchNotice = null;
+        }
+        roomChannel().postMessage("refresh");
+        if (typeof location !== "undefined" && location.pathname.startsWith(resolve("/logs/"))) {
+          void goto(resolve("/"), { replaceState: true });
+        }
+      }
+    } else {
+      store = await loggerState.start();
+    }
     signal.throwIfAborted();
+    resolveWorkspace();
     cloudDatabase = store.databaseName;
     records = sdk.attachSqlDatabase({
       database: store.database,
+      creationKey: LOGGER_DATABASE_NAME,
       records: loggerHistoryRecords,
       validate: validateLoggerDatabase,
     });
     try {
-      const fileSystem = await openAttachmentsFileSystem();
+      const fileSystem = await openAttachmentsFileSystem(store.fileSystemName);
       signal.throwIfAborted();
       images = sdk.attachFileSystem({
         fileSystem,
+        name: attachmentsRoot,
         onStatus(next) {
           if (signal.aborted) return;
           imageStatus = next.status;
@@ -170,6 +242,7 @@ async function runStorage(signal: AbortSignal) {
       console.warn("Logger record sync is unavailable", cause);
     }
   } finally {
+    resolveWorkspace();
     cloudDatabase = undefined;
     await Promise.allSettled([records?.detach(), images?.detach()]);
   }
@@ -199,6 +272,10 @@ function retryRoom() {
   roomRun?.abort();
   const run = new AbortController();
   roomRun = run;
+  let resolveWorkspace = () => {};
+  workspaceSettled = new Promise<void>((resolve) => {
+    resolveWorkspace = resolve;
+  });
   roomChannel();
   void (async () => {
     await navigator.locks.request(
@@ -207,16 +284,18 @@ function retryRoom() {
       async () => {
         await (activeRoom ?? Promise.resolve());
         run.signal.throwIfAborted();
-        const task = runRoom(run.signal).catch(() => {
+        const task = runRoom(run.signal, resolveWorkspace).catch(() => {
           if (!run.signal.aborted) roomNeedsRepair = true;
         });
         activeRoom = task;
         return task.finally(() => {
+          resolveWorkspace();
           activeRoom = undefined;
         });
       }
     );
   })().catch(() => {
+    resolveWorkspace();
     if (!run.signal.aborted) roomNeedsRepair = true;
   });
 }
@@ -247,21 +326,26 @@ async function changeRoomSettings<T>(change: () => Promise<T>): Promise<T> {
   }
 }
 
-async function runRoom(signal: AbortSignal) {
+async function runRoom(signal: AbortSignal, resolveWorkspace: () => void) {
   const bound = await readLoggerSyncMode();
   signal.throwIfAborted();
   mode = bound;
   roomNeedsRepair = false;
-  if (!bound) return runStorage(signal);
+  if (!bound) return runStorage(signal, resolveWorkspace);
   const store = await getBrowserPeerStore();
   const settings = await store.reloadSettings();
   if (settings.roomId !== bound.roomId) {
     await store.saveSettings({ ...settings, roomId: bound.roomId });
   }
-  if (!settings.signalingUrl) return;
-  const { database } = await loggerState.start();
-  const fileSystem = await openAttachmentsFileSystem();
+  if (!settings.signalingUrl) {
+    resolveWorkspace();
+    return;
+  }
+  const loggerStore = await loggerState.start();
+  const fileSystem = await openAttachmentsFileSystem(loggerStore.fileSystemName);
+  resolveWorkspace();
   signal.throwIfAborted();
+  const { database } = loggerStore;
   const roomId = bound.roomId;
   const running = new Set<Promise<void>>();
   const scope: DirectSyncScope = {
@@ -404,6 +488,15 @@ export const application = {
   get isAuthenticated() {
     return authenticated;
   },
+  get activeAccountLabel() {
+    return activeAccountLabel;
+  },
+  get workspaceAccount() {
+    return workspaceAccount;
+  },
+  get accountSwitchNotice() {
+    return accountSwitchNotice;
+  },
   get syncStatus() {
     return syncStatus;
   },
@@ -478,6 +571,7 @@ export const application = {
   async handleSigninCallback(url: URL) {
     if (await loadSyncMode()) throw new Error("This browser profile uses direct sync.");
     await (await getSdk()).handleSigninCallback(url);
+    await workspaceSettled;
     startup = Promise.resolve();
   },
   async signout() {
@@ -493,6 +587,7 @@ export const application = {
     } else {
       logoutError = null;
       error = null;
+      accountSwitchNotice = null;
     }
   },
 };

@@ -63,8 +63,10 @@ export type ApplicationSyncStatus = SqlNamedSyncStatus & Readonly<{ databaseName
 
 export type AttachSqlDatabaseOptions = {
   database: Database;
-  /** Attach to this existing Storage Resource instead of using the local name as a creation key. */
+  /** Attach to this existing Storage Resource instead of using a creation key. */
   resourceId?: string;
+  /** Storage creation key and label; defaults to `database.storageName`. */
+  creationKey?: string;
   records?: readonly HistoryRecord[];
   validate?: (stage: Database) => Promise<unknown>;
 };
@@ -94,7 +96,14 @@ export type Session = Readonly<{
   identity?: Identity;
   generation: number;
   userEmail?: string;
+  userName?: string;
 }>;
+
+function nonEmptyString(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  return trimmed ? trimmed : undefined;
+}
 
 export class ApplicationSdk {
   readonly #storageFreshness = new StorageFreshness();
@@ -150,13 +159,14 @@ export class ApplicationSdk {
   #publish(
     status: Session["status"],
     identity?: Identity,
-    userEmail?: string,
+    profile?: { userEmail?: string; userName?: string },
     beforeNotify?: () => void
   ) {
     this.#session = Object.freeze({
       status,
       identity,
-      ...(userEmail !== undefined && { userEmail }),
+      ...(profile?.userEmail !== undefined && { userEmail: profile.userEmail }),
+      ...(profile?.userName !== undefined && { userName: profile.userName }),
       generation: this.#epoch,
     } as Session);
     try {
@@ -219,8 +229,11 @@ export class ApplicationSdk {
       }
       if (!old) {
         this.#loginState = verified.loginState;
-        const { email } = verified.userInfo;
-        this.#publish("authenticated", identity, typeof email === "string" ? email : undefined);
+        const { email, preferred_username, name } = verified.userInfo;
+        this.#publish("authenticated", identity, {
+          userEmail: nonEmptyString(email),
+          userName: nonEmptyString(preferred_username) ?? nonEmptyString(name),
+        });
       }
       this.#active(epoch);
       return verified.accessToken;
@@ -329,6 +342,7 @@ export class ApplicationSdk {
   attachSqlDatabase({
     database,
     resourceId,
+    creationKey,
     records = [],
     validate = async () => {},
   }: AttachSqlDatabaseOptions): {
@@ -341,6 +355,8 @@ export class ApplicationSdk {
     if (!identity || !loginState) throw new Error("Sign in before attaching a SQL database");
     const databaseName = database.storageName;
     if (!databaseName) throw new Error("Attach a persistent SQL database");
+    if (creationKey !== undefined && !creationKey.trim())
+      throw new Error("SQL creation key must be non-empty");
     const epoch = this.#epoch;
     const controller = new AbortController();
     const signal = AbortSignal.any([this.#controller.signal, controller.signal]);
@@ -383,7 +399,14 @@ export class ApplicationSdk {
     const started = Promise.resolve()
       .then(() => {
         if (!checkActive()) return;
-        const peer = storageSqlPeer(client, storage, databaseName, signal, checkActive, resourceId);
+        const peer = storageSqlPeer(
+          client,
+          storage,
+          creationKey ?? databaseName,
+          signal,
+          checkActive,
+          resourceId
+        );
         return watchSqlSync(database, peer, {
           scope: JSON.stringify([identity.issuer, storage, identity.application, identity.subject]),
           login: JSON.stringify([identity.clientId, loginState]),
@@ -425,6 +448,8 @@ export class ApplicationSdk {
     this.#active();
     const { identity } = this.#session;
     if (!identity) throw new Error("Sign in before attaching a File System");
+    if (options.name !== undefined && !options.name.trim())
+      throw new Error("File System name must be non-empty");
     const epoch = this.#epoch;
     const controller = new AbortController();
     const signal = AbortSignal.any([this.#controller.signal, controller.signal]);

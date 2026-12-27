@@ -19,8 +19,9 @@ import {
   type TemplateConfiguration,
   templates,
 } from "$lib/domain";
-import type { NewAttachment } from "$lib/store/attachments";
+import { closeAttachmentsFileSystem, type NewAttachment } from "$lib/store/attachments";
 import { type EntryDraft, LoggerStore, type LogHistory, type LogStats } from "$lib/store/logger";
+import { type LoggerWorkspace, readActiveWorkspace } from "$lib/store/workspace";
 
 function message(cause: unknown, fallback: string): string {
   return cause instanceof Error ? cause.message : fallback;
@@ -28,6 +29,7 @@ function message(cause: unknown, fallback: string): string {
 
 class LoggerState {
   store: LoggerStore | undefined;
+  workspace = $state.raw<LoggerWorkspace | undefined>(undefined);
   ready = $state(false);
   error = $state<string | null>(null);
   logs = $state<Log[]>([]);
@@ -37,35 +39,107 @@ class LoggerState {
   /** Removals whose image content is not yet retired. */
   pendingImageCleanup = $state(0);
 
-  private startup: Promise<LoggerStore> | undefined;
+  private transition: Promise<unknown> = Promise.resolve();
   private unsubscribe: (() => void) | undefined;
   private listeners = new Set<() => void>();
 
-  /** Open the local store. Never requires Node discovery, OIDC, or a network. */
-  start(): Promise<LoggerStore> {
-    this.startup ??= this.open().catch((cause) => {
-      this.startup = undefined;
-      this.error = message(cause, "Could not open local Logger storage.");
-      throw cause;
-    });
-    return this.startup;
+  private enqueue<T>(task: () => Promise<T>): Promise<T> {
+    const result = this.transition.then(task, task);
+    this.transition = result.catch(() => {});
+    return result;
   }
 
-  private async open(): Promise<LoggerStore> {
-    const store = await LoggerStore.open();
+  /** Hide the previous workspace's view state immediately while switching accounts. */
+  beginWorkspaceSwitch(): void {
+    this.ready = false;
+    this.logs = [];
+    this.logStats = new Map();
+    this.groupingOverrides = {};
+    this.pendingImageCleanup = 0;
+    this.error = null;
+  }
+
+  /** Open the local store. Never requires Node discovery, OIDC, or a network. */
+  start(): Promise<LoggerStore> {
+    return this.enqueue(async () => {
+      if (this.store) return this.store;
+      try {
+        return (await this.applyWorkspace(await readActiveWorkspace())).store;
+      } catch (cause) {
+        this.error = message(cause, "Could not open local Logger storage.");
+        throw cause;
+      }
+    });
+  }
+
+  /** Switch to the requested local workspace, skipping reopen when storage names match. */
+  openWorkspace(target: LoggerWorkspace): Promise<{ store: LoggerStore; switched: boolean }> {
+    return this.enqueue(async () => {
+      try {
+        return await this.applyWorkspace(target);
+      } catch (cause) {
+        this.error = message(cause, "Could not open local Logger storage.");
+        throw cause;
+      }
+    });
+  }
+
+  private async loadSnapshot(store: LoggerStore): Promise<void> {
+    const [logs, logStats, pendingImageCleanup] = await Promise.all([
+      store.listLogs(),
+      store.logStats(),
+      store.pendingAttachmentDeletions(),
+    ]);
+    this.logs = logs;
+    this.logStats = logStats;
+    this.pendingImageCleanup = pendingImageCleanup;
+  }
+
+  private async applyWorkspace(
+    target: LoggerWorkspace
+  ): Promise<{ store: LoggerStore; switched: boolean }> {
+    const current = this.store;
+    if (
+      current &&
+      current.databaseName === target.databaseName &&
+      current.fileSystemName === target.fileSystemName
+    ) {
+      this.workspace = target;
+      if (!this.ready) {
+        await this.loadSnapshot(current);
+        this.ready = true;
+        this.error = null;
+        for (const listener of this.listeners) listener();
+      } else {
+        this.error = null;
+      }
+      return { store: current, switched: false };
+    }
+
+    const previousFs = current?.fileSystemName;
+    this.stop();
+    this.store = undefined;
+    this.beginWorkspaceSwitch();
+    if (current) current.close();
+    if (previousFs) await closeAttachmentsFileSystem(previousFs);
+
+    const store = await LoggerStore.open({
+      databaseName: target.databaseName,
+      fileSystemName: target.fileSystemName,
+    });
     try {
-      this.logs = await store.listLogs();
+      await this.loadSnapshot(store);
     } catch (cause) {
       store.close();
       throw cause;
     }
     this.store = store;
-    this.logStats = await store.logStats();
-    this.pendingImageCleanup = await store.pendingAttachmentDeletions();
+    this.workspace = target;
     this.unsubscribe = store.onChange(() => void this.refresh());
     this.ready = true;
     this.error = null;
-    return store;
+    for (const listener of this.listeners) listener();
+    return { store, switched: current !== undefined };
   }
 
   private requireStore(): LoggerStore {
@@ -81,10 +155,17 @@ class LoggerState {
   }
 
   async refresh(): Promise<void> {
-    if (!this.store) return;
-    this.logs = await this.store.listLogs();
-    this.logStats = await this.store.logStats();
-    this.pendingImageCleanup = await this.store.pendingAttachmentDeletions();
+    const store = this.store;
+    if (!store) return;
+    const [logs, logStats, pendingImageCleanup] = await Promise.all([
+      store.listLogs(),
+      store.logStats(),
+      store.pendingAttachmentDeletions(),
+    ]);
+    if (this.store !== store) return;
+    this.logs = logs;
+    this.logStats = logStats;
+    this.pendingImageCleanup = pendingImageCleanup;
     for (const listener of this.listeners) listener();
   }
 
@@ -199,6 +280,7 @@ export class LogController {
       this.history = await this.store.readHistory(this.logId);
       this.error = null;
     } catch (cause) {
+      this.history = undefined;
       this.error = message(cause, "Could not load this Log.");
     }
   }

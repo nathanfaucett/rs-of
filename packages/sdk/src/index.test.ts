@@ -1642,3 +1642,95 @@ it("keeps the login when another tab wins an overlapping token renewal", async (
     date.mockRestore();
   }
 });
+
+it("populates Session.userName and trimmed userEmail from userinfo", async () => {
+  const sdk = new ApplicationSdk({
+    ...options(),
+    fetch: (input, init) =>
+      String(input).endsWith("/userinfo")
+        ? Promise.resolve(
+            Response.json({
+              sub: "alice",
+              preferred_username: "  alice.smith  ",
+              name: "Alice Smith",
+              email: "  alice@example.com  ",
+            })
+          )
+        : service(input, init),
+  });
+  await sdk.handleSigninCallback(await callback(sdk));
+  expect(sdk.session.userName).toBe("alice.smith");
+  expect(sdk.session.userEmail).toBe("alice@example.com");
+
+  const fallback = new ApplicationSdk({
+    ...options("fallback"),
+    fetch: (input, init) =>
+      String(input).endsWith("/userinfo")
+        ? Promise.resolve(
+            Response.json({
+              sub: "bob",
+              preferred_username: "   ",
+              name: "  Bob Jones  ",
+              email: "   ",
+            })
+          )
+        : service(input, init),
+  });
+  await fallback.handleSigninCallback(await callback(fallback));
+  expect(fallback.session.userName).toBe("Bob Jones");
+  expect(fallback.session.userEmail).toBeUndefined();
+});
+
+it("uses explicit creationKey for SQL sync while reporting local databaseName", async () => {
+  const resourceId = "12345678-1234-1234-1234-123456789abc";
+  const onSyncStatus = vi.fn();
+  const lookup = vi.fn(() => new Response(null, { status: 404 }));
+  const ensure = vi.fn(() => Response.json({ id: resourceId, name: "logger" }));
+  const sdk = new ApplicationSdk({
+    ...options(),
+    onSyncStatus,
+    async fetch(input, init) {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/databases/by-creation-key")) {
+        expect(url.searchParams.get("creation_key")).toBe("logger");
+        return lookup();
+      }
+      if (url.pathname.endsWith("/databases/ensure")) {
+        expect(JSON.parse(String(init?.body))).toEqual({ creationKey: "logger", name: "logger" });
+        return ensure();
+      }
+      return service(input, init);
+    },
+  });
+  await sdk.handleSigninCallback(await callback(sdk));
+  const database = {
+    storageName: "logger-local-account",
+    onCommit: () => () => {},
+    syncReplica: async (peer: Parameters<Database["syncReplica"]>[0]) => {
+      expect(await peer.locate(false)).toBeUndefined();
+      expect(await peer.locate(true)).toBe(resourceId);
+      return resourceId;
+    },
+  } as unknown as Database;
+  const attachment = sdk.attachSqlDatabase({ database, creationKey: "logger" });
+  try {
+    await vi.waitFor(() =>
+      expect(onSyncStatus).toHaveBeenLastCalledWith({
+        databaseName: "logger-local-account",
+        status: "synced",
+      })
+    );
+    expect(lookup).toHaveBeenCalledTimes(2);
+    expect(ensure).toHaveBeenCalledOnce();
+    expect(() => sdk.attachSqlDatabase({ database, creationKey: "   " })).toThrow();
+    expect(() =>
+      sdk.attachFileSystem({
+        fileSystem: { storageName: "logger-attachments-local" } as unknown as FileSystem,
+        name: "   ",
+      })
+    ).toThrow();
+  } finally {
+    await attachment.detach();
+    sdk.dispose();
+  }
+});

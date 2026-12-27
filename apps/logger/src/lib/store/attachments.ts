@@ -26,20 +26,36 @@ export interface ImportedImage {
   height: number;
 }
 
-let fileSystem: Promise<FileSystem> | undefined;
+const fileSystems = new Map<string, Promise<FileSystem>>();
 
 /** Open the attachment store only when a caller needs image content. */
-export function openAttachmentsFileSystem(): Promise<FileSystem> {
-  fileSystem ??= (async () => {
-    const { publicKey } = (await getBrowserPeerStore()).identity;
-    const fs = await FileSystem.open(attachmentsRoot, { peerId: publicKey });
-    await fs.createDir(attachmentsDir).catch(() => {}); // Already exists.
-    return fs;
-  })().catch((cause: unknown) => {
-    fileSystem = undefined;
-    throw cause;
-  });
-  return fileSystem;
+export function openAttachmentsFileSystem(root = attachmentsRoot): Promise<FileSystem> {
+  let pending = fileSystems.get(root);
+  if (!pending) {
+    const created = (async () => {
+      const { publicKey } = (await getBrowserPeerStore()).identity;
+      const fs = await FileSystem.open(root, { peerId: publicKey });
+      await fs.createDir(attachmentsDir).catch(() => {}); // Already exists.
+      return fs;
+    })().catch((cause: unknown) => {
+      if (fileSystems.get(root) === created) fileSystems.delete(root);
+      throw cause;
+    });
+    pending = created;
+    fileSystems.set(root, created);
+  }
+  return pending;
+}
+
+export async function closeAttachmentsFileSystem(root = attachmentsRoot): Promise<void> {
+  const pending = fileSystems.get(root);
+  if (!pending) return;
+  fileSystems.delete(root);
+  try {
+    (await pending).close();
+  } catch {
+    // Open failed; no handle remains to close.
+  }
 }
 
 /** Convert an imported image file to bounded web-friendly content. */
@@ -114,15 +130,19 @@ export async function prepareAttachment(
 /** Write immutable image bytes to the File System before SQL publishes a reference. */
 export async function writeAttachmentContent(
   attachment: Attachment,
-  bytes: Uint8Array
+  bytes: Uint8Array,
+  root = attachmentsRoot
 ): Promise<void> {
-  const fs = await openAttachmentsFileSystem();
+  const fs = await openAttachmentsFileSystem(root);
   await fs.write(attachment.path, bytes);
 }
 
-export async function readAttachmentContent(path: string): Promise<Uint8Array | undefined> {
+export async function readAttachmentContent(
+  path: string,
+  root = attachmentsRoot
+): Promise<Uint8Array | undefined> {
   try {
-    return await (await openAttachmentsFileSystem()).read(path);
+    return await (await openAttachmentsFileSystem(root)).read(path);
   } catch {
     return undefined; // content pending or unavailable; never a corrupt Entry
   }
@@ -133,13 +153,13 @@ export async function readAttachmentContent(path: string): Promise<Uint8Array | 
  * evidence when the bytes never arrived, so a late Delivery cannot restore the
  * content of a removed Attachment. Failures propagate.
  */
-export async function retireAttachmentPath(path: string): Promise<void> {
-  await (await openAttachmentsFileSystem()).retireFile(path);
+export async function retireAttachmentPath(path: string, root = attachmentsRoot): Promise<void> {
+  await (await openAttachmentsFileSystem(root)).retireFile(path);
 }
 
-export async function hasAttachmentContent(path: string): Promise<boolean> {
+export async function hasAttachmentContent(path: string, root = attachmentsRoot): Promise<boolean> {
   try {
-    await (await openAttachmentsFileSystem()).entry(path);
+    await (await openAttachmentsFileSystem(root)).entry(path);
     return true;
   } catch {
     return false;

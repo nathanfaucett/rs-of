@@ -6,6 +6,8 @@ import { syncFailure, waitForSyncRetry } from "./sync-retry.js";
 
 export type AttachFileSystemOptions = {
   fileSystem: FileSystem;
+  /** Remote Storage File System name; defaults to `fileSystem.storageName`. */
+  name?: string;
   onStatus?: (status: FileSystemSyncStatus) => void;
   /** Called when a live round ends, including after partial progress or failure. */
   onSync?: () => void;
@@ -21,7 +23,7 @@ async function receipt(frames: SyncTransport) {
 }
 
 export function watchStorageFileSystem(
-  { fileSystem, onStatus, onSync }: AttachFileSystemOptions,
+  { fileSystem, name, onStatus, onSync }: AttachFileSystemOptions,
   client: StorageClient,
   loginSignal: AbortSignal,
   requireActive: () => void,
@@ -51,7 +53,8 @@ export function watchStorageFileSystem(
 
   async function round(verify: boolean) {
     onStatus?.({ status: "connecting" });
-    const { id } = await client.ensureFileSystem(fileSystem.storageName, attempt());
+    const remoteName = name ?? fileSystem.storageName;
+    const { id } = await client.ensureFileSystem(remoteName, attempt());
     requireActive();
     if (resourceId !== id) {
       releaseContent();

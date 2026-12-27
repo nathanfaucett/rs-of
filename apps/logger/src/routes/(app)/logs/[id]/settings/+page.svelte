@@ -79,7 +79,9 @@ async function saveSchedule(schedule: ReminderSchedule | null) {
 
 <Page width="wide">
   <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
-    {#if controller?.history}
+    {#if controller?.error}
+      <Alert tone="danger">{controller.error} Reload the page to try again.</Alert>
+    {:else if controller?.history}
       {@const log = mustLog()}
       <div class="flex flex-col gap-5">
         <a class="inline-flex items-center gap-2 self-start rounded-md text-sm text-muted-foreground transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring" href={resolve(`/logs/${log.id}`)}>

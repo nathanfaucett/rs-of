@@ -2,7 +2,11 @@ import { Database, Transaction } from "@ofsdk/sql";
 import { expect, it, vi } from "vitest";
 import { attachmentPath } from "$lib/domain/attachment";
 import { getTemplate, instantiateTemplate } from "$lib/domain/templates";
-import { openAttachmentsFileSystem, readAttachmentContent } from "./attachments";
+import {
+  closeAttachmentsFileSystem,
+  openAttachmentsFileSystem,
+  readAttachmentContent,
+} from "./attachments";
 import { LoggerStore } from "./logger";
 import { LOGGER_SCHEMA, loggerHistoryRecords, validateLoggerDatabase } from "./schema";
 
@@ -402,5 +406,50 @@ it("rolls back the intent and attachment removal when Entry deletion fails", asy
     );
   } finally {
     store.close();
+  }
+});
+
+it("isolates SQL rows, attachment bytes, and retirements between two store workspaces", async () => {
+  const suffix = crypto.randomUUID();
+  const namesA = {
+    databaseName: `logger-iso-a-${suffix}`,
+    fileSystemName: `logger-attachments-iso-a-${suffix}`,
+  };
+  const namesB = {
+    databaseName: `logger-iso-b-${suffix}`,
+    fileSystemName: `logger-attachments-iso-b-${suffix}`,
+  };
+  const storeA = await LoggerStore.open(namesA);
+  const storeB = await LoggerStore.open(namesB);
+  try {
+    expect(storeA.databaseName).toBe(namesA.databaseName);
+    expect(storeA.fileSystemName).toBe(namesA.fileSystemName);
+    expect(storeB.databaseName).toBe(namesB.databaseName);
+    expect(storeB.fileSystemName).toBe(namesB.fileSystemName);
+
+    const itemA = await fixture(storeA);
+    const itemB = await fixture(storeB);
+
+    expect((await storeA.listLogs()).map((log) => log.id)).toEqual([itemA.log.id]);
+    expect((await storeB.listLogs()).map((log) => log.id)).toEqual([itemB.log.id]);
+    expect(await readAttachmentContent(itemA.path, namesA.fileSystemName)).toEqual(
+      new Uint8Array([42])
+    );
+    expect(await readAttachmentContent(itemA.path, namesB.fileSystemName)).toBeUndefined();
+    expect(await readAttachmentContent(itemB.path, namesB.fileSystemName)).toEqual(
+      new Uint8Array([42])
+    );
+
+    await storeA.deleteEntry(itemA.entry.id);
+    await storeA.retryAttachmentDeletions();
+    expect(await readAttachmentContent(itemA.path, namesA.fileSystemName)).toBeUndefined();
+    expect(await readAttachmentContent(itemB.path, namesB.fileSystemName)).toEqual(
+      new Uint8Array([42])
+    );
+  } finally {
+    storeA.close();
+    storeB.close();
+    await closeAttachmentsFileSystem(namesA.fileSystemName);
+    await closeAttachmentsFileSystem(namesB.fileSystemName);
   }
 });

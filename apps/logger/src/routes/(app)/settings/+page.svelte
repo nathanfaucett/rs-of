@@ -30,6 +30,20 @@ async function toggleReminders() {
     <Card><DeviceSettings /></Card>
     <SyncServerSettings account={application} normalizeOrigin={normalizeNodeOrigin} signedIn={application.isAuthenticated} signInBlocked={application.syncMode?.kind === "direct"}>
       <SyncStatus />
+      {#if application.isAuthenticated && application.activeAccountLabel}
+        <p class="text-sm text-muted-foreground">Signed in as {application.activeAccountLabel}.</p>
+      {:else if application.workspaceAccount}
+        <p class="text-sm text-muted-foreground">
+          Showing local data for {application.workspaceAccount.label}. Sign in as {application.workspaceAccount.label} to sync offline edits, or sign in with another account to use separate local storage.
+        </p>
+      {:else}
+        <p class="text-sm text-muted-foreground">
+          Local logs and images in this browser are not linked to an account yet. The first account that signs in syncs them.
+        </p>
+      {/if}
+      {#if application.accountSwitchNotice}
+        <Alert tone="info">{application.accountSwitchNotice}</Alert>
+      {/if}
       {#if application.syncError}
         <Alert tone="warning">{application.syncError}</Alert>
       {/if}

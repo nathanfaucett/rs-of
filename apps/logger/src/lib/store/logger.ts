@@ -9,7 +9,12 @@
  */
 
 import { type Client, Database, type Row, type SqlValue, type Transaction } from "@ofsdk/sql";
-import { type Attachment, attachmentPath, validateAttachment } from "$lib/domain/attachment";
+import {
+  type Attachment,
+  attachmentPath,
+  attachmentsRoot,
+  validateAttachment,
+} from "$lib/domain/attachment";
 import {
   type Entry,
   type EntryValues,
@@ -111,18 +116,24 @@ function decodeOccurredAt(row: Row): string | null {
 export class LoggerStore {
   private readonly db: Database;
   private readonly client: Client;
+  private readonly attachmentsName: string;
 
-  private constructor(db: Database, client: Client) {
+  private constructor(db: Database, client: Client, attachmentsName: string) {
     this.db = db;
     this.client = client;
+    this.attachmentsName = attachmentsName;
   }
 
-  /** Open the persistent `logger` SQL Database. */
-  static async open(): Promise<LoggerStore> {
-    const database = await Database.open(LOGGER_DATABASE_NAME);
+  /** Open a persistent Logger SQL Database paired with its attachment File System root. */
+  static async open(
+    options: { databaseName?: string; fileSystemName?: string } = {}
+  ): Promise<LoggerStore> {
+    const databaseName = options.databaseName ?? LOGGER_DATABASE_NAME;
+    const fileSystemName = options.fileSystemName ?? attachmentsRoot;
+    const database = await Database.open(databaseName);
     try {
       await database.withSchemaTransaction(LOGGER_SCHEMA, async () => {});
-      const store = new LoggerStore(database, database.client());
+      const store = new LoggerStore(database, database.client(), fileSystemName);
       // Resume the image half of removals committed before the last stop.
       await store.retryAttachmentDeletions().catch(() => {});
       return store;
@@ -148,6 +159,10 @@ export class LoggerStore {
 
   get databaseName(): string | undefined {
     return this.db.storageName;
+  }
+
+  get fileSystemName(): string {
+    return this.attachmentsName;
   }
 
   /** Store-level change notification for views (wraps the SQL commit subscription). */
@@ -495,7 +510,7 @@ export class LoggerStore {
       tx.close();
     }
     // The intent is gone, so no live reference can exist for this immutable path.
-    await retireAttachmentPath(intent.path);
+    await retireAttachmentPath(intent.path, this.attachmentsName);
   }
 
   async getAttachment(attachmentId: string): Promise<Attachment | undefined> {
@@ -516,7 +531,7 @@ export class LoggerStore {
   ): Promise<{ attachment: Attachment; content: Blob | undefined } | undefined> {
     const attachment = await this.getAttachment(attachmentId);
     if (!attachment) return undefined;
-    const bytes = await readAttachmentContent(attachment.path);
+    const bytes = await readAttachmentContent(attachment.path, this.attachmentsName);
     return {
       attachment,
       content: bytes
@@ -650,7 +665,7 @@ export class LoggerStore {
           entryId: entry.id,
           caption: attachment.caption?.trim() || noteCaption || null,
         });
-        await writeAttachmentContent(attachment, bytes);
+        await writeAttachmentContent(attachment, bytes, this.attachmentsName);
       }
       // Removing an image writes no Entry row: its reference is the Attachment
       // row. A Concurrent edit to a different field therefore survives, and the
