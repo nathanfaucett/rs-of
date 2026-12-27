@@ -298,9 +298,12 @@ async function warmEntryRoutes(page: Page, text: string) {
 }
 
 async function signInFromLogger(page: Page, usernameValue: string, passwordValue: string) {
+  const settingsLink = page
+    .getByRole("navigation", { name: "Primary" })
+    .getByRole("link", { name: "Settings", exact: true });
   await page.goto(loggerOrigin);
   await page.waitForLoadState("networkidle");
-  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await settingsLink.click();
   await page.getByRole("button", { name: "Sign in to sync" }).click();
   await page.waitForURL((url) => url.origin !== new URL(loggerOrigin).origin, { timeout: 60_000 });
 
@@ -343,7 +346,7 @@ async function signInFromLogger(page: Page, usernameValue: string, passwordValue
   }
 
   await expect(page).toHaveURL(loggerOrigin, { timeout: 60_000 });
-  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await settingsLink.click();
   await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
 }
 
@@ -2105,7 +2108,7 @@ test("Logger isolates synced photos and offline edits between two accounts in on
     await sharedPage.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(sharedPage.getByText(`Showing local data for ${accountAName}.`)).toBeVisible();
     const exchangesBeforeSignedOutA = sharedIdentity.exchangeCount;
-    await sharedPage.getByRole("link", { name: /^Meals/ }).click();
+    await sharedPage.getByRole("link", { name: "Meals", exact: true }).click();
     const photoA2 = await addOfflineMealPhoto(sharedPage, "#16a34a", "Account A signed-out photo");
     const digestA2 = await readImageDigest(photoA2);
     await sharedPage.waitForTimeout(1500);
@@ -2168,7 +2171,7 @@ test("Logger isolates synced photos and offline edits between two accounts in on
       }
     );
     await cleanB.page.goto(loggerOrigin);
-    await cleanB.page.getByRole("link", { name: /^Meals/ }).click();
+    await cleanB.page.getByRole("link", { name: "Meals", exact: true }).click();
     await expect(
       cleanB.page.getByRole("img", { name: "Account B photo", exact: true })
     ).toBeVisible({ timeout: 60_000 });
@@ -2189,7 +2192,7 @@ test("Logger isolates synced photos and offline edits between two accounts in on
     await expect.poll(() => sharedIdentity.subjectToken, { timeout: 60_000 }).toBeTruthy();
     await expect(sharedPage.getByText(`Signed in as ${accountAName}.`)).toBeVisible();
     await sharedPage.goto(loggerOrigin);
-    await sharedPage.getByRole("link", { name: /^Meals/ }).click();
+    await sharedPage.getByRole("link", { name: "Meals", exact: true }).click();
     const restoredA1 = sharedPage.getByRole("img", {
       name: "Account A pre-signin photo",
       exact: true,
