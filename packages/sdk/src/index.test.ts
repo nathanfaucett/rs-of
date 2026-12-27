@@ -12,6 +12,7 @@ const metadata = {
   end_session_endpoint: "https://node.test/idp/logout",
 };
 let subject = "alice";
+let fileWatermark = 0;
 const service = vi.fn(async (input: URL | RequestInfo, _init?: RequestInit) => {
   const url = String(input);
   if (url.endsWith("/.well-known/openid-configuration")) return Response.json(metadata);
@@ -33,6 +34,8 @@ const service = vi.fn(async (input: URL | RequestInfo, _init?: RequestInit) => {
         ? { id: "created", name: "Vault" }
         : [{ id: "fs-one", name: "Vault" }]
     );
+  if (url === "https://files.test/storage/filesystems/fs-one/changes")
+    return new Response(String(fileWatermark));
   if (url === "https://files.test/storage/filesystems/by-name")
     return Response.json({ id: "fs-one", name: "Diary images" });
   throw new Error("Unexpected service request");
@@ -55,6 +58,7 @@ const options = (clientId: string | null = "web") => ({
   disableNativeRequests: true,
 });
 beforeEach(() => {
+  fileWatermark = 0;
   values.clear();
   subject = "alice";
   service.mockClear();
@@ -715,6 +719,10 @@ function sockets() {
   BrowserSocket.connecting = false;
   vi.stubGlobal("WebSocket", BrowserSocket);
 }
+async function openContentCursor() {
+  return { begin() {}, local_changed: () => false, acknowledge() {}, free() {} };
+}
+
 it("attaches the exact File System root, then waits for the Storage metadata receipt", async () => {
   sockets();
   const sdk = new ApplicationSdk(options());
@@ -726,11 +734,12 @@ it("attaches the exact File System root, then waits for the Storage metadata rec
     await new Promise((resolve) => setTimeout(resolve, 0));
     expect(frames.canApply()).toBe(true);
   });
-  const scan = vi.fn(async () => ({ entries: [] }));
+  const selectContent = vi.fn(async () => ({ files: [] }));
   const fileSystem = {
     storageName: "Diary images",
     exchangeMetadata,
-    scan,
+    selectContent,
+    openContentCursor,
     onMetadataChange: () => () => {},
   } as unknown as FileSystem;
   const onSync = vi.fn();
@@ -754,16 +763,17 @@ it("attaches the exact File System root, then waits for the Storage metadata rec
       [
         ["storage:filesystems", '[{"type":"storage","actions":["write"]}]'],
         ["storage:filesystems", '[{"type":"storage","actions":["read","write"]}]'],
+        ["storage:filesystems", '[{"type":"storage","actions":["read","write"]}]'],
       ]
     );
     socket(0).frame(1, 8);
     await vi.waitFor(() => expect(exchangeMetadata).toHaveBeenCalledOnce());
     expect(onSync).not.toHaveBeenCalled();
-    expect(scan).not.toHaveBeenCalled();
+    expect(selectContent).not.toHaveBeenCalled();
     socket(0).frame(0);
     socket(0).finish();
     await vi.waitFor(() => expect(onSync).toHaveBeenCalledOnce());
-    expect(scan).toHaveBeenCalledOnce();
+    expect(selectContent).toHaveBeenCalledOnce();
   } finally {
     await attachment.detach();
     sdk.dispose();
@@ -778,12 +788,13 @@ it("starts a Storage round on a local File System write without a caller-supplie
     await frames.send(Uint8Array.of(1, 9));
     expect(await frames.receive()).toEqual(Uint8Array.of(1, 8));
   });
-  const scan = vi.fn(async () => ({ entries: [] }));
+  const selectContent = vi.fn(async () => ({ files: [] }));
   let notify: (() => void) | undefined;
   const fileSystem = {
     storageName: "Diary images",
     exchangeMetadata,
-    scan,
+    selectContent,
+    openContentCursor,
     onMetadataChange(listener: () => void) {
       notify = listener;
       return () => {
@@ -800,7 +811,7 @@ it("starts a Storage round on a local File System write without a caller-supplie
     socket(0).frame(0);
     socket(0).finish();
     await vi.waitFor(() => expect(onSync).toHaveBeenCalledOnce());
-    expect(scan).toHaveBeenCalledOnce();
+    expect(selectContent).toHaveBeenCalledOnce();
     notify?.();
     await vi.waitFor(() => expect(exchangeMetadata).toHaveBeenCalledTimes(2));
     expect(socket(1).sent).toEqual([Uint8Array.of(1, 9)]);
@@ -814,7 +825,11 @@ it("uploads or restores every file using the existing binary sessions and durabl
   sockets();
   const sdk = new ApplicationSdk(options());
   await sdk.handleSigninCallback(await callback(sdk));
-  const file = (path: string, kind = "File") => ({ path, meta: { kind } });
+  const file = (path: string, hasContent = true) => ({
+    path,
+    revision: `revision:${path}`,
+    hasContent,
+  });
   const serveFile = vi.fn(async (_path: string, _peer: string, frames: SyncTransport) => {
     expect(await frames.receive()).toEqual(Uint8Array.of(0, 42));
     await frames.send(Uint8Array.of(7));
@@ -830,14 +845,14 @@ it("uploads or restores every file using the existing binary sessions and durabl
   const fileSystem = {
     storageName: "Diary images",
     exchangeMetadata: async () => {},
-    scan: async (path: string, cursor?: string) =>
-      path === ""
-        ? { entries: [file("/already.png"), file("/nested", "Directory")] }
-        : cursor
-          ? { entries: [file("/nested/café & #.png")] }
-          : { entries: [file("/nested/upload.png")], next: "next" },
-    hasContent: async (path: string) => !path.includes("café"),
-    revision: async (path: string) => `revision:${path}`,
+    openContentCursor,
+    selectContent: async () => ({
+      files: [
+        file("/already.png"),
+        file("/nested/upload.png"),
+        file("/nested/café & #.png", false),
+      ],
+    }),
     serveFile,
     fetchFileFrom,
     onMetadataChange: () => () => {},
@@ -890,13 +905,14 @@ it.each(["detach", "replacement", "sign-out"])(
       await frames.receive();
     });
     const close = vi.fn();
-    const scan = vi.fn();
+    const selectContent = vi.fn();
     let notify: (() => void) | undefined;
     const fileSystem = {
       storageName: "Diary images",
       exchangeMetadata,
       close,
-      scan,
+      selectContent,
+      openContentCursor,
       onMetadataChange(listener: () => void) {
         notify = listener;
         return () => {
@@ -924,7 +940,7 @@ it.each(["detach", "replacement", "sign-out"])(
       expect(BrowserSocket.instances).toHaveLength(1);
       expect(onStatus.mock.calls).toEqual([[{ status: "connecting" }], [{ status: "syncing" }]]);
       expect(onSync).not.toHaveBeenCalled();
-      expect(scan).not.toHaveBeenCalled();
+      expect(selectContent).not.toHaveBeenCalled();
       expect(close).not.toHaveBeenCalled();
     } finally {
       await attachment.detach();
@@ -941,7 +957,8 @@ it("reports a failed round and retries on browser and local-change wakeups", asy
   const fileSystem = {
     storageName: "Diary images",
     exchangeMetadata: async () => {},
-    scan: async () => ({ entries: [] }),
+    openContentCursor,
+    selectContent: async () => ({ files: [] }),
     onMetadataChange(listener: () => void) {
       notify = listener;
       return () => {
@@ -963,7 +980,10 @@ it("reports a failed round and retries on browser and local-change wakeups", asy
     expect(socket(0).closes).toBe(1);
     for (const [index, wake] of ["online", "focus", "pageshow", "local-change"].entries()) {
       if (wake === "local-change") notify?.();
-      else window.dispatchEvent(new Event(wake));
+      else {
+        fileWatermark++;
+        window.dispatchEvent(new Event(wake));
+      }
       await vi.waitFor(() => expect(BrowserSocket.instances).toHaveLength(index + 2));
       socket(index + 1).frame(0);
       await vi.waitFor(() => expect(onSync).toHaveBeenCalledTimes(index + 2));

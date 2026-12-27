@@ -53,3 +53,31 @@ test("browser file system wakes a local change subscriber on writes", async ({ p
   expect(result.repeated).toBe(false);
   expect(result.closedRejected).toBe(true);
 });
+
+test("browser content checkpoint selects a replacement without a full scan", async ({ page }) => {
+  await page.goto("/packages/file-system/README.md");
+  const result = await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const fs = await FileSystem.open("content-checkpoint", {
+      peerId: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    });
+    await fs.write("a", Uint8Array.of(1));
+    await fs.write("b", Uint8Array.of(2));
+    const cursor = await fs.openContentCursor();
+    try {
+      await fs.selectContent(cursor, false);
+      cursor.acknowledge();
+      const replacement = await fs.write("b", Uint8Array.of(3));
+      const selection = await fs.selectContent(cursor, false);
+      return { selection, revision: replacement.meta.revision };
+    } finally {
+      cursor.free();
+      fs.close();
+    }
+  });
+  expect(result.selection).toEqual({
+    full: false,
+    visited: 1,
+    files: [{ path: "b", revision: result.revision, hasContent: true }],
+  });
+});

@@ -126,6 +126,13 @@ export interface GetFileSystemRequest {
     filesystemId: string;
 }
 
+export interface GetFileSystemWatermarkRequest {
+    /**
+     * File System Resource ID
+     */
+    filesystemId: string;
+}
+
 export interface GetKvRequest {
     /**
      * KV Resource ID
@@ -429,6 +436,27 @@ export interface ResourcesApiInterface {
     getFileSystem(requestParameters: GetFileSystemRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ResourceDetail>;
 
     /**
+     * Creates request options for getFileSystemWatermark without sending the request
+     * @param {string} filesystemId File System Resource ID
+     * @throws {RequiredError}
+     * @memberof ResourcesApiInterface
+     */
+    getFileSystemWatermarkRequestOpts(requestParameters: GetFileSystemWatermarkRequest): Promise<runtime.RequestOpts>;
+
+    /**
+     * 
+     * @param {string} filesystemId File System Resource ID
+     * @param {*} [options] Override http request option.
+     * @throws {RequiredError}
+     * @memberof ResourcesApiInterface
+     */
+    getFileSystemWatermarkRaw(requestParameters: GetFileSystemWatermarkRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<string>>;
+
+    /**
+     */
+    getFileSystemWatermark(requestParameters: GetFileSystemWatermarkRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<string>;
+
+    /**
      * Creates request options for getKv without sending the request
      * @param {string} id KV Resource ID
      * @throws {RequiredError}
@@ -549,7 +577,7 @@ export interface ResourcesApiInterface {
     upgradeFileSystemSyncRequestOpts(requestParameters: UpgradeFileSystemSyncRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
+     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.
      * @param {string} filesystemId Filesystem ID in the verified User/Application namespace
      * @param {string} upgrade websocket
      * @param {string} connection Upgrade
@@ -565,7 +593,7 @@ export interface ResourcesApiInterface {
     upgradeFileSystemSyncRaw(requestParameters: UpgradeFileSystemSyncRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
-     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
+     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.
      */
     upgradeFileSystemSync(requestParameters: UpgradeFileSystemSyncRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
@@ -1152,6 +1180,61 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
     }
 
     /**
+     * Creates request options for getFileSystemWatermark without sending the request
+     */
+    async getFileSystemWatermarkRequestOpts(requestParameters: GetFileSystemWatermarkRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['filesystemId'] == null) {
+            throw new runtime.RequiredError(
+                'filesystemId',
+                'Required parameter "filesystemId" was null or undefined when calling getFileSystemWatermark().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("authorization", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/filesystems/{filesystem_id}/changes`;
+        urlPath = urlPath.replace('{filesystem_id}', encodeURIComponent(String(requestParameters['filesystemId'])));
+
+        return {
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        };
+    }
+
+    /**
+     */
+    async getFileSystemWatermarkRaw(requestParameters: GetFileSystemWatermarkRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<string>> {
+        const requestOptions = await this.getFileSystemWatermarkRequestOpts(requestParameters);
+        const response = await this.request(requestOptions, initOverrides);
+
+        if (this.isJsonMime(response.headers.get('content-type'))) {
+            return new runtime.JSONApiResponse<string>(response);
+        } else {
+            return new runtime.TextApiResponse(response) as any;
+        }
+    }
+
+    /**
+     */
+    async getFileSystemWatermark(requestParameters: GetFileSystemWatermarkRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<string> {
+        const response = await this.getFileSystemWatermarkRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
      * Creates request options for getKv without sending the request
      */
     async getKvRequestOpts(requestParameters: GetKvRequest): Promise<runtime.RequestOpts> {
@@ -1502,7 +1585,7 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
     }
 
     /**
-     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
+     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.
      */
     async upgradeFileSystemSyncRaw(requestParameters: UpgradeFileSystemSyncRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.upgradeFileSystemSyncRequestOpts(requestParameters);
@@ -1512,7 +1595,7 @@ export class ResourcesApi extends runtime.BaseAPI implements ResourcesApiInterfa
     }
 
     /**
-     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.
+     * One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.
      */
     async upgradeFileSystemSync(requestParameters: UpgradeFileSystemSyncRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.upgradeFileSystemSyncRaw(requestParameters, initOverrides);

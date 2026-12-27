@@ -1,4 +1,8 @@
-import type { StorageFileSystemFrames } from "./index.js";
+import {
+  type StorageFileSystemFrames,
+  StorageOperationError,
+  StorageUnavailableError,
+} from "./index.js";
 
 const MAX_FRAME_BYTES = 1024 * 1024;
 const MAX_INBOX_BYTES = 2 * MAX_FRAME_BYTES;
@@ -9,7 +13,7 @@ export function fileSystemFrames(socket: WebSocket, signal: AbortSignal): Storag
   let inboxBytes = 0;
   let failure: Error | undefined;
   let waiting: { resolve(frame: Uint8Array): void; reject(error: Error): void } | undefined;
-  const closed = () => new Error("Storage File System sync socket closed");
+  const closed = () => new StorageUnavailableError("Storage File System sync socket closed");
 
   function close(error = closed()) {
     failure ??= error;
@@ -21,7 +25,10 @@ export function fileSystemFrames(socket: WebSocket, signal: AbortSignal): Storag
 
   function end() {
     listeners.abort();
-    waiting?.reject(failure ?? closed());
+    if (waiting) {
+      failure ??= closed();
+      waiting.reject(failure);
+    }
     waiting = undefined;
   }
 
@@ -53,7 +60,9 @@ export function fileSystemFrames(socket: WebSocket, signal: AbortSignal): Storag
     ({ code, reason }) => {
       // A normal server close can follow a receipt before the local metadata commit ends.
       if (code === 1000) end();
-      else if (code === 1007 && reason) close(new Error(reason));
+      else if (code === 1007) close(new Error(reason || "Invalid File System sync data"));
+      else if (code === 1008)
+        close(new StorageOperationError(403, reason || "File System sync access denied"));
       else close();
     },
     events
@@ -62,6 +71,9 @@ export function fileSystemFrames(socket: WebSocket, signal: AbortSignal): Storag
   if (signal.aborted) close();
 
   return {
+    get failure() {
+      return failure;
+    },
     canApply: () => !signal.aborted && !failure,
     async send(frame) {
       signal.throwIfAborted();
@@ -77,7 +89,10 @@ export function fileSystemFrames(socket: WebSocket, signal: AbortSignal): Storag
         inboxBytes -= frame.byteLength;
         return frame;
       }
-      if (listeners.signal.aborted) throw closed();
+      if (listeners.signal.aborted) {
+        failure = closed();
+        throw failure;
+      }
       if (waiting) throw new Error("File System sync already has a pending read");
       return new Promise((resolve, reject) => {
         waiting = { resolve, reject };

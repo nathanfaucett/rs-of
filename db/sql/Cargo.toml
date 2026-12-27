@@ -39,6 +39,7 @@ wasm = [
     "in-memory",
 ]
 redb = [
+    "uuid/v4",
     "dep:platform",
     "dep:engine",
     "dep:engine-redb",

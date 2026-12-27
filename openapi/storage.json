@@ -330,6 +330,45 @@
         "required": ["items"],
         "type": "object"
       },
+      "SqlChangeWatermark": {
+        "properties": {
+          "databaseId": {
+            "type": "string"
+          },
+          "watermark": {
+            "type": "string"
+          }
+        },
+        "required": ["databaseId", "watermark"],
+        "type": "object"
+      },
+      "SqlChangesRequest": {
+        "properties": {
+          "databaseIds": {
+            "items": {
+              "type": "string"
+            },
+            "maxItems": 128,
+            "minItems": 1,
+            "type": "array"
+          }
+        },
+        "required": ["databaseIds"],
+        "type": "object"
+      },
+      "SqlChangesResponse": {
+        "properties": {
+          "watermarks": {
+            "description": "Watermarks for readable Resources. Absent entries are inaccessible.",
+            "items": {
+              "$ref": "#/components/schemas/SqlChangeWatermark"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["watermarks"],
+        "type": "object"
+      },
       "SqlRequest": {
         "additionalProperties": false,
         "properties": {
@@ -893,6 +932,89 @@
         "tags": ["resources"]
       }
     },
+    "/databases/changes": {
+      "post": {
+        "operationId": "check_sql_changes",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SqlChangesRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SqlChangesResponse"
+                }
+              }
+            },
+            "description": "Current watermarks of readable SQL Resources"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseFailure"
+                }
+              }
+            },
+            "description": "Invalid request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseFailure"
+                }
+              }
+            },
+            "description": "Invalid database authorization"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseFailure"
+                }
+              }
+            },
+            "description": "Read action denied"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseFailure"
+                }
+              }
+            },
+            "description": "Local copy fenced"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DatabaseFailure"
+                }
+              }
+            },
+            "description": "Content or authorization unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resources::sql"]
+      }
+    },
     "/databases/ensure": {
       "put": {
         "description": "# Errors\n\nReturns an error if the authorization fails, the caller lacks write permission,\nthe request is malformed, the creation key is invalid, or the database service is unavailable.",
@@ -1412,6 +1534,52 @@
         "tags": ["resources"]
       }
     },
+    "/filesystems/{filesystem_id}/changes": {
+      "get": {
+        "operationId": "get_file_system_watermark",
+        "parameters": [
+          {
+            "description": "File System Resource ID",
+            "in": "path",
+            "name": "filesystem_id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/plain": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Opaque change watermark for browser sync"
+          },
+          "401": {
+            "description": "Invalid Storage authorization"
+          },
+          "403": {
+            "description": "Sync access denied"
+          },
+          "404": {
+            "description": "File System Resource not found"
+          },
+          "503": {
+            "description": "Local copy or authorization unavailable"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ],
+        "tags": ["resources"]
+      }
+    },
     "/filesystems/{filesystem_id}/residency": {
       "get": {
         "operationId": "get_file_system_residency",
@@ -1519,7 +1687,7 @@
     },
     "/filesystems/{filesystem_id}/sync": {
       "get": {
-        "description": "One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Generated HTTP clients do not implement the exchange.",
+        "description": "One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata and upload return binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.",
         "operationId": "upgrade_file_system_sync",
         "parameters": [
           {

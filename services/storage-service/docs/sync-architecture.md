@@ -28,6 +28,18 @@ After the applicable access checks, Storage allows metadata exchange, directory 
 
 The browser File System binding reuses the existing `offs` framed exchanges. Downloads require `read`. Metadata exchanges and uploads require both `read` and `write`: an upload can disclose the current server revision to the client. Storage checks the `storage:filesystems` token and the owner or member access at admission and during each exchange. The socket uses the live File System Resource in the owner’s namespace. Ordered filesystem metadata protocol v3 wraps checked KV history v4 and uses Storage’s KV frame and batch limits. It rejects older ordered metadata protocols. Separate revision-bound read-only sessions transfer file bytes. Metadata completion does not indicate local content availability. Storage acknowledges metadata and uploads after publication. The browser acknowledges downloads after local publication. Both receivers check the Content Revision digest before publication; Storage closes an upload with WebSocket code 1007 on a digest mismatch. See the [Storage OpenAPI contract](../../../openapi/storage.json).
 
+The signed-in browser attachment exchanges metadata first. The File System owner
+uses its committed change log to select current Content Revisions for transfer.
+The first attachment, explicit verification, a gap in the change log, or an
+interrupted metadata exchange requires a full metadata snapshot. Full rounds
+transfer in batches of up to four sessions.
+Each session streams bounded frames. A steady round with no changed entries
+opens no content sockets. A failed round keeps the previous checkpoint. On browser reopen
+the attachment rebuilds work from current metadata. Logger supplies one File
+System handle and has no file transfer queue. The attachment uses the existing
+revision checks and publication receipts. Persisted data and wire formats are
+unchanged.
+
 This is not the remote file operation socket and does not require Device Selection. Logger's real-Node Chromium checks cover clean restore, offline additions, and a photo corpus larger than 100 MiB. They do not qualify native File System replication, background delivery, or other browsers.
 
 ### WebSocket SQL synchronization
@@ -61,6 +73,8 @@ When the result is uncertain, use `CheckPublication` (13) with the exact same tu
 Use `ResolvePublication` (15) with the same attach fields and tuple to stop an uncertain operation. Storage requires current read and write actions for the exact existing Resource namespace. No SQL owner payloads are exchanged. `PublicationResolved` (16) returns `true` if publish won, or `false` only after durable cancellation. Cancellation and compare publish use the same receipt key and guarded writer commit. A delayed compare cannot publish after cancellation. Repeating resolution with the same tuple returns the same outcome; changed revisions under that UUID are rejected. No terminal outcome is implied by an abort or a missing response.
 
 Publication and cancellation receipts are Resource-local opaque SQL storage, not SQL tables exposed to queries or data exported by history sync. They persist with the physical copy and are not pruned. Receipt lookup and resolution can reopen a cold Replica without registering it. Resolution does not change SQL history. Existing publication receipts and wire tags are unchanged, and no migration is needed. Update Storage to use resolution; clients do not fall back to receipt lookup or ordinary sync.
+
+The SDK checks SQL Resource watermarks in batches once per minute per visible browser session. It also checks on reconnect and foreground return. If a transient exchange failure exhausts its retries, the next reconnect or foreground return retries the exchange even when the remote watermark has not changed. Storage requires database read authorization and checks access to each requested Resource. Each watermark uses the existing native commit signal and changes when the server reopens a copy. Checks read no SQL history. The SDK keeps the watermark observed before a successful exchange so that writes during the exchange cannot be missed. This can trigger one extra exchange after a local publication. No persisted data or SQL wire format changes.
 
 The generated Rust Storage API client contains the HTTP APIs and models. TypeScript packages contain a raw WebSocket session and SQL owner adapter code. Their presence does not qualify every browser application flow.
 

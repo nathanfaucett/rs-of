@@ -1,6 +1,7 @@
 # Browser sync freshness and retry
 
 Status: ready-for-agent
+Work status: resolved
 
 ## Problem Statement
 

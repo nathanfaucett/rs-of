@@ -321,11 +321,13 @@ export async function createSignedInProfile(
   username: string,
   password: string,
   selectionRequests: string[],
-  contexts: BrowserContext[]
+  contexts: BrowserContext[],
+  installClock = false
 ) {
   const context = await browser.newContext({ ignoreHTTPSErrors: true });
   contexts.push(context);
   const page = await context.newPage();
+  if (installClock) await page.clock.install();
   const identity = captureStorageIdentity(page, nodeOrigin, selectionRequests);
   await page.goto(origin);
   await signInFromPasswordManager(page, origin, username, password);

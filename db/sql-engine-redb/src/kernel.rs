@@ -19,6 +19,11 @@ pub struct RedbKernel {
 
 impl RedbKernel {
     #[must_use]
+    pub fn change_revision(&self) -> u64 {
+        self.database.change_revision()
+    }
+
+    #[must_use]
     pub fn new(database: Arc<redb::Database>) -> Self {
         Self {
             database: RedbDatabase::new(database),

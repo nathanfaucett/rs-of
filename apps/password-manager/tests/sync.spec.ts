@@ -255,12 +255,65 @@ test("Password Manager restores encrypted vault history after a production Node 
       adminName,
       adminPassword,
       selectionRequests,
-      contexts
+      contexts,
+      true
     );
 
     await unlockExistingVault(profileB.page, passwordManagerOrigin, vaultName, masterPassword);
     await verifyLoginPassword(profileB.page, loginName, markers[4]);
     await verifySecureNote(profileB.page, noteName, markers[1]);
+
+    const unknownId = randomUUID();
+    const scoped = await client.checkSqlChanges([resourceId, unknownId]);
+    expect(Object.keys(scoped)).toEqual([resourceId]);
+    const unauthenticated = await profileB.context.request.post(
+      `${nodeOrigin}/storage/databases/changes`,
+      { data: { databaseIds: [resourceId] } }
+    );
+    expect(unauthenticated.status()).toBe(401);
+
+    const receiver = profileB.page;
+    await receiver.bringToFront();
+    await expect(
+      receiver.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+    ).toBeVisible();
+    let historyExchanges = 0;
+    receiver.on("websocket", (socket) => {
+      if (new URL(socket.url()).pathname.endsWith("/storage/sync/ws")) historyExchanges++;
+    });
+    const idleCheck = () =>
+      receiver.waitForResponse((response) =>
+        new URL(response.url()).pathname.endsWith("/storage/databases/changes")
+      );
+    const unchanged = idleCheck();
+    await receiver.clock.fastForward(60_000);
+    const unchangedResponse = await unchanged;
+    expect(unchangedResponse.ok()).toBe(true);
+    await unchangedResponse.finished();
+    expect(historyExchanges).toBe(0);
+    expect(await receiver.evaluate(() => document.visibilityState)).toBe("visible");
+
+    const beforeForegroundEdit = await readRemote(client, resourceId);
+    await editLoginPassword(profileA.page, passwordManagerOrigin, loginName, markers[0]);
+    await waitForRemote(
+      client,
+      resourceId,
+      (snapshot) => changedSecretCiphertext(beforeForegroundEdit, snapshot),
+      "The writer did not publish the foreground edit"
+    );
+    await expect(
+      profileA.page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+    ).toBeVisible();
+    expect(await receiver.evaluate(() => document.visibilityState)).toBe("visible");
+    const changed = idleCheck();
+    await receiver.clock.fastForward(60_000);
+    expect((await changed).ok()).toBe(true);
+    await expect.poll(() => historyExchanges).toBeGreaterThan(0);
+    await expect(
+      receiver.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+    ).toBeVisible();
+    await verifyLoginPassword(receiver, loginName, markers[0]);
+    await receiver.getByRole("button", { name: "Close details", exact: true }).click();
 
     const branchBase = await readRemote(client, resourceId);
     await profileA.context.setOffline(true);

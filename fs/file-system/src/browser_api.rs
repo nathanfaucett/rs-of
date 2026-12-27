@@ -13,8 +13,9 @@ use wasm_bindgen::prelude::*;
 
 use crate::browser_sync::FrameTransport;
 use crate::{
-    Entry, Error, FileEntryMeta, FileSystem, Residency, ScanPage, exchange_ordered_metadata,
-    fetch_ordered_file, serve_ordered_file, sync::ordered::fetch_ordered_file_from_provider,
+    ContentChanges, ContentWork, Entry, Error, FileEntryMeta, FileSystem, Residency, ScanPage,
+    exchange_ordered_metadata, fetch_ordered_file, serve_ordered_file,
+    sync::ordered::fetch_ordered_file_from_provider,
 };
 impl From<Error> for JsValue {
     fn from(error: Error) -> JsValue {
@@ -103,6 +104,18 @@ export interface Entry {
   meta: FileMeta;
 }
 
+export interface ContentCandidate {
+  path: string;
+  revision: string;
+  hasContent: boolean;
+}
+
+export interface ContentSelection {
+  files: ContentCandidate[];
+  full: boolean;
+  visited: number;
+}
+
 export interface ScanPage {
   entries: Entry[];
   next?: string;
@@ -131,6 +144,54 @@ pub struct MetadataChangeWatch(AbortHandle);
 impl Drop for MetadataChangeWatch {
     fn drop(&mut self) {
         self.0.abort();
+    }
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ContentCandidate<'a> {
+    path: &'a str,
+    revision: Uuid,
+    has_content: bool,
+}
+
+#[derive(Serialize)]
+struct ContentSelection<'a> {
+    files: Vec<ContentCandidate<'a>>,
+    full: bool,
+    visited: usize,
+}
+
+/// Attachment-local checkpoint and fence for changes during metadata exchange.
+#[derive(Debug)]
+#[wasm_bindgen]
+pub struct ContentSyncCursor {
+    changes: ContentChanges,
+    local: broadcast::Receiver<()>,
+    work: Option<ContentWork<String>>,
+}
+
+#[wasm_bindgen]
+impl ContentSyncCursor {
+    /// Starts a metadata exchange with a fresh local change fence.
+    pub fn begin(&mut self) {
+        self.local = self.local.resubscribe();
+        self.work = None;
+    }
+
+    /// Reports local edits made since the metadata exchange began.
+    pub fn local_changed(&mut self) -> bool {
+        !matches!(
+            self.local.try_recv(),
+            Err(broadcast::error::TryRecvError::Empty)
+        )
+    }
+
+    /// Advances only through the selected checkpoint.
+    pub fn acknowledge(&mut self) {
+        if let Some(work) = self.work.take() {
+            self.changes.acknowledge(&work);
+        }
     }
 }
 
@@ -426,6 +487,71 @@ impl FileSystemHandle {
             .await
             .map(|revision| revision.to_string())
             .map_err(error_value)
+    }
+
+    /// Opens a content cursor for one attachment.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the filesystem is closed or unavailable.
+    pub async fn open_content_cursor(&self) -> Result<ContentSyncCursor, JsValue> {
+        let fs = self.sync_handle()?;
+        Ok(ContentSyncCursor {
+            changes: fs.content_changes().await.map_err(error_value)?,
+            local: fs.subscribe_metadata_changes(),
+            work: None,
+        })
+    }
+
+    /// Selects current Content Revisions without reading file bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for unavailable metadata or content storage.
+    #[wasm_bindgen(unchecked_return_type = "ContentSelection")]
+    pub async fn select_content(
+        &self,
+        cursor: &mut ContentSyncCursor,
+        verify: bool,
+    ) -> Result<JsValue, JsValue> {
+        let fs = self.sync_handle()?;
+        let work = fs
+            .content_work(&mut cursor.changes, verify)
+            .await
+            .map_err(error_value)?;
+        let access = fs.access().await.map_err(error_value)?;
+        let mut files = Vec::with_capacity(work.files.len());
+        for entry in &work.files {
+            files.push(ContentCandidate {
+                path: &entry.path,
+                revision: entry.meta.revision,
+                has_content: access.has_entry_content(entry).await.map_err(error_value)?,
+            });
+        }
+        let selection = js_value(&ContentSelection {
+            files,
+            full: work.full,
+            visited: work.visited,
+        })?;
+        cursor.work = Some(work);
+        Ok(selection)
+    }
+
+    /// Checks whether the selected path still refers to the same Content Revision.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if metadata is unavailable.
+    pub async fn content_is_current(
+        &self,
+        path: String,
+        revision: String,
+    ) -> Result<bool, JsValue> {
+        match self.sync_handle()?.revision(&path).await {
+            Ok(current) => Ok(Uuid::parse_str(&revision) == Ok(current)),
+            Err(Error::NotFound | Error::IsDirectory) => Ok(false),
+            Err(error) => Err(error_value(error)),
+        }
     }
 
     /// Exchanges metadata with one peer on a dedicated ordered connection.

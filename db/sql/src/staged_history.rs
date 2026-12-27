@@ -69,6 +69,8 @@ impl StagedHistory {
             .map_err(from_engine)?;
         Ok(Database {
             backend: DatabaseBackend::InMemory(engine),
+            #[cfg(feature = "redb")]
+            change_epoch: uuid::Uuid::nil(),
             changes: None,
         })
     }

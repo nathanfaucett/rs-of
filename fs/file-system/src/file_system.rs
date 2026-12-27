@@ -1,5 +1,3 @@
-#[cfg(not(target_arch = "wasm32"))]
-use std::path::Path;
 use std::{
     collections::BTreeMap,
     fmt::{self, Debug, Display},
@@ -7,6 +5,8 @@ use std::{
     ops::Deref,
     sync::{Arc, Mutex},
 };
+#[cfg(not(target_arch = "wasm32"))]
+use std::{path::Path, sync::atomic::Ordering};
 
 use bytes::Bytes;
 use futures_util::StreamExt;
@@ -32,6 +32,10 @@ use crate::{
 use crate::native;
 #[cfg(test)]
 use crate::staged_content::{ContentAction, ContentStep};
+
+mod content_changes;
+
+pub use content_changes::{ContentChanges, ContentWork};
 
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 #[serde(bound(deserialize = "PeerId: Ord + Deserialize<'de>"))]
@@ -1159,6 +1163,8 @@ where
         if !already_local {
             self.stage_publish(&mut *stage).await?;
             stage.commit();
+            #[cfg(not(target_arch = "wasm32"))]
+            self.owner.content_revision.fetch_add(1, Ordering::Relaxed);
         }
         Ok(())
     }

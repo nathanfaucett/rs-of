@@ -72,6 +72,14 @@ missing history. It rejects older metadata protocols. File sessions and local me
 A fetch with mismatched bytes fails before local publication. Metadata completion does not qualify Full Residency or
 FUSE.
 
+## Signed-in Storage synchronization
+
+Attach one File System with `ApplicationSdk.attachFileSystem`. The File System
+selects current Content Revisions after metadata exchange. The attachment keeps
+a checkpoint in memory and advances it after content transfer completes. Call
+`verify()` on the attachment to check all current revisions in the next round.
+A new attachment or a gap in the change log also checks all current revisions.
+
 ## Build and checks
 
 Run from the repository root:

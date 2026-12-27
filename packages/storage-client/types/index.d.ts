@@ -15,14 +15,21 @@ export type FileSystemSyncTarget = {
     path: string;
 };
 export interface StorageFileSystemFrames {
+    readonly failure?: Error;
     send(frame: Uint8Array): Promise<void>;
     receive(): Promise<Uint8Array>;
     canApply(): boolean;
     close(): void;
 }
-export declare class DatabaseOperationError extends Error {
+export declare class StorageOperationError extends Error {
     readonly status: number;
+    constructor(status: number, message: string, options?: ErrorOptions);
+}
+export declare class DatabaseOperationError extends StorageOperationError {
     constructor(status: number);
+}
+export declare class StorageUnavailableError extends Error {
+    constructor(message: string, options?: ErrorOptions);
 }
 export type StorageRequest = {
     type: "read";
@@ -113,7 +120,9 @@ export declare class ScopedStorage {
     listDatabases(signal?: AbortSignal): Promise<ResourceListEntry[]>;
     getDatabase(databaseId: string, signal?: AbortSignal): Promise<ResourceDetail>;
     deleteDatabase(databaseId: string, signal?: AbortSignal): Promise<void>;
+    checkSqlChanges(databaseIds: string[], signal?: AbortSignal): Promise<Record<string, string>>;
     executeSql(databaseId: string, request: SqlRequest, actions: StorageAction[], signal?: AbortSignal): Promise<SqlResponse>;
+    getFileSystemWatermark(filesystemId: string, signal?: AbortSignal): Promise<string>;
     listFileSystems(signal?: AbortSignal): Promise<ResourceListEntry[]>;
     createFileSystem(name?: string, signal?: AbortSignal): Promise<ResourceSummary>;
     ensureFileSystem(name: string, signal?: AbortSignal): Promise<ResourceSummary>;

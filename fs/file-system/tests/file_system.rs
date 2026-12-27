@@ -1014,3 +1014,63 @@ async fn directory_deletion_requires_explicit_bottom_up_removal() {
     fs::remove_dir_all(source_root).expect("remove source root");
     fs::remove_dir_all(replica_root).expect("remove replica root");
 }
+
+#[tokio::test]
+async fn content_sync_selects_only_current_changed_files_and_can_recover() {
+    let root = root();
+    let fs = FileSystem::open(&root, 7_u8).await.unwrap();
+    full(&fs).await;
+    for index in 0..32 {
+        fs.write(&format!("photos/{index}"), b"original")
+            .await
+            .unwrap();
+    }
+
+    let mut changes = fs.content_changes().await.unwrap();
+    let initial = fs.content_work(&mut changes, false).await.unwrap();
+    assert_eq!(initial.files.len(), 32);
+    assert!(initial.full);
+    assert_eq!(initial.visited, 33);
+    assert!(changes.acknowledge(&initial));
+    let unchanged = fs.content_work(&mut changes, false).await.unwrap();
+    assert_eq!(unchanged.files, []);
+    assert!(!unchanged.full);
+    assert_eq!(unchanged.visited, 0);
+
+    let replacement = fs.write("photos/3", b"replacement").await.unwrap();
+    let interrupted = fs.content_work(&mut changes, false).await.unwrap();
+    assert_eq!(interrupted.files, vec![replacement]);
+    assert!(!interrupted.full);
+    assert_eq!(interrupted.visited, 1);
+    fs.rename("photos/3", "photos/moved").await.unwrap();
+    fs.delete("photos/4").await.unwrap();
+    let retry = fs.content_work(&mut changes, false).await.unwrap();
+    assert_eq!(retry.files, vec![fs.entry("photos/moved").await.unwrap()]);
+    assert_eq!(fs.read("photos/moved").await.unwrap(), b"replacement");
+    assert!(changes.acknowledge(&retry));
+    assert_eq!(
+        fs.content_work(&mut changes, true)
+            .await
+            .unwrap()
+            .files
+            .len(),
+        31
+    );
+
+    for index in 0..129 {
+        fs.create_dir(&format!("later/{index}")).await.unwrap();
+    }
+    let lagged = fs.content_work(&mut changes, false).await.unwrap();
+    assert!(lagged.full);
+    assert_eq!(lagged.files.len(), 31);
+
+    drop(fs);
+    let fs = FileSystem::open(&root, 7_u8).await.unwrap();
+    let mut changes = fs.content_changes().await.unwrap();
+    let recovered = fs.content_work(&mut changes, false).await.unwrap();
+    assert!(recovered.full);
+    assert_eq!(recovered.files.len(), 31);
+    assert_eq!(fs.read("photos/moved").await.unwrap(), b"replacement");
+    drop(fs);
+    fs::remove_dir_all(root).unwrap();
+}
