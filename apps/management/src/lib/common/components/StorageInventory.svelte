@@ -2,6 +2,7 @@
     import { type DeviceInfo, DeviceState } from "@ofsdk/device-client";
     import {
         Configuration,
+        type ReplicaReadiness,
         ResourceKind,
         ResourcesApi,
         type Selection,
@@ -20,6 +21,11 @@
         idpApi,
         ownerAccessToken,
     } from "$lib/common/state/idpClient.svelte";
+    import {
+        formatReplicaReadiness,
+        indexSelectionReadiness,
+        selectionReadinessKey,
+    } from "$lib/common/state/replicaReadiness";
     import { getStorageApiUrl } from "$lib/common/state/storageApiUrl.svelte";
     import ResourceResidency from "./ResourceResidency.svelte";
 
@@ -41,6 +47,7 @@
     let deviceId = $state("");
     let items = $state.raw<StorageInventoryResponse["items"]>([]);
     let selections = $state.raw<Selection[]>([]);
+    let readinessByKey = $state.raw<Map<string, ReplicaReadiness>>(new Map());
     let selectionLoading = $state(false);
     let selectionError = $state("");
     let selectionBusyId = $state("");
@@ -167,6 +174,7 @@
     async function loadSelections() {
         const requestGeneration = ++selectionGeneration;
         selections = [];
+        readinessByKey = new Map();
         selectionError = "";
         if (!deviceId || !userId || !applicationId) {
             selectionLoading = false;
@@ -179,8 +187,10 @@
                 userId,
                 applicationId,
             });
-            if (requestGeneration === selectionGeneration)
+            if (requestGeneration === selectionGeneration) {
                 selections = response.items;
+                readinessByKey = indexSelectionReadiness(response.readiness);
+            }
         } catch (cause) {
             if (requestGeneration !== selectionGeneration) return;
             const status =
@@ -445,7 +455,28 @@
                                 {/if}
                             </td>
                             <td data-label="Replica readiness">
-                                Not reported by Storage
+                                {#if !deviceId}
+                                    Select a Device
+                                {:else if selectionLoading}
+                                    Loading…
+                                {:else if isSelected(item)}
+                                    {@const display = formatReplicaReadiness(
+                                        readinessByKey.get(
+                                            selectionReadinessKey(
+                                                item.type,
+                                                item.id,
+                                            ),
+                                        ),
+                                    )}
+                                    <div class="flex flex-col gap-0.5">
+                                        <span>{display.label}</span>
+                                        <span class="text-xs opacity-75">
+                                            {display.detail}
+                                        </span>
+                                    </div>
+                                {:else}
+                                    Not selected
+                                {/if}
                             </td>
                             <td data-label="Local Residency">
                                 {#if item.type === ResourceKind.Filesystem}
