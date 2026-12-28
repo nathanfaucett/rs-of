@@ -950,7 +950,7 @@ fn translate_value(value: ast::Value) -> TranslateResult<Value> {
             .map(Value::Integer)
             .map_err(|_| TranslateError::custom(format!("Invalid integer literal: {number}"))),
         ast::Value::SingleQuotedString(value) => Ok(Value::Text(value)),
-        ast::Value::HexStringLiteral(value) if value.len() % 2 == 0 => value
+        ast::Value::HexStringLiteral(value) if value.len().is_multiple_of(2) => value
             .as_bytes()
             .as_chunks::<2>()
             .0

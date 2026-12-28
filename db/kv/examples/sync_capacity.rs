@@ -59,7 +59,7 @@ mod linux_main {
         let client = source.client();
         for index in 0..KEYS {
             let key = format!("key-{index:04}");
-            let value = if index % 2 == 0 {
+            let value = if index.is_multiple_of(2) {
                 json_value(&format!("init-{index:04}"), 0, VALUE_LEN - 48)
             } else {
                 Value::Text(ascii_payload(&format!("init-{index:04}"), VALUE_LEN))
@@ -70,7 +70,7 @@ mod linux_main {
             let index = step % KEYS;
             let rev = i64::try_from(step / KEYS + 1).expect("rev fits i64");
             let key = format!("key-{index:04}");
-            let value = if index % 2 == 0 {
+            let value = if index.is_multiple_of(2) {
                 json_value(&format!("upd-{index:04}-r{rev}"), rev, VALUE_LEN - 48)
             } else {
                 Value::Text(ascii_payload(&format!("upd-{index:04}-r{rev}"), VALUE_LEN))

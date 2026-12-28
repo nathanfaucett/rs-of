@@ -28,7 +28,7 @@ async fn seed_kv(database: &Database) {
     let client = database.client();
     for index in 0..96usize {
         let key = format!("key-{index:04}");
-        let value = if index % 2 == 0 {
+        let value = if index.is_multiple_of(2) {
             json_value(&format!("init-{index:04}"), 0, 960)
         } else {
             Value::Text(ascii_payload(&format!("init-{index:04}"), 1024))
@@ -39,7 +39,7 @@ async fn seed_kv(database: &Database) {
         let index = step % 96;
         let rev = i64::try_from(step / 96 + 1).expect("rev fits i64");
         let key = format!("key-{index:04}");
-        let value = if index % 2 == 0 {
+        let value = if index.is_multiple_of(2) {
             json_value(&format!("upd-{index:04}-r{rev}"), rev, 960)
         } else {
             Value::Text(ascii_payload(&format!("upd-{index:04}-r{rev}"), 1024))

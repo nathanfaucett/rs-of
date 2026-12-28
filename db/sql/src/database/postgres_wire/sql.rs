@@ -66,7 +66,7 @@ fn list(tokens: &[&Token], item: fn(&Token) -> bool) -> bool {
         return false;
     }
     tokens.iter().enumerate().all(|(index, token)| {
-        if index % 2 == 0 {
+        if index.is_multiple_of(2) {
             item(token)
         } else {
             matches!(token, Token::Comma)
