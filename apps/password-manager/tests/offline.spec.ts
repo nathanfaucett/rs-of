@@ -4,12 +4,12 @@ import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-fl
 
 test("signed-out startup reports readiness, not a reconnect", async ({ page, context }) => {
   await page.goto("/");
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   const reconnect = page.getByText("Back online", { exact: true });
   await expect(reconnect).toHaveCount(0);
 
   await context.setOffline(true);
-  await expect(page.getByText(/^Network is offline/)).toBeVisible();
+  await expect(page.getByText("Network offline", { exact: true })).toBeVisible();
   await context.setOffline(false);
   await expect(reconnect).toBeVisible();
 });
@@ -32,10 +32,10 @@ test("a logged-out user can unlock a local vault after an offline reload", async
 }) => {
   const password = "synthetic-offline-master";
   await page.goto("/");
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await expect(page.getByRole("link", { name: "Sync and device settings" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Create master password" })).toBeVisible();
   await expect(
@@ -104,7 +104,7 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   test.setTimeout(60_000);
   const password = "synthetic-transfer-master";
   await page.goto("/");
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   await setUpMasterPassword(page, password);
   await createNamedVault(page, "Transfer vault");
@@ -274,7 +274,7 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   try {
     const destination = await clean.newPage();
     await destination.goto(new URL("/", page.url()).href);
-    await expect(destination.getByText("Offline ready", { exact: true })).toBeVisible();
+    await destination.waitForFunction(() => navigator.serviceWorker.controller !== null);
     await clean.setOffline(true);
     await setUpMasterPassword(destination, password);
     await createNamedVault(destination, "Clean recovery vault");
@@ -425,7 +425,7 @@ test("one offline unlock opens two local vaults until the session locks", async 
 
   await page.clock.install();
   await page.goto("/");
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   await setUpMasterPassword(page, password);
   await createNamedVault(page, "Personal vault");

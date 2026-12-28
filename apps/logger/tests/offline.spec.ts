@@ -42,7 +42,6 @@ test("a user can create a Log and Entries fully offline and reload from the serv
 }) => {
   await page.goto("/");
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
-  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
@@ -79,7 +78,6 @@ test("a user can create a Log and Entries fully offline and reload from the serv
 test("a blank Log supports entry edit and delete offline", async ({ page, context }) => {
   await page.goto("/");
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
-  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
 
@@ -114,7 +112,6 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   context,
 }) => {
   await page.goto("/");
-  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
@@ -196,6 +193,8 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   ).toBeVisible();
   await expect(page.getByRole("img", { name: "Lunch salad" })).toBeVisible();
 
+  // The fault hid the completion callback, so resume checks the stored revision.
+  await waiting.evaluate(() => window.dispatchEvent(new Event("pageshow")));
   await expect(waiting.getByText("With avocado and seeds", { exact: true }).first()).toBeVisible();
   await page.close();
   await waiting.evaluate(() => window.dispatchEvent(new Event("pageshow")));
@@ -213,7 +212,6 @@ test("image retirement resumes after a restart with the File System root busy", 
 }) => {
   await page.goto("/");
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
-  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
 
   await page.getByRole("button", { name: "New Log" }).click();
@@ -223,7 +221,7 @@ test("image retirement resumes after a restart with the File System root busy", 
   for (const [caption, time] of [
     ["Remove this image", "12:30"],
     ["Keep this image", "13:30"],
-  ]) {
+  ] as const) {
     await page.getByRole("button", { name: "Add Entry" }).click();
     await page.getByLabel("Date & Time").fill(`2026-06-15T${time}`);
     await page.getByTestId("image-file-input").setInputFiles({
@@ -237,30 +235,50 @@ test("image retirement resumes after a restart with the File System root busy", 
     await expect(page.getByRole("img", { name: caption, exact: true })).toBeVisible();
   }
 
+  // Hold the image root without running Logger's cleanup subscriber.
+  await page.close();
+  const owner = await context.newPage();
+  await owner.route("**/root-lock-fixture", (route) => route.fulfill({ body: "" }));
+  await owner.goto(new URL("/root-lock-fixture", logUrl).href);
+  await owner.evaluate(
+    () =>
+      new Promise<void>((acquired) => {
+        void navigator.locks.request("offs:logger-attachments", () => {
+          acquired();
+          return new Promise(() => {});
+        });
+      })
+  );
   const waiting = await context.newPage();
   await waiting.goto(logUrl);
-  await expect(waiting.getByText(/Close other Logger tabs/).first()).toBeVisible();
   await openEntry(waiting, "Remove this image");
+  await expect(waiting.getByRole("dialog").getByText(/Close other Logger tabs/)).toBeVisible();
   await deleteOpenEntry(waiting);
   await expect(waiting.getByRole("dialog")).toHaveCount(0);
   await expect(waiting.getByRole("button", { name: /Remove this image/ })).toHaveCount(0);
   await waiting.getByRole("link", { name: "All Logs" }).click();
-  await expect(waiting.getByText(/Removing image content for 1 removed image/)).toBeVisible();
-  await expect(waiting.getByRole("link", { name: /Meals/ })).toBeVisible();
+  await expect(
+    waiting.getByRole("status").filter({ hasText: /Removing image content/ })
+  ).toBeVisible();
+  await expect(waiting.getByRole("link", { name: "Meals", exact: true })).toBeVisible();
 
   expect((await waiting.reload())?.fromServiceWorker()).toBe(true);
-  await expect(waiting.getByText(/Removing image content for 1 removed image/)).toBeVisible();
-  await page.close();
+  await expect(
+    waiting.getByRole("status").filter({ hasText: /Removing image content/ })
+  ).toBeVisible();
+  await owner.close();
   expect((await waiting.reload())?.fromServiceWorker()).toBe(true);
-  await expect(waiting.getByText(/Removing image content/)).toHaveCount(0);
-  await waiting.getByRole("link", { name: /Meals/ }).click();
+  await expect(waiting.getByRole("link", { name: "Meals", exact: true })).toBeVisible();
+  await expect(
+    waiting.getByRole("status").filter({ hasText: /Removing image content/ })
+  ).toHaveCount(0);
+  await waiting.getByRole("link", { name: "Meals", exact: true }).click();
   await expect(waiting.getByRole("img", { name: "Keep this image", exact: true })).toBeVisible();
   await expect(waiting.getByRole("button", { name: /Remove this image/ })).toHaveCount(0);
 });
 
 test("a stale draft cannot remove a photo added in another tab", async ({ page, context }) => {
   await page.goto("/");
-  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   await page.getByRole("button", { name: "New Log" }).click();
@@ -302,7 +320,6 @@ test("a camera-captured photo follows the same offline path as a selected photo"
   context,
 }) => {
   await page.goto("/");
-  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);

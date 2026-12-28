@@ -73,7 +73,7 @@ test("offline synthetic seed (not a released Bitwarden export)", async ({ page, 
   try {
     const output = join(dir, "of.json");
     await page.goto("/");
-    await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+    await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
     await context.setOffline(true);
     await transfer(page, fileURLToPath(seed), output, "json");
     expect(content(await readFile(output, "utf8"))).toEqual(content(await readFile(seed, "utf8")));
@@ -107,7 +107,7 @@ for (const format of ["json", "csv", "encrypted"] as const) {
       await from(exportArgs);
       if (encrypted) await expectPasswordProtected(input);
       await page.goto("/");
-      await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+      await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
       await context.setOffline(true);
       await transfer(page, input, output, format);
       const importArgs = ["import", `bitwarden${extension}`, output];

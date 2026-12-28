@@ -12,7 +12,6 @@ const photo = {
 test.beforeEach(async ({ page, context }) => {
   await page.goto("/");
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
-  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
 });

@@ -1,13 +1,14 @@
 import { CommitError, Database, Transaction } from "@ofsdk/sql";
 import { expect, it, vi } from "vitest";
 import { attachmentPath } from "$lib/domain/attachment";
+import type { Entry } from "$lib/domain/entry";
 import { getTemplate, instantiateTemplate } from "$lib/domain/templates";
 import {
   closeAttachmentsFileSystem,
   openAttachmentsFileSystem,
   readAttachmentContent,
 } from "./attachments";
-import { LoggerStore } from "./logger";
+import { type EntryDraft, LoggerStore } from "./logger";
 import { LOGGER_SCHEMA, loggerHistoryRecords, validateLoggerDatabase } from "./schema";
 
 const occurredAt = "2026-06-15T12:00:00.000Z";
@@ -224,6 +225,7 @@ async function exchange(store: LoggerStore, remote: Database, scope: string): Pr
     [store.database, remote].map(async (db, index) => {
       const writer = (index ? pipes[1] : pipes[0]).writable.getWriter();
       const reader = (index ? pipes[0] : pipes[1]).readable.getReader();
+      abort.signal.addEventListener("abort", () => void reader.cancel().catch(() => {}));
       await db.syncDirectReplica(
         {
           role: index ? "responder" : "initiator",
@@ -578,7 +580,7 @@ it("recovers a committed entry when commit result is lost", async () => {
   const store = await LoggerStore.open();
   try {
     const { log } = await fixture(store);
-    const draft = { occurredAt, values: {}, newAttachments: [], save: {} };
+    const draft: EntryDraft = { occurredAt, values: {}, newAttachments: [], save: {} };
     // Spy on commit: call original to persist, then throw CommitError to simulate a lost result.
     const originalCommit = Transaction.prototype.commit;
     let intercepted = false;
@@ -592,7 +594,7 @@ it("recovers a committed entry when commit result is lost", async () => {
       }
       return originalCommit.call(this);
     });
-    let entry;
+    let entry: Entry;
     try {
       entry = await store.createEntry(log.id, draft);
     } finally {
@@ -630,7 +632,7 @@ it("recovers a committed entry with image when commit result is lost", async () 
     const id = crypto.randomUUID();
     const path = attachmentPath(id, "image/webp");
     const imageBytes = new Uint8Array([99, 42, 7]);
-    const draft = {
+    const draft: EntryDraft = {
       occurredAt,
       values: { [image.id]: { kind: "image" as const, attachmentIds: [id] } },
       newAttachments: [
@@ -665,7 +667,7 @@ it("recovers a committed entry with image when commit result is lost", async () 
       }
       return originalCommit.call(this);
     });
-    let entry;
+    let entry: Entry;
     try {
       entry = await store.createEntry(log.id, draft);
     } finally {

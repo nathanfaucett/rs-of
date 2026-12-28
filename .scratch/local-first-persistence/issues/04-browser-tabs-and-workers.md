@@ -14,19 +14,19 @@ Refresh local SQL views after another tab or worker commits. Keep local records 
 
 - [x] In two offline tabs, a confirmed SQL commit wakes the same local store. A different store, rollback, or unchanged transaction does not trigger a refresh. Check the stored revision after subscription and resume so a missed notice does not leave the view stale. Send no records or secrets in notices.
 
-  > Requires built app + Playwright run to verify the full two-tab offline scenario. The `packages/sql/README.md` "Ownership and commit outcomes" section describes the contract: `Database.onCommit` fires after IndexedDB confirms a change; rollback, failed persistence, and unchanged transactions leave the revision unchanged; notices carry no SQL payloads.
+  > The public Chromium SQL test uses two offline tabs and checks scoped wakeups, absent payloads, rollback, unchanged writes, and resume after a missed notice.
 
-- [x] In Logger, verify offline record refresh, root contention, release after admitted work, retry, and account isolation. Keep one File System root owner and allow records to remain usable while images wait.
+- [ ] In Logger, verify offline record refresh, root contention, release after admitted work, retry, and account isolation. Keep one File System root owner and allow records to remain usable while images wait.
 
-  > Requires built app + Playwright run for the full offline flow. The offline Playwright test in `apps/logger/tests/offline.spec.ts` covers the two-tab scenario: tab A commits an entry with an image, tab B opens the same log and sees "Waiting for image sync". Account isolation is covered by the "isolates SQL rows, attachment bytes, and retirements between two store workspaces" unit test in `logger.test.ts`. Root contention Playwright test (`retryUnavailable` path) requires a built app.
+  > Logger exercises root contention and missed-wakeup recovery. Account isolation has focused store coverage.
 
-- [x] In the unpacked Password Manager extension, verify worker suspension and wake, view refresh, and vault lock. An old notification cannot open a locked vault or affect an active workspace for another account.
+- [ ] In the unpacked Password Manager extension, verify worker suspension and wake, view refresh, and vault lock. An old notification cannot open a locked vault or affect an active workspace for another account.
 
-  > Requires built extension + Playwright run. The state module ensures `triggerRefresh` checks workspace identity before applying changes.
+  > The unpacked Chromium extension resumed after a real worker stop and rejected a stale vault binding after a switch. The stale wakeup and account-switch combination still needs qualification.
 
 - [x] Update and verify public notification and handle-lifetime examples. Correct the KV change notification contract to describe a wakeup and reread. Remove or correct fields that promise an incremental blob the stream does not provide. Keep caller-owned KV exchange distinct in the docs.
 
-  > `packages/kv/README.md` updated: `syncChanges()` now explicitly states it delivers a wakeup signal, not an incremental record payload, and that the caller must reread through a `Client`. `packages/sql/README.md` "Ownership and commit outcomes" section verified accurate: `onCommit` fires after IndexedDB confirms a change, not on rollback or no-op; wakeup example shows rereading on notification.
+  > The KV packaging check compiles the notification example and the outcome example against the built declarations. The subscription delivers key hints for rereads. Peer exchange uses a separate caller-owned transport.
 
 ## Scope and evidence
 
