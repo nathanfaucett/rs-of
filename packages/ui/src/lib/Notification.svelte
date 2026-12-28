@@ -3,7 +3,8 @@
 
     export interface NotificationData {
         id: string;
-        message: string;
+        title: string;
+        message?: string;
         type: NotificationTone;
     }
 
@@ -14,6 +15,7 @@
 </script>
 
 <script lang="ts">
+    import X from "@lucide/svelte/icons/x";
     import { Alert, Button } from "./index";
 
     const tones = {
@@ -29,19 +31,19 @@
 </script>
 
 <div class="m-1">
-    <Alert {tone}>
-        <div class="flex items-center justify-between gap-2">
-            <span>{notification.message}</span>
+    <Alert {tone} title={notification.title}>
+        {#snippet actions()}
             <Button
                 variant="ghost"
                 size="icon"
-                class="shrink-0"
+                class="-my-1 -mr-2 size-6 shrink-0 self-start"
                 type="button"
                 onclick={() => ondismiss(notification.id)}
                 aria-label="Dismiss notification"
             >
-                <span aria-hidden="true">×</span>
+                <X class="size-3.5" aria-hidden="true" />
             </Button>
-        </div>
+        {/snippet}
+        {#if notification.message}{notification.message}{/if}
     </Alert>
 </div>

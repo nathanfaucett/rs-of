@@ -4,7 +4,8 @@ export type DefaultNotificationType = "success" | "error" | "info" | "warning";
 
 export interface Notification<T = DefaultNotificationType> {
   id: string;
-  message: string;
+  title: string;
+  message?: string;
   type: T;
 }
 
@@ -19,16 +20,33 @@ export function createNotifications<T = DefaultNotificationType>({
 }: CreateNotificationsOptions<T> = {}) {
   const notifications = $state<Notification<T>[]>([]);
 
-  function add(message: string, type: T = defaultType, deleteAfterMS = 5000): string {
+  function add(title: string, type?: T, deleteAfterMS?: number): string;
+  function add(title: string, message: string, type: T, deleteAfterMS?: number): string;
+  function add(
+    title: string,
+    typeOrMessage: T | string = defaultType,
+    deleteAfterMSOrType: number | T = 5000,
+    deleteAfterMS = 5000,
+  ): string {
     const id = generateId();
+    let type: T;
+    let message: string | undefined;
+    let timeout: number;
 
-    notifications.push({
-      id,
-      message,
-      type,
-    });
-    if (deleteAfterMS > 0) {
-      setTimeout(() => remove(id), deleteAfterMS);
+    if (typeof typeOrMessage === "string" && typeof deleteAfterMSOrType !== "number") {
+      // add(title, message, type, deleteAfterMS?)
+      message = typeOrMessage;
+      type = deleteAfterMSOrType as T;
+      timeout = deleteAfterMS;
+    } else {
+      // add(title, type?, deleteAfterMS?)
+      type = (typeof typeOrMessage === "string" ? defaultType : typeOrMessage) as T;
+      timeout = typeof deleteAfterMSOrType === "number" ? deleteAfterMSOrType : 5000;
+    }
+
+    notifications.push({ id, title, message, type });
+    if (timeout > 0) {
+      setTimeout(() => remove(id), timeout);
     }
     return id;
   }

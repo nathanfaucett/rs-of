@@ -177,7 +177,7 @@ function applyWorkspaceSwitchUi(
     const from = previousAccount.label;
     const to = nextAccount.label;
     accountSwitchNotice = `Switched local data from ${from} to ${to}. ${from}’s local logs and images remain stored separately in this browser.`;
-    notifications.add(accountSwitchNotice, "info");
+    notifications.add("Account switched", accountSwitchNotice, "info");
   } else {
     accountSwitchNotice = null;
   }
@@ -530,6 +530,7 @@ function restore() {
     } catch (cause) {
       // Local records stay usable; report the Node once, without blocking startup.
       notifications.add(
+        "Node unreachable",
         cause instanceof Error
           ? cause.message
           : "Could not reach the Node this browser signs in to.",

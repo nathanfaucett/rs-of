@@ -15,19 +15,19 @@ async function check() {
     );
     switch (result.status) {
         case "ready":
-            notifications.add("Offline ready", "info");
+            // Silently ready — no notification needed.
             break;
         case "unsupported":
-            notifications.add("Offline startup is unavailable. Use a current browser with service workers and HTTPS. Private browsing can restrict storage.", "warning");
+            notifications.add("Offline unavailable", "Use a current browser with service workers and HTTPS. Private browsing can restrict storage.", "warning");
             break;
         case "update-ready":
-            notifications.add("Offline update ready. Lock your vault and close all app tabs, then reopen to use the complete new version.", "info");
+            notifications.add("Offline update ready", "Lock your vault and close all app tabs, then reopen to use the new version.", "info");
             break;
         case "incomplete":
-            notifications.add("Offline assets are missing. Connect and retry. If this continues, install the latest deployment after closing all app tabs. Do not clear vault storage.", "warning");
+            notifications.add("Offline assets missing", "Connect and retry. If this continues, install the latest deployment after closing all app tabs. Do not clear vault storage.", "warning");
             break;
         case "failed":
-            notifications.add(offlineError(result.error), "error");
+            notifications.add("Offline setup failed", offlineError(result.error), "error");
             break;
     }
 }
@@ -45,7 +45,7 @@ $effect(() => {
     wasOnline = online;
     untrack(() => {
         if (!online) {
-            notifications.add("Network is offline. Local vault operations do not need a server.", "info");
+            notifications.add("Network offline", "Local vault operations do not need a server.", "info");
         } else if (previous === false) {
             notifications.add("Back online", "success");
         }

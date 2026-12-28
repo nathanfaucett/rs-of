@@ -892,6 +892,7 @@ function restore() {
     } catch (cause) {
       // Local vaults stay usable; report the Node once, without blocking startup.
       notifications.add(
+        "Node unreachable",
         cause instanceof Error
           ? cause.message
           : "Could not reach the Node this browser signs in to.",

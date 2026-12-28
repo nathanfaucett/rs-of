@@ -4,7 +4,8 @@
 	export interface AlertProps {
 		tone?: AlertTone;
 		title?: string;
-		children: import("svelte").Snippet;
+		children?: import("svelte").Snippet;
+		actions?: import("svelte").Snippet;
 	}
 </script>
 
@@ -16,7 +17,7 @@
 	import { alertBodyVariants, alertContentVariants, alertIconVariants, alertTitleVariants, alertVariants } from "./alert-variants";
 	import { cn } from "./util/cn";
 
-	let { tone = "info", title, children }: AlertProps = $props();
+	let { tone = "info", title, children, actions }: AlertProps = $props();
 
 	const icons = {
 		info: Info,
@@ -31,6 +32,7 @@
 	<Icon class={cn(alertIconVariants({ tone }))} aria-hidden="true" />
 	<div class={cn(alertContentVariants())}>
 		{#if title}<p class={cn(alertTitleVariants())}>{title}</p>{/if}
-		<div class={cn(alertBodyVariants())}>{@render children()}</div>
+		{#if children}<div class={cn(alertBodyVariants())}>{@render children()}</div>{/if}
 	</div>
+	{#if actions}{@render actions()}{/if}
 </div>
