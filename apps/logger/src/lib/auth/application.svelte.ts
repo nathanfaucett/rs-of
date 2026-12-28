@@ -467,12 +467,12 @@ async function runRoom(signal: AbortSignal, settleWorkspace: WorkspaceSettlement
         publishDirectStatus();
       });
     },
-    onStatus: () => publishDirectStatus(),
   });
+  let unwatchStatus: (() => void) | undefined;
   let images: ReturnType<typeof watchFileSystemSync> | undefined;
   try {
     direct = session;
-    publishDirectStatus();
+    unwatchStatus = session.watch(publishDirectStatus);
     const fileSystem = await openAttachmentsFileSystem(loggerStore.fileSystemName).catch(
       (cause: unknown) => {
         if (!signal.aborted) {
@@ -508,6 +508,7 @@ async function runRoom(signal: AbortSignal, settleWorkspace: WorkspaceSettlement
     await untilStopped(signal);
   } finally {
     // Close transports first, then keep the shared lock until every exchange has settled.
+    unwatchStatus?.();
     session.stop();
     imagesStop.abort();
     await Promise.allSettled([images?.close(), ...running]);
