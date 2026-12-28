@@ -187,17 +187,21 @@ class LoggerState {
   async refresh(): Promise<void> {
     const store = this.store;
     if (!store) return;
-    const [logs, logStats, pendingImageCleanup] = await Promise.all([
-      store.listLogs(),
-      store.logStats(),
-      store.pendingAttachmentDeletions(),
-    ]);
-    if (this.store !== store) return;
-    this.error = null;
-    this.logs = logs;
-    this.logStats = logStats;
-    this.pendingImageCleanup = pendingImageCleanup;
-    for (const listener of this.listeners) listener();
+    try {
+      const [logs, logStats, pendingImageCleanup] = await Promise.all([
+        store.listLogs(),
+        store.logStats(),
+        store.pendingAttachmentDeletions(),
+      ]);
+      if (this.store !== store) return;
+      this.error = null;
+      this.logs = logs;
+      this.logStats = logStats;
+      this.pendingImageCleanup = pendingImageCleanup;
+      for (const listener of this.listeners) listener();
+    } catch (cause) {
+      if (this.store === store) throw cause;
+    }
   }
 
   /**
