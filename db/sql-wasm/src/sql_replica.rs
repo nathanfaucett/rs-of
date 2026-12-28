@@ -1,5 +1,5 @@
 use js_sys::{Function, Object, Promise, Reflect, Uint8Array};
-use ofdb_sql::history::{HistoryRevision, MAX_MESSAGE_BYTES, SyncTransport};
+use ofdb_sql::history::{HistoryRevision, MAX_MESSAGE_BYTES, SyncError, SyncTransport};
 use ofdb_sql::{
     HistoryReplicaChannel, HistoryReplicaPeer, PublicationFence, ReplicaError, ReplicaIntent,
 };
@@ -322,6 +322,9 @@ impl SqlDatabase {
 fn replica_error(error: ReplicaError<JsValue>) -> JsValue {
     match error {
         ReplicaError::Storage(error) => crate::error::facade_error(error),
+        ReplicaError::Publication(SyncError::DestinationChanged) => {
+            crate::error::js_error("conflict", "destination history revision changed")
+        }
         ReplicaError::Publication(error) => crate::sql_history::history_error(error),
         ReplicaError::Journal(error) => encoding_error(error),
         ReplicaError::Protocol(message) => JsError::new(message).into(),

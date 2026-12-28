@@ -6,7 +6,8 @@ import type { StorageFreshness } from "./storage-freshness.js";
 import { syncFailure, waitForSyncRetry } from "./sync-retry.js";
 
 export type SqlNamedSyncStatus =
-  { status: "connecting" | "idle" | "syncing" | "synced" } | { status: "error"; error: Error };
+  | { status: "connecting" | "idle" | "syncing" | "synced" }
+  | { status: "error"; error: Error };
 
 export function storageSqlPeer(
   storage: StorageClient,
@@ -227,7 +228,10 @@ export function watchSqlSync(
             error:
               cause instanceof Error ? cause : new Error("SQL synchronization failed", { cause }),
           });
-          const kind = syncFailure(cause);
+          const kind =
+            cause instanceof Error && "kind" in cause && cause.kind === "conflict"
+              ? "transient"
+              : syncFailure(cause);
           if (kind === "access") {
             stop();
             break;

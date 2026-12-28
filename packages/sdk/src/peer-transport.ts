@@ -169,13 +169,17 @@ async function connect(
     const local = identity.publicKey;
     const close = () => end.abort();
     let timer: ReturnType<typeof setTimeout> | undefined;
-    // Every probe and signed message extends the budget, so a slow Device or a Room with
-    // many connections for one peer does not lose an attempt that is still making progress.
-    const keepOpen = () => {
+    // Discovery probes renew the short wait. After acceptance, the handshake
+    // keeps its own deadline until the channel is ready.
+    const resetProbeTimer = () => {
       clearTimeout(timer);
-      if (state === "request") timer = setTimeout(close, PROBE_TTL);
+      timer = setTimeout(close, PROBE_TTL);
     };
-    keepOpen();
+    const scheduleHandshakeTimeout = () => {
+      clearTimeout(timer);
+      timer = setTimeout(close, Math.max(0, deadline - performance.now()));
+    };
+    if (opening) resetProbeTimer();
     // Scope and keys are signed locally; neither scope nor history enters the Room payload.
 
     const fresh = () => {
@@ -304,7 +308,7 @@ async function connect(
           closed.aborted
         )
           return;
-        keepOpen();
+        if (state === "request") resetProbeTimer();
         if (type === "connect") {
           if (!isConnectRequest(message)) return;
           if (state === "request" && local < peer && !collisions.has(from)) {
@@ -325,8 +329,7 @@ async function connect(
           expires = until;
           const remaining = Math.min(TTL, until - Date.now() + CLOCK_SKEW);
           deadline = performance.now() + remaining;
-          clearTimeout(timer);
-          timer = setTimeout(close, remaining);
+          scheduleHandshakeTimeout();
           // A replayed request alone cannot create RTC: the offer must echo this challenge.
           challenge = nonce();
           remote = from;
@@ -340,6 +343,7 @@ async function connect(
           challenge = cookie;
           remote = from;
           state = "offered";
+          scheduleHandshakeTimeout();
           const conn = rtc();
           admit(conn.createDataChannel("of/direct-peer/v1"));
           await describe(conn, "offer");
@@ -380,10 +384,13 @@ async function connect(
       nextProbe.set(room, performance.now() + PROBE_INTERVAL);
       retry.delete(target);
       tried.add(target);
-      keepOpen();
+      resetProbeTimer();
       void send(target, "connect").then(discover).catch(close);
     };
-    const unwatch = room.watch(discover);
+    const unwatch = room.watch(() => {
+      if (remote && !room.peers.some(({ id }) => id === remote)) close();
+      else discover();
+    });
     function cleanup() {
       clearTimeout(timer);
       clearTimeout(probe);

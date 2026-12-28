@@ -332,6 +332,27 @@ test("revocation during negotiation closes before a fresh retry", async ({ peers
   expect(await Promise.all(peers.map((p) => p.evaluate(() => result)))).toEqual([true, true]);
   expect(await b.evaluate(() => starts)).toBe(1);
 });
+test("a stalled handshake expires and releases the peer scope for retry", async ({ peers }) => {
+  const [, b] = peers;
+  await Promise.all(peers.map((page) => page.clock.install()));
+  await b.evaluate(() => {
+    window.hold = "answer";
+  });
+  await attempt(peers);
+  await expect.poll(() => b.evaluate(() => !!window.held)).toBe(true);
+  await Promise.all(peers.map((page) => page.clock.fastForward(31_000)));
+  expect(await Promise.all(peers.map((page) => page.evaluate(() => result)))).toEqual([
+    false,
+    false,
+  ]);
+
+  await b.evaluate(() => {
+    window.hold = undefined;
+  });
+  await attempt(peers);
+  expect(await Promise.all(peers.map((page) => page.evaluate(() => result)))).toEqual([true, true]);
+});
+
 test("simultaneous opens choose one offerer; receiver queue overflow closes both ends", async ({
   peers,
 }) => {

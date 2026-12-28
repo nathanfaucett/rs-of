@@ -116,7 +116,7 @@ Call `sdk.attachFileSystem({ fileSystem, name?, onStatus?, onSync? })` after sig
 
 The attachment runs its first exchange and then wakes on browser reconnect, focus, page show, return to visibility, and local File System writes through `FileSystem.onMetadataChange`; no application wake call is needed. `onSync` can trigger another local read if content was pending. Await `detach()` before closing the caller-owned handle. See [Storage sync architecture](../../services/storage-service/docs/sync-architecture.md) for the transport boundary and limits.
 
-Signed-in SQL and File System attachments run one exchange at a time. After a transient failure, they retry up to eight times with increasing delays capped at 30 seconds. Another wake can start a new round after the retry limit. Access denial retires the attachment. Validation failures report an error and do not start automatic retries. If a browser cannot read the status of a failed WebSocket upgrade, the attachment treats it as a transport failure and applies the same retry limit.
+Signed-in SQL and File System attachments run one exchange at a time. After a transient failure, they retry up to eight times with increasing delays capped at 30 seconds. SQL also retries when a local commit changes the destination revision before publication. Another wake can start a new round after the retry limit. Access denial retires the attachment. Validation failures report an error and do not start automatic retries. If a browser cannot read the status of a failed WebSocket upgrade, the attachment treats it as a transport failure and applies the same retry limit.
 
 ## Direct-peer File System sync
 

@@ -50,12 +50,17 @@ it("uses a write token for first upload after a read-only pull", async () => {
   expect(tokens.upload).toHaveBeenCalledWith("read write");
 });
 
-it.each(["transport", "auth", "protocol"] as const)(
+it.each(["transport", "auth", "protocol", "conflict"] as const)(
   "bounds SQL retries and retires on access denial (%s)",
   async (code) => {
     vi.useFakeTimers();
     const controller = new AbortController();
-    const run = vi.fn().mockRejectedValue(new SyncError(code, "SQL round failed"));
+    const failure =
+      code === "conflict"
+        ? Object.assign(new Error("destination history revision changed"), { kind: code })
+        : new SyncError(code, "SQL round failed");
+    const retryable = code === "transport" || code === "conflict";
+    const run = vi.fn().mockRejectedValue(failure);
     const watch = watchSqlSync(
       { syncReplica: run, onCommit: () => () => {} } as unknown as Database,
       { active: () => !controller.signal.aborted } as SqlReplicaPeer,
@@ -74,13 +79,13 @@ it.each(["transport", "auth", "protocol"] as const)(
       await vi.advanceTimersByTimeAsync(100);
       expect(run).toHaveBeenCalledTimes(1);
       await vi.advanceTimersByTimeAsync(120_000);
-      expect(run).toHaveBeenCalledTimes(code === "transport" ? 9 : 1);
+      expect(run).toHaveBeenCalledTimes(retryable ? 9 : 1);
       if (code === "protocol") return;
       watch.sync();
       await vi.advanceTimersByTimeAsync(0);
       controller.abort();
       await vi.advanceTimersByTimeAsync(120_000);
-      expect(run).toHaveBeenCalledTimes(code === "transport" ? 10 : 1);
+      expect(run).toHaveBeenCalledTimes(retryable ? 10 : 1);
     } finally {
       await watch.close();
       vi.useRealTimers();

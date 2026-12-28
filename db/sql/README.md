@@ -325,7 +325,7 @@ Notifications reach handles for the same store in one WASM runtime. Supply
 remote wakeups or periodically request All for changes outside that runtime.
 Revision checks also protect writes across independent opens. Selected discovery
 can use bounded key ranges. Broad discovery and restore can still read large
-amounts of history. Sync staging limits apply separately from transaction memory.
+amounts of history. Point and range reads can make more IndexedDB requests while returning fewer bytes than a full-store snapshot. Sync staging limits apply separately from transaction memory.
 
 `HistorySession::exchange` uses bounded memory staging without a Tokio
 runtime. Transports, peer selection, authorization, and remote wakeups remain

@@ -20,13 +20,13 @@ Let Logger users resume interrupted image removal and tell which images can open
 
   > Focused Chromium store tests passed deletion and concurrent edit reconciliation, preservation of unrelated edits, and isolation of image paths across workspaces.
 
-- [ ] When records arrive before bytes, entries stay usable and Logger identifies pending content. A blocked root or failed read shows an actionable state. Cached content still opens offline. Combined completion requires both record and image exchange for the active target. Retired callbacks cannot change the active view.
+- [x] When records arrive before bytes, entries stay usable and Logger identifies pending content. A blocked root or failed read shows an actionable state. Cached content still opens offline. Combined completion requires both record and image exchange for the active target. Retired callbacks cannot change the active view.
 
-  > Offline Chromium covers an unavailable root, recovery after release, and cached image reads.
+  > Offline Chromium covers root contention, recovery, and cached image reads. The real-Node test verifies that records stay usable while image bytes are pending and that combined status reaches Synced after both exchanges. The Logger application-state tests cover retired callbacks.
 
-- [ ] Use Logger's offline, real-Node, and direct Chromium flows. Cover interrupted retirement, recovery, missing or failed content, and an account or Room switch.
+- [x] Use Logger's offline, real-Node, and direct Chromium flows. Cover interrupted retirement, recovery, missing or failed content, and an account or Room switch.
 
-  > Direct Chromium pairing, records, and Room replacement pass. The image flow times out after the receiving page reconnects. The real-Node test restores and verifies image bytes after interruption, then fails the combined status check after a later foreground edit.
+  > The Logger offline and device suites passed, including interrupted retirement, image delivery after reconnect, and Room replacement. The real-Node test passed interrupted restore and offline merge. The direct transport now releases stalled handshakes. Cloud SQL retries when a local write changes the revision before publication.
 
 - [x] Verify the documented SDK path from local open and consent through Resource binding, status, and awaited detach before close. Correct the File System metadata checkpoint and content receipt docs against the owner contract.
 
@@ -34,4 +34,4 @@ Let Logger users resume interrupted image removal and tell which images can open
 
 ## Scope and evidence
 
-Logger owns the paired SQL and File System workflow. Reuse existing retirement, content checks, and sync outcomes. Keep persisted and wire formats. Current removal clears its SQL intent before File System retirement, and direct status only reflects the record exchange. General root handoff is covered by ticket 04. This ticket can report the existing busy outcome independently.
+Logger owns the paired SQL and File System workflow. Reuse existing retirement, content checks, and sync outcomes. Keep persisted and wire formats. SQL retains the intent until File System retirement. Direct status combines the record and image exchanges. General root handoff is covered by ticket 04. This ticket can report the existing busy outcome independently.

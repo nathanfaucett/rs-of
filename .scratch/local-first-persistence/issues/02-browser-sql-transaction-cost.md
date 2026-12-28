@@ -22,9 +22,9 @@ Keep a selective SQL read or edit from copying the full IndexedDB store. Give Lo
 
   > Production Chromium samples at 2 and 20 records show fewer returned bytes in both apps on open and more IndexedDB requests. With 20 records, Logger history read bytes changed from 232,785 to 100,171. Password Manager unlock read bytes changed from 1,178,126 to 181,756. Samples also record elapsed time and JavaScript heap snapshots under varying host load. The clean-profile restore comparison and repeated app reads remain open.
 
-- [ ] Run the reference apps' offline flows and real-Node restore checks. Update the developer contract for transaction cost and limits based on the measured behavior.
+- [x] Run the reference apps' offline flows and real-Node restore checks. Update the developer contract for transaction cost and limits based on the measured behavior.
 
-  > Both production offline suites and the Password Manager real-Node restart and restore passed. Logger restored the photo after interrupted SQL and image transfers. Its follow-up check for combined status after a foreground change still fails.
+  > Both production offline suites and both real-Node restore flows passed. The SQL developer contract describes bounded transaction reads and distinguishes record size from request count.
 
 ## Scope and evidence
 
