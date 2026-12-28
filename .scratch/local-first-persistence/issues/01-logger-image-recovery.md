@@ -26,7 +26,7 @@ Let Logger users resume interrupted image removal and tell which images can open
 
 - [ ] Use Logger's offline, real-Node, and direct Chromium flows. Cover interrupted retirement, recovery, missing or failed content, and an account or Room switch.
 
-  > Direct Chromium pairing and real-Node image restore still need qualification.
+  > Direct Chromium pairing, records, and Room replacement pass. The image flow times out after the receiving page reconnects. The real-Node test restores and verifies image bytes after interruption, then fails the combined status check after a later foreground edit.
 
 - [x] Verify the documented SDK path from local open and consent through Resource binding, status, and awaited detach before close. Correct the File System metadata checkpoint and content receipt docs against the owner contract.
 
