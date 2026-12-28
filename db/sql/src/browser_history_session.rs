@@ -324,7 +324,7 @@ impl HistorySession<'_> {
 }
 
 impl HistorySession<'_> {
-    /// Delivers one pinned snapshot to a direct replica using SQL v8.
+    /// Delivers one pinned snapshot to a direct replica using SQL v9.
     /// # Errors
     /// Returns errors from local history, the transport, or the caller's admission check.
     pub async fn serve_replica_snapshot<T, Q, E>(

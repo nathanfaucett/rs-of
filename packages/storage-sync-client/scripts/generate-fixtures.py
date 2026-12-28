@@ -13,12 +13,18 @@ parser.add_argument(
 args = parser.parse_args()
 source = args.server_source.read_text()
 protocol = source[
-    source.index("pub const MAX_FRAME_PAYLOAD") : source.index("pub enum SyncAuthError")
+    source.index("pub const MAX_FRAME_PAYLOAD") : source.index("pub struct SyncAuth")
 ]
 # Keep the actual server types and codec, without its authentication code.
 protocol = protocol[: protocol.rfind("#[derive")]
 protocol = "\n".join(line for line in protocol.splitlines() if not line.startswith("const "))
 history = (package / "../../db/sql-history/src/state.rs").read_text()
+session = (package / "../../db/sql-history/src/session.rs").read_text()
+limits = "\n".join(
+    line for line in session.splitlines()
+    if line.startswith(("pub const MAX_MESSAGE_BYTES:", "pub const DEFAULT_MAX_SESSION_BYTES:"))
+)
+limits = limits.replace("pub const ", "const ")
 publication = history[history.index("pub type HistoryRevision") : history.index("/// Computes a revision")]
 main = r"""
 fn main() {
@@ -38,9 +44,9 @@ fn main() {
     emit_payload("wrongClientAbortTag", vec![9, 0]);
     let mut max_identity = identity.clone();
     max_identity.creation_epoch = u64::MAX;
-    emit("maxEpochHello", SyncMessage::Hello(Hello {protocol_version: 1, manifest: vec![], store_identity: max_identity.clone(), supported_protocols: vec![ProtocolId::OfdbSqlV7]}));
+    emit("maxEpochHello", SyncMessage::Hello(Hello {protocol_version: 1, manifest: vec![], store_identity: max_identity.clone(), supported_protocols: vec![ProtocolId::OfdbSqlV9]}));
     emit("maxEpochAttach", SyncMessage::AttachRequest(AttachRequest {store_identity: max_identity, auth_token: AuthToken("idp-token-é".as_bytes().to_vec()), direction: AttachDirection::Push}));
-    emit("hello", SyncMessage::Hello(Hello {protocol_version: 1, manifest: vec![], store_identity: identity.clone(), supported_protocols: vec![ProtocolId::OfdbSqlV7]}));
+    emit("hello", SyncMessage::Hello(Hello {protocol_version: 1, manifest: vec![], store_identity: identity.clone(), supported_protocols: vec![ProtocolId::OfdbSqlV9]}));
     for (name, direction) in [("Push", AttachDirection::Push), ("Pull", AttachDirection::Pull), ("Bidirectional", AttachDirection::Bidirectional)] {
         emit(&format!("attach{name}"), SyncMessage::AttachRequest(AttachRequest {store_identity: identity.clone(), auth_token: AuthToken("idp-token-é".as_bytes().to_vec()), direction}));
         emit(&format!("accept{name}"), SyncMessage::AttachResponse(AttachResponse {accepted: true, backend_replica_id: Uuid::from_bytes([0x44; 16]), session_id: Uuid::from_bytes([0x55; 16]), granted_direction: direction, max_frame_bytes: MAX_FRAME_PAYLOAD, max_session_bytes: MAX_SESSION_BYTES}));
@@ -71,8 +77,8 @@ fn main() {
     emit("internal", SyncMessage::Abort(AbortReason::InternalError("private server details".into())));
     emit("ping", SyncMessage::Ping);
     emit("pong", SyncMessage::Pong);
-    emit("largeOwner", SyncMessage::OwnerMessage {protocol_id: ProtocolId::OfdbSqlV7, payload: vec![7; 7]});
-    emit("owner", SyncMessage::OwnerMessage {protocol_id: ProtocolId::OfdbSqlV7, payload: vec![7, 8, 9]});
+    emit("largeOwner", SyncMessage::OwnerMessage {protocol_id: ProtocolId::OfdbSqlV9, payload: vec![7; 14]});
+    emit("owner", SyncMessage::OwnerMessage {protocol_id: ProtocolId::OfdbSqlV9, payload: vec![7, 8, 9]});
 }
 """
 with tempfile.TemporaryDirectory(prefix="of-sync-wire-") as directory:
@@ -90,6 +96,7 @@ crc32fast = { version = "1.0", default-features = false }
 """)
     (root / "src/main.rs").write_text(
         "use serde::{Deserialize, Serialize};\nuse uuid::Uuid;\n"
+        + limits + "\n"
         + publication
         + protocol
         + main

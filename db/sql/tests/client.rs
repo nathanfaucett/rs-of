@@ -524,12 +524,12 @@ async fn peer_session_charges_hello_and_manifest_to_one_budget() {
 
     let (inject, recv) = unbounded_channel();
     let (send, _responses) = unbounded_channel();
-    // SQL v8 Hello with an empty manifest, then a separate empty Manifest.
-    inject.send(vec![0, 8, 0]).expect("deliver hello");
-    inject.send(vec![2, 0]).expect("deliver manifest");
+    // SQL v9 Hello followed by the empty manifest terminator.
+    inject.send(vec![0, 9, 0]).expect("deliver hello");
+    inject.send(vec![9]).expect("deliver manifest end");
     drop(inject);
     let config = SessionConfig {
-        max_session_bytes: 4,
+        max_session_bytes: 3,
         ..SessionConfig::default()
     };
     let result = Database::in_memory()
@@ -542,7 +542,7 @@ async fn peer_session_charges_hello_and_manifest_to_one_budget() {
         )
         .await;
     assert!(
-        matches!(result, Err(SyncError::SessionTooLarge { size: 5, max: 4 })),
+        matches!(result, Err(SyncError::SessionTooLarge { size: 4, max: 3 })),
         "{result:?}"
     );
 }
@@ -1416,7 +1416,7 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
         type Error = &'static str;
 
         async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
-            // SQL v8 sends a Done after initial transfer and again after recovery.
+            // SQL v9 sends a Done after initial transfer and again after recovery.
             if frame == [8] {
                 self.1.fetch_add(1, Ordering::Relaxed);
             }
@@ -1698,5 +1698,100 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
     assert_eq!(
         reopened.export_history().await.expect("remote history"),
         source.export_history().await.expect("stage history")
+    );
+}
+
+#[cfg(all(feature = "in-memory", feature = "validated-history"))]
+#[tokio::test]
+async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
+    use core::future::ready;
+
+    use history_transport::{Channel, unbounded_channel};
+    use ofdb_sql::history::{MAX_MESSAGE_BYTES, SessionConfig, SyncError, SyncRole};
+
+    // Postcard manifest tag, one Row key, table "items", UUID, and digest.
+    let entry = |id| {
+        let mut frame = vec![2, 1, 0, 5, b'i', b't', b'e', b'm', b's', 16];
+        let mut row = [id; 16];
+        row[6] = 0x70;
+        row[8] = 0x80;
+        frame.extend(row);
+        frame.extend([0; 32]);
+        frame
+    };
+    let target = Database::in_memory();
+    let client = target.client();
+    let before = target.history_revision().await.expect("local revision");
+
+    for case in [
+        "old",
+        "interrupted",
+        "ordering",
+        "duplicate",
+        "frame",
+        "budget",
+    ] {
+        let (inject, recv) = unbounded_channel();
+        let (send, _responses) = unbounded_channel();
+        if case == "old" {
+            inject.send(vec![0, 8, 0]).expect("old Hello");
+        } else {
+            inject.send(vec![0, 9, 0]).expect("Hello");
+            inject.send(entry(2)).expect("first manifest frame");
+            match case {
+                "ordering" => inject.send(entry(1)).expect("descending manifest frame"),
+                "duplicate" => inject.send(entry(2)).expect("duplicate manifest frame"),
+                "frame" => inject
+                    .send(vec![0; MAX_MESSAGE_BYTES + 1])
+                    .expect("oversized frame"),
+                "budget" => inject.send(entry(3)).expect("second manifest frame"),
+                _ => {}
+            }
+        }
+        drop(inject);
+        let config = SessionConfig {
+            max_session_bytes: if case == "budget" { 200 } else { 4096 },
+            ..SessionConfig::default()
+        };
+        let result = target
+            .history_session()
+            .exchange(
+                &mut Channel(send, recv),
+                &config,
+                SyncRole::Responder,
+                || ready(Ok(())),
+            )
+            .await;
+        assert!(
+            match case {
+                "old" => matches!(result, Err(SyncError::IncompatibleProtocol(8))),
+                "interrupted" => matches!(result, Err(SyncError::Transport("peer closed"))),
+                "ordering" | "duplicate" =>
+                    matches!(&result, Err(SyncError::Protocol(message)) if message.contains("manifest keys")),
+                "frame" => matches!(result, Err(SyncError::MessageTooLarge { .. })),
+                "budget" => matches!(result, Err(SyncError::SessionTooLarge { max: 200, .. })),
+                _ => false,
+            },
+            "{case}: {result:?}"
+        );
+        assert_eq!(
+            target.history_revision().await.expect("local revision"),
+            before
+        );
+    }
+    client
+        .execute_sql(
+            "CREATE TABLE local_notes (n INTEGER PRIMARY KEY); INSERT INTO local_notes VALUES (1)",
+            None,
+        )
+        .await
+        .expect("local write after protocol errors");
+    assert_eq!(
+        client
+            .execute_sql("SELECT n FROM local_notes", None)
+            .await
+            .expect("local read after protocol errors")[0]
+            .rows,
+        [Row::new(vec![Value::from(1i64)])]
     );
 }

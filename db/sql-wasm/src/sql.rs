@@ -87,7 +87,7 @@ impl SqlDatabase {
         Ok(SqlCommitWatch(handle))
     }
 
-    /// Exchange SQL history v8 over caller-supplied byte frames with bounded memory staging.
+    /// Exchange SQL history v9 over caller-supplied byte frames with bounded memory staging.
     #[cfg(feature = "sync")]
     pub async fn synchronize_history(
         &self,

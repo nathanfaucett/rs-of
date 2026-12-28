@@ -5,7 +5,7 @@ test.beforeEach(async ({ page }) => {
   await page.waitForFunction(() => "sql" in window);
 });
 
-test("public history v7 synchronizes both IndexedDB peers without duplicating rows", async ({
+test("public history v9 synchronizes both IndexedDB peers without duplicating rows", async ({
   page,
 }) => {
   const result = await page.evaluate(async () => {
@@ -113,7 +113,7 @@ test("public history v7 synchronizes both IndexedDB peers without duplicating ro
               },
               async receive() {
                 const bytes = await pull.receive();
-                // Return the already-received SQL v7 Done even though the fence closed.
+                // Return the already-received SQL v9 Done even though the fence closed.
                 if (bytes.length === 1 && bytes[0] === 8) {
                   receivedDone = true;
                   if (boundary === "done") cancelled.abort();
@@ -355,3 +355,75 @@ for (const competing of ["vault write", "destination", "detach"]) {
     );
   });
 }
+
+test("public history exchanges more than 1 MiB of manifest entries", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const source = await window.sql.Database.open("large-manifest-source");
+    const target = await window.sql.Database.open("large-manifest-target");
+    const sourceClient = source.client();
+    const targetClient = target.client();
+    const table = `items_${"x".repeat(1024)}`;
+    try {
+      await sourceClient.executeRaw(`CREATE TABLE ${table} (n INTEGER PRIMARY KEY)`);
+      for (let start = 0; start < 1100; start += 100) {
+        const values = Array.from({ length: 100 }, (_, index) => `(${start + index})`).join(",");
+        await sourceClient.executeRaw(`INSERT INTO ${table} VALUES ${values}`);
+      }
+      await sourceClient.executeRaw(`DELETE FROM ${table} WHERE n < 10`);
+      const sourceToTarget = new TransformStream<Uint8Array, Uint8Array>();
+      const targetToSource = new TransformStream<Uint8Array, Uint8Array>();
+      let manifestBytes = 0;
+      let largestFrame = 0;
+      const transport = (
+        read: ReadableStream<Uint8Array>,
+        write: WritableStream<Uint8Array>,
+        measure: boolean
+      ) => {
+        const reader = read.getReader();
+        const writer = write.getWriter();
+        return {
+          canApply: () => true,
+          send(frame: Uint8Array) {
+            if (measure && frame[0] === 2) manifestBytes += frame.length;
+            largestFrame = Math.max(largestFrame, frame.length);
+            return writer.write(frame);
+          },
+          async receive() {
+            const { value } = await reader.read();
+            if (!value) throw new Error("Peer closed");
+            return value;
+          },
+        };
+      };
+      await Promise.all([
+        source.synchronizeHistory(
+          transport(targetToSource.readable, sourceToTarget.writable, true),
+          "initiator"
+        ),
+        target.synchronizeHistory(
+          transport(sourceToTarget.readable, targetToSource.writable, false),
+          "responder"
+        ),
+      ]);
+      const rows = await targetClient.executeRaw(`SELECT n FROM ${table} ORDER BY n`);
+      return {
+        manifestBytes,
+        largestFrame,
+        rowCount: rows[0].rows.length,
+        first: rows[0].rows[0][0],
+        converged:
+          String(await source.historyRevision()) === String(await target.historyRevision()),
+      };
+    } finally {
+      sourceClient.close();
+      targetClient.close();
+      source.close();
+      target.close();
+    }
+  });
+  expect(result.manifestBytes).toBeGreaterThan(1024 * 1024);
+  expect(result.largestFrame).toBeLessThanOrEqual(1024 * 1024);
+  expect(result.rowCount).toBe(1090);
+  expect(result.first).toEqual({ type: "integer", value: "10" });
+  expect(result.converged).toBe(true);
+});

@@ -77,8 +77,8 @@ test("attaches with the storage server Postcard handshake, not the incompatible 
     grantedDirection: "Bidirectional",
     backendReplicaId: "44444444-4444-4444-4444-444444444444",
     sessionId: "55555555-5555-5555-5555-555555555555",
-    maxFrameBytes: 16777216,
-    maxSessionBytes: 1073741824n,
+    maxFrameBytes: 1048584,
+    maxSessionBytes: 67108864n,
   });
   session.close();
 });
@@ -380,7 +380,7 @@ test("rejects negotiated session limits already exceeded by the handshake", asyn
 test("counts the envelope in the negotiated frame limit", async () => {
   TestSocket.reply = fixtures.tinyFrame;
   const session = await client().attach({ identity, direction: "Push" });
-  expect(() => session.send(new Uint8Array(6))).toThrow("Sync frame exceeds negotiated limit");
+  expect(() => session.send(new Uint8Array(14))).toThrow("Sync frame exceeds negotiated limit");
   expect(TestSocket.latest.readyState).toBe(3);
   await expect(session.receive()).rejects.toMatchObject({ code: "protocol" });
 });
@@ -430,7 +430,7 @@ test("reports authorization loss after attach", async () => {
 
 test("rejects oversized outgoing owner payloads as protocol errors and closes the session", async () => {
   const session = await client().attach({ identity, direction: "Push" });
-  expect(() => session.send(new Uint8Array(16777216))).toThrowError(
+  expect(() => session.send(new Uint8Array(1048584))).toThrowError(
     expect.objectContaining({ code: "protocol" })
   );
   expect(TestSocket.latest.readyState).toBe(3);
@@ -463,8 +463,8 @@ test("preserves all u64 creation epoch bits in server-compatible messages", asyn
 test("decodes full-width server limits without rounding and caps them to local protocol limits", async () => {
   TestSocket.reply = fixtures.maxLimits;
   const session = await client().attach({ identity, direction: "Push" });
-  expect(session.result.maxFrameBytes).toBe(16777216);
-  expect(session.result.maxSessionBytes).toBe(1073741824n);
+  expect(session.result.maxFrameBytes).toBe(1048584);
+  expect(session.result.maxSessionBytes).toBe(67108864n);
   session.close();
 });
 

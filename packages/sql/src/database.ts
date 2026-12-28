@@ -262,7 +262,7 @@ export class Database {
   }
 
   /**
-   * Exchange SQL history v7 over caller-supplied byte frames.
+   * Exchange SQL history v9 over caller-supplied byte frames.
    * Transports must bound reads and queued frames before buffering.
    * The required synchronous `canApply` must return true before each local batch
    * and its commit. A commit already issued to IndexedDB can finish.

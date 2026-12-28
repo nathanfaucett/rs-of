@@ -26,6 +26,8 @@ export function publicationBytes(publication: HistoryPublication): Uint8Array {
 
 export const MAX_FRAME_BYTES = 1024 * 1024 + 8;
 export const MAX_SESSION_BYTES = 64n * 1024n * 1024n;
+// Postcard tag for the SQL v9 owner protocol in the Storage v1 envelope.
+const SQL_OWNER_PROTOCOL = 0;
 const directions: SyncDirection[] = ["Push", "Pull", "Bidirectional"];
 
 function uint(value: bigint): number[] {
@@ -63,7 +65,7 @@ function store(identity: StoreIdentity): number[] {
   ];
 }
 export function hello(identity: StoreIdentity): Uint8Array {
-  return Uint8Array.from([0, 1, 0, ...store(identity), 1, 0]);
+  return Uint8Array.from([0, 1, 0, ...store(identity), 1, SQL_OWNER_PROTOCOL]);
 }
 export function attach(
   identity: StoreIdentity,
@@ -96,7 +98,7 @@ export function attach(
 export function owner(payload: Uint8Array): Uint8Array {
   if (payload.length + uint(BigInt(payload.length)).length + 2 > MAX_FRAME_BYTES)
     throw new Error("Sync frame exceeds limit");
-  const prefix = Uint8Array.from([3, 0, ...uint(BigInt(payload.length))]);
+  const prefix = Uint8Array.from([3, SQL_OWNER_PROTOCOL, ...uint(BigInt(payload.length))]);
   const bytes = new Uint8Array(prefix.length + payload.length);
   bytes.set(prefix);
   bytes.set(payload, prefix.length);
@@ -202,7 +204,8 @@ export function response(payload: Uint8Array) {
     };
   }
   if (tag === 3) {
-    if (reader.uint(1n) !== 0n) throw new Error("Unsupported owner protocol");
+    if (reader.uint(1n) !== BigInt(SQL_OWNER_PROTOCOL))
+      throw new Error("Unsupported owner protocol");
     const data = reader.vector();
     reader.done();
     return { type: "owner" as const, data };

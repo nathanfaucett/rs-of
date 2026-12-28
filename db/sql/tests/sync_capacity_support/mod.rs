@@ -23,7 +23,7 @@ pub struct Metrics {
     sent_bytes: AtomicU64,
     received_bytes: AtomicU64,
     max_frame_bytes: AtomicU64,
-    manifest_frame_bytes: AtomicU64,
+    manifest_wire_bytes: AtomicU64,
     stage_peak_bytes: AtomicU64,
 }
 
@@ -49,8 +49,8 @@ impl Metrics {
         self.max_frame_bytes.load(Ordering::Relaxed)
     }
 
-    pub fn manifest_frame_bytes(&self) -> u64 {
-        self.manifest_frame_bytes.load(Ordering::Relaxed)
+    pub fn manifest_wire_bytes(&self) -> u64 {
+        self.manifest_wire_bytes.load(Ordering::Relaxed)
     }
 
     pub fn stage_peak(&self) -> u64 {
@@ -133,12 +133,9 @@ impl SyncTransport for MeasuredTransport {
             .map_err(|_error| io::Error::from(io::ErrorKind::BrokenPipe));
         if result.is_ok() {
             if is_manifest {
-                let _ = self.metrics.manifest_frame_bytes.compare_exchange(
-                    0,
-                    len,
-                    Ordering::Relaxed,
-                    Ordering::Relaxed,
-                );
+                self.metrics
+                    .manifest_wire_bytes
+                    .fetch_add(len, Ordering::Relaxed);
             }
             self.metrics.sent_bytes.fetch_add(len, Ordering::Relaxed);
             self.metrics

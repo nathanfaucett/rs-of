@@ -46,7 +46,7 @@ const PUBLISH_AUTH_TIMEOUT: Duration = Duration::from_secs(30);
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ProtocolId {
-    OfdbSqlV7,
+    OfdbSqlV9,
     Other(String),
 }
 
@@ -483,7 +483,7 @@ impl SyncTransport for WebSocketTransport<'_> {
             self.check().await?;
             match message {
                 SyncMessage::OwnerMessage {
-                    protocol_id: ProtocolId::OfdbSqlV7,
+                    protocol_id: ProtocolId::OfdbSqlV9,
                     payload,
                 } if payload.len() <= MAX_FRAME_PAYLOAD as usize => return Ok(payload),
                 SyncMessage::OwnerMessage { .. } => {
@@ -513,7 +513,7 @@ impl SyncTransport for WebSocketTransport<'_> {
         }
         self.wire
             .send(SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSqlV7,
+                protocol_id: ProtocolId::OfdbSqlV9,
                 payload: frame,
             })
             .await
@@ -559,7 +559,7 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
     let hello = match wire.receive().await {
         Ok(SyncMessage::Hello(hello))
             if hello.protocol_version == 1
-                && hello.supported_protocols.contains(&ProtocolId::OfdbSqlV7) =>
+                && hello.supported_protocols.contains(&ProtocolId::OfdbSqlV9) =>
         {
             hello
         }
@@ -569,7 +569,7 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
         protocol_version: 1,
         manifest: Vec::new(),
         store_identity: hello.store_identity.clone(),
-        supported_protocols: vec![ProtocolId::OfdbSqlV7],
+        supported_protocols: vec![ProtocolId::OfdbSqlV9],
     }))
     .await
     .map_err(|_| AbortReason::MalformedMessage)?;
