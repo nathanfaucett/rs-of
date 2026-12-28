@@ -62,7 +62,7 @@ fn insert_fields(tokens: &[&Token]) -> bool {
 }
 
 fn list(tokens: &[&Token], item: fn(&Token) -> bool) -> bool {
-    if tokens.is_empty() || tokens.len() > 31 || tokens.len() % 2 == 0 {
+    if tokens.is_empty() || tokens.len() > 31 || tokens.len().is_multiple_of(2) {
         return false;
     }
     tokens.iter().enumerate().all(|(index, token)| {
