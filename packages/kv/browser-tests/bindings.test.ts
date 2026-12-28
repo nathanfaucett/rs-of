@@ -45,7 +45,15 @@ test("KV committed changes exclude rejected writes", async ({ page }, testInfo) 
         if (!(error instanceof KvError)) throw error;
         return error.kind;
       });
-      const retained = await staleClient.scanAll();
+      const reopened = await Database.open("kv-commits");
+      const reader = reopened.client();
+      let retained: Awaited<ReturnType<typeof reader.scanAll>>;
+      try {
+        retained = await reader.scanAll();
+      } finally {
+        reader.close();
+        reopened.close();
+      }
       const noRejectedEvent = (await subscription.nextEvent()) === undefined;
       await staleClient.set("flag", "accepted");
       const acceptedEvent = await subscription.nextEvent();

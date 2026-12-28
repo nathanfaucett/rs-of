@@ -53,8 +53,10 @@ export function localDatabase(
       guard?.();
       await tx.commit();
     } catch (error) {
-      await tx.rollback();
+      await tx.rollback().catch(() => {});
       throw error;
+    } finally {
+      tx.close();
     }
   }
 

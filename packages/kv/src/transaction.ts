@@ -1,5 +1,5 @@
 import type { Entry } from "./client.js";
-import { KvError, wrapError } from "./error.js";
+import { CommitError, KvError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
 import { expiryMillis, type KvValue } from "./value.js";
 import type { WasmKvTransaction } from "./wasm.js";
@@ -75,15 +75,18 @@ export class Transaction {
     }
   }
 
-  /** Commit pending operations and consume this transaction. */
+  /** Commit pending operations and consume this transaction once admitted. */
   async commit(): Promise<void> {
+    let issued = false;
     try {
       await this.handle.run((wasm) => {
+        issued = true;
         this.close();
         return wasm.commit();
       }, true);
     } catch (error) {
-      throw wrapError(error, KvError);
+      const failure = wrapError(error, KvError);
+      throw issued && failure.kind === "timeout" ? new CommitError(failure) : failure;
     }
   }
 

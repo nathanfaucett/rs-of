@@ -35,18 +35,21 @@ await transaction.commit();
 ```
 
 `KvValue` is plain JSON, not a tagged SQL cell. `set` accepts an optional expiry timestamp in
-Unix epoch milliseconds as a safe integer. After `commit()` or `rollback()`, all operations on that
-transaction fail with `kind: "rejected"`. An overlapping transaction operation
-also fails with `kind: "rejected"`.
+Unix epoch milliseconds as a safe integer. Once admitted, `commit()` and `rollback()` consume the transaction, even on
+failure. Calls on a consumed transaction reject with `kind: "rejected"`.
+An overlapping operation also rejects with `kind: "rejected"` and leaves the
+transaction open.
 
 Reads and scans hide expired and deleted values. A write after deletion starts a
 new generation. A stale write transaction fails commit with `kind: "rejected"`
 and publishes none of its writes. Start a fresh transaction before retrying.
 
-A commit that returns `kind: "timeout"` has an uncertain outcome. The browser can
-finish a commit after the caller's deadline. When this happens, subscribers to
-the same database in this Wasm runtime can still receive the committed change. Read the
-committed state before retrying.
+A commit deadline rejects with `CommitError` (a subclass of `Error` from this
+package), `kind: "timeout"`, and `outcome: "unknown"`. The browser can finish
+the commit after the deadline and notify subscribers in the same Wasm runtime.
+Reopen the database and compare the stored value with the intended value. Keep
+the draft and its key while the result remains uncertain. A read of the old
+value while the write can still finish does not prove rollback.
 
 ## Browser synchronization
 

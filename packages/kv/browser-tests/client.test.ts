@@ -192,10 +192,17 @@ test("an issued commit can persist and notify after the caller's deadline", asyn
     try {
       const pending = tx.commit().catch((error) => {
         if (!(error instanceof KvError)) throw error;
-        return error.kind;
+        return { kind: error.kind, outcome: "outcome" in error ? error.outcome : undefined };
       });
       await hold.completed;
       const errorKind = await pending;
+      const prematureEvent = await subscription.nextEvent();
+      const notifiedBeforeCompletion = prematureEvent !== undefined;
+      prematureEvent?.free();
+      const consumed = await tx.commit().then(
+        () => false,
+        (error) => error instanceof KvError && error.kind === "rejected"
+      );
       hold.release();
       const reopened = await Database.open("issued-commit");
       const reader = reopened.client();
@@ -204,7 +211,7 @@ test("an issued commit can persist and notify after the caller's deadline", asyn
         const event = await subscription.nextEvent();
         const notified = event !== undefined;
         event?.free();
-        return { errorKind, notified, value };
+        return { errorKind, notifiedBeforeCompletion, consumed, notified, value };
       } finally {
         reader.close();
         reopened.close();
@@ -218,5 +225,11 @@ test("an issued commit can persist and notify after the caller's deadline", asyn
       db.close();
     }
   }, testInfo.project.metadata.entry as string);
-  expect(result).toEqual({ errorKind: "timeout", notified: true, value: "durable" });
+  expect(result).toEqual({
+    errorKind: { kind: "timeout", outcome: "unknown" },
+    notifiedBeforeCompletion: false,
+    consumed: true,
+    notified: true,
+    value: "durable",
+  });
 });

@@ -399,13 +399,19 @@ export class LogController {
   }
 
   async createEntry(draft: EntryDraft): Promise<Entry> {
-    const entry = await this.store.createEntry(this.logId, draft);
+    const store = this.store;
+    const entry = await store.createEntry(this.logId, draft);
+    if (this.stopped || loggerState.store !== store)
+      throw new Error("The Logger workspace changed.");
     await this.load();
     return entry;
   }
 
   async updateEntry(entryId: string, draft: EntryDraft): Promise<Entry> {
-    const entry = await this.store.updateEntry(entryId, draft);
+    const store = this.store;
+    const entry = await store.updateEntry(entryId, draft);
+    if (this.stopped || loggerState.store !== store)
+      throw new Error("The Logger workspace changed.");
     await this.load();
     return entry;
   }

@@ -132,9 +132,9 @@ export async function writeAttachmentContent(
   attachment: Attachment,
   bytes: Uint8Array,
   root = attachmentsRoot
-): Promise<void> {
+): Promise<string> {
   const fs = await openAttachmentsFileSystem(root);
-  await fs.write(attachment.path, bytes);
+  return (await fs.write(attachment.path, bytes)).meta.revision;
 }
 
 export async function readAttachmentContent(

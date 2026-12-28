@@ -17,7 +17,7 @@ import {
   validateEntry,
 } from "$lib/domain";
 import type { NewAttachment } from "$lib/store/attachments";
-import type { EntryDraft, LoggerStore } from "$lib/store/logger";
+import type { EntryDraft, EntrySave } from "$lib/store/logger";
 import { instantToLocalInput, localInputToInstant } from "./datetime";
 import ImageInput from "./ImageInput.svelte";
 
@@ -28,6 +28,7 @@ let {
   timeZone,
   fields,
   initialOccurredAt,
+  initialUpdatedAt,
   initialValues,
   existingAttachments,
   readAttachment,
@@ -40,15 +41,17 @@ let {
   timeZone: string;
   fields: FieldDef[];
   initialOccurredAt: string;
+  initialUpdatedAt?: string;
   initialValues: EntryValues;
   existingAttachments: Map<string, Attachment>;
-  readAttachment: LoggerStore["readAttachment"];
+  readAttachment: ReadAttachment;
   submitLabel: string;
   onsubmit: (draft: EntryDraft) => Promise<void>;
   oncancel: () => void;
 } = $props();
 
 // The form captures the initial occurrence time and values once; edits are local draft state.
+const save: EntrySave = { expectedUpdatedAt: untrack(() => initialUpdatedAt) };
 let occurredLocal = $state(untrack(() => instantToLocalInput(timeZone, initialOccurredAt)));
 let values = $state<EntryValues>(
   untrack(() => {
@@ -106,7 +109,7 @@ async function submit() {
   }
   busy = true;
   try {
-    await onsubmit({ occurredAt, values, newAttachments: pending });
+    await onsubmit({ occurredAt, values, newAttachments: pending, save });
   } catch (cause) {
     formError = cause instanceof Error ? cause.message : "Could not save this Entry.";
   } finally {

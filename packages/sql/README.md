@@ -352,7 +352,9 @@ storage reads can fail with a storage conflict. Start a fresh transaction to
 read again. Rollback discards staged changes. A stale mutating commit fails.
 A failed explicit commit returns `CommitError` with `outcome: "unknown"`.
 Check `kind` for the error category. After a timeout or lost completion,
-reopen and read committed state before retrying the mutation.
+reopen and compare the stored record and its revision with the intended save.
+Keep the draft and its original identity while the outcome is unknown. A read
+of the old revision while the write can still finish does not prove rollback.
 
 Browser persistence is scoped to the origin and subject to quota and eviction.
 Transaction setup reads metadata only. SQL reads fetch the requested physical

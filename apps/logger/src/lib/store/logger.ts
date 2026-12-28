@@ -8,7 +8,14 @@
  * removals retain deletion intents for the File System owner.
  */
 
-import { type Client, Database, type Row, type SqlValue, type Transaction } from "@ofsdk/sql";
+import {
+  type Client,
+  CommitError,
+  Database,
+  type Row,
+  type SqlValue,
+  type Transaction,
+} from "@ofsdk/sql";
 import {
   type Attachment,
   attachmentPath,
@@ -29,6 +36,7 @@ import { type Log, validateLog } from "$lib/domain/log";
 import {
   type NewAttachment,
   openAttachmentsFileSystem,
+  readAttachmentContent,
   retireAttachmentPath,
   writeAttachmentContent,
 } from "./attachments";
@@ -86,12 +94,34 @@ function addAttachmentId(
   fields.set(fieldId, ids);
 }
 
+/** One editor's save, scoped to its original workspace. */
+export interface EntrySave {
+  expectedUpdatedAt?: string;
+  store?: LoggerStore;
+  id?: string;
+  recover?: (draft: EntryDraft) => Promise<Entry>;
+}
+
+function draftContent(occurredAt: string, values: EntryValues): string {
+  return JSON.stringify([
+    occurredAt,
+    Object.entries(values)
+      .filter(([, value]) => value.kind !== "image" || value.attachmentIds.length > 0)
+      .map(
+        ([key, value]) =>
+          [key, value.kind === "image" ? [...value.attachmentIds].sort() : value] as const
+      )
+      .sort(([left], [right]) => left.localeCompare(right)),
+  ]);
+}
+
 /** An Entry being created or edited, before persistence. */
 export interface EntryDraft {
   occurredAt: string;
   values: EntryValues;
   /** New image attachments referenced by image field values. */
   newAttachments: NewAttachment[];
+  save?: EntrySave;
 }
 
 export interface LogHistory {
@@ -592,6 +622,8 @@ export class LoggerStore {
   }
 
   async createEntry(logId: string, draft: EntryDraft): Promise<Entry> {
+    this.bindEntrySave(draft.save);
+    if (draft.save?.recover) return draft.save.recover(draft);
     await this.requireLog(logId);
     const fields = await this.getFields(logId);
     const entry = await this.persistEntry(null, logId, draft, fields);
@@ -599,10 +631,22 @@ export class LoggerStore {
   }
 
   async updateEntry(entryId: string, draft: EntryDraft): Promise<Entry> {
+    this.bindEntrySave(draft.save);
+    if (draft.save?.recover) return draft.save.recover(draft);
     const existing = await this.getEntry(entryId);
     if (!existing) throw new Error(`Unknown Entry "${entryId}".`);
+    if (draft.save?.expectedUpdatedAt && draft.save.expectedUpdatedAt !== existing.updatedAt)
+      throw new Error("This Entry changed. Open it again before editing.");
     const fields = await this.getFields(existing.logId);
     return this.persistEntry(existing, existing.logId, draft, fields);
+  }
+
+  private bindEntrySave(save: EntrySave | undefined): void {
+    if (!save) return;
+    if (this.closed || (save.store && save.store !== this))
+      throw new Error("The Logger workspace changed.");
+    save.store = this;
+    save.id ??= newId();
   }
 
   /**
@@ -657,7 +701,7 @@ export class LoggerStore {
     // Notes are the caption of the Entry's images when the image has none yet.
     const noteCaption = this.captionText(fields, draft.values);
     const entry: Entry = {
-      id: existing?.id ?? newId(),
+      id: existing?.id ?? draft.save?.id ?? newId(),
       logId,
       occurredAt: draft.occurredAt,
       values: draft.values,
@@ -679,13 +723,20 @@ export class LoggerStore {
         throw new Error(`Attachment "${item.attachment.id}" is not referenced by any image field.`);
       }
     }
+    const revisions = new Map<string, { attachment: Attachment; revision: string }>();
+    const nextScalars = scalarValues(draft.values);
+    const entryChanged =
+      existing === null ||
+      existing.occurredAt !== draft.occurredAt ||
+      JSON.stringify(scalarValues(existing.values)) !== JSON.stringify(nextScalars);
     const tx = await this.client.transaction();
     try {
       if (existing) {
         const current = await tx.execute("SELECT * FROM entries WHERE id = ?", decodeEntry, [
           text(entry.id),
         ]);
-        if (current.length === 0) throw new Error(`Unknown Entry "${entry.id}".`);
+        if (current[0]?.updatedAt !== existing.updatedAt)
+          throw new Error("This Entry changed. Open it again before editing.");
       }
       const existingAttachments = existing
         ? await tx.execute("SELECT * FROM attachments WHERE entry_id = ?", decodeAttachment, [
@@ -711,23 +762,20 @@ export class LoggerStore {
           params
         );
         if (live.length || intents.length) throw new Error("Attachment identity cannot be reused.");
-        await insertAttachment(tx, {
+        const expected = {
           ...attachment,
           entryId: entry.id,
           caption: attachment.caption?.trim() || noteCaption || null,
-        });
-        await this.trackAttachment(() =>
+        };
+        await insertAttachment(tx, expected);
+        const revision = await this.trackAttachment(() =>
           writeAttachmentContent(attachment, bytes, this.attachmentsName)
         );
+        revisions.set(attachment.id, { attachment: expected, revision });
       }
       // Removing an image writes no Entry row: its reference is the Attachment
       // row. A Concurrent edit to a different field therefore survives, and the
       // removed image cannot come back through a stale whole-Entry write.
-      const nextScalars = scalarValues(draft.values);
-      const entryChanged =
-        existing === null ||
-        existing.occurredAt !== draft.occurredAt ||
-        JSON.stringify(scalarValues(existing.values)) !== JSON.stringify(nextScalars);
       if (!existing) {
         await tx.executeRaw(
           "INSERT INTO entries (id, log_id, occurred_at, values, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -773,9 +821,51 @@ export class LoggerStore {
 
       throw error;
     }
-    // A rejected commit can be durable; never remove new bytes on that path.
     try {
       await tx.commit();
+    } catch (error) {
+      if (!(error instanceof CommitError) || !draft.save) throw error;
+      const expectedContent = draftContent(entry.occurredAt, entry.values);
+      const expectedUpdatedAt = entryChanged ? entry.updatedAt : existing?.updatedAt;
+      draft.save.recover = async (retry) => {
+        if (draftContent(retry.occurredAt, retry.values) !== expectedContent) {
+          throw new Error("An earlier save is unconfirmed. Restore that draft to check the save.");
+        }
+        try {
+          const current = await this.getEntry(entry.id);
+          if (
+            current?.updatedAt === expectedUpdatedAt &&
+            current &&
+            current.logId === logId &&
+            draftContent(current.occurredAt, current.values) === expectedContent
+          ) {
+            for (const { attachment, revision } of revisions.values()) {
+              const reference = await this.getAttachment(attachment.id);
+              if (
+                reference?.entryId !== entry.id ||
+                reference.fieldId !== attachment.fieldId ||
+                reference.path !== attachment.path ||
+                !(await this.trackAttachment(async () => {
+                  const fs = await openAttachmentsFileSystem(this.attachmentsName);
+                  return (
+                    (await fs.hasContent(attachment.path)) &&
+                    (await fs.contentIsCurrent(attachment.path, revision))
+                  );
+                }))
+              ) {
+                throw new Error("The saved image is unavailable.");
+              }
+            }
+            if (!this.closed) return current;
+          }
+        } catch (cause) {
+          throw new Error("Save is unconfirmed. Save again to check the stored Entry and images.", {
+            cause,
+          });
+        }
+        throw new Error("Save is unconfirmed. Save again to check the stored Entry and images.");
+      };
+      return draft.save.recover(draft);
     } finally {
       tx.close();
     }

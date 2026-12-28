@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { failNextSave } from "../../../tests/local-save-fault.js";
 
 /** Selecting a tile or card opens the record; edit and delete live in that dialog. */
 async function openEntry(page: Page, text: string) {
@@ -156,6 +157,7 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   await expect(page.getByLabel("Notes", { exact: true })).toHaveValue("With avocado");
   await expect(page.getByLabel("Date & Time")).toHaveValue("2026-06-15T12:30");
 
+  await page.evaluate(failNextSave, { database: "logger", commit: true });
   await page.getByRole("button", { name: "Save Entry" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
@@ -183,6 +185,7 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   await openEntry(page, "Lunch salad");
   await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
   await page.getByLabel("Notes", { exact: true }).fill("With avocado and seeds");
+  await page.evaluate(failNextSave, { database: "logger", commit: true });
   await page.getByRole("button", { name: "Save Changes" }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();

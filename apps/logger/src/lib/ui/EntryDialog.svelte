@@ -61,6 +61,7 @@ async function save(draft: EntryDraft) {
         entryId={entry?.id ?? null}
         timeZone={log.timeZone || browserTimeZone()}
         fields={controller.activeFields}
+        initialUpdatedAt={entry?.updatedAt}
         initialOccurredAt={entry?.occurredAt ?? new Date().toISOString()}
         initialValues={entry?.values ?? {}}
         existingAttachments={controller.attachmentsById}

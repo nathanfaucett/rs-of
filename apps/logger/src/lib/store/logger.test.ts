@@ -557,3 +557,19 @@ it("rejects attachment reads started after close and drains in-flight attachment
     store.close();
   }
 });
+
+it("keeps an Entry draft bound to its original workspace", async () => {
+  const first = await LoggerStore.open({ databaseName: `logger-save-${crypto.randomUUID()}` });
+  const second = await LoggerStore.open({ databaseName: `logger-save-${crypto.randomUUID()}` });
+  try {
+    const { log } = await fixture(first);
+    const draft = { occurredAt, values: {}, newAttachments: [], save: {} };
+    const entry = await first.createEntry(log.id, draft);
+    first.close();
+    await expect(second.createEntry(log.id, draft)).rejects.toThrow("Logger workspace changed");
+    expect(await second.getEntry(entry.id)).toBeUndefined();
+  } finally {
+    first.close();
+    second.close();
+  }
+});
