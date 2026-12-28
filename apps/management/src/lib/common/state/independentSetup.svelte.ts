@@ -28,7 +28,7 @@ export class IndependentSetupSession {
   ready = $state(false);
   observationRequired = $state(false);
   message = $state("");
-  private active: boolean = true;
+  private active = $state(true);
   private boundOwners: SetupOwner[] = [];
 
   constructor(hosts: SetupHost[]) {

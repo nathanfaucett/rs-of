@@ -610,8 +610,11 @@ export class OidcClient<
       (await api.getClientRequestOpts(parameters)).path
     );
     signal?.throwIfAborted();
-    const client = await api.getClient(parameters, { redirect: "error", signal: signal ?? null });
-    if (client?.clientId !== clientId || client?.application?.uri !== application.uri)
+    const client = await api.getClient(parameters, {
+      redirect: "error",
+      signal: signal ?? null,
+    });
+    if (client.clientId !== clientId || client.application.uri !== application.uri)
       throw new OidcClientError(
         "INVALID_CLIENT_METADATA",
         "Client metadata does not match the configured Application"
@@ -832,7 +835,7 @@ export class OidcClient<
     const json = await this.requestToken(config.token_endpoint, headers, body);
     const tokenResponse = this.normalizeTokenResponse({
       ...json,
-      state: callbackState ?? json.state,
+      state: callbackState,
     });
     if (!active()) throw new OidcClientError("NO_ACCESS_TOKEN", "Session ended during callback");
     await this.verifyProjectClient(clientId, tokenResponse.access_token);

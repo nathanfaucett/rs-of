@@ -202,7 +202,8 @@
                     if (current) verifiedSignalingUrl = configured;
                 },
                 () => {
-                    if (current) requireSignalingUrl(unreachableSignalingMessage);
+                    if (current)
+                        requireSignalingUrl(unreachableSignalingMessage);
                 },
             );
         }
@@ -503,7 +504,11 @@
         await start(pending);
     }
 
-    async function adoptCode(code: string, signalingUrl: string, signal: AbortSignal) {
+    async function adoptCode(
+        code: string,
+        signalingUrl: string,
+        signal: AbortSignal,
+    ) {
         const local = store;
         if (!local || signal.aborted) return false;
         const adopted = await deriveRoomId(code);
@@ -516,12 +521,20 @@
                 resolveUpdate = resolve;
                 updateCode = true;
             });
-            if (!confirmed || signal.aborted || local.settings.roomId !== previous || mode !== expected)
+            if (
+                !confirmed ||
+                signal.aborted ||
+                local.settings.roomId !== previous ||
+                mode !== expected
+            )
                 return false;
             await reset(expected);
         }
         if (signal.aborted) return false;
-        if (local.settings.roomId !== adopted || local.settings.signalingUrl !== signalingUrl) {
+        if (
+            local.settings.roomId !== adopted ||
+            local.settings.signalingUrl !== signalingUrl
+        ) {
             await saveSettings({ roomId: adopted, signalingUrl });
             showSignalingUrl(signalingUrl);
         }
@@ -581,12 +594,21 @@
                 const roomId = await deriveRoomId(code).catch(() => undefined);
                 if (controller.signal.aborted) return;
                 if (!roomId || roomId !== local.settings.roomId) {
-                    fail("Could not find the sync code for this Room. Use an invitation from a device that has the current code.");
+                    fail(
+                        "Could not find the sync code for this Room. Use an invitation from a device that has the current code.",
+                    );
                     return;
                 }
             }
             const session = invitation
-                ? await PeerPairing.request({ ...options, adopt: (code) => adoptCode(code, signalingUrl, controller.signal) }, invitation)
+                ? await PeerPairing.request(
+                      {
+                          ...options,
+                          adopt: (code) =>
+                              adoptCode(code, signalingUrl, controller.signal),
+                      },
+                      invitation,
+                  )
                 : await PeerPairing.invite({
                       ...options,
                       signalingUrl,
@@ -708,7 +730,6 @@
         }
     }
 
-    // biome-ignore lint/correctness/noUnusedVariables: Biome does not detect Svelte attachment references.
     function scanCamera(video: HTMLVideoElement) {
         let active = true;
         const reader = new QrScanner(
@@ -752,7 +773,11 @@
                 pasted = "";
                 note("Device approved on this device only", "success");
             }
-            if (!session && label.trim() && !local.approvals.signal(key).aborted) {
+            if (
+                !session &&
+                label.trim() &&
+                !local.approvals.signal(key).aborted
+            ) {
                 setDeviceLabel(key, label);
                 labels = { ...labels, [key]: deviceLabel(key) };
             }
@@ -785,15 +810,17 @@
         }
     }
 
-    const syncStatusText = $derived({
-    idle: "Waiting for your other devices",
-    connecting: "Connecting to your Room…",
-    signaling:
-      "The signaling server is not reachable. Rooms need it, so device sync waits for it. Local data is still available.",
-    syncing: "Synchronizing…",
-    synced: "Direct sync complete",
-    error: "Direct sync needs attention. Local data is still available.",
-    }[directStatus]);
+    const syncStatusText = $derived(
+        {
+            idle: "Waiting for your other devices",
+            connecting: "Connecting to your Room…",
+            signaling:
+                "The signaling server is not reachable. Rooms need it, so device sync waits for it. Local data is still available.",
+            syncing: "Synchronizing…",
+            synced: "Direct sync complete",
+            error: "Direct sync needs attention. Local data is still available.",
+        }[directStatus],
+    );
     /** This profile's data travels in the Room only after this profile consents to it. */
     const consent = $derived(!!mode && mode.roomId === settings.roomId);
 </script>
@@ -874,7 +901,9 @@
             </Button>
         </div>
         <p class="text-sm text-muted-foreground">
-            {copied ? "Code copied." : "Use this code to join the Room on another device."}
+            {copied
+                ? "Code copied."
+                : "Use this code to join the Room on another device."}
             Keep it private. It is not your data password.
         </p>
     {/if}
@@ -882,13 +911,20 @@
 
 <section class="grid gap-4" aria-label="Devices">
     <h2 class="text-lg font-semibold">Sync with your devices</h2>
-    <p class="text-sm text-muted-foreground">Sync automatically when both devices have the app open. No sign-in needed.</p>
+    <p class="text-sm text-muted-foreground">
+        Sync automatically when both devices have the app open. No sign-in
+        needed.
+    </p>
     {#if store}
         {#if !settings.roomId}
             <div class="flex flex-wrap gap-2">
                 <Button
                     type="button"
-                    disabled={!pairReady || saving || starting || !!pairing || cameraOpen}
+                    disabled={!pairReady ||
+                        saving ||
+                        starting ||
+                        !!pairing ||
+                        cameraOpen}
                     onclick={() => void startDirectSync(true)}
                 >
                     {saving || starting
@@ -911,8 +947,7 @@
                         return;
                     }
                     // A waiting joining device tells the announcing device that it declines.
-                    if (joining)
-                        void pairing.reject().catch(() => {});
+                    if (joining) void pairing.reject().catch(() => {});
                     else pairing.cancel();
                 }}
             >
@@ -963,7 +998,10 @@
                 <p class="text-sm">Device sync is on.</p>
                 {@render resourceStatus(directStatus, syncStatusText)}
             {:else}
-                <p class="text-sm">Finish binding this data to the Room. Approved devices can sync even when the app is locked.</p>
+                <p class="text-sm">
+                    Finish binding this data to the Room. Approved devices can
+                    sync even when the app is locked.
+                </p>
                 <div>
                     <Button
                         variant="secondary"
@@ -1292,7 +1330,8 @@
                     Use a sync code instead
                 </summary>
                 <p class="my-2 text-sm text-muted-foreground">
-                    Create a new Room for your devices, or join a Room with the 12-word code from one of your devices.
+                    Create a new Room for your devices, or join a Room with the
+                    12-word code from one of your devices.
                 </p>
                 {#if entering}
                     <form
@@ -1403,7 +1442,11 @@
                     </label>
                 </div>
                 <p class="text-sm text-muted-foreground">
-                    Your devices meet here. Enter the signaling service base URL, including its mount path if it has one. Use wss://node.example.com/signaling for Unified or wss://signal.example.com for standalone. The URL and credentials are saved in this browser profile.
+                    Your devices meet here. Enter the signaling service base
+                    URL, including its mount path if it has one. Use
+                    wss://node.example.com/signaling for Unified or
+                    wss://signal.example.com for standalone. The URL and
+                    credentials are saved in this browser profile.
                 </p>
                 <div>
                     <Button
@@ -1421,7 +1464,8 @@
                         Manual device approval
                     </summary>
                     <p class="text-sm text-muted-foreground">
-                        Manual approval applies to this device only. Approve the other device separately.
+                        Manual approval applies to this device only. Approve the
+                        other device separately.
                     </p>
                     <label class="grid gap-1 text-sm">
                         This device’s public key

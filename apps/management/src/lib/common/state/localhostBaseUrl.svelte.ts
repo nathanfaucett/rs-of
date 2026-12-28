@@ -32,7 +32,7 @@ async function isLocalhostListenerAvailable(
         fetchApi,
       })
     ).ownerSetupStatus();
-    return status?.stage === "installation";
+    return status.stage === "installation";
   } catch {
     return false;
   }
@@ -55,7 +55,7 @@ export async function loadLocalhostBaseUrl(fetchApi: typeof fetch = fetch): Prom
     for (let attempt = 0; attempt < MAX_ATTEMPTS; attempt += 1) {
       try {
         const baseUrl = await invoke<string>("get_localhost_server_base_url");
-        const normalized = baseUrl?.trim() ?? "";
+        const normalized = baseUrl.trim();
         if (normalized && (await isLocalhostListenerAvailable(normalized, fetchApi))) {
           localhostBaseUrl.item = normalized;
           return normalized;

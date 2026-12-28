@@ -247,7 +247,7 @@ export class LogController {
   error = $state<string | null>(null);
 
   private unsubscribe: (() => void) | undefined;
-  private stopped: boolean = false;
+  private stopped = $state(false);
   private loadSeq = 0;
 
   readonly logId: string;

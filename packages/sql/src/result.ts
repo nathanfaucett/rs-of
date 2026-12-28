@@ -13,7 +13,6 @@ export type QueryParams = SqlValue[] | { [name: string]: SqlValue };
 export function encodeParams(params: QueryParams | undefined): string | undefined {
   if (params === undefined) return undefined;
   if (
-    params === null ||
     typeof params !== "object" ||
     (!Array.isArray(params) && Object.getPrototypeOf(params) !== Object.prototype)
   ) {

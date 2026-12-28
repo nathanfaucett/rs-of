@@ -200,12 +200,7 @@ export class FileSystem {
    * unsubscribe.
    */
   onMetadataChange(listener: () => void): () => void {
-    const handle = this.handle;
-    if (this.closed || !handle) {
-      throw Object.assign(new Error("filesystem is closed"), {
-        kind: "rejected",
-      });
-    }
+    const handle = this.requireOpen();
     const watch = handle.watch_metadata_changes(() => listener());
     let subscribed = true;
     return () => {
@@ -239,7 +234,9 @@ export class FileSystem {
   ): Promise<void> {
     return this.run((handle) => {
       if (role !== "initiator" && role !== "responder") {
-        throw Object.assign(new Error("Invalid sync role"), { kind: "rejected" });
+        throw Object.assign(new Error("Invalid sync role"), {
+          kind: "rejected",
+        });
       }
       const initiator = role === "initiator";
       return cursor
@@ -269,13 +266,18 @@ export class FileSystem {
     if (this.pending === 0) this.release();
   }
 
-  private async run<T>(operation: (handle: FileSystemHandle) => Promise<T>): Promise<T> {
+  private requireOpen(): FileSystemHandle {
     const handle = this.handle;
     if (this.closed || !handle) {
       throw Object.assign(new Error("filesystem is closed"), {
         kind: "rejected",
       });
     }
+    return handle;
+  }
+
+  private async run<T>(operation: (handle: FileSystemHandle) => Promise<T>): Promise<T> {
+    const handle = this.requireOpen();
     this.pending++;
     try {
       return await operation(handle);

@@ -340,7 +340,7 @@ function parseOrRefuse<TSchema extends v.GenericSchema>(
 function refuseOversized(message: unknown): void {
   let size: number;
   try {
-    size = JSON.stringify(message)?.length ?? 0;
+    size = JSON.stringify(message).length;
   } catch {
     throw new Error(MessageRefusedError);
   }
