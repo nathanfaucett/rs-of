@@ -391,10 +391,46 @@ float bit patterns; database arithmetic is not a bit-preservation operation.
 ## Ownership and commit outcomes
 
 Use `Database.onCommit` for coalesced wakeups after IndexedDB confirms a change.
-It sees commits on the same store in this WASM runtime, including tombstones and
-locally applied history. It does not replay old commits or notify on rollback,
-failed persistence, or unchanged exchanges. The listener owns no connection and
-carries no SQL data. Call the returned function to unsubscribe.
+Subscribe before the first view read and reread current data on wakeup. The same
+store wakes across tabs and workers that share browser storage. Notices carry
+no SQL payloads. The reader checks the stored revision at subscription, on
+wakeup, and on page focus, page show, or return to a visible tab. Rollback,
+failed persistence, and unchanged transactions leave the revision unchanged.
+Call the returned function to unsubscribe. Closing the database stops its
+subscriptions. Independently owned clients can still read and write. Workers
+can call `checkForCommits()` on a host wake event to check for missed notices.
+
+For a view that stays open, keep the subscription and handles together:
+
+```ts
+import { Database, type Result } from "@ofsdk/sql";
+
+async function watchView(name: string, render: (rows: Result[]) => void) {
+  const db = await Database.open(name);
+  const client = db.client();
+  let active = true;
+  const refresh = async () => {
+    const rows = await client.executeRaw("SELECT id FROM items");
+    if (active) render(rows);
+  };
+  const stop = db.onCommit(() => void refresh().catch(console.error));
+  const close = () => {
+    active = false;
+    stop();
+    client.close();
+    db.close();
+  };
+  try {
+    await refresh();
+    return close;
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+```
+
+Call the returned close function when the view ends.
 
 - Each database, client, clone, deadline client, and transaction is an owned
   handle. Close each handle in `finally`. `close()` is idempotent.

@@ -97,7 +97,6 @@ export class VaultHandle implements VaultHandleLike {
   private snapshotRevision = 0;
   private snapshotCache: { revision: number; promise: Promise<ItemSnapshot> } | undefined;
   private stopCommitListener: (() => void) | undefined;
-  private readonly invalidateAfterWrite: boolean;
   private lockGeneration = 0;
   private checkDeadline: (() => void) | undefined;
   private closePromise: Promise<void> | undefined;
@@ -128,7 +127,6 @@ export class VaultHandle implements VaultHandleLike {
     this.vaultId = id;
     this.vaultCreatedAt = createdAt;
     this.unlockedName = name;
-    this.invalidateAfterWrite = database.onCommit === undefined;
     if (watchCommits)
       this.stopCommitListener = database.onCommit?.(() => this.invalidateSnapshot());
   }
@@ -386,7 +384,7 @@ export class VaultHandle implements VaultHandleLike {
       this.database.writeBatch(statements, () => this.assertUnlocked(generation))
     );
     this.assertUnlocked(generation);
-    if (this.invalidateAfterWrite) this.invalidateSnapshot();
+    this.invalidateSnapshot();
   }
 
   private async encryptedWrite(
@@ -469,7 +467,7 @@ export class VaultHandle implements VaultHandleLike {
       this.database.write(sql, params, () => this.assertUnlocked(generation))
     );
     this.assertUnlocked(generation);
-    if (this.invalidateAfterWrite) this.invalidateSnapshot();
+    this.invalidateSnapshot();
     return item;
   }
 

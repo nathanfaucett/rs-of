@@ -63,7 +63,7 @@ cancelled transports to release any pending receive; committed batches are not r
 back. `syncChanges()` observes local durable commits, including incoming history.
 Read each event with `nextEvent()` or wait for one with `waitForChanges()`.
 Call `close()` to release the subscription. A pending `waitForChanges()` returns
-`false` when closed. Events indicate committed changes. Read values through the client. Free each event after reading it. The subscription does not
+`false` when closed. Events identify a table and key to reread through the client. The generation is local to the stream. Free each event after reading it. Use the caller-owned history exchange to reconcile with a peer. The subscription does not
 notify for writes from other Wasm runtimes, such as another tab or worker, or
 for writes that occur only on a remote peer. Callers schedule another session. After a possible missed write, run an
 explicit exchange to reconcile the full database. A fresh transaction can read

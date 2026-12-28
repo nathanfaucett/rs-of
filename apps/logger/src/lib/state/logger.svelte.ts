@@ -134,9 +134,15 @@ class LoggerState {
       databaseName: target.databaseName,
       fileSystemName: target.fileSystemName,
     });
+    let changedWhileOpening = false;
+    const unsubscribe = store.onChange(() => {
+      if (this.store === store) void this.refresh();
+      else changedWhileOpening = true;
+    });
     try {
       await this.loadSnapshot(store);
     } catch (cause) {
+      unsubscribe();
       store.close();
       throw cause;
     }
@@ -146,6 +152,11 @@ class LoggerState {
       await this.refresh();
       if (this.store === store && this.pendingImageCleanup > 0) await this.retryImageCleanup();
     });
+    if (changedWhileOpening) {
+      void this.refresh().then(async () => {
+        if (this.store === store && this.pendingImageCleanup > 0) await this.retryImageCleanup();
+      });
+    }
     this.ready = true;
     this.error = null;
     for (const listener of this.listeners) listener();

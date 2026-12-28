@@ -35,11 +35,12 @@ test("KV committed changes exclude rejected writes", async ({ page }, testInfo) 
       (await subscription.nextEvent())?.free();
       const staleTransaction = await staleClient.transaction();
       await staleTransaction.set("flag", "rejected");
+      await staleTransaction.set("uncommitted", true);
       await client.set("flag", "durable");
       const peerEvent = await subscription.nextEvent();
       const observedPeerCommit = peerEvent !== undefined;
+      const includesBlob = peerEvent !== undefined && "blob" in peerEvent;
       peerEvent?.free();
-      await staleTransaction.set("uncommitted", true);
       const commitError = await staleTransaction.commit().catch((error) => {
         if (!(error instanceof KvError)) throw error;
         return error.kind;
@@ -60,6 +61,7 @@ test("KV committed changes exclude rejected writes", async ({ page }, testInfo) 
         commitError,
         retained,
         observedPeerCommit,
+        includesBlob,
         noRejectedEvent,
         acceptedValue,
         laterValue,
@@ -76,6 +78,7 @@ test("KV committed changes exclude rejected writes", async ({ page }, testInfo) 
   }, testInfo.project.metadata.entry as string);
 
   expect(result.observedPeerCommit).toBe(true);
+  expect(result.includesBlob).toBe(false);
   expect(result.noRejectedEvent).toBe(true);
   expect(result.commitError).toBe("rejected");
   expect(result.retained).toEqual([{ key: "flag", value: "durable" }]);

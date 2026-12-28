@@ -713,6 +713,7 @@ async function operate(
       );
       return respond(request.type, {});
     case "session:status": {
+      await session.checkForLocalCommits();
       const status = await session.status();
       return status.profileUnlocked
         ? activationResponse(request.type, status)

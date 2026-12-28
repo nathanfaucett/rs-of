@@ -300,6 +300,21 @@ export function inspectRevision(db, inspect) {
   });
 }
 
+function wakeSqlReaders(db) {
+  if (connections.get(db).kind !== "sql") return;
+  // Delivery is advisory. A channel failure must not change the commit outcome.
+  try {
+    const channel = new BroadcastChannel(db.name);
+    try {
+      channel.postMessage(null);
+    } finally {
+      channel.close();
+    }
+  } catch {
+    // Readers can still check the revision when they resume.
+  }
+}
+
 /**
  * Atomically applies Rust's staged delta if the stored revision matches expected,
  * then increments the revision. Metadata-dependent writes are queued synchronously
@@ -323,7 +338,7 @@ export function commit(db, expected, tables, records) {
       tx,
       resolve,
       (error) => reject(commitFailure || error),
-      () => undefined
+      () => wakeSqlReaders(db)
     );
     const meta = tx.objectStore("meta");
     const [marker, revision, kind] = metadata(meta);

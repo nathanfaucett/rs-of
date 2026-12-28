@@ -1283,12 +1283,22 @@ test("browser-session unlock survives popup closure and real worker stop", async
     await expect(
       openTab.getByText("Saved after worker restart", { exact: true }).first()
     ).toBeVisible();
+    await expect(
+      reopened.getByText("Saved after worker restart", { exact: true }).first()
+    ).toBeVisible();
     await reopened.getByRole("button", { name: "Lock vault" }).click();
     await expect(reopened.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
     await reopened.close();
     await stopWorker(workers, extensionId);
     const { page: locked } = await openExtensionPage(context, extensionId);
     await expect(locked.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
+    const restartedWorker = await backgroundWorker(context, extensionId);
+    await restartedWorker.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "session:changed" }).catch(() => {})
+    );
+    await locked.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+    await expect(locked.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
+    await expect(locked.getByText("Saved after worker restart", { exact: true })).toHaveCount(0);
     expect(await readBoundSnapshot(locked, resumed)).toMatchObject({ ok: false });
     // Close the whole browser with a live unlock, not after a manual lock.
     await unlockVaultInPopup(locked, "Eviction vault");

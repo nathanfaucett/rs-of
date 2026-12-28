@@ -14,6 +14,11 @@ A time-label field names each Entry from its time, so a meal reads as Breakfast,
 
 Run `pnpm frontend:prepare` from the repository root, then `pnpm --filter @ofsdk/logger dev`. Open the URL that Portless prints. Use `pnpm --filter @ofsdk/logger test:offline` to check the production build and offline workflows in Chromium.
 
+Open tabs update records from the same workspace while offline. One tab at a
+time owns the workspace's image storage. If another tab owns it, you can still
+use records. Close the owning tab and return to the waiting tab to retry image
+reads.
+
 ## Navigation
 
 - **Logs** shows your existing logs. Select one to view its history and add entries or summaries.

@@ -21,6 +21,11 @@ let {
 
 let url = $state<string | undefined>(undefined);
 let status = $state<"pending" | "blocked" | "failed" | undefined>();
+let retry = $state(0);
+
+function retryUnavailable() {
+  if (status) retry++;
+}
 
 const tileClass = $derived(
   layout === "grid" ? "aspect-square w-full object-cover" : "max-h-48 max-w-full object-contain"
@@ -28,6 +33,7 @@ const tileClass = $derived(
 
 $effect(() => {
   void application.imageRevision;
+  void retry;
   url = undefined;
   status = undefined;
   let cancelled = false;
@@ -50,6 +56,8 @@ $effect(() => {
   };
 });
 </script>
+
+<svelte:window onfocus={retryUnavailable} onpageshow={retryUnavailable} />
 
 {#if url}
   {#if enlarge}

@@ -173,6 +173,12 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
     page.getByText("With avocado", { exact: true }).locator("xpath=self::p")
   ).toBeVisible();
 
+  const waiting = await context.newPage();
+  await waiting.goto(page.url());
+  await expect(waiting.getByText("With avocado", { exact: true }).first()).toBeVisible();
+  await expect(waiting.getByText("Image content pending or unavailable")).toBeVisible();
+  await expect(waiting.getByRole("img", { name: "Lunch salad" })).toHaveCount(0);
+
   // Edit the entry offline.
   await openEntry(page, "Lunch salad");
   await page.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
@@ -185,10 +191,15 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   ).toBeVisible();
   await expect(page.getByRole("img", { name: "Lunch salad" })).toBeVisible();
 
+  await expect(waiting.getByText("With avocado and seeds", { exact: true }).first()).toBeVisible();
+  await page.close();
+  await waiting.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+  await expect(waiting.getByRole("img", { name: "Lunch salad" })).toBeVisible();
+
   // Delete removes the Entry; the image content follows after the SQL reference.
-  await openEntry(page, "Lunch salad");
-  await deleteOpenEntry(page);
-  await expect(page.getByText("No Entries Yet", { exact: true })).toBeVisible();
+  await openEntry(waiting, "Lunch salad");
+  await deleteOpenEntry(waiting);
+  await expect(waiting.getByText("No Entries Yet", { exact: true })).toBeVisible();
 });
 
 // Chromium cannot launch a native camera. This check proves the browser capture

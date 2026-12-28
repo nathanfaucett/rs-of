@@ -63,8 +63,8 @@ export class FileSystem {
   /**
    * Open a root. Concurrent calls for the same root share a single open. The
    * root is owned through an exclusive Web Lock, so a reload briefly races the
-   * outgoing page; retry that case for a few seconds before failing. Any other
-   * error, or a genuinely held lock, fails immediately.
+   * outgoing page. Retry a held lock for a few seconds, then reject with
+   * code `root-locked`. The caller can retry after the current owner closes.
    */
   static open(root: string, { peerId }: { peerId: string }): Promise<FileSystem> {
     if (typeof peerId !== "string")

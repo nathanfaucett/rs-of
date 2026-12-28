@@ -45,6 +45,11 @@ even if the file has not arrived. Use ordinary `delete` for reusable paths.
 
 ## Browser peer synchronization
 
+The browser gives each root one exclusive owner. Close the handle when its
+workspace ends. Closing rejects new calls and releases the root after admitted
+calls settle. If open rejects with `code: "root-locked"`, retry after the owner
+releases the root. Other stores can continue independently.
+
 Use `FileSystem.open(root, { peerId })` with a stable, distinct Ed25519 public
 key in lowercase hex. Use the same ID when the remote File System addresses
 this peer. For an approved SDK connection, use its endpoint public key.

@@ -138,6 +138,13 @@ export class VaultSession {
     };
   }
 
+  /** Recheck persisted edits when an extension page asks for current state. */
+  async checkForLocalCommits(): Promise<void> {
+    const { unlocked } = this;
+    if (unlocked === null) return;
+    await this.commitDatabases.get(unlocked.identity.databaseName)?.checkForCommits();
+  }
+
   /** The unlocked vault handle. It exists only inside this realm. */
   handle(): VaultHandle | null {
     return this.unlocked?.handle ?? null;
@@ -550,13 +557,16 @@ export class VaultSession {
       const database = await openVaultDatabase(databaseName);
       // A pristine database must report the first remote restore too.
       this.commitDatabases.set(databaseName, database);
-      this.stopCommitListeners.push(database.onCommit(() => this.afterCommit()));
+      this.stopCommitListeners.push(database.onCommit(() => this.afterCommit(databaseName)));
     }
   }
 
   /** Refreshes the selector and the unlocked snapshot after a commit to a local database. */
-  private afterCommit() {
-    this.unlocked?.handle.invalidateItemsCache();
+  private afterCommit(databaseName: string) {
+    const { unlocked } = this;
+    if (unlocked !== null && unlocked.identity.databaseName === databaseName) {
+      unlocked.handle.invalidateItemsCache();
+    }
     for (const listener of this.commitListeners) listener();
   }
 }
