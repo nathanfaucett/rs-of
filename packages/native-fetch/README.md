@@ -224,15 +224,12 @@ When the native app opens your web UI with a `native` request (for example clien
 import { handleNativeCallbackRequestUrl } from "@ofsdk/native-fetch";
 
 // Tauri deep-link handler, or similar
-const callbackUrl = await handleNativeCallbackRequestUrl(
-  deepLinkUrl,
-  async (request) => {
-    const data = await loadConfig();
-    return new Response(JSON.stringify(data), {
-      headers: { "content-type": "application/json" },
-    });
-  },
-);
+const callbackUrl = await handleNativeCallbackRequestUrl(deepLinkUrl, async (request) => {
+  const data = await loadConfig();
+  return new Response(JSON.stringify(data), {
+    headers: { "content-type": "application/json" },
+  });
+});
 
 await openInBrowser(callbackUrl);
 ```
@@ -240,14 +237,11 @@ await openInBrowser(callbackUrl);
 Or with a parsed request object:
 
 ```typescript
-import {
-  handleNativeCallbackRequest,
-  type NativeRequestJSON,
-} from "@ofsdk/native-fetch";
+import { handleNativeCallbackRequest, type NativeRequestJSON } from "@ofsdk/native-fetch";
 
 const callbackUrl = await handleNativeCallbackRequest(
   nativeRequest,
-  (request) => new Response(JSON.stringify({ ok: true })),
+  (request) => new Response(JSON.stringify({ ok: true }))
 );
 ```
 

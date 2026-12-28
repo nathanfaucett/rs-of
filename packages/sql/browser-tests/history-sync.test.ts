@@ -261,7 +261,7 @@ test("restore refuses retained history from another IndexedDB handle during exch
       const [restored] = await Promise.allSettled([
         destination.restoreHistory(
           {
-            ...pull,
+            ...(await pull),
             async send(bytes: Uint8Array) {
               if (first) {
                 first = false;

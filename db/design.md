@@ -99,34 +99,34 @@ Bound SQL (protocol v8) and KV (protocol v5) sessions run with different limits 
 
 Fixture: dedicated Linux Redb Replicas, 500 inserted rows (512-byte pseudo-random 62-symbol ASCII body + metadata), 1,500 updates, 100 deletes (400 live + 100 tombstones), one child process per workload. `near-frame-bound` uses 1,100 KiB of text; `beyond-frame-bound` uses 1,600 KiB of text; `beyond-session-bound` sets receiver `max_session_bytes = retained_history_bytes`. Wire bytes list sender `left_sent + left_received`; on aborted `beyond-session-bound`, the sender buffered `1,143,452` bytes into the unbounded in-process channel while the receiver received `386,041` bytes (plus `68` bytes returned) before aborting.
 
-| Workload | Peak RSS (KiB) | Redb bytes | Retained history (bytes) | Wire bytes | Max frame (bytes) | Stage peak (bytes) | Time (ms) | Outcome |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `cold-pull-restore` | 17,348 | 2,306,048 | 1,015,000 | 1,031,288 | 128,098 | 1,006,888 | 475 | `ok` |
-| `initial-exchange` | 16,308 | 2,306,048 | 1,015,000 | 1,143,470 | 127,978 | 1,006,888 | 612 | `ok` |
-| `unchanged-broad` | 14,576 | 2,306,048 | 1,015,000 | 58,892 | 29,433 | 0 | 293 | `ok` |
-| `unchanged-selected` | 12,308 | 2,306,048 | 1,015,000 | 34 | 5 | 0 | 157 | `ok` |
-| `single-edit-selected` | 14,492 | 4,608,000 | 1,015,425 | 1,365 | 710 | 718 | 396 | `ok` |
-| `single-edit-broad` | 16,116 | 4,608,000 | 1,015,425 | 60,081 | 29,433 | 718 | 491 | `ok` |
-| `offline-edits` | 16,592 | 4,608,000 | 1,016,248 | 67,661 | 29,491 | 3,529 | 1,338 | `ok` |
-| `near-frame-bound` | 22,720 | 2,170,880 | 844,771 | 845,343 | 844,670 | 844,708 | 180 | `ok` |
-| `beyond-frame-bound` | 29,052 | 4,268,032 | 1,228,109 | 1,673 | 959 | 987 | 181 | `MessageTooLarge` (1,227,051 > 1,048,576) |
-| `beyond-session-bound` | 12,736 | 2,306,048 | 1,015,000 | 1,143,520 (rx 386,041) | 127,978 | 117,084 | 398 | `SessionTooLarge` (1,158,675 > 1,015,000) |
+| Workload               | Peak RSS (KiB) | Redb bytes | Retained history (bytes) |             Wire bytes | Max frame (bytes) | Stage peak (bytes) | Time (ms) | Outcome                                   |
+| ---------------------- | -------------: | ---------: | -----------------------: | ---------------------: | ----------------: | -----------------: | --------: | ----------------------------------------- |
+| `cold-pull-restore`    |         17,348 |  2,306,048 |                1,015,000 |              1,031,288 |           128,098 |          1,006,888 |       475 | `ok`                                      |
+| `initial-exchange`     |         16,308 |  2,306,048 |                1,015,000 |              1,143,470 |           127,978 |          1,006,888 |       612 | `ok`                                      |
+| `unchanged-broad`      |         14,576 |  2,306,048 |                1,015,000 |                 58,892 |            29,433 |                  0 |       293 | `ok`                                      |
+| `unchanged-selected`   |         12,308 |  2,306,048 |                1,015,000 |                     34 |                 5 |                  0 |       157 | `ok`                                      |
+| `single-edit-selected` |         14,492 |  4,608,000 |                1,015,425 |                  1,365 |               710 |                718 |       396 | `ok`                                      |
+| `single-edit-broad`    |         16,116 |  4,608,000 |                1,015,425 |                 60,081 |            29,433 |                718 |       491 | `ok`                                      |
+| `offline-edits`        |         16,592 |  4,608,000 |                1,016,248 |                 67,661 |            29,491 |              3,529 |     1,338 | `ok`                                      |
+| `near-frame-bound`     |         22,720 |  2,170,880 |                  844,771 |                845,343 |           844,670 |            844,708 |       180 | `ok`                                      |
+| `beyond-frame-bound`   |         29,052 |  4,268,032 |                1,228,109 |                  1,673 |               959 |                987 |       181 | `MessageTooLarge` (1,227,051 > 1,048,576) |
+| `beyond-session-bound` |         12,736 |  2,306,048 |                1,015,000 | 1,143,520 (rx 386,041) |           127,978 |            117,084 |       398 | `SessionTooLarge` (1,158,675 > 1,015,000) |
 
 ### Measured KV workloads (`--release`)
 
 Fixture: dedicated Linux Redb Replicas under Storage KV limits (`max_frame_bytes = 1 MiB`, `max_session_bytes = 256 MiB`, `max_inventory_bytes = 64 MiB`, `max_inventory_entries = 65,536`), 500 keys (512-byte JSON or text pseudo-random 62-symbol ASCII values), 1,500 updates, 100 deletes, 25 recreates (425 live + 75 tombstones), one child process per workload. `near-storage-frame-bound` uses 1,150 KiB of text; `beyond-storage-frame-bound` uses 1,600 KiB of text; `beyond-session-bound` sets receiver `max_session_bytes = retained_snapshot_bytes`. On KV `beyond-session-bound`, sender bytes matched receiver bytes (`591,460` sent / `7` returned).
 
-| Workload | Peak RSS (KiB) | Redb bytes | Retained snapshots (bytes) | Wire bytes | Max frame (bytes) | Stage peak (bytes) | Time (ms) | Outcome |
-| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |
-| `initial-exchange` | 17,340 | 10,031,104 | 923,732 | 1,065,285 | 248,555 | 0 | 620 | `ok` |
-| `unchanged-broad` | 18,428 | 10,031,104 | 923,732 | 59,038 | 7,555 | 0 | 368 | `ok` |
-| `unchanged-selected` | 17,128 | 10,031,104 | 923,732 | 18 | 3 | 0 | 183 | `ok` |
-| `single-edit-selected` | 17,300 | 10,031,104 | 924,117 | 1,310 | 748 | 0 | 191 | `ok` |
-| `single-edit-broad` | 18,016 | 10,031,104 | 924,117 | 60,199 | 7,555 | 0 | 393 | `ok` |
-| `offline-edits` | 17,780 | 10,031,104 | 924,232 | 64,713 | 7,555 | 0 | 375 | `ok` |
-| `near-storage-frame-bound` | 16,508 | 2,170,880 | 881,912 | 882,115 | 881,951 | 0 | 198 | `ok` |
-| `beyond-storage-frame-bound` | 21,088 | 4,268,032 | 1,226,918 | 159 | 90 | 0 | 177 | `FrameTooLarge` |
-| `beyond-session-bound` | 17,436 | 10,031,104 | 923,732 | 591,467 | 248,555 | 0 | 435 | `SessionTooLarge` (975,490 > 923,732) |
+| Workload                     | Peak RSS (KiB) | Redb bytes | Retained snapshots (bytes) | Wire bytes | Max frame (bytes) | Stage peak (bytes) | Time (ms) | Outcome                               |
+| ---------------------------- | -------------: | ---------: | -------------------------: | ---------: | ----------------: | -----------------: | --------: | ------------------------------------- |
+| `initial-exchange`           |         17,340 | 10,031,104 |                    923,732 |  1,065,285 |           248,555 |                  0 |       620 | `ok`                                  |
+| `unchanged-broad`            |         18,428 | 10,031,104 |                    923,732 |     59,038 |             7,555 |                  0 |       368 | `ok`                                  |
+| `unchanged-selected`         |         17,128 | 10,031,104 |                    923,732 |         18 |                 3 |                  0 |       183 | `ok`                                  |
+| `single-edit-selected`       |         17,300 | 10,031,104 |                    924,117 |      1,310 |               748 |                  0 |       191 | `ok`                                  |
+| `single-edit-broad`          |         18,016 | 10,031,104 |                    924,117 |     60,199 |             7,555 |                  0 |       393 | `ok`                                  |
+| `offline-edits`              |         17,780 | 10,031,104 |                    924,232 |     64,713 |             7,555 |                  0 |       375 | `ok`                                  |
+| `near-storage-frame-bound`   |         16,508 |  2,170,880 |                    881,912 |    882,115 |           881,951 |                  0 |       198 | `ok`                                  |
+| `beyond-storage-frame-bound` |         21,088 |  4,268,032 |                  1,226,918 |        159 |                90 |                  0 |       177 | `FrameTooLarge`                       |
+| `beyond-session-bound`       |         17,436 | 10,031,104 |                    923,732 |    591,467 |           248,555 |                  0 |       435 | `SessionTooLarge` (975,490 > 923,732) |
 
 ### Reproduction and scope
 

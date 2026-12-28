@@ -13,17 +13,17 @@ cargo run -p ofdb-kv --features in-memory --example in_memory
 
 ## Features
 
-| Feature | Capability and requirements |
-| --- | --- |
-| `default` | Empty. Value and error types are available without a backend. |
-| `std` | Marker with no additional public API or dependency features. Backend features enable it. |
-| `in-memory` | Adds `Database::in_memory` and an embedded query client. Enables `std`. |
-| `redb` | Adds native file and shared-host opens and store retirement. Enables `std`. |
-| `indexeddb` | Adds `Database::open_indexeddb` and `KvEntry` on `wasm32-unknown-unknown`. Enables `std`; combine with `sync` for browser history exchange. |
-| `remote` | Adds the gRPC `Client` and remote transactions, including Unix socket connections on Unix. Enables `std`, not a local backend. |
-| `server` | Enables `remote` and exports `Server`. With an embedded backend, adds TCP, TLS, client-CA TLS, and Unix socket hosting. |
-| `sync` | Enables `in-memory` and `std`. Adds history exchange, snapshot, selection, and validation APIs and local change subscriptions for supported backends. In-memory handles do not provide change subscriptions. |
-| `wasm` | Enables `sync`; adds no separate facade methods. Does not enable `indexeddb` or generate WASM bindings. |
+| Feature     | Capability and requirements                                                                                                                                                                                  |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `default`   | Empty. Value and error types are available without a backend.                                                                                                                                                |
+| `std`       | Marker with no additional public API or dependency features. Backend features enable it.                                                                                                                     |
+| `in-memory` | Adds `Database::in_memory` and an embedded query client. Enables `std`.                                                                                                                                      |
+| `redb`      | Adds native file and shared-host opens and store retirement. Enables `std`.                                                                                                                                  |
+| `indexeddb` | Adds `Database::open_indexeddb` and `KvEntry` on `wasm32-unknown-unknown`. Enables `std`; combine with `sync` for browser history exchange.                                                                  |
+| `remote`    | Adds the gRPC `Client` and remote transactions, including Unix socket connections on Unix. Enables `std`, not a local backend.                                                                               |
+| `server`    | Enables `remote` and exports `Server`. With an embedded backend, adds TCP, TLS, client-CA TLS, and Unix socket hosting.                                                                                      |
+| `sync`      | Enables `in-memory` and `std`. Adds history exchange, snapshot, selection, and validation APIs and local change subscriptions for supported backends. In-memory handles do not provide change subscriptions. |
+| `wasm`      | Enables `sync`; adds no separate facade methods. Does not enable `indexeddb` or generate WASM bindings.                                                                                                      |
 
 ## Queries and transactions
 

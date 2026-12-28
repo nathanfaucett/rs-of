@@ -69,11 +69,11 @@ Storage engines and implementation types stay behind this boundary. `ofdb` does 
 
 ## Context ownership
 
-| Context    | Owns                                                                        | Does not own                                                 |
-| ---------- | --------------------------------------------------------------------------- | ------------------------------------------------------------ |
-| IdP        | Identity, credentials, Applications, OAuth Clients, grants, signing trust   | Device records, Resource catalogs, Management assignments    |
-| Management | Roles, permissions, assignments, administrative authorization               | Device or User lifecycle, Resource content                   |
-| Device     | Device records, endpoint binding, approval/revocation, Device configuration | Resources and role definitions                               |
+| Context    | Owns                                                                                | Does not own                                                 |
+| ---------- | ----------------------------------------------------------------------------------- | ------------------------------------------------------------ |
+| IdP        | Identity, credentials, Applications, OAuth Clients, grants, signing trust           | Device records, Resource catalogs, Management assignments    |
+| Management | Roles, permissions, assignments, administrative authorization                       | Device or User lifecycle, Resource content                   |
+| Device     | Device records, endpoint binding, approval/revocation, Device configuration         | Resources and role definitions                               |
 | Storage    | Resource catalogs, namespaces, grants, access, Selections, Resource synchronization | OAuth identity, role assignments, endpoint pairing mechanics |
 
 ## Identity, Device access, and Selection

@@ -4,23 +4,23 @@ The SQL facade provides an embedded control handle, `Database`, and a query and 
 
 ## Features
 
-| Feature | Capability and requirements |
-| --- | --- |
-| `default` | Empty. Typed statements, schema and value types, the `FromRow` trait, and errors are available without a backend. |
-| `std` | Uses the Rust standard library and enables standard-library support in values, UUIDs, and the engine if enabled. Does not select a backend. |
-| `macros` | Adds `#[derive(FromRow)]` alongside the always-available trait. |
-| `sql` | Adds `SqlTranslator` and, with a query backend, `execute_sql` and `Client::migrate`. Typed statements do not require it. |
-| `in-memory` | Adds `Database::in_memory` and an embedded query client on native and browser targets. Enables `std`. |
-| `redb` | Adds native file, shared-host, and replica opens, retirement, and native transaction read limits. Enables `std` and shared Redb staging when `validated-history` is also enabled. |
-| `indexeddb` | Adds async `Database::open_indexeddb` and commit subscriptions on `wasm32-unknown-unknown`. Enables `std`. Pair with `validated-history` for browser history sessions. |
-| `postgres` | Adds `Client::connect_postgres` and `PostgresStatement` on a native Tokio runtime. Enables `std`; independent of `remote`. |
-| `libsql` | Adds file and Hrana HTTP query clients on a native Tokio runtime. Enables `std` independently of `remote`. |
-| `remote` | Adds the gRPC `Client` with TCP, TLS, and Unix socket connection options. Enables `std`, not a local backend. |
-| `server` | Exports `Server`. With an embedded backend, adds `Database::serve_tcp`, TLS and mTLS variants, and `serve_unix` on Unix. Enables `std`; does not enable `remote` or select a backend. |
-| `sync` | Adds `Database::sync_changes` for supported backends. Enables `in-memory` and `std`; does not expose history sessions by itself. |
+| Feature             | Capability and requirements                                                                                                                                                                                            |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `default`           | Empty. Typed statements, schema and value types, the `FromRow` trait, and errors are available without a backend.                                                                                                      |
+| `std`               | Uses the Rust standard library and enables standard-library support in values, UUIDs, and the engine if enabled. Does not select a backend.                                                                            |
+| `macros`            | Adds `#[derive(FromRow)]` alongside the always-available trait.                                                                                                                                                        |
+| `sql`               | Adds `SqlTranslator` and, with a query backend, `execute_sql` and `Client::migrate`. Typed statements do not require it.                                                                                               |
+| `in-memory`         | Adds `Database::in_memory` and an embedded query client on native and browser targets. Enables `std`.                                                                                                                  |
+| `redb`              | Adds native file, shared-host, and replica opens, retirement, and native transaction read limits. Enables `std` and shared Redb staging when `validated-history` is also enabled.                                      |
+| `indexeddb`         | Adds async `Database::open_indexeddb` and commit subscriptions on `wasm32-unknown-unknown`. Enables `std`. Pair with `validated-history` for browser history sessions.                                                 |
+| `postgres`          | Adds `Client::connect_postgres` and `PostgresStatement` on a native Tokio runtime. Enables `std`; independent of `remote`.                                                                                             |
+| `libsql`            | Adds file and Hrana HTTP query clients on a native Tokio runtime. Enables `std` independently of `remote`.                                                                                                             |
+| `remote`            | Adds the gRPC `Client` with TCP, TLS, and Unix socket connection options. Enables `std`, not a local backend.                                                                                                          |
+| `server`            | Exports `Server`. With an embedded backend, adds `Database::serve_tcp`, TLS and mTLS variants, and `serve_unix` on Unix. Enables `std`; does not enable `remote` or select a backend.                                  |
+| `sync`              | Adds `Database::sync_changes` for supported backends. Enables `in-memory` and `std`; does not expose history sessions by itself.                                                                                       |
 | `validated-history` | Enables `sync` and exports history protocol, session, and candidate types. Adds history exchange, staging, restore, and publication APIs; the available methods and supported stores depend on the target and backend. |
-| `native-stage` | Enables `validated-history`. It does not select Redb; the history dependency already includes native staging support on applicable targets. |
-| `wasm` | Enables `validated-history` (and thus `sync` and `in-memory`). With `indexeddb` on `wasm32-unknown-unknown`, adds `Database::inspect_commit_revision`. Does not enable IndexedDB or generate WASM bindings. |
+| `native-stage`      | Enables `validated-history`. It does not select Redb; the history dependency already includes native staging support on applicable targets.                                                                            |
+| `wasm`              | Enables `validated-history` (and thus `sync` and `in-memory`). With `indexeddb` on `wasm32-unknown-unknown`, adds `Database::inspect_commit_revision`. Does not enable IndexedDB or generate WASM bindings.            |
 
 Run `cargo doc -p ofdb-sql --no-deps --open` to see the Rustdoc guide to
 queries, hosting, sync sessions, and publication. Add the features you use to

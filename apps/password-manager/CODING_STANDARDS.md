@@ -29,6 +29,7 @@ $effect(() => {
 ```
 
 **Avoid:**
+
 - `$derived.by(() => createWorkflow({ vault }))` — captures `vault` in initial value, triggers warning
 - `$state.raw(createWorkflow({ vault }))` — same capture issue
 

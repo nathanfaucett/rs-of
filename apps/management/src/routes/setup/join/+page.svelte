@@ -19,7 +19,7 @@
         ["name", "Joining Device name"],
         ["address", "Joining Device address"],
     ];
-    let input = $state<JoinIntent>({
+    const input = $state<JoinIntent>({
         issuer: "", device: "", storage: "", clientId: "", application: "",
         acceptingPublicKey: "", name: "", address: "",
     });

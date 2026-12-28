@@ -11,7 +11,7 @@ const devices = new DefaultApi(
   new Configuration({
     basePath: "https://node.example/device",
     accessToken: () => currentManagementAudienceToken(),
-  }),
+  })
 );
 ```
 

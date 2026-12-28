@@ -413,7 +413,7 @@ devices(
                   resolve(idle);
                 };
                 const observer = new MutationObserver(() => {
-                  if (!document.body.innerText.includes("Direct sync complete")) finish(false);
+                  if (!document.body.textContent.includes("Direct sync complete")) finish(false);
                 });
                 const timer = setTimeout(() => finish(true), 6000);
                 observer.observe(document.body, {
@@ -421,7 +421,7 @@ devices(
                   childList: true,
                   characterData: true,
                 });
-                if (!document.body.innerText.includes("Direct sync complete")) finish(false);
+                if (!document.body.textContent.includes("Direct sync complete")) finish(false);
               })
           ),
         { timeout: 30_000 }

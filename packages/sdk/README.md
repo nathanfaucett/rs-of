@@ -153,14 +153,14 @@ await storage.executeSql(
       },
     ],
   },
-  ["write"],
+  ["write"]
 );
 const snapshot = await storage.executeSql(
   database.id,
   {
     statements: [{ sql: "SELECT id, content FROM records", params: [] }],
   },
-  ["read"],
+  ["read"]
 );
 ```
 

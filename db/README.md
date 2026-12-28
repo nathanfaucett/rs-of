@@ -14,17 +14,17 @@ Application services must use these facades, not engine- or Redb-specific crates
 
 ## Source layout
 
-| Area | Directories |
-| --- | --- |
-| Public facades | `sql`, `kv` |
-| Shared values and platform | `value`, `platform` |
-| SQL engine and schema | `sql-engine`, `sql-query`, `sql-schema`, `sql-translator`, `sql-history` |
-| SQL persistence | `sql-engine-redb`, `sql-engine-automerge`, `sql-engine-indexeddb` |
-| KV implementation | `kv-store` |
-| B-tree persistence | `btree`, `btree-redb`, `btree-automerge`, `btree-indexeddb` |
-| Remote query protocols | `sql-client`, `sql-server`, `sql-proto`, `sql-protocol`, `kv-client`, `kv-server`, `kv-proto` |
-| Browser bindings | `kv-wasm` (KV), `sql-wasm` (SQL) |
-| Test support | `sql-test`, `test-fixtures` |
+| Area                       | Directories                                                                                   |
+| -------------------------- | --------------------------------------------------------------------------------------------- |
+| Public facades             | `sql`, `kv`                                                                                   |
+| Shared values and platform | `value`, `platform`                                                                           |
+| SQL engine and schema      | `sql-engine`, `sql-query`, `sql-schema`, `sql-translator`, `sql-history`                      |
+| SQL persistence            | `sql-engine-redb`, `sql-engine-automerge`, `sql-engine-indexeddb`                             |
+| KV implementation          | `kv-store`                                                                                    |
+| B-tree persistence         | `btree`, `btree-redb`, `btree-automerge`, `btree-indexeddb`                                   |
+| Remote query protocols     | `sql-client`, `sql-server`, `sql-proto`, `sql-protocol`, `kv-client`, `kv-server`, `kv-proto` |
+| Browser bindings           | `kv-wasm` (KV), `sql-wasm` (SQL)                                                              |
+| Test support               | `sql-test`, `test-fixtures`                                                                   |
 
 The SQL and KV models are separate. They share implementation libraries where useful, not one public data interface.
 

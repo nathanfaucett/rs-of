@@ -25,10 +25,7 @@ import { FileSystem } from "@ofsdk/file-system";
 
 const fileSystem = await FileSystem.openLocal("example");
 await fileSystem.createDir("/documents");
-await fileSystem.write(
-  "/documents/hello.txt",
-  new TextEncoder().encode("Hello, world!"),
-);
+await fileSystem.write("/documents/hello.txt", new TextEncoder().encode("Hello, world!"));
 
 const content = await fileSystem.read("/documents/hello.txt");
 console.log(new TextDecoder().decode(content));

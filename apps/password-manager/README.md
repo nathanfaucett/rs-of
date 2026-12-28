@@ -97,9 +97,7 @@ const storedNames = (await indexedDB.databases())
 const vaultNames = storedNames
   .filter((name) => name.startsWith("ofdb:sql:"))
   .map(suffix)
-  .filter(
-    (name) => name === databasePrefix || name.startsWith(`${databasePrefix}-vault-`)
-  );
+  .filter((name) => name === databasePrefix || name.startsWith(`${databasePrefix}-vault-`));
 if (vaultNames.length === 0) {
   throw new Error("No local vault database found. Nothing to reset.");
 }

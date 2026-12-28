@@ -16,10 +16,10 @@ See [target architecture](../docs/architecture.md#networking-and-synchronization
 
 ## Crates
 
-| Crate | Purpose |
-| --- | --- |
-| `iroh-chain` | Native endpoint, pairing, mesh, routing, and stream contracts |
-| `iroh-chain-wasm` | Browser WebAssembly bindings |
+| Crate             | Purpose                                                       |
+| ----------------- | ------------------------------------------------------------- |
+| `iroh-chain`      | Native endpoint, pairing, mesh, routing, and stream contracts |
+| `iroh-chain-wasm` | Browser WebAssembly bindings                                  |
 
 The TypeScript wrapper is `packages/net`. It is a private workspace package, not a published public SDK.
 

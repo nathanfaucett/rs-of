@@ -6,8 +6,7 @@ import type { StorageFreshness } from "./storage-freshness.js";
 import { syncFailure, waitForSyncRetry } from "./sync-retry.js";
 
 export type SqlNamedSyncStatus =
-  | { status: "connecting" | "idle" | "syncing" | "synced" }
-  | { status: "error"; error: Error };
+  { status: "connecting" | "idle" | "syncing" | "synced" } | { status: "error"; error: Error };
 
 export function storageSqlPeer(
   storage: StorageClient,

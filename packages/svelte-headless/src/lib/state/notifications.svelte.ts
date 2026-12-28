@@ -26,7 +26,7 @@ export function createNotifications<T = DefaultNotificationType>({
     title: string,
     typeOrMessage: T | string = defaultType,
     deleteAfterMSOrType: number | T = 5000,
-    deleteAfterMS = 5000,
+    deleteAfterMS = 5000
   ): string {
     const id = generateId();
     let type: T;

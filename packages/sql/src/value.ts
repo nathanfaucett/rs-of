@@ -8,15 +8,7 @@ export type JsonValue =
   | { type: "object"; value: { [key: string]: JsonValue } };
 
 export type ValueType =
-  | "Null"
-  | "Type"
-  | "Uuid"
-  | "Bool"
-  | "Integer"
-  | "Float"
-  | "Text"
-  | "Json"
-  | "Blob";
+  "Null" | "Type" | "Uuid" | "Bool" | "Integer" | "Float" | "Text" | "Json" | "Blob";
 
 export type SqlValue =
   | { type: "null" }
