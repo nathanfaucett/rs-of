@@ -553,7 +553,6 @@ export class LoggerStore {
       if (intents.length === 0) return;
       const failures: string[] = [];
       for (const intent of intents) {
-        if (this.closed) return;
         try {
           await this.retireAttachment(intent);
         } catch (cause) {

@@ -26,7 +26,7 @@
     "test:share": "cargo build --locked -p unified-server && playwright test --config playwright.share.config.ts"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.3",
+    "@biomejs/biome": "^2.6.12",
     "@ofsdk/storage-client": "workspace:*",
     "@ofsdk/storage-sync-client": "workspace:*",
     "@playwright/test": "^1.64.1",

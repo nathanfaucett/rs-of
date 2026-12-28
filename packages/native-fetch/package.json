@@ -45,7 +45,7 @@
     }
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.3",
+    "@biomejs/biome": "^2.6.12",
     "@types/benchmark": "^2.1.5",
     "@vitest/coverage-v8": "^4.1.10",
     "benchmark": "^2.1.4",

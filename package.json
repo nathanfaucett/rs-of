@@ -37,7 +37,7 @@
     "openapi:export": "cargo run -p unified-server --features independent-contracts --example export-openapi -- openapi && pnpm exec biome format --write openapi"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.3",
+    "@biomejs/biome": "^2.6.12",
     "@playwright/test": "^1.64.1",
     "portless": "^0.15.4",
     "turbo": "^2.11.14"

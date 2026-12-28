@@ -31,7 +31,7 @@
     "openapi": "node ../../scripts/generate-openapi-client.mjs storage"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.3",
+    "@biomejs/biome": "^2.6.12",
     "@openapitools/openapi-generator-cli": "2.41.0",
     "rolldown": "^1.1.5",
     "shx": "^0.4.0",

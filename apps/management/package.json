@@ -20,7 +20,7 @@
     "test": "vitest run --config vitest.unit.config.ts"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.3",
+    "@biomejs/biome": "^2.6.12",
     "@inlang/paraglide-js": "^2.21.0",
     "@standard-schema/spec": "^1.1.0",
     "@sveltejs/adapter-static": "^3.0.10",

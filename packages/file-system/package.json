@@ -23,7 +23,7 @@
     "format:fix": "biome format --write ."
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.3",
+    "@biomejs/biome": "^2.6.12",
     "shx": "^0.4.0",
     "typescript": "^5.9.3",
     "wasm-pack": "^0.13.0"

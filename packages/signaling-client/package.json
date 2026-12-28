@@ -16,7 +16,7 @@
     "lint": "biome check --error-on-warnings ."
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.3",
+    "@biomejs/biome": "^2.6.12",
     "typescript": "^5.9.3",
     "vitest": "4.1.10"
   }

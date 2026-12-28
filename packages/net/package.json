@@ -24,7 +24,7 @@
     "test": "playwright test"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.3",
+    "@biomejs/biome": "^2.6.12",
     "@playwright/test": "^1.64.1",
     "typescript": "^5.9.3",
     "wasm-pack": "^0.15.0"

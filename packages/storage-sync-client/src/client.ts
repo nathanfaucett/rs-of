@@ -229,10 +229,7 @@ export class SyncClient {
             backendReplicaId: message.backendReplicaId,
             sessionId: message.sessionId,
             maxFrameBytes: Math.min(message.maxFrameBytes + OWNER_FRAME_OVERHEAD, MAX_FRAME_BYTES),
-            maxSessionBytes:
-              message.maxSessionBytes < MAX_SESSION_BYTES
-                ? message.maxSessionBytes
-                : MAX_SESSION_BYTES,
+            maxSessionBytes: Math.min(message.maxSessionBytes, MAX_SESSION_BYTES),
           };
           if (usedBytes > result.maxSessionBytes)
             throw new Error("Sync session exceeds negotiated byte limit");

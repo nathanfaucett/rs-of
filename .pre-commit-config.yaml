@@ -15,7 +15,7 @@ repos:
         pass_filenames: false
       - id: biome-format
         name: Format TypeScript, Svelte, JSON, Markdown
-        entry: pnpm exec biome format --write
+        entry: pnpm format:fix
         language: system
         files: \.(ts|tsx|svelte|js|mjs|cjs|json|md)$
         pass_filenames: true

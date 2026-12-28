@@ -22,7 +22,7 @@
     "test:sync": "cargo build --locked -p unified-server && playwright test --config playwright.sync.config.ts"
   },
   "devDependencies": {
-    "@biomejs/biome": "^2.5.3",
+    "@biomejs/biome": "^2.6.12",
     "@ofsdk/storage-client": "workspace:*",
     "@playwright/test": "^1.64.1",
     "@sveltejs/adapter-static": "^3.0.10",
