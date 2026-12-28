@@ -697,9 +697,7 @@ async function addOfflineMealPhoto(page: Page, color: string, caption: string) {
     const png = await canvas.convertToBlob({ type: "image/png" });
     return Array.from(new Uint8Array(await png.arrayBuffer()));
   }, color);
-  const chooser = page.waitForEvent("filechooser");
-  await page.getByRole("button", { name: "Add image" }).click();
-  await (await chooser).setFiles({
+  await page.getByTestId("image-file-input").setInputFiles({
     name: "meal.png",
     mimeType: "image/png",
     buffer: Buffer.from(pixels),
@@ -772,9 +770,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     await page.getByRole("button", { name: "New Log" }).click();
     await page.getByRole("button", { name: /^Meals/ }).click();
     await page.getByRole("button", { name: "Add Entry" }).click();
-    const chooser = page.waitForEvent("filechooser");
-    await page.getByRole("button", { name: "Add image" }).click();
-    await (await chooser).setFiles({
+    await page.getByTestId("image-file-input").setInputFiles({
       name: "meal.png",
       mimeType: "image/png",
       buffer: Buffer.from(
