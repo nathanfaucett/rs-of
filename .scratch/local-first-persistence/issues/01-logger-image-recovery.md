@@ -16,9 +16,9 @@ Let Logger users resume interrupted image removal and tell which images can open
 
   > Production Chromium passed removal, restart while the root was locked, and cleanup after release. The focused store test also retries a path that was already retired.
 
-- [ ] An older Replica cannot restore the removed image after reconciliation. Cleanup stays in the workspace that queued it and leaves unrelated images readable.
+- [x] An older Replica cannot restore the removed image after reconciliation. Cleanup stays in the workspace that queued it and leaves unrelated images readable.
 
-  > The store fixture exchanges a removed attachment and a stale reference through SQL history.
+  > Focused Chromium store tests passed deletion and concurrent edit reconciliation, preservation of unrelated edits, and isolation of image paths across workspaces.
 
 - [ ] When records arrive before bytes, entries stay usable and Logger identifies pending content. A blocked root or failed read shows an actionable state. Cached content still opens offline. Combined completion requires both record and image exchange for the active target. Retired callbacks cannot change the active view.
 
@@ -28,9 +28,9 @@ Let Logger users resume interrupted image removal and tell which images can open
 
   > Direct Chromium pairing and real-Node image restore still need qualification.
 
-- [ ] Verify the documented SDK path from local open and consent through Resource binding, status, and awaited detach before close. Correct the File System metadata checkpoint and content receipt docs against the owner contract.
+- [x] Verify the documented SDK path from local open and consent through Resource binding, status, and awaited detach before close. Correct the File System metadata checkpoint and content receipt docs against the owner contract.
 
-  > The SDK browser suite covers SQL replacement and File System metadata and content exchange. The documented end-to-end teardown sequence still needs a public example check.
+  > The workspace example compiles against built declarations. SDK checks cover Resource binding, late status after login replacement, and awaited detach. The File System contract describes the metadata checkpoint and the receipt for each content exchange.
 
 ## Scope and evidence
 

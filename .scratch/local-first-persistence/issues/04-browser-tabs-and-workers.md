@@ -20,9 +20,9 @@ Refresh local SQL views after another tab or worker commits. Keep local records 
 
   > Logger exercises root contention and missed-wakeup recovery. Account isolation has focused store coverage.
 
-- [ ] In the unpacked Password Manager extension, verify worker suspension and wake, view refresh, and vault lock. An old notification cannot open a locked vault or affect an active workspace for another account.
+- [x] In the unpacked Password Manager extension, verify worker suspension and wake, view refresh, and vault lock. An old notification cannot open a locked vault or affect an active workspace for another account.
 
-  > The unpacked Chromium extension resumed after a real worker stop and rejected a stale vault binding after a switch. The stale wakeup and account-switch combination still needs qualification.
+  > Unpacked Chromium tests resumed after a real worker stop, refreshed two open views, kept the vault locked after a stale wakeup, and rejected a stale vault binding after a switch.
 
 - [x] Update and verify public notification and handle-lifetime examples. Correct the KV change notification contract to describe a wakeup and reread. Remove or correct fields that promise an incremental blob the stream does not provide. Keep caller-owned KV exchange distinct in the docs.
 
