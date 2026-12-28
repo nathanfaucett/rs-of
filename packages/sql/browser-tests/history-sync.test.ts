@@ -362,55 +362,97 @@ test("public history exchanges more than 1 MiB of manifest entries", async ({ pa
     const target = await window.sql.Database.open("large-manifest-target");
     const sourceClient = source.client();
     const targetClient = target.client();
-    const table = `items_${"x".repeat(1024)}`;
+    const tables = Array.from({ length: 11 }, (_, index) => `items_${index}_${"x".repeat(16384)}`);
     try {
-      await sourceClient.executeRaw(`CREATE TABLE ${table} (n INTEGER PRIMARY KEY)`);
-      for (let start = 0; start < 1100; start += 100) {
-        const values = Array.from({ length: 100 }, (_, index) => `(${start + index})`).join(",");
+      for (const [index, table] of tables.entries()) {
+        await sourceClient.executeRaw(`CREATE TABLE ${table} (n INTEGER PRIMARY KEY)`);
+        const values = Array.from({ length: 8 }, (_, row) => `(${index * 8 + row})`).join(",");
         await sourceClient.executeRaw(`INSERT INTO ${table} VALUES ${values}`);
       }
-      await sourceClient.executeRaw(`DELETE FROM ${table} WHERE n < 10`);
-      const sourceToTarget = new TransformStream<Uint8Array, Uint8Array>();
-      const targetToSource = new TransformStream<Uint8Array, Uint8Array>();
+      await sourceClient.executeRaw(`DELETE FROM ${tables[0]} WHERE n < 2`);
       let manifestBytes = 0;
       let largestFrame = 0;
-      const transport = (
-        read: ReadableStream<Uint8Array>,
-        write: WritableStream<Uint8Array>,
-        measure: boolean
-      ) => {
-        const reader = read.getReader();
-        const writer = write.getWriter();
-        return {
-          canApply: () => true,
-          send(frame: Uint8Array) {
-            if (measure && frame[0] === 2) manifestBytes += frame.length;
-            largestFrame = Math.max(largestFrame, frame.length);
-            return writer.write(frame);
-          },
-          async receive() {
-            const { value } = await reader.read();
-            if (!value) throw new Error("Peer closed");
-            return value;
-          },
+      let interrupted = false;
+      const exchange = async (interrupt: boolean) => {
+        const sourceToTarget = new TransformStream<Uint8Array, Uint8Array>();
+        const targetToSource = new TransformStream<Uint8Array, Uint8Array>();
+        const targetReader = sourceToTarget.readable.getReader();
+        const sourceReader = targetToSource.readable.getReader();
+        const abort = () => Promise.allSettled([targetReader.cancel(), sourceReader.cancel()]);
+        const transport = (
+          reader: ReadableStreamDefaultReader<Uint8Array>,
+          write: WritableStream<Uint8Array>,
+          sendingFromSource: boolean
+        ) => {
+          const writer = write.getWriter();
+          let receivedManifest = false;
+          return {
+            canApply: () => true,
+            send(frame: Uint8Array) {
+              if (!interrupt) {
+                if (sendingFromSource && frame[0] === 2) manifestBytes += frame.length;
+                largestFrame = Math.max(largestFrame, frame.length);
+              }
+              return writer.write(frame);
+            },
+            async receive() {
+              const { value } = await reader.read();
+              if (!value) throw new Error("Peer closed");
+              // Drop the second manifest frame after the receiver has accepted the first.
+              if (interrupt && !sendingFromSource && value[0] === 2) {
+                if (receivedManifest) {
+                  interrupted = true;
+                  await abort();
+                  throw new Error("Manifest transport interrupted");
+                }
+                receivedManifest = true;
+              }
+              return value;
+            },
+          };
         };
+        const peers = [
+          source.synchronizeHistory(
+            transport(sourceReader, sourceToTarget.writable, true),
+            "initiator"
+          ),
+          target.synchronizeHistory(
+            transport(targetReader, targetToSource.writable, false),
+            "responder"
+          ),
+        ];
+        try {
+          await Promise.all(peers);
+        } finally {
+          await abort();
+          await Promise.allSettled(peers);
+        }
       };
-      await Promise.all([
-        source.synchronizeHistory(
-          transport(targetToSource.readable, sourceToTarget.writable, true),
-          "initiator"
-        ),
-        target.synchronizeHistory(
-          transport(sourceToTarget.readable, targetToSource.writable, false),
-          "responder"
-        ),
-      ]);
-      const rows = await targetClient.executeRaw(`SELECT n FROM ${table} ORDER BY n`);
+
+      const before = String(await target.historyRevision());
+      const failure = await exchange(true).then(
+        () => false,
+        () => true
+      );
+      const unchanged = before === String(await target.historyRevision());
+      await targetClient.executeRaw("CREATE TABLE local_only (id INTEGER PRIMARY KEY)");
+      await targetClient.executeRaw("INSERT INTO local_only VALUES (1)");
+      const local = await targetClient.executeRaw("SELECT id FROM local_only");
+      await exchange(false);
+      const values: unknown[] = [];
+      for (const table of tables) {
+        const selected = await targetClient.executeRaw(`SELECT n FROM ${table} ORDER BY n`);
+        values.push(...selected[0].rows.map((row) => row[0]));
+      }
       return {
+        failure,
+        interrupted,
+        unchanged,
+        local: local[0].rows[0][0],
         manifestBytes,
         largestFrame,
-        rowCount: rows[0].rows.length,
-        first: rows[0].rows[0][0],
+        rowCount: values.length,
+        first: values[0],
         converged:
           String(await source.historyRevision()) === String(await target.historyRevision()),
       };
@@ -421,9 +463,13 @@ test("public history exchanges more than 1 MiB of manifest entries", async ({ pa
       target.close();
     }
   });
+  expect(result.failure).toBe(true);
+  expect(result.interrupted).toBe(true);
+  expect(result.unchanged).toBe(true);
+  expect(result.local).toEqual({ type: "integer", value: "1" });
   expect(result.manifestBytes).toBeGreaterThan(1024 * 1024);
   expect(result.largestFrame).toBeLessThanOrEqual(1024 * 1024);
-  expect(result.rowCount).toBe(1090);
-  expect(result.first).toEqual({ type: "integer", value: "10" });
+  expect(result.rowCount).toBe(86);
+  expect(result.first).toEqual({ type: "integer", value: "2" });
   expect(result.converged).toBe(true);
 });

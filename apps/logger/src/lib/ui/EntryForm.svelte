@@ -17,7 +17,7 @@ import {
   validateEntry,
 } from "$lib/domain";
 import type { NewAttachment } from "$lib/store/attachments";
-import type { EntryDraft, EntrySave } from "$lib/store/logger";
+import type { EntryDraft, EntrySave, LoggerStore } from "$lib/store/logger";
 import { instantToLocalInput, localInputToInstant } from "./datetime";
 import ImageInput from "./ImageInput.svelte";
 
@@ -44,14 +44,17 @@ let {
   initialUpdatedAt?: string;
   initialValues: EntryValues;
   existingAttachments: Map<string, Attachment>;
-  readAttachment: ReadAttachment;
+  readAttachment: LoggerStore["readAttachment"];
   submitLabel: string;
   onsubmit: (draft: EntryDraft) => Promise<void>;
   oncancel: () => void;
 } = $props();
 
 // The form captures the initial occurrence time and values once; edits are local draft state.
-const save: EntrySave = { expectedUpdatedAt: untrack(() => initialUpdatedAt) };
+const save: EntrySave = untrack(() => ({
+  expectedUpdatedAt: initialUpdatedAt,
+  expectedValues: initialValues,
+}));
 let occurredLocal = $state(untrack(() => instantToLocalInput(timeZone, initialOccurredAt)));
 let values = $state<EntryValues>(
   untrack(() => {

@@ -4855,6 +4855,31 @@ mod tests {
     }
 
     #[test]
+    fn rejects_out_of_order_manifest_batches() {
+        let frame = |row| {
+            let mut bytes = [row; 16];
+            bytes[6] = 0x70;
+            bytes[8] = 0x80;
+            let key = SyncKey::Row {
+                table: "entries".into(),
+                row: Uuid::from_bytes(bytes),
+            };
+            let manifest = SyncManifest::new(vec![(key, StateDigest::from_parts(&[], &[]))]);
+            postcard::to_allocvec(&SyncMessage::Manifest(manifest)).expect("encode manifest")
+        };
+        let mut transport = PullTransport {
+            inbound: vec![frame(2), frame(1)],
+            frames: Vec::new(),
+        };
+        let mut budget = super::ReceiveBudget::new(&super::SessionConfig::default());
+        let result = block_on(super::receive_manifest(&mut transport, 2, &mut budget));
+        assert!(matches!(
+            result,
+            Err(SyncError::Protocol(message)) if message == "manifest keys must increase"
+        ));
+    }
+
+    #[test]
     fn rejects_previous_protocol_version() {
         let message = SyncMessage::Hello(SyncHello {
             protocol_version: PROTOCOL_VERSION - 1,

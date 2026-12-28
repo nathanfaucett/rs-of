@@ -34,6 +34,12 @@ for (const [name, entry] of [
     `export * from "./node_modules/@ofsdk/kv/${module}";\n`
   );
 }
+const readme = await readFile("README.md", "utf8");
+const notificationExample = readme
+  .split("## Local change notifications")[1]
+  .match(/```ts\n([\s\S]*?)```/)?.[1];
+if (!notificationExample) throw new Error("Missing KV notification example");
+await writeFile(`${consumer}/notification.ts`, notificationExample);
 await writeFile(
   `${consumer}/check.ts`,
   `
@@ -77,4 +83,5 @@ run("pnpm", [
   "--lib",
   "ES2022,DOM,ESNext.Disposable",
   `${consumer}/check.ts`,
+  `${consumer}/notification.ts`,
 ]);

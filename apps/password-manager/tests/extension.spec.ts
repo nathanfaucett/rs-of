@@ -1225,6 +1225,20 @@ test("a profile resumes before a vault is selected and switches vaults without a
         vaultId: result.first.unlocked.id,
       })
     ).toEqual({ ok: false, error: "Vault session changed." });
+    const worker = await backgroundWorker(context, extensionId);
+    await worker.evaluate(() =>
+      chrome.runtime.sendMessage({ type: "session:changed" }).catch(() => {})
+    );
+    expect(await sessionBinding(reopened)).toEqual({
+      generation: result.selected.generation,
+      vaultId: result.selected.unlocked.id,
+    });
+    expect(
+      await readBoundSnapshot(reopened, {
+        generation: result.second.generation,
+        vaultId: result.second.unlocked.id,
+      })
+    ).toEqual({ ok: false, error: "Vault session changed." });
   } finally {
     await context.close();
   }

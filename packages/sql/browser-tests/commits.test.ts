@@ -74,6 +74,18 @@ test("offline tabs reread the same store after a commit or a missed wakeup", asy
   try {
     await writer.goto(url);
     await writer.waitForFunction(() => "sql" in window);
+    const notices: unknown[] = [];
+    await writer.exposeFunction("recordCommitNotice", (value: unknown) => notices.push(value));
+    await writer.evaluate(() => {
+      const record = (
+        window as Window & { recordCommitNotice: (value: unknown) => Promise<number> }
+      ).recordCommitNotice;
+      const post = BroadcastChannel.prototype.postMessage;
+      BroadcastChannel.prototype.postMessage = function (value: unknown) {
+        void record(value);
+        post.call(this, value);
+      };
+    });
     const write = (name: string, sql: string, rollback = false, silent = false) =>
       writer.evaluate(
         async ({ name, sql, rollback, silent }) => {
@@ -126,6 +138,8 @@ test("offline tabs reread the same store after a commit or a missed wakeup", asy
     expect(await page.locator("body").getAttribute("data-entries")).toBeNull();
     await write("shared", "INSERT INTO entries VALUES (1)");
     await expect(page.locator("body")).toHaveAttribute("data-entries", /"value":"1"/);
+    await expect.poll(() => notices.length).toBeGreaterThan(0);
+    expect(notices.every((notice) => notice === null)).toBe(true);
 
     await write("shared", "INSERT INTO entries VALUES (2)", false, true);
     await page.bringToFront();

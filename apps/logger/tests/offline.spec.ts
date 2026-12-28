@@ -26,12 +26,12 @@ const png = Buffer.from(
 
 test("signed-out startup reports readiness, not a reconnect", async ({ page, context }) => {
   await page.goto("/");
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   const reconnect = page.getByText("Back online", { exact: true });
   await expect(reconnect).toHaveCount(0);
 
   await context.setOffline(true);
-  await expect(page.getByText(/^Network is offline/)).toBeVisible();
+  await expect(page.getByText("Network offline", { exact: true })).toBeVisible();
   await context.setOffline(false);
   await expect(reconnect).toBeVisible();
 });
@@ -41,11 +41,11 @@ test("a user can create a Log and Entries fully offline and reload from the serv
   context,
 }) => {
   await page.goto("/");
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await expect(
     page.getByRole("status", { name: "Cloud sync: Local only", exact: true }).first()
   ).toBeVisible();
@@ -78,7 +78,7 @@ test("a user can create a Log and Entries fully offline and reload from the serv
 
 test("a blank Log supports entry edit and delete offline", async ({ page, context }) => {
   await page.goto("/");
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
@@ -114,7 +114,7 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   context,
 }) => {
   await page.goto("/");
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
@@ -162,7 +162,7 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   await expect(page.getByRole("dialog")).toHaveCount(0);
 
   await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
-  await expect(page.getByRole("img", { name: "Lunch salad" })).toBeVisible();
+  await expect(page.getByRole("img", { name: "Lunch salad", exact: true })).toHaveCount(1);
   await expect(page.getByText("Lunch salad", { exact: true })).toBeVisible();
   await expect(
     page.getByText("With avocado", { exact: true }).locator("xpath=self::p")
@@ -178,7 +178,9 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   const waiting = await context.newPage();
   await waiting.goto(page.url());
   await expect(waiting.getByText("With avocado", { exact: true }).first()).toBeVisible();
-  await expect(waiting.getByText("Waiting for image sync", { exact: false })).toBeVisible();
+  await expect(
+    waiting.getByText("Close other Logger tabs, then reload to open images")
+  ).toBeVisible();
   await expect(waiting.getByRole("img", { name: "Lunch salad" })).toHaveCount(0);
 
   // Edit the entry offline.
@@ -205,6 +207,93 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   await expect(waiting.getByText("No Entries Yet", { exact: true })).toBeVisible();
 });
 
+test("image retirement resumes after a restart with the File System root busy", async ({
+  page,
+  context,
+}) => {
+  await page.goto("/");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await context.setOffline(true);
+
+  await page.getByRole("button", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "Meals" }).click();
+  await expect(page.getByRole("heading", { name: "Meals" })).toBeVisible();
+  const logUrl = page.url();
+  for (const [caption, time] of [
+    ["Remove this image", "12:30"],
+    ["Keep this image", "13:30"],
+  ]) {
+    await page.getByRole("button", { name: "Add Entry" }).click();
+    await page.getByLabel("Date & Time").fill(`2026-06-15T${time}`);
+    await page.getByTestId("image-file-input").setInputFiles({
+      name: "meal.png",
+      mimeType: "image/png",
+      buffer: png,
+    });
+    await page.getByLabel("Image caption").fill(caption);
+    await page.getByRole("button", { name: "Save Entry" }).click();
+    await expect(page.getByRole("dialog")).toHaveCount(0);
+    await expect(page.getByRole("img", { name: caption, exact: true })).toBeVisible();
+  }
+
+  const waiting = await context.newPage();
+  await waiting.goto(logUrl);
+  await expect(waiting.getByText(/Close other Logger tabs/).first()).toBeVisible();
+  await openEntry(waiting, "Remove this image");
+  await deleteOpenEntry(waiting);
+  await expect(waiting.getByRole("dialog")).toHaveCount(0);
+  await expect(waiting.getByRole("button", { name: /Remove this image/ })).toHaveCount(0);
+  await waiting.getByRole("link", { name: "All Logs" }).click();
+  await expect(waiting.getByText(/Removing image content for 1 removed image/)).toBeVisible();
+  await expect(waiting.getByRole("link", { name: /Meals/ })).toBeVisible();
+
+  expect((await waiting.reload())?.fromServiceWorker()).toBe(true);
+  await expect(waiting.getByText(/Removing image content for 1 removed image/)).toBeVisible();
+  await page.close();
+  expect((await waiting.reload())?.fromServiceWorker()).toBe(true);
+  await expect(waiting.getByText(/Removing image content/)).toHaveCount(0);
+  await waiting.getByRole("link", { name: /Meals/ }).click();
+  await expect(waiting.getByRole("img", { name: "Keep this image", exact: true })).toBeVisible();
+  await expect(waiting.getByRole("button", { name: /Remove this image/ })).toHaveCount(0);
+});
+
+test("a stale draft cannot remove a photo added in another tab", async ({ page, context }) => {
+  await page.goto("/");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await context.setOffline(true);
+  await page.getByRole("button", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "Diary" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
+  await page.getByLabel("Date & Time").fill("2026-06-15T12:30");
+  await page.getByLabel("Entry", { exact: true }).fill("Original diary note");
+  await page.getByRole("button", { name: "Save Entry" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+
+  const stale = await context.newPage();
+  await stale.goto(page.url());
+  for (const tab of [page, stale]) {
+    await openEntry(tab, "Original diary note");
+    await tab.getByRole("dialog").getByRole("button", { name: "Edit" }).click();
+  }
+  await stale.getByLabel("Entry", { exact: true }).fill("Unsaved diary draft");
+  await page.getByTestId("image-file-input").setInputFiles({
+    name: "diary.png",
+    mimeType: "image/png",
+    buffer: png,
+  });
+  await page.getByLabel("Image caption").fill("New diary photo");
+  await page.getByRole("button", { name: "Save Changes" }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.getByRole("img", { name: "New diary photo", exact: true })).toBeVisible();
+
+  await stale.getByRole("button", { name: "Save Changes" }).click();
+  await expect(stale.getByText("This Entry changed. Open it again before editing.")).toBeVisible();
+  await expect(stale.getByLabel("Entry", { exact: true })).toHaveValue("Unsaved diary draft");
+  await expect(page.getByRole("img", { name: "New diary photo", exact: true })).toBeVisible();
+});
+
 // Chromium cannot launch a native camera. This check proves the browser capture
 // contract of the camera input and that a captured File follows the same path as
 // a selected File; physical Device qualification stays a manual check.
@@ -213,7 +302,7 @@ test("a camera-captured photo follows the same offline path as a selected photo"
   context,
 }) => {
   await page.goto("/");
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);

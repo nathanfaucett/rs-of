@@ -36,7 +36,6 @@ import { type Log, validateLog } from "$lib/domain/log";
 import {
   type NewAttachment,
   openAttachmentsFileSystem,
-  readAttachmentContent,
   retireAttachmentPath,
   writeAttachmentContent,
 } from "./attachments";
@@ -97,6 +96,7 @@ function addAttachmentId(
 /** One editor's save, scoped to its original workspace. */
 export interface EntrySave {
   expectedUpdatedAt?: string;
+  expectedValues?: EntryValues;
   store?: LoggerStore;
   id?: string;
   recover?: (draft: EntryDraft) => Promise<Entry>;
@@ -635,7 +635,13 @@ export class LoggerStore {
     if (draft.save?.recover) return draft.save.recover(draft);
     const existing = await this.getEntry(entryId);
     if (!existing) throw new Error(`Unknown Entry "${entryId}".`);
-    if (draft.save?.expectedUpdatedAt && draft.save.expectedUpdatedAt !== existing.updatedAt)
+    const { expectedUpdatedAt, expectedValues } = draft.save ?? {};
+    if (
+      (expectedUpdatedAt && expectedUpdatedAt !== existing.updatedAt) ||
+      (expectedValues &&
+        draftContent(existing.occurredAt, expectedValues) !==
+          draftContent(existing.occurredAt, existing.values))
+    )
       throw new Error("This Entry changed. Open it again before editing.");
     const fields = await this.getFields(existing.logId);
     return this.persistEntry(existing, existing.logId, draft, fields);
@@ -731,18 +737,32 @@ export class LoggerStore {
       JSON.stringify(scalarValues(existing.values)) !== JSON.stringify(nextScalars);
     const tx = await this.client.transaction();
     try {
+      const existingAttachments = existing
+        ? await tx.execute(
+            `SELECT * FROM attachments WHERE entry_id = ?
+             AND id NOT IN (SELECT id FROM attachment_deletion_intents)`,
+            decodeAttachment,
+            [text(entry.id)]
+          )
+        : [];
       if (existing) {
-        const current = await tx.execute("SELECT * FROM entries WHERE id = ?", decodeEntry, [
+        const [current] = await tx.execute("SELECT * FROM entries WHERE id = ?", decodeEntry, [
           text(entry.id),
         ]);
-        if (current[0]?.updatedAt !== existing.updatedAt)
+        const images = new Map<string, string[]>();
+        for (const { id, fieldId } of existingAttachments) {
+          const ids = images.get(fieldId) ?? [];
+          ids.push(id);
+          images.set(fieldId, ids);
+        }
+        if (
+          !current ||
+          current.updatedAt !== existing.updatedAt ||
+          draftContent(existing.occurredAt, existing.values) !==
+            draftContent(current.occurredAt, withImageValues(current.values, images))
+        )
           throw new Error("This Entry changed. Open it again before editing.");
       }
-      const existingAttachments = existing
-        ? await tx.execute("SELECT * FROM attachments WHERE entry_id = ?", decodeAttachment, [
-            text(entry.id),
-          ])
-        : [];
       const existingIds = new Set(existingAttachments.map(({ id }) => id));
       for (const id of referencedIds) {
         if (!newIds.has(id) && !existingIds.has(id)) {

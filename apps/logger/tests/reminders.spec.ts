@@ -72,7 +72,7 @@ async function saveSchedule(page: Page, time: string) {
 }
 
 async function createDiary(page: Page) {
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await page.goto("/");
   await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: /^Diary/ }).click();
@@ -243,7 +243,7 @@ const weekdayNames = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
 
 /** Create a Log from the Diary template and land on its history page. */
 async function openDiary(page: Page) {
-  await expect(page.getByText("Offline ready", { exact: true })).toBeVisible();
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await page.goto("/");
   await page.getByRole("button", { name: "New Log" }).click();
   await page.getByRole("button", { name: /^Diary/ }).click();

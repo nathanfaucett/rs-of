@@ -45,12 +45,10 @@ new generation. A stale write transaction fails commit with `kind: "rejected"`
 and publishes none of its writes. Start a fresh transaction before retrying.
 
 A commit deadline rejects with `CommitError` (a subclass of `Error` from this
-package), `kind: "timeout"`, and `outcome: "unknown"`. A `CommitError` with
-`outcome === "unknown"` means the caller must reread the stored value to determine
-what persisted. Do not assume rollback; the write may have completed. The browser
-can finish the commit after the deadline and notify subscribers in the same Wasm
-runtime. Reopen the database and compare the stored value with the intended value.
-Keep the draft and its key while the result remains uncertain. A read of the old
+package), `kind: "timeout"`, and `outcome: "unknown"`. The browser can finish
+the commit after the deadline and notify subscribers in the same Wasm runtime.
+Reopen the database and compare the stored value with the intended value. Keep
+the draft and its key while the result remains uncertain. A read of the old
 value while the write can still finish does not prove rollback.
 
 ## Browser synchronization
@@ -65,20 +63,50 @@ atomically.
 The caller supplies the transport, authorizes the peer, and schedules each session.
 The required synchronous `transport.canApply()` guard can stop sends and later applies. Omission rejects before transport use. Use `() => true` only for an explicit liveness-only decision. Close failed or
 cancelled transports to release any pending receive; committed batches are not rolled
-back. `syncChanges()` observes local durable commits, including incoming history.
-Read each event with `nextEvent()` or wait for one with `waitForChanges()`.
-Call `close()` to release the subscription. A pending `waitForChanges()` returns
-`false` when closed. `syncChanges()` delivers a wakeup signal, not an incremental record payload. Each event carries only a table and key hint; the caller must reread the stored value through a `Client` to determine what changed. The generation is local to the stream. Free each event after reading it. Use the caller-owned history exchange to reconcile with a peer. The subscription does not
-notify for writes from other Wasm runtimes, such as another tab or worker, or
-for writes that occur only on a remote peer. Callers schedule another session. After a possible missed write, run an
-explicit exchange to reconcile the full database. A fresh transaction can read
-externally committed values. The Storage SQL WebSocket is not a KV transport.
+back. Schedule a new exchange to reconcile after a possible missed write.
+
+## Local change notifications
+
+`syncChanges()` wakes callers after local durable commits in the same Wasm
+runtime, including incoming history applied there. Each event identifies a table
+and key to reread. Its generation is local to the stream. The event carries no
+value or history payload. For writes in another tab or worker, read current data
+in a fresh transaction. For peer reconciliation, schedule a caller-owned history
+exchange.
+
+```ts
+import { Database } from "@ofsdk/kv";
+
+async function rereadAfterCommit(name: string, key: string, signal: AbortSignal) {
+  const database = await Database.open(name);
+  const client = database.client();
+  const changes = database.syncChanges();
+  const close = () => changes.close();
+  signal.addEventListener("abort", close, { once: true });
+  try {
+    if (signal.aborted || !(await changes.waitForChanges())) return;
+    return await client.get(key);
+  } finally {
+    signal.removeEventListener("abort", close);
+    changes.close();
+    client.close();
+    database.close();
+  }
+}
+```
+
+Free each event after reading it. Close the subscription when observation ends.
+A pending `waitForChanges()` returns `false` when the subscription closes.
+Calls to `nextEvent()` and `waitForChanges()` must run one at a time.
+
+## SDK peer connections
 
 An approved SDK `PeerConnection` already satisfies `SyncTransport`. Pass it as
 `database.synchronizeHistory(connection, connection.role)`. The app selects the
 database and the connection
 scope. Close the connection after the exchange. Use a new connection to reconcile
 after offline writes or a restart; no change subscription is required.
+The Storage SQL WebSocket uses the SQL protocol.
 
 ## Build and checks
 
