@@ -178,7 +178,7 @@ test("a Meals Entry with an image, caption, edit, and delete works fully offline
   const waiting = await context.newPage();
   await waiting.goto(page.url());
   await expect(waiting.getByText("With avocado", { exact: true }).first()).toBeVisible();
-  await expect(waiting.getByText("Image content pending or unavailable")).toBeVisible();
+  await expect(waiting.getByText("Waiting for image sync", { exact: false })).toBeVisible();
   await expect(waiting.getByRole("img", { name: "Lunch salad" })).toHaveCount(0);
 
   // Edit the entry offline.

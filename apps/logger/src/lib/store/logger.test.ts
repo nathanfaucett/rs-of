@@ -1,4 +1,4 @@
-import { Database, Transaction } from "@ofsdk/sql";
+import { CommitError, Database, Transaction } from "@ofsdk/sql";
 import { expect, it, vi } from "vitest";
 import { attachmentPath } from "$lib/domain/attachment";
 import { getTemplate, instantiateTemplate } from "$lib/domain/templates";
@@ -571,5 +571,116 @@ it("keeps an Entry draft bound to its original workspace", async () => {
   } finally {
     first.close();
     second.close();
+  }
+});
+
+it("recovers a committed entry when commit result is lost", async () => {
+  const store = await LoggerStore.open();
+  try {
+    const { log } = await fixture(store);
+    const draft = { occurredAt, values: {}, newAttachments: [], save: {} };
+    // Spy on commit: call original to persist, then throw CommitError to simulate a lost result.
+    const originalCommit = Transaction.prototype.commit;
+    let intercepted = false;
+    const spy = vi.spyOn(Transaction.prototype, "commit").mockImplementation(async function (
+      this: Transaction
+    ) {
+      if (!intercepted) {
+        intercepted = true;
+        await originalCommit.call(this);
+        throw new CommitError(new Error("simulated lost completion"));
+      }
+      return originalCommit.call(this);
+    });
+    let entry;
+    try {
+      entry = await store.createEntry(log.id, draft);
+    } finally {
+      spy.mockRestore();
+    }
+    // The recover path should have returned the committed entry.
+    expect(entry).toBeDefined();
+    expect(entry.logId).toBe(log.id);
+    expect(draft.save?.id).toBeDefined();
+    expect(entry.id).toBe(draft.save?.id);
+    // Verify no duplicate was created.
+    const all = await store.listEntries(log.id);
+    expect(all.filter((e) => e.id === entry.id)).toHaveLength(1);
+    // Calling recover again with the same draft returns the same entry without duplicating.
+    const recovered = await draft.save?.recover?.({ ...draft });
+    expect(recovered?.id).toBe(entry.id);
+    expect((await store.listEntries(log.id)).filter((e) => e.id === entry.id)).toHaveLength(1);
+  } finally {
+    store.close();
+  }
+});
+
+it("recovers a committed entry with image when commit result is lost", async () => {
+  const store = await LoggerStore.open();
+  try {
+    const template = getTemplate("diary");
+    if (!template) throw new Error("Missing Diary template.");
+    const draftTemplate = instantiateTemplate(template, occurredAt, "UTC");
+    const { log, fields } = await store.createLog(
+      draftTemplate.log,
+      draftTemplate.fields.map((field) => ({ ...field, required: false }))
+    );
+    const image = fields.find((field) => field.kind === "image");
+    if (!image) throw new Error("Missing Diary image field.");
+    const id = crypto.randomUUID();
+    const path = attachmentPath(id, "image/webp");
+    const imageBytes = new Uint8Array([99, 42, 7]);
+    const draft = {
+      occurredAt,
+      values: { [image.id]: { kind: "image" as const, attachmentIds: [id] } },
+      newAttachments: [
+        {
+          attachment: {
+            id,
+            logId: log.id,
+            entryId: null,
+            fieldId: image.id,
+            path,
+            mediaType: "image/webp",
+            sizeBytes: imageBytes.length,
+            width: null,
+            height: null,
+            caption: null,
+            createdAt: occurredAt,
+          },
+          bytes: imageBytes,
+        },
+      ],
+      save: {},
+    };
+    const originalCommit = Transaction.prototype.commit;
+    let intercepted = false;
+    const spy = vi.spyOn(Transaction.prototype, "commit").mockImplementation(async function (
+      this: Transaction
+    ) {
+      if (!intercepted) {
+        intercepted = true;
+        await originalCommit.call(this);
+        throw new CommitError(new Error("simulated lost completion with image"));
+      }
+      return originalCommit.call(this);
+    });
+    let entry;
+    try {
+      entry = await store.createEntry(log.id, draft);
+    } finally {
+      spy.mockRestore();
+    }
+    expect(entry).toBeDefined();
+    expect(entry.id).toBe(draft.save?.id);
+    // The image bytes must still be accessible after the CommitError recover.
+    const result = await store.readAttachment(id);
+    expect(result?.status).toBe("local");
+    expect(result?.content).toBeDefined();
+    // Confirm no duplicate entry was created.
+    const all = await store.listEntries(log.id);
+    expect(all.filter((e) => e.id === entry.id)).toHaveLength(1);
+  } finally {
+    store.close();
   }
 });

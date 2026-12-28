@@ -45,10 +45,12 @@ new generation. A stale write transaction fails commit with `kind: "rejected"`
 and publishes none of its writes. Start a fresh transaction before retrying.
 
 A commit deadline rejects with `CommitError` (a subclass of `Error` from this
-package), `kind: "timeout"`, and `outcome: "unknown"`. The browser can finish
-the commit after the deadline and notify subscribers in the same Wasm runtime.
-Reopen the database and compare the stored value with the intended value. Keep
-the draft and its key while the result remains uncertain. A read of the old
+package), `kind: "timeout"`, and `outcome: "unknown"`. A `CommitError` with
+`outcome === "unknown"` means the caller must reread the stored value to determine
+what persisted. Do not assume rollback; the write may have completed. The browser
+can finish the commit after the deadline and notify subscribers in the same Wasm
+runtime. Reopen the database and compare the stored value with the intended value.
+Keep the draft and its key while the result remains uncertain. A read of the old
 value while the write can still finish does not prove rollback.
 
 ## Browser synchronization
@@ -66,7 +68,7 @@ cancelled transports to release any pending receive; committed batches are not r
 back. `syncChanges()` observes local durable commits, including incoming history.
 Read each event with `nextEvent()` or wait for one with `waitForChanges()`.
 Call `close()` to release the subscription. A pending `waitForChanges()` returns
-`false` when closed. Events identify a table and key to reread through the client. The generation is local to the stream. Free each event after reading it. Use the caller-owned history exchange to reconcile with a peer. The subscription does not
+`false` when closed. `syncChanges()` delivers a wakeup signal, not an incremental record payload. Each event carries only a table and key hint; the caller must reread the stored value through a `Client` to determine what changed. The generation is local to the stream. Free each event after reading it. Use the caller-owned history exchange to reconcile with a peer. The subscription does not
 notify for writes from other Wasm runtimes, such as another tab or worker, or
 for writes that occur only on a remote peer. Callers schedule another session. After a possible missed write, run an
 explicit exchange to reconcile the full database. A fresh transaction can read

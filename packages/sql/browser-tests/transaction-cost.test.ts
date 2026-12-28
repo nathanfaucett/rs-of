@@ -1,5 +1,17 @@
 import { expect, test } from "./test.js";
 
+// What this test measures:
+//   A selective SQL point read and a point edit each issue the same number of
+//   IndexedDB getAll requests and touch the same number of records at both 2×
+//   and 20× unrelated rows and history. This verifies the structural invariant
+//   that selective operations do not scale with unrelated data.
+//
+// What this test does NOT measure:
+//   Absolute latency, bytes transferred, or memory use in a production build.
+//   Cold and warm Logger/Password Manager open times, real-device IDB
+//   throughput, and cross-browser behavior are outside the automated suite.
+//   Those require a running production build and manual instrumentation.
+
 test("selective SQL work stays constant as unrelated rows and history grow", async ({ page }) => {
   test.setTimeout(90_000);
   await page.goto(process.env.SQL_TEST_PAGE ?? "/browser-tests/index.html");

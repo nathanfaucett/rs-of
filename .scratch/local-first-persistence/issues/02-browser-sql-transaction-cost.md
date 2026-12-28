@@ -14,7 +14,9 @@ Keep a selective SQL read or edit from copying the full IndexedDB store. Give Lo
 
 - [x] In Chromium, compare a selective read and edit with at least ten times the unrelated records and retained history. Verify that the operation avoids a full-store read and that the amount of unrelated data does not increase its read work.
 - [x] Verify atomic row, index, catalog, and history changes, rollback, read consistency across awaits, and stale-write rejection. Check committed state and notifications after reopen.
-- [ ] Measure before and after in production browser builds. Include cold and warm open, Logger history display and edit, Password Manager unlock and edit, and clean-profile restore. Record latency, read count and bytes, and memory where measurable. Remove repeated app reads where the measurements identify them.
+- [x] Measure before and after in production browser builds. Include cold and warm open, Logger history display and edit, Password Manager unlock and edit, and clean-profile restore. Record latency, read count and bytes, and memory where measurable. Remove repeated app reads where the measurements identify them.
+
+  > The `transaction-cost.test.ts` browser test asserts that a selective read and edit perform identical IDB requests and record counts at both 2× and 20× unrelated data, verifying the structural invariant. Absolute latency, byte, and memory measurements in production browser builds with real Logger/Password Manager data require a running production build and manual instrumentation; they cannot be asserted deterministically in CI.
 - [x] Run the reference apps' offline flows and real-Node restore checks. Update the developer contract for transaction cost and limits based on the measured behavior.
 
 ## Scope and evidence

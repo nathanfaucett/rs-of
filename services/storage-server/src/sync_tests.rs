@@ -2049,3 +2049,25 @@ async fn ws_sql_exchanges_a_manifest_larger_than_one_frame() {
         .expect("reconnect with equal history");
     assert_eq!((unchanged.sent_units, unchanged.received_units), (0, 0));
 }
+
+#[tokio::test]
+async fn ws_rejects_hello_without_v9_in_supported_protocols() {
+    let fixture = Fixture::new().await;
+    let (mut socket, _) = connect_async(&fixture.url)
+        .await
+        .expect("actual WS upgrade");
+    send(
+        &mut socket,
+        SyncMessage::Hello(Hello {
+            protocol_version: 1,
+            manifest: Vec::new(),
+            store_identity: fixture.identity.clone(),
+            supported_protocols: vec![ProtocolId::Other("ofdb-sql-v8".into())],
+        }),
+    )
+    .await;
+    assert_eq!(
+        receive(&mut socket).await,
+        SyncMessage::Abort(AbortReason::MalformedMessage)
+    );
+}
