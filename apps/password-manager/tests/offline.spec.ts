@@ -90,6 +90,27 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await page.getByRole("button", { name: "Offline note", exact: true }).click();
   await page.getByRole("button", { name: "Show Notes", exact: true }).click();
   await expect(page.getByText("Recovered edit", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Show Notes", exact: true }).click();
+  await page.getByLabel("Notes", { exact: true }).fill("Commit confirmed after lock");
+  await page.evaluate(failNextSave, {
+    database: "password-manager",
+    commit: true,
+    holdResult: true,
+  });
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.locator("html")).toHaveAttribute("data-test-commit-held", "true");
+  page.once("dialog", (dialog) => dialog.accept());
+  await page.getByRole("button", { name: "Lock vault" }).click();
+  await expect(page).toHaveURL("/");
+  await page.evaluate(() => window.dispatchEvent(new Event("release-test-commit")));
+  await expect(page.getByText("Commit confirmed after lock", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
+  await unlockProfile(page, password);
+  await page.getByRole("button", { name: "Offline vault", exact: true }).click();
+  await page.getByRole("button", { name: "Offline note", exact: true }).click();
+  await page.getByRole("button", { name: "Show Notes", exact: true }).click();
+  await expect(page.getByText("Commit confirmed after lock", { exact: true })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   const navigation = page.getByRole("navigation", { name: "Main navigation" });
   await expect(navigation.getByRole("link", { name: "Vault", exact: true })).toHaveAttribute(

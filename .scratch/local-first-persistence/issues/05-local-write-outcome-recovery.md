@@ -20,9 +20,9 @@ When an issued local write loses its result, let Logger and Password Manager con
 
   > Both production Chromium apps recover creates and edits after losing the commit result. Logger rejects edits from a stale image draft. Password Manager retains an uncertain draft. The store fixture verifies stable create identity and duplicate prevention.
 
-- [ ] Keep Logger image bytes while a pending commit can still reference them. Check the expected reference and revision before reporting the whole save as locally available. Verify that account changes and vault lock prevent stale recovery from changing the active view.
+- [x] Keep Logger image bytes while a pending commit can still reference them. Check the expected reference and revision before reporting the whole save as locally available. Verify that account changes and vault lock prevent stale recovery from changing the active view.
 
-  > Logger production Chromium checks image bytes after the lost commit result. The account and vault-lock cases require app-level qualification.
+  > Logger production Chromium checks image bytes after the lost commit result. Chromium pauses Logger’s recovery after the durable write, switches accounts, and confirms the image stays with the original account. Production Password Manager locks before the delayed result arrives, stays locked, and shows the saved edit after unlock.
 
 - [x] Document the public outcome, transaction consumption, and recovery steps. Compile the relevant examples against the built declarations and check the production Chromium flows.
 

@@ -468,8 +468,13 @@ export class LoggerStore {
     const rows = await this.client.execute("SELECT * FROM entries WHERE id = ?", decodeEntry, [
       text(entryId),
     ]);
-    const [entry] = await this.assembleEntries(rows);
-    return entry;
+    const [entry] = rows;
+    if (!entry) return undefined;
+    const images = new Map<string, Map<string, string[]>>();
+    for (const { id, fieldId } of await this.listAttachmentsForEntry(entryId)) {
+      addAttachmentId(images, entryId, fieldId, id);
+    }
+    return { ...entry, values: withImageValues(entry.values, images.get(entryId)) };
   }
 
   /** Fill in each Entry's image values from its live Attachment rows. */
@@ -993,23 +998,21 @@ export class LoggerStore {
 
   /** One read model for the history view: Log, fields, and all its records. */
   async readHistory(logId: string): Promise<LogHistory> {
-    const log = await this.requireLog(logId);
-    const [fields, entries, summaries, attachments, intents] = await Promise.all([
+    const [log, fields, entries, summaries, attachments] = await Promise.all([
+      this.requireLog(logId),
       this.getFields(logId),
       this.listEntryRows(logId),
       this.listSummaries(logId),
       this.client.execute(
-        "SELECT * FROM attachments WHERE log_id = ? ORDER BY created_at ASC, id ASC",
+        `SELECT * FROM attachments WHERE log_id = ?
+         AND id NOT IN (SELECT id FROM attachment_deletion_intents)
+         ORDER BY created_at ASC, id ASC`,
         decodeAttachment,
         [text(logId)]
       ),
-      this.listAttachmentDeletionIntents(),
     ]);
-    const removed = new Set(intents.map(({ id }) => id));
-    // A removed Attachment is never live, even while its row waits to be merged.
-    const live = attachments.filter(({ id }) => !removed.has(id));
     const byEntry = new Map<string, Map<string, string[]>>();
-    for (const { id, entryId, fieldId } of live) {
+    for (const { id, entryId, fieldId } of attachments) {
       if (entryId !== null) addAttachmentId(byEntry, entryId, fieldId, id);
     }
     return {
@@ -1020,7 +1023,7 @@ export class LoggerStore {
         values: withImageValues(entry.values, byEntry.get(entry.id)),
       })),
       summaries,
-      attachments: live,
+      attachments,
     };
   }
 }

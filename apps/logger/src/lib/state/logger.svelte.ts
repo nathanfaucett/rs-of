@@ -404,6 +404,8 @@ export class LogController {
     if (this.stopped || loggerState.store !== store)
       throw new Error("The Logger workspace changed.");
     await this.load();
+    if (this.stopped || loggerState.store !== store)
+      throw new Error("The Logger workspace changed.");
     return entry;
   }
 
@@ -413,6 +415,8 @@ export class LogController {
     if (this.stopped || loggerState.store !== store)
       throw new Error("The Logger workspace changed.");
     await this.load();
+    if (this.stopped || loggerState.store !== store)
+      throw new Error("The Logger workspace changed.");
     return entry;
   }
 

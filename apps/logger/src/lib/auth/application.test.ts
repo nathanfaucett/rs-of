@@ -1,6 +1,7 @@
 // @vitest-environment playwright
 
 import type { ApplicationSyncStatus, FileSystemSyncStatus, Identity } from "@ofsdk/sdk";
+import { CommitError, Transaction } from "@ofsdk/sql";
 import { mount, unmount } from "svelte";
 import { expect, it, vi } from "vitest";
 import { page } from "vitest/browser";
@@ -304,7 +305,7 @@ async function createLogWithImage(templateId: string) {
 }
 
 it("isolates logs and images across accounts while keeping local editing and clear account state", async () => {
-  const { loggerState } = await import("$lib/state/logger.svelte");
+  const { LogController, loggerState } = await import("$lib/state/logger.svelte");
   const { readAttachmentContent } = await import("$lib/store/attachments");
   const { default: Settings } = await import("../../routes/(app)/settings/+page.svelte");
 
@@ -372,16 +373,83 @@ it("isolates logs and images across accounts while keeping local editing and cle
       await unmount(signedOutSettings);
     }
 
-    // Account B sign-in: switches to isolated DB & FS, never attaches Account A's data.
-    sdk.onCallback = () =>
-      sdk.publishSession?.({
-        status: "authenticated",
-        generation: 11,
-        identity: identityB,
-        userName: "bob",
+    const oldStore = loggerState.store;
+    if (!oldStore) throw new Error("Missing Account A workspace");
+    const controller = new LogController(meals.log.id);
+    await controller.start();
+    const id = crypto.randomUUID();
+    const path = attachmentPath(id, "image/webp");
+    const occurredAt = "2026-06-16T12:00:00.000Z";
+    const recoveryStarted = Promise.withResolvers<void>();
+    const resumeRecovery = Promise.withResolvers<void>();
+    const commit = Transaction.prototype.commit;
+    const loseResult = vi
+      .spyOn(Transaction.prototype, "commit")
+      .mockImplementationOnce(async function (this: Transaction) {
+        await commit.call(this);
+        throw new CommitError(new Error("Commit result lost"));
       });
-    await application.handleSigninCallback(new URL("https://logger.test/callback?code=b"));
-    await expect.poll(() => sdk.attachFileSystem.mock.calls.length).toBe(2);
+    const read = oldStore.getEntry.bind(oldStore);
+    const holdRead = vi.spyOn(oldStore, "getEntry").mockImplementationOnce(async (entryId) => {
+      const entry = await read(entryId);
+      recoveryStarted.resolve();
+      await resumeRecovery.promise;
+      return entry;
+    });
+    const save = controller
+      .createEntry({
+        occurredAt,
+        values: { [meals.imageField.id]: { kind: "image", attachmentIds: [id] } },
+        save: {},
+        newAttachments: [
+          {
+            attachment: {
+              id,
+              path,
+              fieldId: meals.imageField.id,
+              logId: meals.log.id,
+              entryId: null,
+              mediaType: "image/webp",
+              sizeBytes: 1,
+              width: null,
+              height: null,
+              caption: null,
+              createdAt: occurredAt,
+            },
+            bytes: Uint8Array.of(37),
+          },
+        ],
+      })
+      .catch((error: unknown) => error);
+    try {
+      await Promise.race([
+        recoveryStarted.promise,
+        save.then(() => {
+          throw new Error("The old save did not reach recovery.");
+        }),
+      ]);
+      loseResult.mockRestore();
+      holdRead.mockRestore();
+
+      // Account B signs in while Account A's recovery is suspended.
+      sdk.onCallback = () =>
+        sdk.publishSession?.({
+          status: "authenticated",
+          generation: 11,
+          identity: identityB,
+          userName: "bob",
+        });
+      await application.handleSigninCallback(new URL("https://logger.test/callback?code=b"));
+      await expect.poll(() => sdk.attachFileSystem.mock.calls.length).toBe(2);
+      resumeRecovery.resolve();
+      expect(await save).toBeInstanceOf(Error);
+    } finally {
+      resumeRecovery.resolve();
+      loseResult.mockRestore();
+      holdRead.mockRestore();
+      controller.stop();
+    }
+    expect(await loggerState.store?.getAttachment(id)).toBeUndefined();
     expect(application.activeAccountLabel).toBe("bob");
     expect(application.accountSwitchNotice).toContain("alice");
     expect(loggerState.logs).toEqual([]);
@@ -426,6 +494,7 @@ it("isolates logs and images across accounts while keeping local editing and cle
     expect(loggerState.logs.map((log) => log.name)).toEqual(["Meals"]);
     expect((await loggerState.store?.readAttachment(photoA1.id))?.content).toBeDefined();
     expect((await loggerState.store?.readAttachment(photoA2.id))?.content).toBeDefined();
+    expect((await loggerState.store?.readAttachment(id))?.status).toBe("local");
     expect(await loggerState.store?.getAttachment(photoB1.id)).toBeUndefined();
     expect(await loggerState.store?.getAttachment(photoB2.id)).toBeUndefined();
     expect(await readAttachmentContent(photoB1.path, "logger-attachments")).toBeUndefined();
