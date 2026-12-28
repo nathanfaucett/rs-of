@@ -1,0 +1,20 @@
+{
+  "id": "FEAT-001",
+  "type": "chore",
+  "description": "Fix the Math.min bigint bug in packages/storage-sync-client/src/client.ts line ~232 and verify storage-sync-client tests pass",
+  "status": "completed",
+  "steps": [
+    "In packages/storage-sync-client/src/client.ts, find the line `maxSessionBytes: Math.min(message.maxSessionBytes, MAX_SESSION_BYTES)` (around line 232 in the attach result block). Both values are bigint, and Math.min does not accept bigint.",
+    "Replace `Math.min(message.maxSessionBytes, MAX_SESSION_BYTES)` with `message.maxSessionBytes < MAX_SESSION_BYTES ? message.maxSessionBytes : MAX_SESSION_BYTES`",
+    "Run `pnpm --filter './packages/storage-sync-client' check` or type check to verify no type errors"
+  ],
+  "acceptance_criteria": [
+    "The bigint Math.min call is replaced with the ternary comparison",
+    "No TypeScript type errors in packages/storage-sync-client"
+  ],
+  "verification": [
+    "Run `cd /home/nathan/code/rust/aicacia/of && /home/nathan/.local/share/pnpm/bin/pnpm --filter './packages/storage-sync-client' check` and confirm it passes (or note any pre-existing failures unrelated to the fix)"
+  ],
+  "blocked_reason": null,
+  "findings": "bigint Math.min fixed with ternary comparison; storage-sync-client type-check passes"
+}

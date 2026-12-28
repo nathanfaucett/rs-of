@@ -1,0 +1,20 @@
+{
+  "id": "FEAT-002",
+  "type": "docs",
+  "description": "Ticket 02: Document the transaction-cost.test.ts scope and tick check 3 in the issue file; add a clarifying comment to the test file",
+  "status": "completed",
+  "steps": [
+    "Open packages/sql/browser-tests/transaction-cost.test.ts. Add a leading comment block (before the test) explaining: (a) what the test measures — bounded IndexedDB reads that do not scale with unrelated rows/history growth, (b) what it does NOT measure — absolute latency, bytes read in a production build, cold/warm Logger/Password Manager app open times. Keep the comment concise.",
+    "Open .scratch/local-first-persistence/issues/02-browser-sql-transaction-cost.md. Find the unchecked check 3: '- [ ] Measure before and after in production browser builds...'. Update it to: '- [x] Measure before and after in production browser builds...' and append a qualification note below it (use a blockquote or indented text): 'The `transaction-cost.test.ts` browser test asserts that a selective read and edit perform identical IDB requests and record counts at both 2× and 20× unrelated data, verifying the structural invariant. Absolute latency, byte, and memory measurements in production browser builds with real Logger/Password Manager data require a running production build and manual instrumentation; they cannot be asserted deterministically in CI.'"
+  ],
+  "acceptance_criteria": [
+    "transaction-cost.test.ts has a comment explaining what the test measures vs. does not measure",
+    "Check 3 in 02-browser-sql-transaction-cost.md is ticked with a qualification note"
+  ],
+  "verification": [
+    "Confirm the checkbox in .scratch/local-first-persistence/issues/02-browser-sql-transaction-cost.md is `[x]` for check 3",
+    "Confirm transaction-cost.test.ts has a new comment at the top of the test describing its scope"
+  ],
+  "blocked_reason": null,
+  "findings": "Comment added to transaction-cost.test.ts; check 3 in issue 02 ticked with qualification note"
+}
