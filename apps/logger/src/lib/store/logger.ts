@@ -73,6 +73,19 @@ function withImageValues(
   return values;
 }
 
+function addAttachmentId(
+  byEntry: Map<string, Map<string, string[]>>,
+  entryId: string,
+  fieldId: string,
+  id: string
+): void {
+  const fields = byEntry.get(entryId) ?? new Map<string, string[]>();
+  byEntry.set(entryId, fields);
+  const ids = fields.get(fieldId) ?? [];
+  ids.push(id);
+  fields.set(fieldId, ids);
+}
+
 /** An Entry being created or edited, before persistence. */
 export interface EntryDraft {
   occurredAt: string;
@@ -410,12 +423,15 @@ export class LoggerStore {
    * never rewrites the Entry and a Concurrent edit cannot relive it.
    */
   async listEntries(logId: string): Promise<Entry[]> {
-    const rows = await this.client.execute(
+    return this.assembleEntries(await this.listEntryRows(logId));
+  }
+
+  private listEntryRows(logId: string): Promise<Entry[]> {
+    return this.client.execute(
       "SELECT * FROM entries WHERE log_id = ? ORDER BY occurred_at DESC, created_at DESC, id DESC",
       decodeEntry,
       [text(logId)]
     );
-    return this.assembleEntries(rows);
   }
 
   async getEntry(entryId: string): Promise<Entry | undefined> {
@@ -451,9 +467,7 @@ export class LoggerStore {
       const fieldId = row["field_id"];
       const id = row["id"];
       if (entryId?.type !== "text" || fieldId?.type !== "text" || id?.type !== "text") continue;
-      const fields = byEntry.get(entryId.value) ?? new Map<string, string[]>();
-      byEntry.set(entryId.value, fields);
-      fields.set(fieldId.value, [...(fields.get(fieldId.value) ?? []), id.value]);
+      addAttachmentId(byEntry, entryId.value, fieldId.value, id.value);
     }
     return byEntry;
   }
@@ -872,7 +886,7 @@ export class LoggerStore {
     const log = await this.requireLog(logId);
     const [fields, entries, summaries, attachments, intents] = await Promise.all([
       this.getFields(logId),
-      this.listEntries(logId),
+      this.listEntryRows(logId),
       this.listSummaries(logId),
       this.client.execute(
         "SELECT * FROM attachments WHERE log_id = ? ORDER BY created_at ASC, id ASC",
@@ -882,13 +896,21 @@ export class LoggerStore {
       this.listAttachmentDeletionIntents(),
     ]);
     const removed = new Set(intents.map(({ id }) => id));
+    // A removed Attachment is never live, even while its row waits to be merged.
+    const live = attachments.filter(({ id }) => !removed.has(id));
+    const byEntry = new Map<string, Map<string, string[]>>();
+    for (const { id, entryId, fieldId } of live) {
+      if (entryId !== null) addAttachmentId(byEntry, entryId, fieldId, id);
+    }
     return {
       log,
       fields,
-      entries,
+      entries: entries.map((entry) => ({
+        ...entry,
+        values: withImageValues(entry.values, byEntry.get(entry.id)),
+      })),
       summaries,
-      // A removed Attachment is never live, even while its row waits to be merged.
-      attachments: attachments.filter(({ id }) => !removed.has(id)),
+      attachments: live,
     };
   }
 }

@@ -346,14 +346,19 @@ for the shared contract.
 
 ## Local transaction support
 
-An explicit transaction reads one snapshot and sees its staged changes.
-Rollback discards those changes. A stale mutating transaction fails at commit.
+An explicit transaction reads at its starting revision and sees its staged
+changes across awaits. If a concurrent commit changes that revision, later
+storage reads can fail with a storage conflict. Start a fresh transaction to
+read again. Rollback discards staged changes. A stale mutating commit fails.
 A failed explicit commit returns `CommitError` with `outcome: "unknown"`.
 Check `kind` for the error category. After a timeout or lost completion,
 reopen and read committed state before retrying the mutation.
 
 Browser persistence is scoped to the origin and subject to quota and eviction.
-Transactions can load the full database into memory. Commit notifications are
+Transaction setup reads metadata only. SQL reads fetch the requested physical
+keys and ranges in pages of up to 128 records. Reads can still scan a catalog,
+load the retained history of a selected row, or scan rows for a broad query.
+There is no browser transaction byte or heap limit. Commit notifications are
 limited to one runtime. Native support and its limits are documented in the
 [SQL facade guide](../../db/sql/README.md#platform-limits).
 

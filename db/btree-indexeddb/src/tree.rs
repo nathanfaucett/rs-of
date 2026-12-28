@@ -25,52 +25,60 @@ impl ByteBTree {
         }
     }
 
-    fn pages<R>(
+    pub(crate) fn pages<R>(
         &self,
         range: R,
         revision: Option<u64>,
-    ) -> impl Stream<Item = BTreeResult<(Vec<u8>, Vec<u8>)>>
+    ) -> impl Stream<Item = BTreeResult<(Vec<u8>, Vec<u8>)>> + use<R>
     where
         R: RangeBounds<Vec<u8>> + Clone,
     {
-        stream::try_unfold(Some((range, None, revision)), async move |state| {
-            let Some((range, last, revision)) = state else {
-                return Ok(None);
-            };
-            let lower = last
-                .as_ref()
-                .map_or_else(|| range.start_bound(), Bound::Excluded);
-            let upper = range.end_bound();
-            if let (
-                Bound::Included(start) | Bound::Excluded(start),
-                Bound::Included(end) | Bound::Excluded(end),
-            ) = (lower, upper)
-                && (start > end
-                    || (start == end
-                        && !matches!((lower, upper), (Bound::Included(_), Bound::Included(_)))))
-            {
-                return Ok(None);
+        let tree = self.clone();
+        stream::try_unfold(Some((range, None, revision)), move |state| {
+            let tree = tree.clone();
+            async move {
+                let Some((range, last, revision)) = state else {
+                    return Ok(None);
+                };
+                let lower = last
+                    .as_ref()
+                    .map_or_else(|| range.start_bound(), Bound::Excluded);
+                let upper = range.end_bound();
+                if let (
+                    Bound::Included(start) | Bound::Excluded(start),
+                    Bound::Included(end) | Bound::Excluded(end),
+                ) = (lower, upper)
+                    && (start > end
+                        || (start == end
+                            && !matches!((lower, upper), (Bound::Included(_), Bound::Included(_)))))
+                {
+                    return Ok(None);
+                }
+                let (revision, page) = tree
+                    .database
+                    .range_page(&tree.table, lower, upper, revision)
+                    .await?;
+                if page.is_empty() {
+                    return Ok(None);
+                }
+                // The JS reader also uses this record limit.
+                let next = if page.len() == 128 {
+                    let (last, _) = page.last_key_value().expect("full range page");
+                    Some((range, Some(last.clone()), Some(revision)))
+                } else {
+                    None
+                };
+                Ok(Some((stream::iter(page.into_iter().map(Ok)), next)))
             }
-            let (revision, page) = self
-                .database
-                .range_page(&self.table, lower, upper, revision)
-                .await?;
-            if page.is_empty() {
-                return Ok(None);
-            }
-            // The JS reader also uses this record limit.
-            let next = if page.len() == 128 {
-                let (last, _) = page.last_key_value().expect("full range page");
-                Some((range, Some(last.clone()), Some(revision)))
-            } else {
-                None
-            };
-            Ok(Some((stream::iter(page.into_iter().map(Ok)), next)))
         })
         .try_flatten()
     }
 
-    async fn read(&self, key: &Vec<u8>, revision: Option<u64>) -> BTreeResult<Option<Vec<u8>>> {
+    pub(crate) async fn read(
+        &self,
+        key: &Vec<u8>,
+        revision: Option<u64>,
+    ) -> BTreeResult<Option<Vec<u8>>> {
         let (_, page) = self
             .database
             .range_page(
@@ -101,14 +109,11 @@ impl BTree<Vec<u8>, Vec<u8>> for ByteBTree {
     type Transaction = Transaction;
 
     async fn transaction(&self) -> BTreeResult<Transaction> {
-        Ok(Transaction {
-            tree: self.clone(),
-            revision: self
-                .database
-                .inspect_revision(core::convert::identity)
-                .await?,
-            changes: BTreeMap::new(),
-        })
+        let revision = self
+            .database
+            .inspect_revision(core::convert::identity)
+            .await?;
+        Ok(Transaction::at_revision(self.clone(), revision))
     }
 }
 
@@ -126,6 +131,37 @@ pub struct Transaction {
 }
 
 impl Transaction {
+    pub(crate) fn at_revision(tree: ByteBTree, revision: u64) -> Self {
+        Self {
+            tree,
+            revision,
+            changes: BTreeMap::new(),
+        }
+    }
+
+    pub(crate) fn append_changes(
+        self,
+        records: &Array,
+        invalidations: &mut Vec<StorageInvalidation>,
+    ) {
+        for (key, change) in self.changes {
+            if change.value == change.original {
+                continue;
+            }
+            let record = Array::new();
+            record.push(&self.tree.table.as_str().into());
+            record.push(&Uint8Array::from(key.as_slice()));
+            record.push(&change.value.map_or(JsValue::NULL, |bytes| {
+                Uint8Array::from(bytes.as_slice()).into()
+            }));
+            records.push(&record);
+            invalidations.push(StorageInvalidation::Key {
+                table: self.tree.table.clone(),
+                key,
+            });
+        }
+    }
+
     async fn stage(&mut self, key: Vec<u8>, value: Option<Vec<u8>>) -> BTreeResult<()> {
         if let Some(change) = self.changes.get_mut(&key) {
             change.value = value;
@@ -238,30 +274,12 @@ impl BTreeTransaction<Vec<u8>, Vec<u8>> for Transaction {
     }
 
     async fn commit(self) -> BTreeResult<()> {
-        let Self {
-            tree,
-            revision,
-            changes,
-        } = self;
+        let tree = self.tree.clone();
+        let revision = self.revision;
         tree.database.check_open()?;
         let records = Array::new();
         let mut invalidations = Vec::new();
-        for (key, change) in changes {
-            if change.value == change.original {
-                continue;
-            }
-            let record = Array::new();
-            record.push(&tree.table.as_str().into());
-            record.push(&Uint8Array::from(key.as_slice()));
-            record.push(&change.value.map_or(JsValue::NULL, |bytes| {
-                Uint8Array::from(bytes.as_slice()).into()
-            }));
-            records.push(&record);
-            invalidations.push(StorageInvalidation::Key {
-                table: tree.table.clone(),
-                key,
-            });
-        }
+        self.append_changes(&records, &mut invalidations);
         if invalidations.is_empty() {
             return Ok(());
         }

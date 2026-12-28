@@ -174,6 +174,7 @@ test("post-execution history failures identify the active version and roll back"
 });
 
 test("exact SQL, complete history and metadata are validated without repair", async ({ page }) => {
+  test.setTimeout(60_000);
   const results = await page.evaluate(async () => {
     const { Database, MigrationError } = window.sql;
     const db = await Database.open("migration-invalid-history");

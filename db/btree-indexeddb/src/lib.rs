@@ -9,7 +9,13 @@ mod platform;
 mod tree;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use database::{Database, Snapshot, Table};
+mod write_transaction;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use database::Database;
+
+#[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
+pub use write_transaction::WriteTransaction;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
 pub use tree::{ByteBTree, Transaction};

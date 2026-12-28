@@ -38,26 +38,24 @@ binary keys are never encoded as JavaScript strings. Revisions use BigInt inside
 native callbacks and checked u64 parsing in Rust, not imprecise JS numbers.
 Revision exhaustion is an error.
 
-`Database::snapshot()` loads metadata, table names, binary keys and values in
-one readonly native transaction. `Snapshot` provides owned table maps, creation,
-drop and rollback; all tables in a snapshot participate in **one** commit. The
-`ByteBTree` adapter uses this same staging for the existing byte BTree contract.
-No native transaction is kept alive across caller operations or awaits.
+`WriteTransaction` stages changes to multiple logical tables. `ByteBTree` stages
+changes to one logical table. Both record the revision at transaction start.
+Point and paged reads check that revision and merge staged changes. If a later
+commit prevents a read at the original revision, the read returns
+`BTreeError::Conflict`. No native transaction spans caller awaits.
 
 A mutating commit opens one readwrite transaction over all three physical stores.
 Its revision-success callback compares the persisted revision and queues the
-complete table/record diff and next revision while the transaction is active.
-Another tab/worker/connection with an old snapshot gets `BTreeError::Conflict`;
-there is no automatic retry or replay. Unchanged snapshots, net byte no-ops, and
-stale read-only commits do not write, advance revisions or publish invalidation.
+table and record changes and the next revision. A stale mutation returns
+`BTreeError::Conflict`. There is no automatic retry or replay. Net byte no-ops
+and read-only commits do not advance the revision or publish an invalidation.
 Rollback and dropping uncommitted staging do not issue persistence work.
-Table-drop invalidation is conservative, including drop/recreation in one batch.
 
 Request success is not commit success. The native `complete`/`abort` events settle
 the Promise. An independently scheduled local completion observer publishes
 successful committed invalidation and resolves the caller channel. Dropping the
 caller future cannot drop that observer, the connection or its outcome; only the
-issued persistence and its invalidation remain owned, not the Rust snapshot.
+observer retains only the issued persistence and its invalidation.
 Timeout/cancellation after issue does **not** establish rollback. Native abort,
 quota/access exceptions and version errors propagate without partial persistence.
 
@@ -67,15 +65,14 @@ these notifications. The persisted revision still protects their writes from
 stale commits. Incoming history that mutates local storage wakes listeners;
 unchanged exchanges do not. Reconcile explicitly for changes outside the runtime.
 
-## Initial cost and limits
+## Read cost and limits
 
-Every transaction starts by reading the **entire physical database**, including
-all logical tables and persisted history. Raw read/copy volume and memory scale
-with database size; ordered-map reconstruction adds O(N log N) CPU work. The
-initial implementation retains two Rust copies (base and staging) plus transient
-IndexedDB/JS materialization. Commits write only net differences, but building the
-diff also visits the snapshot. Selective sync does not imply selective physical
-reads. Incremental loading and finer conflict detection are deferred.
+Opening a transaction reads metadata only. A point read fetches one record.
+Range reads fetch at most 128 records per native request. Work depends on the
+ranges visited and bytes decoded. Broad queries, catalog reconstruction and
+history export can still visit many records. A physical table drop stages its
+record deletions. The page size limits record count per fetch. Each fetched
+record and the accumulated write set can still use substantial memory.
 
 Wasm linear memory capacity is not live or peak heap. Single-sample timings are
 not latency guarantees, minimum-stack claims, or release-build benchmarks.

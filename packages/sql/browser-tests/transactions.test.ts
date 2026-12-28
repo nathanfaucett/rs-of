@@ -24,7 +24,16 @@ test("atomic commit, rollback, stale writers and consumed handles survive page r
     const stale = await client.transaction();
     await stale.executeRaw("INSERT INTO items VALUES (4,'stale')");
     await client.executeRaw("INSERT INTO items VALUES (5,'winner')");
-    const snapshot = await stale.executeRaw("SELECT id FROM items ORDER BY id");
+    const staleRead = await client.transaction();
+    const snapshot = await staleRead.executeRaw("SELECT id FROM items ORDER BY id");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const repeated = await staleRead.executeRaw("SELECT id FROM items ORDER BY id");
+    await client.executeRaw("INSERT INTO items VALUES (6,'later')");
+    const readConflict = await staleRead.executeRaw("SELECT id FROM items ORDER BY id").then(
+      () => false,
+      (error) => error instanceof window.sql.SqlError && error.kind === "storage"
+    );
+    staleRead.close();
     const conflict = await stale.commit().then(
       () => undefined,
       (error) => ({
@@ -43,14 +52,23 @@ test("atomic commit, rollback, stale writers and consumed handles survive page r
     }
     client.close();
     db.close();
-    return { invisible, snapshot: snapshot[0].rows, conflict, consumed };
+    return {
+      invisible,
+      snapshot: snapshot[0].rows,
+      repeated: repeated[0].rows,
+      readConflict,
+      conflict,
+      consumed,
+    };
   });
   expect(before.invisible[0].rows).toEqual([]);
   expect(before.snapshot).toEqual([
     [{ type: "integer", value: "1" }],
     [{ type: "integer", value: "2" }],
-    [{ type: "integer", value: "4" }],
+    [{ type: "integer", value: "5" }],
   ]);
+  expect(before.repeated).toEqual(before.snapshot);
+  expect(before.readConflict).toBe(true);
   expect(before.conflict).toEqual({ typed: true, outcome: "unknown" });
   expect(before.consumed).toBe(3);
   await page.reload();
@@ -78,6 +96,10 @@ test("atomic commit, rollback, stale writers and consumed handles survive page r
       { type: "integer", value: "5" },
       { type: "text", value: "winner" },
     ],
+    [
+      { type: "integer", value: "6" },
+      { type: "text", value: "later" },
+    ],
   ]);
 });
 
@@ -91,7 +113,11 @@ for (const mode of ["throw", "abort"]) {
       const client = db.client();
       await client.executeRaw("CREATE TABLE items (id INTEGER PRIMARY KEY)");
       const tx = await client.transaction();
-      await tx.executeRaw("INSERT INTO items VALUES (1); INSERT INTO items VALUES (2)");
+      await tx.executeRaw(
+        "CREATE TABLE extra (id INTEGER PRIMARY KEY);" +
+          "CREATE INDEX items_lookup ON items (id);" +
+          "INSERT INTO extra VALUES (1); INSERT INTO items VALUES (1), (2)"
+      );
       window.faults.failNextCommit(mode);
       const failure = await tx.commit().then(
         () => undefined,
@@ -106,10 +132,12 @@ for (const mode of ["throw", "abort"]) {
       const reopened = await Database.open(`failure-${mode}`);
       const reader = reopened.client();
       try {
-        return {
-          failure,
-          rows: await reader.executeRaw("SELECT id FROM items"),
-        };
+        const rows = await reader.executeRaw("SELECT id FROM items");
+        // Both catalog changes must be available to make again after the failed commit.
+        await reader.executeRaw(
+          "CREATE TABLE extra (id INTEGER PRIMARY KEY); CREATE INDEX items_lookup ON items (id)"
+        );
+        return { failure, rows };
       } finally {
         reader.close();
         reopened.close();

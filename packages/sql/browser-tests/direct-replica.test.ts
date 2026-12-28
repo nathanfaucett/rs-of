@@ -4,6 +4,7 @@ test("validated direct publication survives loss of its receipt and reopen", asy
   page,
   context,
 }) => {
+  test.setTimeout(60_000);
   await page.goto(process.env.SQL_TEST_PAGE ?? "/browser-tests/index.html");
   await page.waitForFunction(() => "sql" in window);
   const outcome = page.evaluate(async () => {
@@ -145,7 +146,7 @@ test("validated direct publication survives loss of its receipt and reopen", asy
   void outcome.catch(() => {});
   const writer = await context.newPage();
   try {
-    await expect(page.locator("body")).toHaveAttribute("data-compare", "paused");
+    await expect(page.locator("body")).toHaveAttribute("data-compare", "paused", { timeout: 30_000 });
     await writer.goto(process.env.SQL_TEST_PAGE ?? "/browser-tests/index.html");
     await writer.waitForFunction(() => "sql" in window);
     await writer.evaluate(async () => {

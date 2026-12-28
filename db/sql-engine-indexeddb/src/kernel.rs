@@ -1,9 +1,9 @@
 use std::ops::Bound;
 
 use btree::{BTreeError, ChangeSubscription};
-use btree_indexeddb::{Database, Snapshot};
+use btree_indexeddb::{Database, WriteTransaction};
 use engine::{EngineError, EngineResult, Kernel, KernelTransaction};
-use futures::{Stream, stream};
+use futures::{Stream, StreamExt};
 
 #[derive(Clone, Debug)]
 pub struct IndexedDbKernel {
@@ -34,7 +34,7 @@ impl IndexedDbKernel {
 
 #[derive(Debug)]
 pub struct IndexedDbTransaction {
-    snapshot: Snapshot,
+    staged: WriteTransaction,
 }
 
 impl Kernel for IndexedDbKernel {
@@ -45,31 +45,24 @@ impl Kernel for IndexedDbKernel {
     }
 
     async fn transaction(&self) -> EngineResult<Self::Transaction> {
-        self.database
-            .snapshot()
+        WriteTransaction::begin(self.database.clone())
             .await
-            .map(|snapshot| IndexedDbTransaction { snapshot })
-            .map_err(EngineError::custom)
+            .map(|staged| IndexedDbTransaction { staged })
+            .map_err(storage_error)
     }
 }
 
 impl KernelTransaction for IndexedDbTransaction {
     async fn ensure_table(&mut self, table: &str) -> EngineResult<()> {
-        self.snapshot.create_table(table);
-        Ok(())
+        self.staged.ensure_table(table).await.map_err(storage_error)
     }
 
     async fn drop_table(&mut self, table: &str) -> EngineResult<()> {
-        self.snapshot.drop_table(table);
-        Ok(())
+        self.staged.drop_table(table).await.map_err(storage_error)
     }
 
     async fn get_bytes(&self, table: &str, key: &[u8]) -> EngineResult<Option<Vec<u8>>> {
-        Ok(self
-            .snapshot
-            .table(table)
-            .and_then(|table| table.get(key))
-            .cloned())
+        self.staged.get(table, key).await.map_err(storage_error)
     }
 
     fn scan_bytes<'a>(
@@ -84,34 +77,24 @@ impl KernelTransaction for IndexedDbTransaction {
         table: &'a str,
         range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
     ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + 'a {
-        stream::iter(
-            self.snapshot
-                .table(table)
-                .map(move |table| table.range(range))
-                .into_iter()
-                .flatten()
-                .map(|(key, value)| Ok((key.clone(), value.clone()))),
-        )
+        self.staged
+            .range(table, range)
+            .map(|row| row.map_err(storage_error))
     }
 
     async fn put_bytes(&mut self, table: &str, key: Vec<u8>, value: Vec<u8>) -> EngineResult<()> {
-        self.snapshot.create_table(table);
-        self.snapshot
-            .table_mut(table)
-            .expect("created logical table")
-            .insert(key, value);
-        Ok(())
+        self.staged
+            .put(table, key, value)
+            .await
+            .map_err(storage_error)
     }
 
     async fn remove_bytes(&mut self, table: &str, key: &[u8]) -> EngineResult<Option<Vec<u8>>> {
-        Ok(self
-            .snapshot
-            .table_mut(table)
-            .and_then(|table| table.remove(key)))
+        self.staged.remove(table, key).await.map_err(storage_error)
     }
 
     async fn commit(self) -> EngineResult<()> {
-        self.snapshot.commit().await.map_err(commit_error)
+        self.staged.commit().await.map_err(storage_error)
     }
 
     async fn commit_checked<Q, U, E>(self, check: Q) -> Result<(), E>
@@ -126,12 +109,11 @@ impl KernelTransaction for IndexedDbTransaction {
     }
 
     async fn rollback(self) -> EngineResult<()> {
-        self.snapshot.rollback();
         Ok(())
     }
 }
 
-fn commit_error(error: BTreeError) -> EngineError {
+fn storage_error(error: BTreeError) -> EngineError {
     match error {
         BTreeError::Conflict => EngineError::TransactionConflict,
         other => EngineError::custom(other),
