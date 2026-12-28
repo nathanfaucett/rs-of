@@ -24,7 +24,7 @@ Keep a selective SQL read or edit from copying the full IndexedDB store. Give Lo
 
 - [ ] Run the reference apps' offline flows and real-Node restore checks. Update the developer contract for transaction cost and limits based on the measured behavior.
 
-  > Local app flows have focused coverage. Real-Node restore still needs qualification on the rebased branch.
+  > Both production offline suites and the Password Manager real-Node restart and restore passed. Logger restored the photo after interrupted SQL and image transfers. Its follow-up check for combined status after a foreground change still fails.
 
 ## Scope and evidence
 

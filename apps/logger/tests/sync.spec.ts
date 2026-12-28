@@ -906,6 +906,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     await receiver.clock.fastForward(60_000);
     const unchangedResponse = await unchanged;
     expect(unchangedResponse.ok()).toBe(true);
+    const unchangedWatermark = await unchangedResponse.text();
     expect((await receiver.context().request.get(unchangedResponse.url())).status()).toBe(401);
     expect(fileExchanges).toBe(0);
 
@@ -923,7 +924,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     await receiver.clock.fastForward(60_000);
     const changedResponse = await changed;
     expect(changedResponse.ok()).toBe(true);
-    expect(await changedResponse.text()).not.toEqual(await unchangedResponse.text());
+    expect(await changedResponse.text()).not.toEqual(unchangedWatermark);
     const foregroundImage = receiver.getByRole("img", { name: caption, exact: true });
     await expect(foregroundImage).toBeVisible();
     expect(fileExchanges).toBeGreaterThan(0);

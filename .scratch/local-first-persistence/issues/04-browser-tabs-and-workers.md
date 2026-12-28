@@ -16,9 +16,9 @@ Refresh local SQL views after another tab or worker commits. Keep local records 
 
   > The public Chromium SQL test uses two offline tabs and checks scoped wakeups, absent payloads, rollback, unchanged writes, and resume after a missed notice.
 
-- [ ] In Logger, verify offline record refresh, root contention, release after admitted work, retry, and account isolation. Keep one File System root owner and allow records to remain usable while images wait.
+- [x] In Logger, verify offline record refresh, root contention, release after admitted work, retry, and account isolation. Keep one File System root owner and allow records to remain usable while images wait.
 
-  > Logger exercises root contention and missed-wakeup recovery. Account isolation has focused store coverage.
+  > Production Chromium covers root contention, offline record refresh on resume, and image access after the owner closes. Focused Chromium tests verify admitted reads finish during close and account workspaces keep their records and images separate.
 
 - [x] In the unpacked Password Manager extension, verify worker suspension and wake, view refresh, and vault lock. An old notification cannot open a locked vault or affect an active workspace for another account.
 
@@ -30,4 +30,4 @@ Refresh local SQL views after another tab or worker commits. Keep local records 
 
 ## Scope and evidence
 
-Use scoped local SQL wakeups and existing browser lifecycle events. Preserve IndexedDB revision checks, exclusive File System ownership, and stored and wire formats. Current SQL notices stay in one WASM runtime and File System roots already use exclusive Web Locks. This ticket covers context handoff. Ticket 01 can use the existing busy state without waiting for it.
+Use scoped local SQL wakeups and existing browser lifecycle events. Preserve IndexedDB revision checks, exclusive File System ownership, and stored and wire formats. SQL wakeups reach shared browser storage across tabs and workers. File System roots use exclusive Web Locks. This ticket covers context handoff. Ticket 01 can use the existing busy state without waiting for it.
