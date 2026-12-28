@@ -135,28 +135,37 @@ class LoggerState {
       fileSystemName: target.fileSystemName,
     });
     let changedWhileOpening = false;
-    const unsubscribe = store.onChange(() => {
-      if (this.store === store) void this.refresh();
-      else changedWhileOpening = true;
+    const earlyUnsubscribe = store.onChange(() => {
+      changedWhileOpening = true;
     });
     try {
       await this.loadSnapshot(store);
     } catch (cause) {
-      unsubscribe();
+      earlyUnsubscribe();
       store.close();
       throw cause;
     }
+    earlyUnsubscribe();
     this.store = store;
     this.workspace = target;
-    this.unsubscribe = store.onChange(async () => {
-      await this.refresh();
-      if (this.store === store && this.pendingImageCleanup > 0) await this.retryImageCleanup();
-    });
-    if (changedWhileOpening) {
-      void this.refresh().then(async () => {
-        if (this.store === store && this.pendingImageCleanup > 0) await this.retryImageCleanup();
+    let commit = 0;
+    const triggerRefresh = (pending: number) => {
+      void this.enqueue(async () => {
+        if (this.store !== store || pending !== commit) return;
+        try {
+          await this.refresh();
+          if (this.store === store && this.pendingImageCleanup > 0) await this.retryImageCleanup();
+        } catch (cause) {
+          if (this.store === store && pending === commit) {
+            this.error = message(cause, "Could not refresh local Logger data.");
+          }
+        }
       });
-    }
+    };
+    this.unsubscribe = store.onChange(() => {
+      triggerRefresh(++commit);
+    });
+    if (changedWhileOpening) triggerRefresh(++commit);
     this.ready = true;
     this.error = null;
     for (const listener of this.listeners) listener();
@@ -184,6 +193,7 @@ class LoggerState {
       store.pendingAttachmentDeletions(),
     ]);
     if (this.store !== store) return;
+    this.error = null;
     this.logs = logs;
     this.logStats = logStats;
     this.pendingImageCleanup = pendingImageCleanup;
