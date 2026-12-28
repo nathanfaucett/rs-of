@@ -38,6 +38,7 @@ class LoggerState {
   groupingOverrides = $state<Record<string, Grouping | undefined>>({});
   /** Removals whose image content is not yet retired. */
   pendingImageCleanup = $state(0);
+  imageCleanupError = $state<string | null>(null);
 
   private transition: Promise<unknown> = Promise.resolve();
   private unsubscribe: (() => void) | undefined;
@@ -57,6 +58,7 @@ class LoggerState {
     this.logStats = new Map();
     this.groupingOverrides = {};
     this.pendingImageCleanup = 0;
+    this.imageCleanupError = null;
     this.error = null;
     for (const listener of this.listeners) listener();
   }
@@ -140,7 +142,10 @@ class LoggerState {
     }
     this.store = store;
     this.workspace = target;
-    this.unsubscribe = store.onChange(() => void this.refresh());
+    this.unsubscribe = store.onChange(async () => {
+      await this.refresh();
+      if (this.store === store && this.pendingImageCleanup > 0) await this.retryImageCleanup();
+    });
     this.ready = true;
     this.error = null;
     for (const listener of this.listeners) listener();
@@ -179,14 +184,17 @@ class LoggerState {
    * removal committed on another device arrives with its intent.
    */
   async retryImageCleanup(): Promise<void> {
-    if (!this.store) return;
+    const store = this.store;
+    if (!store) return;
     try {
-      await this.store.retryAttachmentDeletions();
-      this.error = null;
+      await store.retryAttachmentDeletions();
+      if (this.store === store) this.imageCleanupError = null;
     } catch (cause) {
-      this.error = message(cause, "Image cleanup is incomplete. Reload Logger to try again.");
+      if (this.store === store) {
+        this.imageCleanupError = message(cause, "Image cleanup is incomplete.");
+      }
     } finally {
-      await this.refresh();
+      if (this.store === store) await this.refresh();
     }
   }
 

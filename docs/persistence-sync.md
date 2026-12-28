@@ -64,4 +64,59 @@ Use a fresh channel for another round. Lost admission prevents later guarded app
 4. **Attach after sign-in and consent.** Use the open persistent handle for `sdk.attachSqlDatabase({ database, records, validate })`. The SDK resolves its name in the verified User/Application namespace unless you supply a known `resourceId`. See [named SQL sync](../packages/sdk/README.md#named-sql-sync). The SDK supplies authorized sessions and receipts. SQL owns staging, guarded publication, and reconciliation. For account-free sync, use the separate approved [direct-peer path](../packages/sdk/direct-peer-transport.md); do not replace app-specific restore or validation with the bare exchange above.
 5. **Stop before closing.** Await the attachment's `detach()` before closing the database. Sign-out or login replacement retires the attachment; it does not delete the local store. The File System attachment is the same shape: `sdk.attachFileSystem({ fileSystem, onSync })` runs its own first exchange and wakes on local writes through `FileSystem.onMetadataChange`, and `watchFileSystemSync` does the same for approved direct peers. `onSync` refreshes image reads; no application wake call is needed.
 
+The following example opens the paired stores for a workspace. Call
+`startSync` only after sign-in and consent. Keep the local names mapped to the
+same User, Application, and Resources when you reopen them. Supply your app's
+schema and validation before sharing its records.
+
+```ts
+import { FileSystem } from "@ofsdk/file-system";
+import type { ApplicationSdk } from "@ofsdk/sdk";
+import { Database } from "@ofsdk/sql";
+
+async function openWorkspace(
+  sdk: ApplicationSdk,
+  localName: string,
+  peerId: string,
+  readLocal: (database: Database, files: FileSystem) => void,
+  report: (part: "images", status: string) => void
+) {
+  const database = await Database.open(localName);
+  const files = await FileSystem.open(`${localName}-images`, { peerId });
+  const refresh = () => readLocal(database, files);
+  const unsubscribe = database.onCommit(refresh);
+  refresh();
+
+  async function startSync() {
+    const records = sdk.attachSqlDatabase({ database, creationKey: "records" });
+    try {
+      const images = sdk.attachFileSystem({
+        fileSystem: files,
+        name: "images",
+        onStatus: ({ status }) => report("images", status),
+        onSync: refresh,
+      });
+      return async () => {
+        await Promise.all([records.detach(), images.detach()]);
+      };
+    } catch (error) {
+      await records.detach();
+      throw error;
+    }
+  }
+
+  function close() {
+    unsubscribe();
+    files.close();
+    database.close();
+  }
+
+  return { startSync, close };
+}
+```
+
+Configure the SDK's `onSyncStatus` when you create it to observe record sync.
+Await `startSync()` to get the stop function. Then await that function before calling
+`close`.
+
 See [Logger](../apps/logger/README.md) and [Password Manager](../apps/password-manager/README.md) for the reference workflows.

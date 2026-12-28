@@ -621,6 +621,25 @@ devices(
     await expect(second.getByRole("img", { name: "Shared meal photo" })).toBeVisible({
       timeout: 60_000,
     });
-    await expect(second.getByText("Image content pending or unavailable")).toHaveCount(0);
+    await expect(second.getByText("Waiting for image sync")).toHaveCount(0);
+    await expect(second.getByRole("status", { name: "Direct sync: Synced" })).toBeVisible({
+      timeout: 60_000,
+    });
+
+    // Reconnect a Replica that still has the image after its removal on the first Device.
+    const historyUrl = second.url();
+    await second.goto("about:blank");
+    await first.getByRole("img", { name: "Shared meal photo" }).click();
+    await first.getByRole("dialog").getByRole("button", { name: "Delete", exact: true }).click();
+    await first
+      .getByRole("dialog")
+      .getByRole("button", { name: "Delete entry", exact: true })
+      .click();
+    await expect(first.getByText("No Entries Yet", { exact: true })).toBeVisible();
+    await second.goto(historyUrl);
+    await expect(second.getByText("No Entries Yet", { exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(first.getByRole("img", { name: "Shared meal photo" })).toHaveCount(0);
   }
 );

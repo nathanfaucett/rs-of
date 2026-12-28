@@ -76,10 +76,16 @@ FUSE.
 ## Signed-in Storage synchronization
 
 Attach one File System with `ApplicationSdk.attachFileSystem`. The File System
-selects current Content Revisions after metadata exchange. The attachment keeps
-a checkpoint in memory and advances it after content transfer completes. Call
-`verify()` on the attachment to check all current revisions in the next round.
-A new attachment or a gap in the change log also checks all current revisions.
+selects current Content Revisions after metadata exchange. Storage returns a
+single-use metadata checkpoint after metadata publication. The attachment keeps
+it in memory and can reuse it on the next metadata round even if a file transfer
+fails. An interrupted metadata exchange discards the checkpoint. The local
+content cursor advances only after the selected transfers complete. Call
+`verify()` to reconcile without a checkpoint and check all current revisions.
+
+An upload completes when Storage sends binary byte 0 after it confirms the
+revision is local. A download sends byte 0 after the browser publishes the
+validated revision locally. These receipts apply to one file session.
 
 ## Build and checks
 

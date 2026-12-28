@@ -6,12 +6,10 @@
  */
 import { cn } from "@ofsdk/ui";
 import type { Attachment, Entry, Field as FieldDef } from "$lib/domain";
+import type { LoggerStore } from "$lib/store/logger";
 import AttachmentImage from "./AttachmentImage.svelte";
 import { entryValueText } from "./entry-value";
 
-type ReadAttachment = (
-  id: string
-) => Promise<{ attachment: Attachment; content: Blob | undefined } | undefined>;
 
 let {
   entry,
@@ -26,7 +24,7 @@ let {
   entry: Entry;
   fields: FieldDef[];
   attachments: Map<string, Attachment>;
-  readAttachment: ReadAttachment;
+  readAttachment: LoggerStore["readAttachment"];
   /** An image grid already shows the images, so a tile's values can skip them. */
   withImages?: boolean;
   enlargeImages?: boolean;

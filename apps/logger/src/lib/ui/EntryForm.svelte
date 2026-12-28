@@ -17,13 +17,10 @@ import {
   validateEntry,
 } from "$lib/domain";
 import type { NewAttachment } from "$lib/store/attachments";
-import type { EntryDraft } from "$lib/store/logger";
+import type { EntryDraft, LoggerStore } from "$lib/store/logger";
 import { instantToLocalInput, localInputToInstant } from "./datetime";
 import ImageInput from "./ImageInput.svelte";
 
-type ReadAttachment = (
-  id: string
-) => Promise<{ attachment: Attachment; content: Blob | undefined } | undefined>;
 
 let {
   logId,
@@ -45,7 +42,7 @@ let {
   initialOccurredAt: string;
   initialValues: EntryValues;
   existingAttachments: Map<string, Attachment>;
-  readAttachment: ReadAttachment;
+  readAttachment: LoggerStore["readAttachment"];
   submitLabel: string;
   onsubmit: (draft: EntryDraft) => Promise<void>;
   oncancel: () => void;

@@ -860,9 +860,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     await photoProfile.page.getByRole("link", { name: /^Meals/ }).click();
     const restoredImage = photoProfile.page.getByRole("img", { name: "Attachment", exact: true });
     try {
-      await expect(
-        photoProfile.page.getByText("Image content pending or unavailable")
-      ).toBeVisible();
+      await expect(photoProfile.page.getByText("Waiting for image sync")).toBeVisible();
       await expect.poll(() => downloadBlocked).toBe(true);
       await expect(
         photoProfile.page.getByRole("status", { name: "Cloud sync: Syncing…", exact: true }).first()

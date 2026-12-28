@@ -38,11 +38,15 @@ transfer in batches of up to four sessions. The sessions in a batch share one
 in-flight token exchange. Storage checks authorization for each socket and
 keeps separate revision checks and acknowledgments for each file.
 Each session streams bounded frames. A steady round with no changed entries
-opens no content sockets. A failed round keeps the previous checkpoint. On browser reopen
-the attachment rebuilds work from current metadata. Logger supplies one File
-System handle and has no file transfer queue. The attachment uses the existing
-revision checks and publication receipts. Persisted data and wire formats are
-unchanged.
+opens no content sockets. Storage sends a binary frame containing the UTF-8
+UUID checkpoint after metadata publication. It is single-use and scoped to the
+same subject and Replica. A missing, evicted, or consumed checkpoint falls
+back to full metadata reconciliation. The browser retains a received checkpoint
+across a content-transfer failure and discards it if metadata exchange fails.
+The browser acknowledges its local content cursor only after transfers succeed.
+Storage sends binary byte 0 after upload publication or confirmation that the
+current revision is already local. The browser sends binary byte 0 after local
+download publication.
 
 This is not the remote file operation socket and does not require Device Selection. Logger's real-Node Chromium checks cover clean restore, offline additions, and a photo corpus larger than 100 MiB. They do not qualify native File System replication, background delivery, or other browsers.
 

@@ -28,7 +28,7 @@ import { type Log, validateLog } from "$lib/domain/log";
 
 import {
   type NewAttachment,
-  readAttachmentContent,
+  openAttachmentsFileSystem,
   retireAttachmentPath,
   writeAttachmentContent,
 } from "./attachments";
@@ -118,6 +118,7 @@ export class LoggerStore {
   private readonly client: Client;
   private readonly attachmentsName: string;
   private closed: boolean = false;
+  private imageCleanup: Promise<void> | undefined;
   private readonly pendingAttachments = new Set<Promise<unknown>>();
 
   private constructor(db: Database, client: Client, attachmentsName: string) {
@@ -459,7 +460,9 @@ export class LoggerStore {
 
   async listAttachmentsForEntry(entryId: string): Promise<Attachment[]> {
     return this.client.execute(
-      "SELECT * FROM attachments WHERE entry_id = ? ORDER BY created_at ASC, id ASC",
+      `SELECT * FROM attachments WHERE entry_id = ?
+       AND id NOT IN (SELECT id FROM attachment_deletion_intents)
+       ORDER BY created_at ASC, id ASC`,
       decodeAttachment,
       [text(entryId)]
     );
@@ -483,29 +486,39 @@ export class LoggerStore {
   }
 
   /**
-   * Complete the image half of a committed removal. Removal wins: a row that a
-   * Concurrent replica kept for an intended id is removed, then the immutable
-   * path is retired, and only a retired path clears its intent. A failure keeps
-   * the intent and is reported, so retry is possible and never silent.
+   * Retire immutable paths before acknowledging their removal in SQL.
+   * A failure keeps the intent so cleanup can resume in this workspace.
    */
-  async retryAttachmentDeletions(): Promise<void> {
-    const intents = await this.listAttachmentDeletionIntents();
-    if (intents.length === 0) return;
-    const failures: string[] = [];
-    for (const intent of intents) {
-      try {
-        await this.retireAttachment(intent);
-      } catch (cause) {
-        failures.push(intent.path, cause instanceof Error ? cause.message : String(cause));
+  retryAttachmentDeletions(): Promise<void> {
+    this.imageCleanup ??= this.trackAttachment(() => this.finishAttachmentDeletions()).finally(
+      () => {
+        this.imageCleanup = undefined;
       }
+    );
+    return this.imageCleanup;
+  }
+
+  private async finishAttachmentDeletions(): Promise<void> {
+    while (!this.closed) {
+      const intents = await this.listAttachmentDeletionIntents();
+      if (intents.length === 0) return;
+      const failures: string[] = [];
+      for (const intent of intents) {
+        if (this.closed) return;
+        try {
+          await this.retireAttachment(intent);
+        } catch (cause) {
+          failures.push(intent.path, cause instanceof Error ? cause.message : String(cause));
+        }
+      }
+      if (failures.length > 0)
+        throw new Error(`Image cleanup is incomplete: ${failures.join(" ")}`);
     }
-    if (failures.length > 0)
-      throw new Error(
-        `Image cleanup is incomplete: ${failures.join(" ")} Reload Logger to try again.`
-      );
   }
 
   private async retireAttachment(intent: AttachmentDeletionIntent): Promise<void> {
+    await retireAttachmentPath(intent.path, this.attachmentsName);
+    if (this.closed) return;
     const tx = await this.client.transaction();
     try {
       const kept = await tx.execute("SELECT id FROM attachments WHERE id = ?", (row) => row["id"], [
@@ -525,37 +538,43 @@ export class LoggerStore {
     } finally {
       tx.close();
     }
-    // The intent is gone, so no live reference can exist for this immutable path.
-    await this.trackAttachment(() => retireAttachmentPath(intent.path, this.attachmentsName));
   }
 
   async getAttachment(attachmentId: string): Promise<Attachment | undefined> {
     const rows = await this.client.execute(
-      "SELECT * FROM attachments WHERE id = ?",
+      `SELECT * FROM attachments WHERE id = ?
+       AND id NOT IN (SELECT id FROM attachment_deletion_intents)`,
       decodeAttachment,
       [text(attachmentId)]
     );
     return rows[0];
   }
 
-  /**
-   * Attachment metadata plus content. `content` is undefined when the File
-   * System bytes are pending or unavailable; the Entry is never corrupt.
-   */
-  async readAttachment(
-    attachmentId: string
-  ): Promise<{ attachment: Attachment; content: Blob | undefined } | undefined> {
+  /** Read the current local revision without fetching content. */
+  async readAttachment(attachmentId: string) {
     const attachment = await this.getAttachment(attachmentId);
     if (!attachment) return undefined;
-    const bytes = await this.trackAttachment(() =>
-      readAttachmentContent(attachment.path, this.attachmentsName)
-    );
-    return {
-      attachment,
-      content: bytes
-        ? new Blob([bytes.buffer as ArrayBuffer], { type: attachment.mediaType })
-        : undefined,
-    };
+    return this.trackAttachment(async () => {
+      try {
+        const fs = await openAttachmentsFileSystem(this.attachmentsName);
+        if (!(await fs.hasContent(attachment.path))) {
+          return { attachment, content: undefined, status: "pending" as const };
+        }
+        const bytes = await fs.read(attachment.path);
+        return {
+          attachment,
+          content: new Blob([bytes.buffer as ArrayBuffer], { type: attachment.mediaType }),
+          status: "local" as const,
+        };
+      } catch (cause) {
+        const blocked = cause instanceof Error && "code" in cause && cause.code === "root-locked";
+        return {
+          attachment,
+          content: undefined,
+          status: blocked ? ("blocked" as const) : ("failed" as const),
+        };
+      }
+    });
   }
 
   async createEntry(logId: string, draft: EntryDraft): Promise<Entry> {

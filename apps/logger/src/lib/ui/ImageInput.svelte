@@ -12,11 +12,9 @@ import { Button, Input } from "@ofsdk/ui";
 import type { Attachment, Field } from "$lib/domain";
 import { maxAttachmentsPerField, maxImageBytes } from "$lib/domain";
 import { type NewAttachment, prepareAttachment } from "$lib/store/attachments";
+import type { LoggerStore } from "$lib/store/logger";
 import AttachmentImage from "./AttachmentImage.svelte";
 
-type ReadAttachment = (
-  id: string
-) => Promise<{ attachment: Attachment; content: Blob | undefined } | undefined>;
 
 let {
   field,
@@ -36,7 +34,7 @@ let {
   onAttachmentIdsChange: (ids: string[]) => void;
   pending: NewAttachment[];
   existing: Map<string, Attachment>;
-  readAttachment: ReadAttachment;
+  readAttachment: LoggerStore["readAttachment"];
   disabled?: boolean;
 } = $props();
 
