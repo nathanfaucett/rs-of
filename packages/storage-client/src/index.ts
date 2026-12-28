@@ -52,7 +52,8 @@ const grantAudience = {
 } satisfies Record<ResourceKind, string>;
 
 export type FileSystemSyncTarget =
-  { mode: "metadata"; checkpoint?: string } | { mode: "upload" | "download"; path: string };
+  | { mode: "metadata"; checkpoint?: string }
+  | { mode: "upload" | "download"; path: string };
 
 export interface StorageFileSystemFrames {
   readonly failure?: Error;

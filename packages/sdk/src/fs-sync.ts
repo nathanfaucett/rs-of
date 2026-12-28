@@ -6,7 +6,8 @@ import type { PeerIdentity } from "./peer-identity.js";
 import { openPeerTransport, watchPeerRequests } from "./peer-transport.js";
 
 export type FileSystemSyncStatus =
-  { status: "connecting" | "syncing" | "synced" | "idle" } | { status: "error"; error: Error };
+  | { status: "connecting" | "syncing" | "synced" | "idle" }
+  | { status: "error"; error: Error };
 
 export interface FileSystemSyncScope {
   readonly protocol: string;

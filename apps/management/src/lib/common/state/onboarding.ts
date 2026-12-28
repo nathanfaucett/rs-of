@@ -22,7 +22,11 @@ export type OnboardingTarget = {
   storage: string | null;
 };
 export type OnboardingFailure =
-  "retry" | "prerequisite" | "repair" | "trust_consent" | "trust_declined";
+  | "retry"
+  | "prerequisite"
+  | "repair"
+  | "trust_consent"
+  | "trust_declined";
 type Evidence = { target: OnboardingTarget; hosts: SetupHost[] };
 export type OnboardingObservation = Evidence &
   (

@@ -5,9 +5,7 @@ test.beforeEach(async ({ page }) => {
   await page.waitForFunction(() => "sql" in window);
 });
 
-test("concurrent migration rejects stale IndexedDB history before writing", async ({
-  page,
-}) => {
+test("concurrent migration rejects stale IndexedDB history before writing", async ({ page }) => {
   const result = await page.evaluate(async () => {
     const { Database, MigrationError } = window.sql;
     const db = await Database.open("migration-race");
