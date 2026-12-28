@@ -5,7 +5,7 @@ test.beforeEach(async ({ page }) => {
   await page.waitForFunction(() => "sql" in window);
 });
 
-test("concurrent migration rejects a stale IndexedDB snapshot without partial writes", async ({
+test("concurrent migration rejects stale IndexedDB history before writing", async ({
   page,
 }) => {
   const result = await page.evaluate(async () => {
@@ -73,10 +73,10 @@ test("concurrent migration rejects a stale IndexedDB snapshot without partial wr
   expect(result.applied).toEqual({ currentVersion: 2, appliedVersions: [2] });
   expect(result.failure).toEqual({
     typed: true,
-    version: 2,
-    phase: "Commit",
+    version: undefined,
+    phase: "History",
     kind: "storage",
-    outcome: "unknown",
+    outcome: undefined,
   });
   expect(result.rows[0].rows).toEqual([[{ type: "integer", value: "11" }]]);
   expect(result.history[0].rows).toEqual([

@@ -254,7 +254,7 @@ async fn attach(node: &Node, identity: &Identity, token: &str, direction: Direct
         let (mut socket, _) = connect_async_tls_with_config(url.as_str(), None, false, connector)
             .await
             .expect("verified SQL WebSocket connection");
-        // Public v1 Postcard message tags: Hello=0, AttachRequest=1, OfdbSqlV7=0.
+        // Public v1 Postcard message tags: Hello=0, AttachRequest=1, OfdbSqlV9=0.
         socket
             .send(frame(&(
                 0_u8,

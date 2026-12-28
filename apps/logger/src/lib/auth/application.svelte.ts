@@ -66,7 +66,6 @@ let workspaceSettled: Promise<void> = Promise.resolve();
 let roomNeedsRepair = $state(false);
 let mode = $state.raw<LoggerSyncMode | undefined>(undefined);
 let directStatus = $state<Status>("idle");
-let owner: "idle" | "syncing" | "synced" | "error" = "idle";
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
 let cloudGeneration: number | undefined;
@@ -94,13 +93,15 @@ const syncError = $derived(
       ? "Images need sync"
       : undefined
 );
-const syncStatus = $derived.by<CloudStatus>(() => {
-  if (syncError) return "error";
-  if (recordStatus === "syncing" || imageStatus === "syncing") return "syncing";
-  if (recordStatus === "connecting" || imageStatus === "connecting") return "connecting";
-  if (recordStatus === "synced" && imageStatus === "synced") return "synced";
+function combineStatus(records: CloudStatus, images: CloudStatus): CloudStatus {
+  if (records === "error" || images === "error") return "error";
+  if (records === "syncing" || images === "syncing") return "syncing";
+  if (records === "connecting" || images === "connecting") return "connecting";
+  if (records === "synced" && images === "synced") return "synced";
   return "idle";
-});
+}
+
+const syncStatus = $derived(combineStatus(recordStatus, imageStatus));
 let imageRevision = $state(0);
 let error = $state<string | null>(null);
 let logoutError = $state<string | null>(null);
@@ -264,7 +265,10 @@ async function runStorage(signal: AbortSignal, settleWorkspace: WorkspaceSettlem
         onStatus(next) {
           if (signal.aborted) return;
           imageStatus = next.status;
-          if (next.status === "error") console.warn("Logger image sync failed", next.error.message);
+          if (next.status === "error") {
+            imageRevision += 1;
+            console.warn("Logger image sync failed", next.error.message);
+          }
         },
         onSync() {
           if (!signal.aborted) imageRevision += 1;
@@ -410,7 +414,6 @@ async function runRoom(signal: AbortSignal, settleWorkspace: WorkspaceSettlement
     return;
   }
   const loggerStore = await loggerState.start();
-  const fileSystem = await openAttachmentsFileSystem(loggerStore.fileSystemName);
   settleWorkspace.resolve();
   signal.throwIfAborted();
   const { database } = loggerStore;
@@ -422,6 +425,18 @@ async function runRoom(signal: AbortSignal, settleWorkspace: WorkspaceSettlement
     store: roomId,
     version: 1,
   };
+  let records: CloudStatus = "idle";
+  let imageRound: CloudStatus = "connecting";
+  function publishDirectStatus() {
+    if (signal.aborted || direct !== session) return;
+    const { signaling, state } = session.status;
+    directStatus =
+      signaling === "unreachable"
+        ? "signaling"
+        : state === "joining"
+          ? "connecting"
+          : combineStatus(running.size > 0 ? "syncing" : records, imageRound);
+  }
   const imagesStop = new AbortController();
   const session = startDirectSyncSession({
     signalingUrl: settings.signalingUrl,
@@ -435,33 +450,61 @@ async function runRoom(signal: AbortSignal, settleWorkspace: WorkspaceSettlement
         transport.close();
         return;
       }
-      const task = syncDirectLogger(transport, peer, scope);
+      records = "syncing";
+      publishDirectStatus();
+      const task = syncDirectLogger(loggerStore, transport, peer, scope).then(
+        () => {
+          if (!signal.aborted) records = "synced";
+        },
+        (cause: unknown) => {
+          if (!signal.aborted) records = "error";
+          throw cause;
+        }
+      );
       running.add(task);
-      return task.finally(() => running.delete(task));
+      return task.finally(() => {
+        running.delete(task);
+        publishDirectStatus();
+      });
     },
     onStatus: () => publishDirectStatus(),
   });
   let images: ReturnType<typeof watchFileSystemSync> | undefined;
   try {
-    images = watchFileSystemSync(
-      fileSystem,
-      fileSystemPeer({
-        room: () => session.room,
-        watchRoom: (listener) => session.watch(listener),
-        identity: store.identity,
-        approvals: store.approvals,
-      }),
-      {
-        store: roomId,
-        signal: imagesStop.signal,
-        onStatus: (next) => {
-          // A finished round can deliver pending content, so let readers look again.
-          if (next.status === "synced") imageRevision += 1;
-        },
-      }
-    );
     direct = session;
     publishDirectStatus();
+    const fileSystem = await openAttachmentsFileSystem(loggerStore.fileSystemName).catch(
+      (cause: unknown) => {
+        if (!signal.aborted) {
+          imageRound = "error";
+          console.warn("Logger image sync is unavailable", cause);
+          publishDirectStatus();
+        }
+        return undefined;
+      }
+    );
+    signal.throwIfAborted();
+    if (fileSystem) {
+      images = watchFileSystemSync(
+        fileSystem,
+        fileSystemPeer({
+          room: () => session.room,
+          watchRoom: (listener) => session.watch(listener),
+          identity: store.identity,
+          approvals: store.approvals,
+        }),
+        {
+          store: roomId,
+          signal: imagesStop.signal,
+          onStatus(next) {
+            if (signal.aborted) return;
+            imageRound = next.status;
+            if (next.status === "synced" || next.status === "error") imageRevision += 1;
+            publishDirectStatus();
+          },
+        }
+      );
+    }
     await untilStopped(signal);
   } finally {
     // Close transports first, then keep the shared lock until every exchange has settled.
@@ -469,29 +512,18 @@ async function runRoom(signal: AbortSignal, settleWorkspace: WorkspaceSettlement
     imagesStop.abort();
     await Promise.allSettled([images?.close(), ...running]);
     direct = undefined;
-    owner = "idle";
-    publishDirectStatus();
+    directStatus = "idle";
   }
 }
 
-/** Reports the last exchange outcome; the session keeps one attempt per approved Peer. */
-function publishDirectStatus() {
-  const current = direct;
-  directStatus = !current
-    ? "idle"
-    : current.status.signaling === "unreachable"
-      ? "signaling"
-      : current.status.state === "joining"
-        ? "connecting"
-        : owner;
-}
-
 /** Hands one admitted transport to the validated SQL history workflow. */
-async function syncDirectLogger(transport: PeerConnection, peer: string, scope: DirectSyncScope) {
-  owner = "syncing";
-  publishDirectStatus();
+async function syncDirectLogger(
+  store: LoggerStore,
+  transport: PeerConnection,
+  peer: string,
+  scope: DirectSyncScope
+) {
   try {
-    const store = await loggerState.start();
     transport.closed.throwIfAborted();
     const { protocol, version, store: roomId } = scope;
     await store.database.syncDirectReplica(transport, {
@@ -500,13 +532,8 @@ async function syncDirectLogger(transport: PeerConnection, peer: string, scope: 
       records: loggerHistoryRecords,
       validate: validateLoggerDatabase,
     });
-    owner = "synced";
-  } catch (cause) {
-    owner = "error";
-    throw cause;
   } finally {
     transport.close();
-    publishDirectStatus();
   }
 }
 

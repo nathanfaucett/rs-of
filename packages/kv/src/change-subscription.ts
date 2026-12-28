@@ -5,7 +5,7 @@ import type {
 import { KvError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
 
-/** Observe local committed changes. Only one read or wait can run at a time. */
+/** Observe local commit wakeups. Only one read or wait can run at a time. */
 export class KvChangeSubscription {
   private readonly handle: Handle<WasmChangeSubscription>;
   private active = true;
@@ -20,7 +20,7 @@ export class KvChangeSubscription {
     this.handle.close();
   }
 
-  /** Read the next available event. Free each returned event after use. */
+  /** Read the next wakeup. Reread the key through a Client and free the event. */
   async nextEvent(): Promise<JsChangeEvent | undefined> {
     try {
       return await this.handle.run((wasm) => wasm.nextEvent(), true);

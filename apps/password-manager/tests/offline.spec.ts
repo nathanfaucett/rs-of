@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { failNextSave } from "../../../tests/local-save-fault.js";
 import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-flow.js";
 
 test("signed-out startup reports readiness, not a reconnect", async ({ page, context }) => {
@@ -57,8 +58,27 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await page.getByRole("menuitem", { name: "New secure note" }).click();
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Offline note");
   await page.getByLabel("Notes", { exact: true }).fill("Saved without a network");
+  await page.evaluate(failNextSave, { database: "password-manager", commit: true });
   await page.getByRole("button", { name: "Create item" }).click();
   await expect(page.getByRole("button", { name: "Offline note", exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Offline note", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Show Notes", exact: true }).click();
+  await page.getByLabel("Notes", { exact: true }).fill("Recovered edit");
+  await page.evaluate(failNextSave, { database: "password-manager", commit: true });
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByRole("button", { name: "Save changes" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Offline note", exact: true }).click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await page.getByRole("button", { name: "Show Notes", exact: true }).click();
+  await page.getByLabel("Notes", { exact: true }).fill("Unconfirmed draft");
+  await page.evaluate(failNextSave, { database: "password-manager", commit: false });
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText(/^Save is unconfirmed/)).toBeVisible();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText(/^Save is unconfirmed/)).toBeVisible();
+  await expect(page.getByLabel("Notes", { exact: true })).toHaveValue("Unconfirmed draft");
+  page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Lock vault" }).click();
   await expect(page).toHaveURL("/");
 
@@ -69,7 +89,7 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await page.getByRole("button", { name: "Offline vault", exact: true }).click();
   await page.getByRole("button", { name: "Offline note", exact: true }).click();
   await page.getByRole("button", { name: "Show Notes", exact: true }).click();
-  await expect(page.getByText("Saved without a network", { exact: true })).toBeVisible();
+  await expect(page.getByText("Recovered edit", { exact: true })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
   const navigation = page.getByRole("navigation", { name: "Main navigation" });
   await expect(navigation.getByRole("link", { name: "Vault", exact: true })).toHaveAttribute(

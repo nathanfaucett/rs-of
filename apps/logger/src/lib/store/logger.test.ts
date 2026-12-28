@@ -156,6 +156,38 @@ it("completes pending cleanup after reopen", async () => {
   }
 });
 
+it.each([false, true])(
+  "retries interrupted retirement when the path was retired: %s",
+  async (retired) => {
+    let store = await LoggerStore.open();
+    const removed = await fixture(store);
+    await store.deleteEntry(removed.entry.id);
+    const fs = await openAttachmentsFileSystem(store.fileSystemName);
+    const retireFile = fs.retireFile.bind(fs);
+    const failure = vi.spyOn(fs, "retireFile").mockImplementationOnce(async (path) => {
+      if (retired) await retireFile(path);
+      throw new Error("Retirement acknowledgement lost");
+    });
+    try {
+      await expect(store.retryAttachmentDeletions()).rejects.toThrow(
+        "Retirement acknowledgement lost"
+      );
+      expect(await store.getAttachment(removed.id)).toBeUndefined();
+      expect(await store.pendingAttachmentDeletions()).toBe(1);
+      const database = store.database.storageName ?? "logger";
+      const root = store.fileSystemName;
+      store.close();
+      await closeAttachmentsFileSystem(root);
+      store = await LoggerStore.open({ databaseName: database, fileSystemName: root });
+      expect(await store.pendingAttachmentDeletions()).toBe(0);
+      expect(await readAttachmentContent(removed.path, root)).toBeUndefined();
+    } finally {
+      failure.mockRestore();
+      store.close();
+    }
+  }
+);
+
 it("removal wins over a reference another replica kept", async () => {
   const store = await LoggerStore.open();
   try {
@@ -454,6 +486,31 @@ it("isolates SQL rows, attachment bytes, and retirements between two store works
   }
 });
 
+it("distinguishes pending image bytes from read failure and local content", async () => {
+  const store = await LoggerStore.open();
+  try {
+    const item = await fixture(store);
+    expect((await store.readAttachment(item.id))?.status).toBe("local");
+    const fs = await openAttachmentsFileSystem(store.fileSystemName);
+    const read = vi.spyOn(fs, "read").mockRejectedValueOnce(new Error("Read failed"));
+    try {
+      expect((await store.readAttachment(item.id))?.status).toBe("failed");
+    } finally {
+      read.mockRestore();
+    }
+    await fs.delete(item.path);
+    expect((await store.readAttachment(item.id))?.status).toBe("pending");
+    expect(await store.getEntry(item.entry.id)).toBeDefined();
+
+    await closeAttachmentsFileSystem(store.fileSystemName);
+    await navigator.locks.request(`offs:${store.fileSystemName}`, async () => {
+      expect((await store.readAttachment(item.id))?.status).toBe("blocked");
+    });
+  } finally {
+    store.close();
+  }
+});
+
 it("rejects attachment reads started after close and drains in-flight attachment work", async () => {
   const store = await LoggerStore.open();
   try {
@@ -498,5 +555,21 @@ it("rejects attachment reads started after close and drains in-flight attachment
     }
   } finally {
     store.close();
+  }
+});
+
+it("keeps an Entry draft bound to its original workspace", async () => {
+  const first = await LoggerStore.open({ databaseName: `logger-save-${crypto.randomUUID()}` });
+  const second = await LoggerStore.open({ databaseName: `logger-save-${crypto.randomUUID()}` });
+  try {
+    const { log } = await fixture(first);
+    const draft = { occurredAt, values: {}, newAttachments: [], save: {} };
+    const entry = await first.createEntry(log.id, draft);
+    first.close();
+    await expect(second.createEntry(log.id, draft)).rejects.toThrow("Logger workspace changed");
+    expect(await second.getEntry(entry.id)).toBeUndefined();
+  } finally {
+    first.close();
+    second.close();
   }
 });

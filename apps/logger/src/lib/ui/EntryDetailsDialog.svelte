@@ -99,6 +99,7 @@ async function deleteEntry() {
         entryId={entry.id}
         timeZone={log.timeZone || browserTimeZone()}
         {fields}
+        initialUpdatedAt={entry?.updatedAt}
         initialOccurredAt={entry.occurredAt}
         initialValues={entry.values}
         existingAttachments={controller.attachmentsById}

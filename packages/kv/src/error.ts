@@ -45,6 +45,16 @@ export class KvError extends DbError {
   }
 }
 
+/** A commit deadline expired before the durable outcome was known. */
+export class CommitError extends KvError {
+  readonly outcome = "unknown" as const;
+
+  constructor(cause: DbError) {
+    super(cause.kind, cause.message, { cause });
+    this.name = "CommitError";
+  }
+}
+
 /** Wrap a raw WASM/JS error into a typed DbError subclass. */
 export function wrapError(error: unknown, fallback: typeof KvError): DbError {
   if (error instanceof DbError) return error;

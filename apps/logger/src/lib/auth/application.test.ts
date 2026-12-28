@@ -159,14 +159,6 @@ vi.mock("$lib/store/attachments", async (importOriginal) => {
     async retireAttachmentPath(path: string, root = attachmentsRoot) {
       await (await openAttachmentsFileSystem(root)).retireFile(path);
     },
-    async hasAttachmentContent(path: string, root = attachmentsRoot) {
-      try {
-        await (await openAttachmentsFileSystem(root)).entry(path);
-        return true;
-      } catch {
-        return false;
-      }
-    },
   };
 });
 

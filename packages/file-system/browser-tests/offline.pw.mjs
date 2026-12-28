@@ -167,22 +167,48 @@ test("file operations expose validation and rejection categories", async ({ page
   expect(kinds).toEqual(["validation", "rejected"]);
 });
 
-test("close lets a pending write finish before releasing a root", async ({ page }) => {
-  await page.goto("/packages/file-system/README.md");
-  const result = await page.evaluate(async () => {
-    const { FileSystem } = await import("/packages/file-system/esm/index.js");
-    const fs = await FileSystem.openLocal("close-pending");
-    const pending = fs.write("file", Uint8Array.of(42));
-    fs.close();
-    fs.close();
-    const closedKind = await fs.read("file").catch((error) => error.kind);
-    await pending;
-    const reopened = await FileSystem.openLocal("close-pending");
-    try {
-      return { closedKind, bytes: Array.from(await reopened.read("file")) };
-    } finally {
-      reopened.close();
-    }
-  });
-  expect(result).toEqual({ closedKind: "rejected", bytes: [42] });
+test("a waiting tab can reopen a root after the owner's pending write settles", async ({
+  page,
+  context,
+}) => {
+  const url = "/packages/file-system/README.md";
+  await page.goto(url);
+  const waiting = await context.newPage();
+  await waiting.goto(url);
+  try {
+    await page.evaluate(async () => {
+      const { FileSystem } = await import("/packages/file-system/esm/index.js");
+      window.owner = await FileSystem.openLocal("close-pending");
+    });
+    const busy = await waiting.evaluate(async () => {
+      const { FileSystem } = await import("/packages/file-system/esm/index.js");
+      return FileSystem.openLocal("close-pending").then(
+        (fs) => fs.close(),
+        (error) => error.code
+      );
+    });
+    expect(busy).toBe("root-locked");
+    const closedKind = await page.evaluate(async () => {
+      const fs = window.owner;
+      const pending = fs.write("file", Uint8Array.of(42));
+      fs.close();
+      fs.close();
+      const kind = await fs.read("file").catch((error) => error.kind);
+      await pending;
+      return kind;
+    });
+    expect(closedKind).toBe("rejected");
+    const bytes = await waiting.evaluate(async () => {
+      const { FileSystem } = await import("/packages/file-system/esm/index.js");
+      const fs = await FileSystem.openLocal("close-pending");
+      try {
+        return Array.from(await fs.read("file"));
+      } finally {
+        fs.close();
+      }
+    });
+    expect(bytes).toEqual([42]);
+  } finally {
+    await waiting.close();
+  }
 });

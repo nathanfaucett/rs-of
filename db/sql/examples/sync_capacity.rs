@@ -174,7 +174,7 @@ mod linux_main {
         b_res.expect("baseline exchange");
         e_res.expect("empty exchange");
         let baseline_entries = base.export_history().await.expect("base history").len();
-        let baseline_manifest_bytes = b_m.manifest_frame_bytes().saturating_sub(1);
+        let baseline_manifest_bytes = b_m.manifest_wire_bytes();
 
         let full_src_dir = fixture_root.join("source");
         let full_dst_dir = fixture_root.join("manifest-dst");
@@ -202,18 +202,10 @@ mod linux_main {
         s_res.expect("full manifest exchange");
         d_res.expect("full manifest dst");
         let full_entries = full_src.export_history().await.expect("full history").len();
-        let full_manifest_bytes = s_m.manifest_frame_bytes().saturating_sub(1);
-        let row_entries = full_entries.saturating_sub(baseline_entries);
-        let row_bytes_total = full_manifest_bytes.saturating_sub(baseline_manifest_bytes);
-        let bytes_per_row = row_bytes_total / row_entries.max(1) as u64;
-        // Account for 1-byte SyncMessage::Manifest tag and 3-byte Postcard Vec length varint (>16,383).
-        let ceiling_rows =
-            (MAX_MESSAGE_BYTES as u64 - 1 - 3 - baseline_manifest_bytes) / bytes_per_row.max(1);
+        let full_manifest_bytes = s_m.manifest_wire_bytes();
         println!(
             "manifest_summary baseline_entries={baseline_entries} baseline_manifest_bytes={baseline_manifest_bytes} \
-         full_entries={full_entries} full_manifest_bytes={full_manifest_bytes} \
-         entries_row_count={row_entries} bytes_per_row={bytes_per_row} \
-         max_1mib_manifest_rows={ceiling_rows}"
+         full_entries={full_entries} full_manifest_bytes={full_manifest_bytes}"
         );
     }
 

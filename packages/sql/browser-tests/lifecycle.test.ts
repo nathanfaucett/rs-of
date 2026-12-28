@@ -40,8 +40,19 @@ test("the built package runs in a dedicated module worker and persists to a new 
     const db = await window.sql.Database.open("worker");
     const client = db.client();
     await client.executeRaw("CREATE TABLE items (id INTEGER PRIMARY KEY, text TEXT)");
-    client.close();
-    db.close();
+    const stop = db.onCommit(async () => {
+      const [{ rows }] = await client.executeRaw("SELECT id,text FROM items");
+      document.body.dataset.workerCommit = JSON.stringify(rows);
+    });
+    window.addEventListener(
+      "test:dispose",
+      () => {
+        stop();
+        client.close();
+        db.close();
+      },
+      { once: true }
+    );
   });
   const workerResult = await page.evaluate(
     () =>
@@ -64,6 +75,11 @@ test("the built package runs in a dedicated module worker and persists to a new 
         worker.postMessage("worker");
       })
   );
+  try {
+    await expect(page.locator("body")).toHaveAttribute("data-worker-commit", /"value":"worker"/);
+  } finally {
+    await page.evaluate(() => window.dispatchEvent(new Event("test:dispose")));
+  }
   expect(workerResult).toEqual([
     {
       columns: ["id", "text"],

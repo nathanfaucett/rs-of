@@ -142,3 +142,27 @@ export async function rejectedTypes(): Promise<void> {
   client.close();
   db.close();
 }
+
+export async function watchView(name: string, render: (rows: Result[]) => void) {
+  const db = await Database.open(name);
+  const client = db.client();
+  let active = true;
+  const refresh = async () => {
+    const rows = await client.executeRaw("SELECT id FROM items");
+    if (active) render(rows);
+  };
+  const stop = db.onCommit(() => void refresh().catch(console.error));
+  const close = () => {
+    active = false;
+    stop();
+    client.close();
+    db.close();
+  };
+  try {
+    await refresh();
+    return close;
+  } catch (error) {
+    close();
+    throw error;
+  }
+}

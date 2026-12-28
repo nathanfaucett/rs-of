@@ -8,7 +8,14 @@
  * removals retain deletion intents for the File System owner.
  */
 
-import { type Client, Database, type Row, type SqlValue, type Transaction } from "@ofsdk/sql";
+import {
+  type Client,
+  CommitError,
+  Database,
+  type Row,
+  type SqlValue,
+  type Transaction,
+} from "@ofsdk/sql";
 import {
   type Attachment,
   attachmentPath,
@@ -28,6 +35,7 @@ import { type Log, validateLog } from "$lib/domain/log";
 
 import {
   type NewAttachment,
+  openAttachmentsFileSystem,
   readAttachmentContent,
   retireAttachmentPath,
   writeAttachmentContent,
@@ -73,12 +81,47 @@ function withImageValues(
   return values;
 }
 
+function addAttachmentId(
+  byEntry: Map<string, Map<string, string[]>>,
+  entryId: string,
+  fieldId: string,
+  id: string
+): void {
+  const fields = byEntry.get(entryId) ?? new Map<string, string[]>();
+  byEntry.set(entryId, fields);
+  const ids = fields.get(fieldId) ?? [];
+  ids.push(id);
+  fields.set(fieldId, ids);
+}
+
+/** One editor's save, scoped to its original workspace. */
+export interface EntrySave {
+  expectedUpdatedAt?: string;
+  store?: LoggerStore;
+  id?: string;
+  recover?: (draft: EntryDraft) => Promise<Entry>;
+}
+
+function draftContent(occurredAt: string, values: EntryValues): string {
+  return JSON.stringify([
+    occurredAt,
+    Object.entries(values)
+      .filter(([, value]) => value.kind !== "image" || value.attachmentIds.length > 0)
+      .map(
+        ([key, value]) =>
+          [key, value.kind === "image" ? [...value.attachmentIds].sort() : value] as const
+      )
+      .sort(([left], [right]) => left.localeCompare(right)),
+  ]);
+}
+
 /** An Entry being created or edited, before persistence. */
 export interface EntryDraft {
   occurredAt: string;
   values: EntryValues;
   /** New image attachments referenced by image field values. */
   newAttachments: NewAttachment[];
+  save?: EntrySave;
 }
 
 export interface LogHistory {
@@ -118,6 +161,7 @@ export class LoggerStore {
   private readonly client: Client;
   private readonly attachmentsName: string;
   private closed: boolean = false;
+  private imageCleanup: Promise<void> | undefined;
   private readonly pendingAttachments = new Set<Promise<unknown>>();
 
   private constructor(db: Database, client: Client, attachmentsName: string) {
@@ -409,12 +453,15 @@ export class LoggerStore {
    * never rewrites the Entry and a Concurrent edit cannot relive it.
    */
   async listEntries(logId: string): Promise<Entry[]> {
-    const rows = await this.client.execute(
+    return this.assembleEntries(await this.listEntryRows(logId));
+  }
+
+  private listEntryRows(logId: string): Promise<Entry[]> {
+    return this.client.execute(
       "SELECT * FROM entries WHERE log_id = ? ORDER BY occurred_at DESC, created_at DESC, id DESC",
       decodeEntry,
       [text(logId)]
     );
-    return this.assembleEntries(rows);
   }
 
   async getEntry(entryId: string): Promise<Entry | undefined> {
@@ -450,16 +497,16 @@ export class LoggerStore {
       const fieldId = row["field_id"];
       const id = row["id"];
       if (entryId?.type !== "text" || fieldId?.type !== "text" || id?.type !== "text") continue;
-      const fields = byEntry.get(entryId.value) ?? new Map<string, string[]>();
-      byEntry.set(entryId.value, fields);
-      fields.set(fieldId.value, [...(fields.get(fieldId.value) ?? []), id.value]);
+      addAttachmentId(byEntry, entryId.value, fieldId.value, id.value);
     }
     return byEntry;
   }
 
   async listAttachmentsForEntry(entryId: string): Promise<Attachment[]> {
     return this.client.execute(
-      "SELECT * FROM attachments WHERE entry_id = ? ORDER BY created_at ASC, id ASC",
+      `SELECT * FROM attachments WHERE entry_id = ?
+       AND id NOT IN (SELECT id FROM attachment_deletion_intents)
+       ORDER BY created_at ASC, id ASC`,
       decodeAttachment,
       [text(entryId)]
     );
@@ -483,29 +530,39 @@ export class LoggerStore {
   }
 
   /**
-   * Complete the image half of a committed removal. Removal wins: a row that a
-   * Concurrent replica kept for an intended id is removed, then the immutable
-   * path is retired, and only a retired path clears its intent. A failure keeps
-   * the intent and is reported, so retry is possible and never silent.
+   * Retire immutable paths before acknowledging their removal in SQL.
+   * A failure keeps the intent so cleanup can resume in this workspace.
    */
-  async retryAttachmentDeletions(): Promise<void> {
-    const intents = await this.listAttachmentDeletionIntents();
-    if (intents.length === 0) return;
-    const failures: string[] = [];
-    for (const intent of intents) {
-      try {
-        await this.retireAttachment(intent);
-      } catch (cause) {
-        failures.push(intent.path, cause instanceof Error ? cause.message : String(cause));
+  retryAttachmentDeletions(): Promise<void> {
+    this.imageCleanup ??= this.trackAttachment(() => this.finishAttachmentDeletions()).finally(
+      () => {
+        this.imageCleanup = undefined;
       }
+    );
+    return this.imageCleanup;
+  }
+
+  private async finishAttachmentDeletions(): Promise<void> {
+    while (!this.closed) {
+      const intents = await this.listAttachmentDeletionIntents();
+      if (intents.length === 0) return;
+      const failures: string[] = [];
+      for (const intent of intents) {
+        if (this.closed) return;
+        try {
+          await this.retireAttachment(intent);
+        } catch (cause) {
+          failures.push(intent.path, cause instanceof Error ? cause.message : String(cause));
+        }
+      }
+      if (failures.length > 0)
+        throw new Error(`Image cleanup is incomplete: ${failures.join(" ")}`);
     }
-    if (failures.length > 0)
-      throw new Error(
-        `Image cleanup is incomplete: ${failures.join(" ")} Reload Logger to try again.`
-      );
   }
 
   private async retireAttachment(intent: AttachmentDeletionIntent): Promise<void> {
+    await retireAttachmentPath(intent.path, this.attachmentsName);
+    if (this.closed) return;
     const tx = await this.client.transaction();
     try {
       const kept = await tx.execute("SELECT id FROM attachments WHERE id = ?", (row) => row["id"], [
@@ -525,40 +582,48 @@ export class LoggerStore {
     } finally {
       tx.close();
     }
-    // The intent is gone, so no live reference can exist for this immutable path.
-    await this.trackAttachment(() => retireAttachmentPath(intent.path, this.attachmentsName));
   }
 
   async getAttachment(attachmentId: string): Promise<Attachment | undefined> {
     const rows = await this.client.execute(
-      "SELECT * FROM attachments WHERE id = ?",
+      `SELECT * FROM attachments WHERE id = ?
+       AND id NOT IN (SELECT id FROM attachment_deletion_intents)`,
       decodeAttachment,
       [text(attachmentId)]
     );
     return rows[0];
   }
 
-  /**
-   * Attachment metadata plus content. `content` is undefined when the File
-   * System bytes are pending or unavailable; the Entry is never corrupt.
-   */
-  async readAttachment(
-    attachmentId: string
-  ): Promise<{ attachment: Attachment; content: Blob | undefined } | undefined> {
+  /** Read the current local revision without fetching content. */
+  async readAttachment(attachmentId: string) {
     const attachment = await this.getAttachment(attachmentId);
     if (!attachment) return undefined;
-    const bytes = await this.trackAttachment(() =>
-      readAttachmentContent(attachment.path, this.attachmentsName)
-    );
-    return {
-      attachment,
-      content: bytes
-        ? new Blob([bytes.buffer as ArrayBuffer], { type: attachment.mediaType })
-        : undefined,
-    };
+    return this.trackAttachment(async () => {
+      try {
+        const fs = await openAttachmentsFileSystem(this.attachmentsName);
+        if (!(await fs.hasContent(attachment.path))) {
+          return { attachment, content: undefined, status: "pending" as const };
+        }
+        const bytes = await fs.read(attachment.path);
+        return {
+          attachment,
+          content: new Blob([bytes.buffer as ArrayBuffer], { type: attachment.mediaType }),
+          status: "local" as const,
+        };
+      } catch (cause) {
+        const blocked = cause instanceof Error && "code" in cause && cause.code === "root-locked";
+        return {
+          attachment,
+          content: undefined,
+          status: blocked ? ("blocked" as const) : ("failed" as const),
+        };
+      }
+    });
   }
 
   async createEntry(logId: string, draft: EntryDraft): Promise<Entry> {
+    this.bindEntrySave(draft.save);
+    if (draft.save?.recover) return draft.save.recover(draft);
     await this.requireLog(logId);
     const fields = await this.getFields(logId);
     const entry = await this.persistEntry(null, logId, draft, fields);
@@ -566,10 +631,22 @@ export class LoggerStore {
   }
 
   async updateEntry(entryId: string, draft: EntryDraft): Promise<Entry> {
+    this.bindEntrySave(draft.save);
+    if (draft.save?.recover) return draft.save.recover(draft);
     const existing = await this.getEntry(entryId);
     if (!existing) throw new Error(`Unknown Entry "${entryId}".`);
+    if (draft.save?.expectedUpdatedAt && draft.save.expectedUpdatedAt !== existing.updatedAt)
+      throw new Error("This Entry changed. Open it again before editing.");
     const fields = await this.getFields(existing.logId);
     return this.persistEntry(existing, existing.logId, draft, fields);
+  }
+
+  private bindEntrySave(save: EntrySave | undefined): void {
+    if (!save) return;
+    if (this.closed || (save.store && save.store !== this))
+      throw new Error("The Logger workspace changed.");
+    save.store = this;
+    save.id ??= newId();
   }
 
   /**
@@ -624,7 +701,7 @@ export class LoggerStore {
     // Notes are the caption of the Entry's images when the image has none yet.
     const noteCaption = this.captionText(fields, draft.values);
     const entry: Entry = {
-      id: existing?.id ?? newId(),
+      id: existing?.id ?? draft.save?.id ?? newId(),
       logId,
       occurredAt: draft.occurredAt,
       values: draft.values,
@@ -646,13 +723,20 @@ export class LoggerStore {
         throw new Error(`Attachment "${item.attachment.id}" is not referenced by any image field.`);
       }
     }
+    const revisions = new Map<string, { attachment: Attachment; revision: string }>();
+    const nextScalars = scalarValues(draft.values);
+    const entryChanged =
+      existing === null ||
+      existing.occurredAt !== draft.occurredAt ||
+      JSON.stringify(scalarValues(existing.values)) !== JSON.stringify(nextScalars);
     const tx = await this.client.transaction();
     try {
       if (existing) {
         const current = await tx.execute("SELECT * FROM entries WHERE id = ?", decodeEntry, [
           text(entry.id),
         ]);
-        if (current.length === 0) throw new Error(`Unknown Entry "${entry.id}".`);
+        if (current[0]?.updatedAt !== existing.updatedAt)
+          throw new Error("This Entry changed. Open it again before editing.");
       }
       const existingAttachments = existing
         ? await tx.execute("SELECT * FROM attachments WHERE entry_id = ?", decodeAttachment, [
@@ -678,23 +762,20 @@ export class LoggerStore {
           params
         );
         if (live.length || intents.length) throw new Error("Attachment identity cannot be reused.");
-        await insertAttachment(tx, {
+        const expected = {
           ...attachment,
           entryId: entry.id,
           caption: attachment.caption?.trim() || noteCaption || null,
-        });
-        await this.trackAttachment(() =>
+        };
+        await insertAttachment(tx, expected);
+        const revision = await this.trackAttachment(() =>
           writeAttachmentContent(attachment, bytes, this.attachmentsName)
         );
+        revisions.set(attachment.id, { attachment: expected, revision });
       }
       // Removing an image writes no Entry row: its reference is the Attachment
       // row. A Concurrent edit to a different field therefore survives, and the
       // removed image cannot come back through a stale whole-Entry write.
-      const nextScalars = scalarValues(draft.values);
-      const entryChanged =
-        existing === null ||
-        existing.occurredAt !== draft.occurredAt ||
-        JSON.stringify(scalarValues(existing.values)) !== JSON.stringify(nextScalars);
       if (!existing) {
         await tx.executeRaw(
           "INSERT INTO entries (id, log_id, occurred_at, values, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
@@ -740,9 +821,51 @@ export class LoggerStore {
 
       throw error;
     }
-    // A rejected commit can be durable; never remove new bytes on that path.
     try {
       await tx.commit();
+    } catch (error) {
+      if (!(error instanceof CommitError) || !draft.save) throw error;
+      const expectedContent = draftContent(entry.occurredAt, entry.values);
+      const expectedUpdatedAt = entryChanged ? entry.updatedAt : existing?.updatedAt;
+      draft.save.recover = async (retry) => {
+        if (draftContent(retry.occurredAt, retry.values) !== expectedContent) {
+          throw new Error("An earlier save is unconfirmed. Restore that draft to check the save.");
+        }
+        try {
+          const current = await this.getEntry(entry.id);
+          if (
+            current?.updatedAt === expectedUpdatedAt &&
+            current &&
+            current.logId === logId &&
+            draftContent(current.occurredAt, current.values) === expectedContent
+          ) {
+            for (const { attachment, revision } of revisions.values()) {
+              const reference = await this.getAttachment(attachment.id);
+              if (
+                reference?.entryId !== entry.id ||
+                reference.fieldId !== attachment.fieldId ||
+                reference.path !== attachment.path ||
+                !(await this.trackAttachment(async () => {
+                  const fs = await openAttachmentsFileSystem(this.attachmentsName);
+                  return (
+                    (await fs.hasContent(attachment.path)) &&
+                    (await fs.contentIsCurrent(attachment.path, revision))
+                  );
+                }))
+              ) {
+                throw new Error("The saved image is unavailable.");
+              }
+            }
+            if (!this.closed) return current;
+          }
+        } catch (cause) {
+          throw new Error("Save is unconfirmed. Save again to check the stored Entry and images.", {
+            cause,
+          });
+        }
+        throw new Error("Save is unconfirmed. Save again to check the stored Entry and images.");
+      };
+      return draft.save.recover(draft);
     } finally {
       tx.close();
     }
@@ -853,7 +976,7 @@ export class LoggerStore {
     const log = await this.requireLog(logId);
     const [fields, entries, summaries, attachments, intents] = await Promise.all([
       this.getFields(logId),
-      this.listEntries(logId),
+      this.listEntryRows(logId),
       this.listSummaries(logId),
       this.client.execute(
         "SELECT * FROM attachments WHERE log_id = ? ORDER BY created_at ASC, id ASC",
@@ -863,13 +986,21 @@ export class LoggerStore {
       this.listAttachmentDeletionIntents(),
     ]);
     const removed = new Set(intents.map(({ id }) => id));
+    // A removed Attachment is never live, even while its row waits to be merged.
+    const live = attachments.filter(({ id }) => !removed.has(id));
+    const byEntry = new Map<string, Map<string, string[]>>();
+    for (const { id, entryId, fieldId } of live) {
+      if (entryId !== null) addAttachmentId(byEntry, entryId, fieldId, id);
+    }
     return {
       log,
       fields,
-      entries,
+      entries: entries.map((entry) => ({
+        ...entry,
+        values: withImageValues(entry.values, byEntry.get(entry.id)),
+      })),
       summaries,
-      // A removed Attachment is never live, even while its row waits to be merged.
-      attachments: attachments.filter(({ id }) => !removed.has(id)),
+      attachments: live,
     };
   }
 }

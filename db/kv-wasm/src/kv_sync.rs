@@ -110,7 +110,7 @@ async fn next_change(
     None
 }
 
-/// A committed change event with its incremental Automerge blob.
+/// A wakeup identifying a key to reread after a local commit.
 #[wasm_bindgen]
 #[derive(Clone)]
 pub struct JsChangeEvent {
@@ -127,11 +127,6 @@ impl JsChangeEvent {
     #[wasm_bindgen(getter)]
     pub fn key(&self) -> Vec<u8> {
         self.inner.key.key.clone()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn blob(&self) -> Vec<u8> {
-        self.inner.blob.clone()
     }
 
     #[wasm_bindgen(getter)]

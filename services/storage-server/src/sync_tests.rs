@@ -241,7 +241,7 @@ impl Fixture {
                 protocol_version: 1,
                 manifest: Vec::new(),
                 store_identity: identity.clone(),
-                supported_protocols: vec![ProtocolId::OfdbSqlV7],
+                supported_protocols: vec![ProtocolId::OfdbSqlV9],
             }),
         )
         .await;
@@ -310,7 +310,7 @@ impl SyncTransport for ClientTransport {
         send(
             &mut self.0,
             SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSqlV7,
+                protocol_id: ProtocolId::OfdbSqlV9,
                 payload: frame,
             },
         )
@@ -320,7 +320,7 @@ impl SyncTransport for ClientTransport {
     async fn receive(&mut self) -> io::Result<Vec<u8>> {
         match receive(&mut self.0).await {
             SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSqlV7,
+                protocol_id: ProtocolId::OfdbSqlV9,
                 payload,
             } => Ok(payload),
             message => Err(io::Error::new(
@@ -594,7 +594,7 @@ async fn ws_real_typed_sql_exchange_is_scoped_and_retries_after_revocation() {
     send(
         &mut socket,
         SyncMessage::OwnerMessage {
-            protocol_id: ProtocolId::OfdbSqlV7,
+            protocol_id: ProtocolId::OfdbSqlV9,
             payload: vec![0],
         },
     )
@@ -903,7 +903,7 @@ async fn ws_pull_needs_read_and_never_accepts_incoming_sql_history() {
     send(
         &mut socket,
         SyncMessage::OwnerMessage {
-            protocol_id: ProtocolId::OfdbSqlV7,
+            protocol_id: ProtocolId::OfdbSqlV9,
             payload: vec![],
         },
     )
@@ -1878,7 +1878,7 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
         send(
             &mut socket,
             SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSqlV7,
+                protocol_id: ProtocolId::OfdbSqlV9,
                 payload: vec![0],
             },
         )
@@ -1966,4 +1966,86 @@ async fn ws_first_upload_rechecks_token_expiration_before_publish() {
         source.history_manifest().await.expect("source history"),
         before
     );
+}
+
+#[tokio::test]
+async fn ws_sql_exchanges_a_manifest_larger_than_one_frame() {
+    let fixture = Fixture::new().await;
+    let source = ofdb_sql::Database::open(fixture.directory.0.join("source.redb")).expect("source");
+    let target = fixture
+        .databases
+        .open_selected(&fixture.namespace, fixture.identity.store_id)
+        .expect("target")
+        .expect("selected");
+    let table = format!("items_{}", "x".repeat(1024));
+    sql(
+        &source,
+        &format!("CREATE TABLE {table} (n INTEGER PRIMARY KEY)"),
+    )
+    .await;
+    for start in (0..1100).step_by(100) {
+        let values = (start..start + 100)
+            .map(|n| format!("({n})"))
+            .collect::<Vec<_>>()
+            .join(",");
+        sql(&source, &format!("INSERT INTO {table} VALUES {values}")).await;
+    }
+    sql(&source, &format!("DELETE FROM {table} WHERE n < 10")).await;
+    let manifest = source.history_manifest().await.expect("source manifest");
+    assert!(manifest.entries.len() * table.len() > MAX_FRAME_PAYLOAD as usize);
+
+    let before = target
+        .history_revision()
+        .await
+        .expect("initial target revision");
+    let mut interrupted = ClientTransport(fixture.attach().await);
+    let hello = SqlSyncMessage::Hello(ofdb_sql::history::SyncHello {
+        protocol_version: ofdb_sql::history::PROTOCOL_VERSION,
+        manifest: SyncManifest::default(),
+    });
+    interrupted
+        .send(postcard::to_allocvec(&hello).expect("encode Hello"))
+        .await
+        .expect("send Hello");
+    interrupted.receive().await.expect("receive Hello");
+    let partial = SqlSyncMessage::Manifest(SyncManifest {
+        entries: manifest.entries[..64].to_vec(),
+    });
+    interrupted
+        .send(postcard::to_allocvec(&partial).expect("encode partial manifest"))
+        .await
+        .expect("send partial manifest");
+    interrupted
+        .0
+        .close(None)
+        .await
+        .expect("disconnect during manifest");
+    assert_eq!(
+        target.history_revision().await.expect("target revision"),
+        before
+    );
+
+    let config = SessionConfig::default();
+    let mut transport = ClientTransport(fixture.attach().await);
+    source
+        .history_session()
+        .exchange(&mut transport, &config, SyncRole::Initiator, || async {
+            Ok(())
+        })
+        .await
+        .expect("exchange large manifest over Storage WebSocket");
+
+    assert_eq!(
+        target.history_manifest().await.expect("target manifest"),
+        manifest
+    );
+    let mut transport = ClientTransport(fixture.attach().await);
+    let unchanged = source
+        .history_session()
+        .exchange(&mut transport, &config, SyncRole::Initiator, || async {
+            Ok(())
+        })
+        .await
+        .expect("reconnect with equal history");
+    assert_eq!((unchanged.sent_units, unchanged.received_units), (0, 0));
 }

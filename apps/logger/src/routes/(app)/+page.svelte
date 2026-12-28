@@ -129,8 +129,7 @@ async function confirmDelete() {
   {:else if loggerState.pendingImageCleanup > 0}
     <Alert tone="warning">
       Removing image content for {loggerState.pendingImageCleanup} removed
-      {loggerState.pendingImageCleanup === 1 ? "image" : "images"}. This finishes on its own. Reload
-      Logger if it does not.
+      {loggerState.pendingImageCleanup === 1 ? "image" : "images"}. {loggerState.imageCleanupError ?? "Logger will retry when it opens again."}
       <button type="button" class="underline" onclick={() => void loggerState.retryImageCleanup()}>
         Try again
       </button>

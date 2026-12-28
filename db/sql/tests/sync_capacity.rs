@@ -897,3 +897,126 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
         "over-budget publication resolves as not committed"
     );
 }
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "covers one retained history across sync rounds"
+)]
+async fn large_manifest_converges_and_selected_rounds_send_only_pending_rows() {
+    let source_dir = tempfile::tempdir().expect("source dir");
+    let target_dir = tempfile::tempdir().expect("target dir");
+    let source_path = source_dir.path().join("source.redb");
+    let target_path = target_dir.path().join("target.redb");
+    let source = Database::open(&source_path).expect("source");
+    let target = Database::open(&target_path).expect("target");
+    let table = format!("items_{}", "x".repeat(1024));
+    let client = source.client();
+    client
+        .execute_sql(
+            &format!("CREATE TABLE {table} (id UUID PRIMARY KEY, n INTEGER)"),
+            None,
+        )
+        .await
+        .expect("create table");
+    for start in (0..1100).step_by(100) {
+        let values = (start..start + 100)
+            .map(|n| format!("({n})"))
+            .collect::<Vec<_>>()
+            .join(",");
+        client
+            .execute_sql(&format!("INSERT INTO {table} (n) VALUES {values}"), None)
+            .await
+            .expect("insert small rows");
+    }
+    client
+        .execute_sql(&format!("DELETE FROM {table} WHERE n < 10"), None)
+        .await
+        .expect("retain tombstones");
+    let manifest = source.history_manifest().await.expect("source manifest");
+    assert!(1100 * table.len() > MAX_MESSAGE_BYTES);
+    let config = SessionConfig {
+        max_units_per_frame: 4096,
+        ..SessionConfig::default()
+    };
+    let ((left, metrics), (right, _)) = run_selected(
+        &source,
+        source_dir.path(),
+        SyncSelection::All,
+        &target,
+        target_dir.path(),
+        SyncSelection::All,
+        &config,
+    )
+    .await;
+    left.expect("source exchange");
+    right.expect("target exchange");
+    assert!(metrics.manifest_wire_bytes() > MAX_MESSAGE_BYTES as u64);
+    assert!(metrics.max_frame_bytes() <= MAX_MESSAGE_BYTES as u64);
+    drop(target);
+    let target = Database::open_existing(&target_path).expect("reopen target");
+    assert_eq!(
+        target.history_manifest().await.expect("target manifest"),
+        manifest
+    );
+    let result = target
+        .client()
+        .execute_sql(&format!("SELECT n FROM {table}"), None)
+        .await
+        .expect("read synchronized rows");
+    assert_eq!(result[0].rows.len(), 1090);
+
+    let empty = SyncSelection::Selected {
+        tables: Vec::new(),
+        rows: Vec::new(),
+    };
+    let ((left, metrics), (right, _)) = run_selected(
+        &source,
+        source_dir.path(),
+        empty.clone(),
+        &target,
+        target_dir.path(),
+        empty.clone(),
+        &config,
+    )
+    .await;
+    assert_eq!(left.expect("unchanged source").sent_units, 0);
+    assert_eq!(right.expect("unchanged target").sent_units, 0);
+    assert_eq!(metrics.manifest_wire_bytes(), 0);
+
+    let edited = client
+        .execute_sql(&format!("SELECT id FROM {table} WHERE n = 50"), None)
+        .await
+        .expect("find row to edit");
+    let Value::Uuid(row) = edited[0].rows[0].values[0] else {
+        panic!("expected edited row ID");
+    };
+    client
+        .execute_sql(
+            &format!("UPDATE {table} SET n = 5000 WHERE id = $1"),
+            Some(&uuid_param(row)),
+        )
+        .await
+        .expect("single edit");
+    let ((left, metrics), (right, _)) = run_selected(
+        &source,
+        source_dir.path(),
+        SyncSelection::Selected {
+            tables: Vec::new(),
+            rows: vec![SyncKey::Row { table, row }],
+        },
+        &target,
+        target_dir.path(),
+        empty,
+        &config,
+    )
+    .await;
+    let left = left.expect("source edit");
+    assert_eq!((left.sent_changes, left.sent_snapshots), (1, 0));
+    right.expect("target edit");
+    assert!(metrics.manifest_wire_bytes() < 2048);
+    assert_eq!(
+        target.history_manifest().await.expect("target manifest"),
+        source.history_manifest().await.expect("source manifest")
+    );
+}

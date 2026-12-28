@@ -47,6 +47,7 @@ export interface HistoryRecord {
 /** Embedded SQL database handle. Opens the store and creates query handles. */
 export class Database {
   private readonly handle: Handle<WasmSqlDatabase>;
+  private readonly commitListeners = new Map<() => void, () => Promise<void>>();
   private readonly name: string | undefined;
 
   private constructor(wasm: WasmSqlDatabase, name?: string) {
@@ -78,6 +79,7 @@ export class Database {
 
   /** Release this handle. Independently owned clients remain usable. */
   close(): void {
+    for (const stop of this.commitListeners.keys()) stop();
     this.handle.close();
   }
 
@@ -145,20 +147,65 @@ export class Database {
   }
 
   /**
-   * Observe coalesced durable changes to this IndexedDB store in the current WASM runtime.
-   * Includes incoming history applied locally, not remote-only changes or writes in other tabs.
-   * Returns a function to unsubscribe. No events are replayed at subscription time.
+   * Observe coalesced changes in this IndexedDB store. Read current data in the
+   * listener. Subscribe before the first read. No past commits are replayed.
+   * Unsubscribe explicitly or close the database to stop watching.
    */
   onCommit(listener: () => void): () => void {
-    let subscribed = true;
-    const watch = this.handle.get().watch_commits(() => {
-      if (subscribed) listener();
-    });
-    return () => {
-      if (!subscribed) return;
-      subscribed = false;
-      watch.free();
+    let active = true;
+    let dirty = false;
+    let pending: Promise<void> | undefined;
+    let revision: bigint | undefined;
+    const readChanges = async () => {
+      while (dirty && active) {
+        dirty = false;
+        const current = await this.handle.run((wasm) => wasm.commit_revision());
+        const changed = revision !== undefined && revision !== current;
+        revision = current;
+        if (active && changed) listener();
+      }
     };
+    const check = () => {
+      if (!active) return Promise.resolve();
+      dirty = true;
+      pending ??= readChanges().finally(() => {
+        pending = undefined;
+      });
+      return pending;
+    };
+    const wake = () => void check().catch(() => {});
+    const watch = this.handle.get().watch_commits(wake);
+    let channel: BroadcastChannel | undefined;
+    try {
+      channel = new BroadcastChannel(`ofdb:sql:${this.name}`);
+      channel.onmessage = wake;
+    } catch {
+      // Local commits and resume checks still work without BroadcastChannel.
+    }
+    const resume = () => {
+      if (globalThis.document?.visibilityState !== "hidden") wake();
+    };
+    globalThis.addEventListener?.("focus", resume);
+    globalThis.addEventListener?.("pageshow", resume);
+    globalThis.document?.addEventListener("visibilitychange", resume);
+    const stop = () => {
+      if (!active) return;
+      active = false;
+      channel?.close();
+      watch.free();
+      globalThis.removeEventListener?.("focus", resume);
+      globalThis.removeEventListener?.("pageshow", resume);
+      globalThis.document?.removeEventListener("visibilitychange", resume);
+      this.commitListeners.delete(stop);
+    };
+    this.commitListeners.set(stop, check);
+    wake();
+    return stop;
+  }
+
+  /** Check active subscriptions after a host-specific wakeup, such as an extension message. */
+  async checkForCommits(): Promise<void> {
+    await Promise.all(Array.from(this.commitListeners.values(), (check) => check()));
   }
 
   /** Reconcile a validated replica over one admitted, ordered connection. */
@@ -215,7 +262,7 @@ export class Database {
   }
 
   /**
-   * Exchange SQL history v7 over caller-supplied byte frames.
+   * Exchange SQL history v9 over caller-supplied byte frames.
    * Transports must bound reads and queued frames before buffering.
    * The required synchronous `canApply` must return true before each local batch
    * and its commit. A commit already issued to IndexedDB can finish.

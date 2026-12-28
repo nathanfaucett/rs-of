@@ -132,9 +132,9 @@ export async function writeAttachmentContent(
   attachment: Attachment,
   bytes: Uint8Array,
   root = attachmentsRoot
-): Promise<void> {
+): Promise<string> {
   const fs = await openAttachmentsFileSystem(root);
-  await fs.write(attachment.path, bytes);
+  return (await fs.write(attachment.path, bytes)).meta.revision;
 }
 
 export async function readAttachmentContent(
@@ -155,13 +155,4 @@ export async function readAttachmentContent(
  */
 export async function retireAttachmentPath(path: string, root = attachmentsRoot): Promise<void> {
   await (await openAttachmentsFileSystem(root)).retireFile(path);
-}
-
-export async function hasAttachmentContent(path: string, root = attachmentsRoot): Promise<boolean> {
-  try {
-    await (await openAttachmentsFileSystem(root)).entry(path);
-    return true;
-  } catch {
-    return false;
-  }
 }

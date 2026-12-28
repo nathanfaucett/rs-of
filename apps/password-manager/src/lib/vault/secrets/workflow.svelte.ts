@@ -1,3 +1,4 @@
+import { CommitError } from "@ofsdk/sql";
 import { SvelteDate } from "svelte/reactivity";
 import * as v from "valibot";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
@@ -15,9 +16,7 @@ import {
 
 class UnacknowledgedStorageWriteError extends Error {
   constructor() {
-    super(
-      "Storage write was not acknowledged; authoritative records reloaded. Verify the outcome before retrying."
-    );
+    super("Save is unconfirmed. Save again to check the stored item.");
     this.name = "UnacknowledgedStorageWriteError";
   }
 }
@@ -31,6 +30,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     draft: SecretDraft;
     confirmPassword: string;
   } | null>(null);
+  let pendingSave: EditableSecret | null = null;
   let selectedId = $state<string | null>(null);
   let ready = $state(false);
   let loadError = $state<string | null>(null);
@@ -71,7 +71,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
         folderFilter = "unfiled";
       return true;
     } catch (cause) {
-      if (active && generation === refreshGeneration) loadError = message(cause);
+      if (active && generation === refreshGeneration && !pendingSave) loadError = message(cause);
       return false;
     }
   }
@@ -92,6 +92,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     folderFilter = "all";
     selectedId = null;
     editor = null;
+    pendingSave = null;
     error = null;
     notice = "";
     unsubscribeCommit();
@@ -115,6 +116,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     selectedId = record?.id ?? null;
     const draft = createSecretDraft(record, kind);
     // Pre-fill confirm password when editing an existing login
+    pendingSave = null;
     editor = {
       record,
       draft,
@@ -130,6 +132,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     if (!canEdit()) return;
     busy = true;
     editor = null;
+    pendingSave = null;
     error = null;
     notice = "";
     try {
@@ -233,6 +236,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     open(id: string | null) {
       if (!canEdit()) return;
       editor = null;
+      pendingSave = null;
       selectedId = id;
       error = null;
       notice = "";
@@ -287,6 +291,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     cancel() {
       if (!active || busy) return;
       editor = null;
+      pendingSave = null;
       error = null;
       notice = "";
     },
@@ -304,11 +309,12 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
         error = "Passwords do not match. Confirm the password before saving.";
         return false;
       }
+      const pending = pendingSave;
       const result = constructSecret(
         previous,
         draft,
-        previous?.id ?? newSecretId(),
-        new SvelteDate().toISOString()
+        pending?.id ?? previous?.id ?? newSecretId(),
+        pending?.updatedAt ?? new SvelteDate().toISOString()
       );
       if (!result.success) {
         const fieldIssue = result.issues.find((issue) => issue.message.startsWith("Custom field "));
@@ -325,29 +331,42 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
       busy = true;
       try {
         const value = result.output;
-        await vault.encryptAndStore(JSON.stringify(value));
+        if (pending && !sameSecret(value, pending)) {
+          throw new Error("An earlier save is unconfirmed. Restore that draft to check the save.");
+        }
+        if (!pending) {
+          if (previous) {
+            vault.invalidateItemsCache();
+            if (!(await refreshData()) || !active) return false;
+            if (
+              !sameSecret(
+                items.find((record) => record.id === previous.id),
+                previous
+              )
+            )
+              throw new StaleItemMutationError();
+          }
+          try {
+            await vault.encryptAndStore(JSON.stringify(value));
+          } catch (cause) {
+            if (!active) return false;
+            if (!(cause instanceof CommitError)) throw cause;
+          }
+          if (!active) return false;
+          pendingSave = value;
+        }
+        vault.invalidateItemsCache();
+        if (!(await refreshData())) throw new UnacknowledgedStorageWriteError();
         if (!active) return false;
-        if (!(await refreshData()))
-          throw new Error(
-            "Write outcome could not be reconciled. Refresh and verify before retrying."
-          );
         const stored = items.find((record) => record.id === value.id);
         if (!sameSecret(stored, value)) throw new UnacknowledgedStorageWriteError();
-        if (!active) return false;
         editor = null;
+        pendingSave = null;
         selectedId = value.id;
         notice = "Saved.";
         return true;
       } catch (cause) {
-        if (active) {
-          error = message(cause);
-          if (
-            cause instanceof UnacknowledgedStorageWriteError ||
-            cause instanceof StaleItemMutationError
-          )
-            editor = null;
-          await refreshData();
-        }
+        if (active) error = message(cause);
         return false;
       } finally {
         if (active) busy = false;
@@ -355,7 +374,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     },
     async refresh() {
       if (!active || busy || (!ready && !loadError)) return;
-      editor = null;
+      if (!pendingSave) editor = null;
       selectedId = null;
       busy = true;
       refreshing = true;

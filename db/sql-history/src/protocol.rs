@@ -3,7 +3,7 @@ use alloc::{string::String, vec::Vec};
 use crate::{SyncChangeId, SyncKey, SyncManifest, SyncStateUnit};
 use engine::Uuid;
 use serde::{Deserialize, Serialize};
-pub const PROTOCOL_VERSION: u16 = 8;
+pub const PROTOCOL_VERSION: u16 = 9;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SyncHello {
@@ -47,6 +47,7 @@ pub enum SyncMessage {
     RequestSnapshots(Vec<SyncSnapshotRequest>),
     Abort(String),
     Done,
+    ManifestEnd,
 }
 
 impl SyncRowInventory {

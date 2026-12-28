@@ -33,8 +33,8 @@ Neither handle has a default request deadline. `Client::with_deadline(Duration)`
 ## Embedded SQL contract
 
 Use `Database` to open the store and its `Client` for SQL, transactions, and
-explicit migrations. One explicit transaction reads one snapshot and sees its
-own staged writes. Rollback discards those writes. A backend with optimistic
+explicit migrations. Successful reads within an explicit transaction see one
+revision and its staged writes. Rollback discards those writes. A backend with optimistic
 writes rejects a stale mutation instead of replaying it. A migration whose
 version is recorded with different contents fails validation before applying
 more changes.
@@ -52,7 +52,7 @@ wire messages.
 - **Native file** keeps data across reopen. Blocking storage work can extend
   beyond a configured deadline. Native deadlines require a Tokio timer.
 - **Browser IndexedDB** uses platform timers. See
-  [browser SQL persistence](#browser-sql-persistence) for snapshot cost,
+  [browser SQL persistence](#browser-sql-persistence) for read cost,
   durability, and runtime limits.
 
 ## PostgreSQL query backend
@@ -233,13 +233,13 @@ With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscript
 
 ### History sessions
 
-History sessions require `validated-history` (included by `wasm` and `native-stage`). SQL wire **v8** is incompatible with earlier versions. `Database::history_session().exchange(...)` uses file staging for dedicated Replicas and bounded memory staging for other stores, including browsers. It checks caller admission before applying history. On native Redb, `serve_pull` on the same interface delivers a read-only snapshot and returns its exact revision. The caller authorizes admission and supplies a transport that checks each read and send. Use a fresh transport after interruption and reconcile again; earlier complete apply batches can remain committed.
+History sessions require `validated-history` (included by `wasm` and `native-stage`). SQL wire **v9** is incompatible with earlier versions. `Database::history_session().exchange(...)` uses file staging for dedicated Replicas and bounded memory staging for other stores, including browsers. It checks caller admission before applying history. On native Redb, `serve_pull` on the same interface delivers a read-only snapshot and returns its exact revision. The caller authorizes admission and supplies a transport that checks each read and send. Use a fresh transport after interruption and reconcile again; earlier complete apply batches can remain committed.
 
 The session also receives first uploads and compare publications, looks up receipts,
 and resolves uncertain publications. On browsers, replica reconciliation validates a
 private stage, fences publication against local writes, and resolves any pending
-operation before staging again. A receipt confirms a commit; SQL v8 completion alone
-does not. SQL v8, receipt records, and browser journal encoding are unchanged.
+operation before staging again. A receipt confirms a commit; SQL v9 completion alone
+does not. Receipt records and browser journal encoding retain their existing formats.
 
 ```rust,ignore
 let mut peer_changes = database.sync_changes()?;
@@ -284,20 +284,19 @@ commit together in one database-wide native transaction. Logical DDL changes dat
 not the physical IndexedDB schema. SQL names use `ofdb:sql:<name>`; KV has a
 separate namespace (`ofdb:kv:<name>`). Failed/unsupported opens return errors, never volatile storage.
 
-Explicit transactions own a consistent snapshot plus staged writes across browser
-event-loop awaits. Commit rejects a stale mutating snapshot without replaying it;
-SQL currently categorizes storage conflicts/commit failures as `ErrorKind::Storage`,
-retaining the backend detail in the error message. Rollback/drop discard staging;
-a failed SQL statement aborts its explicit transaction. Commit success means native
-IndexedDB completion. Canceling an issued commit does not prove rollback; the shared
-adapter continues observing completion independently of the query future.
+Explicit transactions pin a revision and see their staged writes across awaits.
+A read that needs storage at an unavailable revision returns a conflict. Mutating
+commits check the revision again before writing. SQL categorizes storage conflicts
+and commit failures as `ErrorKind::Storage`. Rollback and drop discard staging.
+A failed SQL statement aborts its explicit transaction. Commit success means
+native IndexedDB completion. The adapter continues observing an issued commit
+if the caller stops waiting.
 
-Snapshot loading is O(database size) memory/I/O and ordered reconstruction adds
-O(N log N) work, retaining two Rust copies plus transient browser data. This is not
-selective physical I/O. Names are origin-scoped; private-mode restrictions, quota,
-eviction and user-cleared site data apply. Native completion does not promise
-filesystem-equivalent durability or protection from eviction/power loss. See the
-[byte adapter](../btree-indexeddb/README.md) for format/lifecycle details.
+Transaction setup reads metadata. Point reads fetch one record and range reads
+fetch up to 128 records per page. Broad queries and retained history can still
+require substantial I/O and memory. Names are origin-scoped. Private-mode
+restrictions, quota, eviction and user-cleared site data apply. See the
+[byte adapter](../btree-indexeddb/README.md) for format and lifecycle details.
 
 Window and Dedicated Worker builds do not require a Tokio runtime, native
 networking, or Redb. Consumers must provision an adequate Wasm stack; the historical
@@ -305,7 +304,7 @@ test harness used 16 MiB. No default-stack guarantee is claimed.
 
 ### Browser checked synchronization
 
-Add `validated-history` to `indexeddb` to use `Database::history_session().exchange(...)` for a broad SQL history v8 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol carries metadata digests and multi-frame row inventories; native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
+Add `validated-history` to `indexeddb` to use `Database::history_session().exchange(...)` for a broad SQL history v9 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol carries metadata digests and multi-frame manifests and row inventories; native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
 
 Sessions reuse bounded memory staging (`SessionConfig::max_session_bytes`, default
 64 MiB) and existing checked atomic apply. File stage types and stage-directory
@@ -322,12 +321,11 @@ of the caller future, including query deadline expiry or session cancellation.
 Failed, rolled-back, read-only, and net byte no-op commits remain silent. Keep one
 independent subscription per peer and use `events()` to observe committed changes.
 
-These notifications do not observe independent opens, other tabs/workers or
-remote-only edits. Supply remote wakeups or periodically request All for broad
-recovery; revision checks still prevent stale writes across independent opens.
-Selected logical work does not make IndexedDB I/O selective: each engine transaction
-still materializes the entire physical database snapshot. Bounded sync staging is
-not a bound on that O(database-size) snapshot cost.
+Notifications reach handles for the same store in one WASM runtime. Supply
+remote wakeups or periodically request All for changes outside that runtime.
+Revision checks also protect writes across independent opens. Selected discovery
+can use bounded key ranges. Broad discovery and restore can still read large
+amounts of history. Sync staging limits apply separately from transaction memory.
 
 `HistorySession::exchange` uses bounded memory staging without a Tokio
 runtime. Transports, peer selection, authorization, and remote wakeups remain

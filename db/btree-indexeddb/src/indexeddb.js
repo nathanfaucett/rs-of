@@ -1,6 +1,6 @@
 /**
  * Browser IndexedDB boundary imported by Rust through `platform.rs`/wasm-bindgen.
- * Rust owns staged snapshots; native transactions exist only for individual reads
+ * Rust owns staged writes; native transactions exist only for individual reads
  * and commits. Physical version 1 uses out-of-line keys and no indexes: `meta`
  * holds format/kind/revision strings, `tables` maps names to true, and `records`
  * maps [table name, binary key] pairs to bytes. Revisions cross the boundary as
@@ -22,14 +22,6 @@
 
 /** @typedef {[name: string, present: boolean]} TableChange */
 /** @typedef {[table: string, key: Uint8Array, value: Uint8Array|null]} RecordChange */
-/** @typedef {[table: string, key: ArrayBuffer]} RecordKey */
-/**
- * Parallel record keys and values are in IndexedDB key order. Binary keys are
- * returned as ArrayBuffers; Rust accepts Uint8Array or ArrayBuffer record values.
- * This describes the expected byte-storage data, not validation of every record.
- * @typedef {[revision: string, tables: string[], keys: RecordKey[], values: (Uint8Array|ArrayBuffer)[]]} Snapshot
- */
-
 const stores = ["meta", "tables", "records"];
 const format = "ofdb-byte-storage-1";
 /** @type {WeakMap<IDBDatabase, ConnectionState>} */
@@ -252,31 +244,24 @@ function valid(marker, revision, kind, expectedKind) {
   if (BigInt(revision) > 18446744073709551615n) throw failure("IndexedDB revision out of range");
 }
 
-/**
- * Reads revision, table names, and all records in one consistent readonly
- * transaction, using memory proportional to the entire database contents.
- * @param {IDBDatabase} db Open, registered connection.
- * @returns {Promise<Snapshot>} Tuple for Rust reconstruction after completion;
- * rejects with a normalized storage error on lifecycle, read, or metadata failure.
- */
-export function snapshot(db) {
+/** Checks logical table presence at the caller's revision. */
+export function hasTable(db, name, expected) {
   return new Promise((resolve, reject) => {
     ensureOpen(db);
-    const tx = db.transaction(stores, "readonly");
+    const tx = db.transaction(["meta", "tables"], "readonly");
     const [marker, revision, kind] = metadata(tx.objectStore("meta"));
-    const tables = tx.objectStore("tables").getAllKeys();
-    const keys = tx.objectStore("records").getAllKeys();
-    const values = tx.objectStore("records").getAll();
+    const present = tx.objectStore("tables").get(name);
     observe(tx, resolve, reject, () => {
       try {
         valid(marker.result, revision.result, kind.result, connections.get(db).kind);
-        return [revision.result, tables.result, keys.result, values.result];
+        if (revision.result !== expected) throw "ofdb-revision-conflict";
+        return present.result === true;
       } catch (error) {
         reject(error);
       }
     });
   }).catch((error) => {
-    throw storageError(error, "snapshot");
+    throw storageError(error, "read table name");
   });
 }
 
@@ -300,6 +285,21 @@ export function inspectRevision(db, inspect) {
   });
 }
 
+function wakeSqlReaders(db) {
+  if (connections.get(db).kind !== "sql") return;
+  // Delivery is advisory. A channel failure must not change the commit outcome.
+  try {
+    const channel = new BroadcastChannel(db.name);
+    try {
+      channel.postMessage(null);
+    } finally {
+      channel.close();
+    }
+  } catch {
+    // Readers can still check the revision when they resume.
+  }
+}
+
 /**
  * Atomically applies Rust's staged delta if the stored revision matches expected,
  * then increments the revision. Metadata-dependent writes are queued synchronously
@@ -307,7 +307,7 @@ export function inspectRevision(db, inspect) {
  * Table removal only deletes the name: Rust must supply deletions for its records.
  * Once invoked, ignoring the Promise does not cancel the transaction.
  * @param {IDBDatabase} db Open, registered connection.
- * @param {string} expected Snapshot revision as a canonical decimal u64 string.
+ * @param {string} expected Base revision as a canonical decimal u64 string.
  * @param {TableChange[]} tables Table-name additions (true) and removals (false).
  * @param {RecordChange[]} records Byte upserts or deletions (null value).
  * @returns {Promise<void>} Resolves only after transaction completion. Rejects with
@@ -323,7 +323,7 @@ export function commit(db, expected, tables, records) {
       tx,
       resolve,
       (error) => reject(commitFailure || error),
-      () => undefined
+      () => wakeSqlReaders(db)
     );
     const meta = tx.objectStore("meta");
     const [marker, revision, kind] = metadata(meta);

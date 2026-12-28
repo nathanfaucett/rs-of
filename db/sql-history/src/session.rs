@@ -290,8 +290,14 @@ where
             .map(|unit| (unit.key.clone(), unit.digest))
             .collect(),
     );
-    let remote_manifest =
-        exchange_manifest_value(transport, SyncRole::Responder, manifest, &mut budget).await?;
+    let remote_manifest = exchange_manifest_value(
+        transport,
+        SyncRole::Responder,
+        manifest,
+        config.max_units_per_frame,
+        &mut budget,
+    )
+    .await?;
     let _remote_inventory = exchange_inventories(
         transport,
         SyncRole::Responder,
@@ -715,8 +721,14 @@ where
             .map(|(key, summary)| (key.clone(), summary.digest))
             .collect(),
     );
-    let remote_manifest =
-        exchange_manifest_value(transport, role, local_manifest, &mut budget).await?;
+    let remote_manifest = exchange_manifest_value(
+        transport,
+        role,
+        local_manifest,
+        config.max_units_per_frame,
+        &mut budget,
+    )
+    .await?;
     let local_inventories =
         with_engine_abort(transport, inventory_for(&summaries, &remote_manifest)).await?;
 
@@ -3747,6 +3759,7 @@ where
             SyncMessage::Selection { .. }
             | SyncMessage::Hello(_)
             | SyncMessage::Manifest(_)
+            | SyncMessage::ManifestEnd
             | SyncMessage::Inventory(_)
             | SyncMessage::RequestSnapshots(_) => {
                 return Err(SyncError::UnexpectedMessage);
@@ -3811,41 +3824,79 @@ async fn exchange_manifest_value<T>(
     transport: &mut T,
     role: SyncRole,
     manifest: SyncManifest,
+    max_units_per_frame: usize,
     budget: &mut ReceiveBudget,
 ) -> Result<SyncManifest, SyncError<T::Error>>
 where
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
 {
-    let message = SyncMessage::Manifest(manifest);
     match role {
         SyncRole::Initiator => {
-            send_message(transport, &message).await?;
-            receive_manifest(transport, budget).await
+            send_manifest(transport, &manifest, max_units_per_frame).await?;
+            receive_manifest(transport, max_units_per_frame, budget).await
         }
         SyncRole::Responder => {
-            let remote = receive_manifest(transport, budget).await?;
-            send_message(transport, &message).await?;
+            let remote = receive_manifest(transport, max_units_per_frame, budget).await?;
+            send_manifest(transport, &manifest, max_units_per_frame).await?;
             Ok(remote)
         }
     }
 }
 
+async fn send_manifest<T>(
+    transport: &mut T,
+    manifest: &SyncManifest,
+    max_units_per_frame: usize,
+) -> Result<(), SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    send_batches(
+        transport,
+        &manifest.entries,
+        max_units_per_frame,
+        |entries| SyncMessage::Manifest(SyncManifest { entries }),
+    )
+    .await?;
+    send_message(transport, &SyncMessage::ManifestEnd).await
+}
+
 async fn receive_manifest<T>(
     transport: &mut T,
+    max_units_per_frame: usize,
     budget: &mut ReceiveBudget,
 ) -> Result<SyncManifest, SyncError<T::Error>>
 where
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
 {
-    match budget.receive(transport).await? {
-        SyncMessage::Manifest(manifest) => {
-            validate_manifest_row_addresses(&manifest)?;
-            Ok(manifest)
+    let mut manifest = SyncManifest::default();
+    loop {
+        let message = budget.receive(transport).await?;
+        check_message_items(transport, &message, max_units_per_frame).await?;
+        match message {
+            SyncMessage::Manifest(batch) => {
+                if batch.entries.is_empty() {
+                    return Err(SyncError::Protocol("empty manifest batch".into()));
+                }
+                validate_manifest_row_addresses(&batch)?;
+                for (key, digest) in batch.entries {
+                    if manifest
+                        .entries
+                        .last()
+                        .is_some_and(|(last, _)| last >= &key)
+                    {
+                        return Err(SyncError::Protocol("manifest keys must increase".into()));
+                    }
+                    manifest.entries.push((key, digest));
+                }
+            }
+            SyncMessage::ManifestEnd => return Ok(manifest),
+            SyncMessage::Abort(reason) => return Err(SyncError::RemoteAbort(reason)),
+            _ => return Err(SyncError::UnexpectedMessage),
         }
-        SyncMessage::Abort(reason) => Err(SyncError::RemoteAbort(reason)),
-        _ => Err(SyncError::UnexpectedMessage),
     }
 }
 
@@ -4107,6 +4158,7 @@ where
     T::Error: Display + MaybeSend,
 {
     let count = match message {
+        SyncMessage::Manifest(manifest) => manifest.entries.len(),
         SyncMessage::Inventory(items) => items.len(),
         SyncMessage::State(items) => items.len(),
         SyncMessage::Changes(items) => items.len(),
@@ -4340,7 +4392,7 @@ mod tests {
                     protocol_version: PROTOCOL_VERSION,
                     manifest: SyncManifest::default(),
                 }),
-                SyncMessage::Manifest(SyncManifest::default()),
+                SyncMessage::ManifestEnd,
                 SyncMessage::Inventory(Vec::new()),
                 SyncMessage::Done,
                 SyncMessage::Done,

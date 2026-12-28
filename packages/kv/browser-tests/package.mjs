@@ -37,14 +37,28 @@ for (const [name, entry] of [
 await writeFile(
   `${consumer}/check.ts`,
   `
-import { Database, type KvValue, type SyncRole, type SyncTransport } from "@ofsdk/kv";
-import { Database as BrowserDatabase, type KvValue as BrowserKvValue } from "@ofsdk/kv/browser";
+import { CommitError, Database, type KvValue, type SyncRole, type SyncTransport } from "@ofsdk/kv";
+import { CommitError as BrowserCommitError, Database as BrowserDatabase, type KvValue as BrowserKvValue } from "@ofsdk/kv/browser";
 declare const transport: SyncTransport;
 const role: SyncRole = "initiator";
 const value: KvValue & BrowserKvValue = { values: [1, true, null] };
 for (const Entry of [Database, BrowserDatabase]) {
   const database = await Entry.open("consumer");
-  await database.client().set("key", value);
+  const client = database.client().withDeadline(1000n);
+  const tx = await client.transaction();
+  try {
+    await tx.set("key", value);
+    await tx.commit();
+  } catch (error) {
+    if (error instanceof CommitError || error instanceof BrowserCommitError) {
+      const outcome: "unknown" = error.outcome;
+      console.log(outcome, await client.get("key"));
+    }
+    throw error;
+  } finally {
+    tx.close();
+    client.close();
+  }
   await database.synchronizeHistory(transport, role);
 }
 `

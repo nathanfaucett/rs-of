@@ -1,6 +1,6 @@
 # @ofsdk/storage-sync-client
 
-WebSocket transport for Storage SQL v7. This package does not open a local
+WebSocket transport for Storage SQL v9. This package does not open a local
 `Database` or implement the SQL exchange. Apps with an already-open database
 can use the [Application SDK attachment](../sdk/README.md#named-sql-sync) instead.
 
@@ -17,7 +17,7 @@ Resource, namespace, and applicable Selection.
 `StoreIdentity` contains a Resource UUID (`storeId`), a `replicaId` UUID, a
 64-bit unsigned `creationEpoch` (`bigint`), and a 32-byte `schemaFingerprint`.
 `session.result` describes attach acceptance and negotiated limits, not the
-result of the SQL exchange. `send` and `receive` carry opaque SQL v7 bytes.
+result of the SQL exchange. `send` and `receive` carry opaque SQL v9 bytes.
 
 - `attach({ identity, direction, signal })` opens a `Bidirectional` or `Pull` session.
   Browser replica startup uses `attachRevisionedPull` to match the received history

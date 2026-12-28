@@ -60,6 +60,15 @@ impl SqlDatabase {
         }
     }
 
+    /// Read the persisted IndexedDB revision without loading rows or history.
+    #[cfg(all(feature = "sync", target_arch = "wasm32"))]
+    pub async fn commit_revision(&self) -> Result<u64, JsValue> {
+        self.database
+            .inspect_commit_revision(core::convert::identity)
+            .await
+            .map_err(facade_error)
+    }
+
     /// Observe coalesced physical commits without retaining the SQL database.
     pub fn watch_commits(&self, listener: js_sys::Function) -> Result<SqlCommitWatch, JsValue> {
         let mut subscription = self
@@ -78,7 +87,7 @@ impl SqlDatabase {
         Ok(SqlCommitWatch(handle))
     }
 
-    /// Exchange SQL history v8 over caller-supplied byte frames with bounded memory staging.
+    /// Exchange SQL history v9 over caller-supplied byte frames with bounded memory staging.
     #[cfg(feature = "sync")]
     pub async fn synchronize_history(
         &self,

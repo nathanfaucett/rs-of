@@ -163,7 +163,7 @@ impl HistorySession<'_> {
                 .map_err(|error| SyncError::PreApply(error.to_string()))?,
         }
     }
-    /// Serves one SQL v8 history snapshot and returns the revision of the history delivered.
+    /// Serves one SQL v9 history snapshot and returns the revision of the history delivered.
     /// The caller must authorize admission and use a transport that checks every read and send.
     /// # Errors
     /// Returns an error for transport, protocol, storage, or native admission failure.

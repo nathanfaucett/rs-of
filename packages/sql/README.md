@@ -105,7 +105,7 @@ are still accepted. Use a fresh database if it has legacy UUIDv5 row history.
 
 ## Synchronization
 
-`SyncTransport` provides caller-owned `send(Uint8Array)`, `receive()`, and synchronous `canApply()` methods. Transports must bound each read and every queued frame before buffering. A resolved receive must be a `Uint8Array` no larger than 1 MiB; the binding checks its type and length before allocating or copying. `synchronizeHistory` requires an explicit `canApply` callback; omission or denial rejects before transport use. Use `() => true` only when the caller explicitly needs liveness-only operation. `synchronizeHistory` exchanges SQL history v7. The default role is `"initiator"`; direct test peers can select `"responder"` or pass the approved SDK `connection.role`. The operation calls the canonical Rust history session and resolves only after a complete exchange. It does not implement Storage Hello/Attach framing, token exchange, authorization, or automatic reconnect.
+`SyncTransport` provides caller-owned `send(Uint8Array)`, `receive()`, and synchronous `canApply()` methods. Transports must bound each read and every queued frame before buffering. A resolved receive must be a `Uint8Array` no larger than 1 MiB; the binding checks its type and length before allocating or copying. `synchronizeHistory` requires an explicit `canApply` callback; omission or denial rejects before transport use. Use `() => true` only when the caller explicitly needs liveness-only operation. `synchronizeHistory` exchanges SQL history v9. The default role is `"initiator"`; direct test peers can select `"responder"` or pass the approved SDK `connection.role`. The operation calls the canonical Rust history session and resolves only after a complete exchange. It does not implement Storage Hello/Attach framing, token exchange, authorization, or automatic reconnect.
 
 `syncReplica` and `syncDirectReplica` use the SQL history session for restore, first
 upload, guarded publication, and recovery. Callers provide the authorized connection
@@ -113,7 +113,7 @@ and a validator. A validator can read the private stage but must not change its
 history. If a receipt is lost, the next session resolves the original operation
 before staging again. It does not resend the old candidate.
 
-`restoreHistory(transport, signal, tag)` uses the read-only SQL v7 initiator, stages remote history in memory, then publishes it with a local-only tag in one IndexedDB transaction. The destination must have no retained catalog history. A concurrent write invalidates the publish snapshot. An aborted signal or a required `canApply` callback that does not return `true` stops publication before commit. `initialRestoreIsEligible()` is a preflight only. `initialRestoreTag()` reads the saved tag after reopen. `replaceInitialRestoreTag(expected, tag, canApply)` atomically sets or updates the same tag if the previous bytes match. On IndexedDB revision conflicts it retries a bounded number of times, always comparing the original expected tag. `canApply` is required and must return `true` before each commit. A commit already issued to IndexedDB can finish. The tag does not enter SQL history. The engine reserves `ofdb:local:initial-restore` for this metadata.
+`restoreHistory(transport, signal, tag)` uses the read-only SQL v9 initiator, stages remote history in memory, then publishes it with a local-only tag in one IndexedDB transaction. The destination must have no retained catalog history. A concurrent write invalidates the publish snapshot. An aborted signal or a required `canApply` callback that does not return `true` stops publication before commit. `initialRestoreIsEligible()` is a preflight only. `initialRestoreTag()` reads the saved tag after reopen. `replaceInitialRestoreTag(expected, tag, canApply)` atomically sets or updates the same tag if the previous bytes match. On IndexedDB revision conflicts it retries a bounded number of times, always comparing the original expected tag. `canApply` is required and must return `true` before each commit. A commit already issued to IndexedDB can finish. The tag does not enter SQL history. The engine reserves `ofdb:local:initial-restore` for this metadata.
 
 `synchronizeHistory` uses the existing defaults internally: 64 units per frame and 64 MiB for `maxSessionBytes`. Staging is bounded in memory. This browser operation needs no staging directory, native filesystem, or Tokio runtime. A failure rejects with `SqlError`, retaining the exposed WASM message and original cause. The required synchronous `canApply` must return `true` before each local batch and again before its commit, even when the last frame was already received. Commits already issued to IndexedDB can finish. An interrupted session can retain earlier complete apply batches; use a fresh transport to reconcile again.
 
@@ -346,14 +346,21 @@ for the shared contract.
 
 ## Local transaction support
 
-An explicit transaction reads one snapshot and sees its staged changes.
-Rollback discards those changes. A stale mutating transaction fails at commit.
+An explicit transaction reads at its starting revision and sees its staged
+changes across awaits. If a concurrent commit changes that revision, later
+storage reads can fail with a storage conflict. Start a fresh transaction to
+read again. Rollback discards staged changes. A stale mutating commit fails.
 A failed explicit commit returns `CommitError` with `outcome: "unknown"`.
 Check `kind` for the error category. After a timeout or lost completion,
-reopen and read committed state before retrying the mutation.
+reopen and compare the stored record and its revision with the intended save.
+Keep the draft and its original identity while the outcome is unknown. A read
+of the old revision while the write can still finish does not prove rollback.
 
 Browser persistence is scoped to the origin and subject to quota and eviction.
-Transactions can load the full database into memory. Commit notifications are
+Transaction setup reads metadata only. SQL reads fetch the requested physical
+keys and ranges in pages of up to 128 records. Reads can still scan a catalog,
+load the retained history of a selected row, or scan rows for a broad query.
+There is no browser transaction byte or heap limit. Commit notifications are
 limited to one runtime. Native support and its limits are documented in the
 [SQL facade guide](../../db/sql/README.md#platform-limits).
 
@@ -391,10 +398,46 @@ float bit patterns; database arithmetic is not a bit-preservation operation.
 ## Ownership and commit outcomes
 
 Use `Database.onCommit` for coalesced wakeups after IndexedDB confirms a change.
-It sees commits on the same store in this WASM runtime, including tombstones and
-locally applied history. It does not replay old commits or notify on rollback,
-failed persistence, or unchanged exchanges. The listener owns no connection and
-carries no SQL data. Call the returned function to unsubscribe.
+Subscribe before the first view read and reread current data on wakeup. The same
+store wakes across tabs and workers that share browser storage. Notices carry
+no SQL payloads. The reader checks the stored revision at subscription, on
+wakeup, and on page focus, page show, or return to a visible tab. Rollback,
+failed persistence, and unchanged transactions leave the revision unchanged.
+Call the returned function to unsubscribe. Closing the database stops its
+subscriptions. Independently owned clients can still read and write. Workers
+can call `checkForCommits()` on a host wake event to check for missed notices.
+
+For a view that stays open, keep the subscription and handles together:
+
+```ts
+import { Database, type Result } from "@ofsdk/sql";
+
+async function watchView(name: string, render: (rows: Result[]) => void) {
+  const db = await Database.open(name);
+  const client = db.client();
+  let active = true;
+  const refresh = async () => {
+    const rows = await client.executeRaw("SELECT id FROM items");
+    if (active) render(rows);
+  };
+  const stop = db.onCommit(() => void refresh().catch(console.error));
+  const close = () => {
+    active = false;
+    stop();
+    client.close();
+    db.close();
+  };
+  try {
+    await refresh();
+    return close;
+  } catch (error) {
+    close();
+    throw error;
+  }
+}
+```
+
+Call the returned close function when the view ends.
 
 - Each database, client, clone, deadline client, and transaction is an owned
   handle. Close each handle in `finally`. `close()` is idempotent.
@@ -471,7 +514,7 @@ It replaces only its generated
 `artifacts/consumer/` directory.
 
 Output: `packages/sql/artifacts/ofdb-sql-0.1.0.tgz`. The raw binary is
-`packages/sql/pkg/ofdb_sql_wasm_bg.wasm`. The browser suite also covers SQL history v7 synchronization between IndexedDB Databases. Application-level remote synchronization is not covered by this package suite. This qualification does not include other browser engines, continuous delivery, or multi-Device convergence.
+`packages/sql/pkg/ofdb_sql_wasm_bg.wasm`. The browser suite also covers SQL history v9 synchronization between IndexedDB Databases. Application-level remote synchronization is not covered by this package suite. This qualification does not include other browser engines, continuous delivery, or multi-Device convergence.
 
 `Database.syncReplica(peer, options)` runs one authorized browser exchange through the Rust SQL facade. The peer adapter supplies named lookup, ordered byte frames, pinned revisions, and exact publication receipts. The caller supplies wakeups, an active-session fence, and any application history policy and validator. SQL stages restore and independent histories privately and checks the local revision before publication. If a merge receipt is lost, it retains only the publication tuple in local SQL metadata. A later call resolves the exact operation before pulling current history; it does not replay the candidate.
 

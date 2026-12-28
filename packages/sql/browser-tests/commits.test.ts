@@ -62,3 +62,78 @@ test("public SQL notifies only after IndexedDB confirms changed commits", async 
     rows: [[{ type: "integer", value: "4" }]],
   });
 });
+
+test("offline tabs reread the same store after a commit or a missed wakeup", async ({
+  page,
+  context,
+}) => {
+  const url = process.env.SQL_TEST_PAGE ?? "/browser-tests/index.html";
+  await page.goto(url);
+  await page.waitForFunction(() => "sql" in window);
+  const writer = await context.newPage();
+  try {
+    await writer.goto(url);
+    await writer.waitForFunction(() => "sql" in window);
+    const write = (name: string, sql: string, rollback = false, silent = false) =>
+      writer.evaluate(
+        async ({ name, sql, rollback, silent }) => {
+          if (silent) BroadcastChannel.prototype.postMessage = () => {};
+          const db = await window.sql.Database.open(name);
+          const client = db.client();
+          try {
+            if (!rollback) await client.executeRaw(sql);
+            else {
+              const tx = await client.transaction();
+              try {
+                await tx.executeRaw(sql);
+                await tx.rollback();
+              } finally {
+                tx.close();
+              }
+            }
+          } finally {
+            client.close();
+            db.close();
+          }
+        },
+        { name, sql, rollback, silent }
+      );
+
+    await write("shared", "CREATE TABLE entries (id INTEGER PRIMARY KEY)");
+    await page.evaluate(async () => {
+      const db = await window.sql.Database.open("shared");
+      const client = db.client();
+      const stop = db.onCommit(async () => {
+        const [{ rows }] = await client.executeRaw("SELECT id FROM entries ORDER BY id");
+        document.body.dataset.entries = JSON.stringify(rows);
+      });
+      window.addEventListener(
+        "test:dispose",
+        () => {
+          stop();
+          client.close();
+          db.close();
+        },
+        { once: true }
+      );
+    });
+
+    await context.setOffline(true);
+    await write("other", "CREATE TABLE unrelated (id INTEGER PRIMARY KEY)");
+    await write("shared", "INSERT INTO entries VALUES (9)", true);
+    await write("shared", "DELETE FROM entries WHERE id = 9");
+    await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+    expect(await page.locator("body").getAttribute("data-entries")).toBeNull();
+    await write("shared", "INSERT INTO entries VALUES (1)");
+    await expect(page.locator("body")).toHaveAttribute("data-entries", /"value":"1"/);
+
+    await write("shared", "INSERT INTO entries VALUES (2)", false, true);
+    await page.bringToFront();
+    await page.evaluate(() => window.dispatchEvent(new Event("pageshow")));
+    await expect(page.locator("body")).toHaveAttribute("data-entries", /"value":"2"/);
+  } finally {
+    await page.evaluate(() => window.dispatchEvent(new Event("test:dispose")));
+    await writer.close();
+    await context.setOffline(false);
+  }
+});

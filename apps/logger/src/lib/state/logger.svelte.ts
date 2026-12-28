@@ -38,6 +38,7 @@ class LoggerState {
   groupingOverrides = $state<Record<string, Grouping | undefined>>({});
   /** Removals whose image content is not yet retired. */
   pendingImageCleanup = $state(0);
+  imageCleanupError = $state<string | null>(null);
 
   private transition: Promise<unknown> = Promise.resolve();
   private unsubscribe: (() => void) | undefined;
@@ -57,6 +58,7 @@ class LoggerState {
     this.logStats = new Map();
     this.groupingOverrides = {};
     this.pendingImageCleanup = 0;
+    this.imageCleanupError = null;
     this.error = null;
     for (const listener of this.listeners) listener();
   }
@@ -132,15 +134,38 @@ class LoggerState {
       databaseName: target.databaseName,
       fileSystemName: target.fileSystemName,
     });
+    let changedWhileOpening = false;
+    const earlyUnsubscribe = store.onChange(() => {
+      changedWhileOpening = true;
+    });
     try {
       await this.loadSnapshot(store);
     } catch (cause) {
+      earlyUnsubscribe();
       store.close();
       throw cause;
     }
+    earlyUnsubscribe();
     this.store = store;
     this.workspace = target;
-    this.unsubscribe = store.onChange(() => void this.refresh());
+    let commit = 0;
+    const triggerRefresh = (pending: number) => {
+      void this.enqueue(async () => {
+        if (this.store !== store || pending !== commit) return;
+        try {
+          await this.refresh();
+          if (this.store === store && this.pendingImageCleanup > 0) await this.retryImageCleanup();
+        } catch (cause) {
+          if (this.store === store && pending === commit) {
+            this.error = message(cause, "Could not refresh local Logger data.");
+          }
+        }
+      });
+    };
+    this.unsubscribe = store.onChange(() => {
+      triggerRefresh(++commit);
+    });
+    if (changedWhileOpening) triggerRefresh(++commit);
     this.ready = true;
     this.error = null;
     for (const listener of this.listeners) listener();
@@ -162,16 +187,21 @@ class LoggerState {
   async refresh(): Promise<void> {
     const store = this.store;
     if (!store) return;
-    const [logs, logStats, pendingImageCleanup] = await Promise.all([
-      store.listLogs(),
-      store.logStats(),
-      store.pendingAttachmentDeletions(),
-    ]);
-    if (this.store !== store) return;
-    this.logs = logs;
-    this.logStats = logStats;
-    this.pendingImageCleanup = pendingImageCleanup;
-    for (const listener of this.listeners) listener();
+    try {
+      const [logs, logStats, pendingImageCleanup] = await Promise.all([
+        store.listLogs(),
+        store.logStats(),
+        store.pendingAttachmentDeletions(),
+      ]);
+      if (this.store !== store) return;
+      this.error = null;
+      this.logs = logs;
+      this.logStats = logStats;
+      this.pendingImageCleanup = pendingImageCleanup;
+      for (const listener of this.listeners) listener();
+    } catch (cause) {
+      if (this.store === store) throw cause;
+    }
   }
 
   /**
@@ -179,14 +209,17 @@ class LoggerState {
    * removal committed on another device arrives with its intent.
    */
   async retryImageCleanup(): Promise<void> {
-    if (!this.store) return;
+    const store = this.store;
+    if (!store) return;
     try {
-      await this.store.retryAttachmentDeletions();
-      this.error = null;
+      await store.retryAttachmentDeletions();
+      if (this.store === store) this.imageCleanupError = null;
     } catch (cause) {
-      this.error = message(cause, "Image cleanup is incomplete. Reload Logger to try again.");
+      if (this.store === store) {
+        this.imageCleanupError = message(cause, "Image cleanup is incomplete.");
+      }
     } finally {
-      await this.refresh();
+      if (this.store === store) await this.refresh();
     }
   }
 
@@ -366,13 +399,19 @@ export class LogController {
   }
 
   async createEntry(draft: EntryDraft): Promise<Entry> {
-    const entry = await this.store.createEntry(this.logId, draft);
+    const store = this.store;
+    const entry = await store.createEntry(this.logId, draft);
+    if (this.stopped || loggerState.store !== store)
+      throw new Error("The Logger workspace changed.");
     await this.load();
     return entry;
   }
 
   async updateEntry(entryId: string, draft: EntryDraft): Promise<Entry> {
-    const entry = await this.store.updateEntry(entryId, draft);
+    const store = this.store;
+    const entry = await store.updateEntry(entryId, draft);
+    if (this.stopped || loggerState.store !== store)
+      throw new Error("The Logger workspace changed.");
     await this.load();
     return entry;
   }
