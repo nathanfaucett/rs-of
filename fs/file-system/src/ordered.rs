@@ -11,14 +11,12 @@ use core::{
     fmt::{Debug, Display},
 };
 
-use std::collections::{BTreeMap, btree_map::Entry as Binding};
-
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc};
 
 use ofdb_kv::{
     KvInvalidation, MAX_SYNC_FRAME_BYTES, SyncConfig, SyncError, SyncRole, SyncTransport, Value,
-    history::{Message, Rejection},
+    history::{CandidateValidator, LocalBindings, Message, Rejection},
 };
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 
@@ -26,7 +24,10 @@ use crate::{
     ContentChanges, Entry, Error, FileFuture, FileHandle, FileHandleId, FileMeta, FileOperation,
     FileResponse, FileServiceError, FileSessionService, FileSystem, OpenRequest, OperationControl,
     RemoteOperation, ScanPage, SessionRequest,
-    file_system::{RETIREMENT_MARKER, RETIREMENT_PREFIX, parse_metadata},
+    file_system::{
+        FileSystemAccess, RETIREMENT_MARKER, RETIREMENT_PREFIX, entry_key, parse_entry,
+        revision_key,
+    },
     managed_copy::ManagedCopy,
     path::file,
     retirement_history::validate_retirement_history,
@@ -248,6 +249,54 @@ where
     }
 }
 
+struct ValidateMetadata<'a, 'fs, PeerId>(&'a FileSystemAccess<'fs, PeerId>)
+where
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + 'static;
+
+impl<PeerId> CandidateValidator for ValidateMetadata<'_, '_, PeerId>
+where
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
+{
+    fn validate<'a>(
+        &'a self,
+        candidates: Vec<(String, Option<Value>)>,
+        bindings: &'a mut dyn LocalBindings,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            for (key, candidate) in candidates {
+                if let Some(retired) = key.strip_prefix(RETIREMENT_PREFIX) {
+                    file(retired).map_err(|error| format!("{key}: {error}"))?;
+                    if retired.ends_with("/.offs-conflict") || candidate != Some(RETIREMENT_MARKER)
+                    {
+                        return Err(format!("{key}: retirement marker must be permanent"));
+                    }
+                    continue;
+                }
+                file(entry_key(&key).0).map_err(|error| format!("{key}: {error}"))?;
+                let Some(value) = candidate else { continue };
+                let meta = parse_entry(&key, value, self.0.valid_provider)
+                    .map_err(|error| error.to_string())?
+                    .meta;
+                if let Some(digest) = meta.content_digest {
+                    let revision = revision_key(meta.file_id, meta.revision);
+                    if !bindings
+                        .bind(&revision, &digest)
+                        .await
+                        .map_err(|error| error.to_string())?
+                    {
+                        return Err(format!("{key}: conflicting Content Revision digest"));
+                    }
+                    self.0
+                        .verify_metadata_content(meta.file_id, meta.revision, digest)
+                        .await
+                        .map_err(|error| format!("{key}: {error}"))?;
+                }
+            }
+            Ok(())
+        })
+    }
+}
+
 /// Exchanges metadata through the checked KV history protocol on a dedicated connection.
 /// Discard the connection on failure.
 ///
@@ -312,57 +361,7 @@ where
         frames: frames.clone(),
         control: &control,
     };
-    let valid_provider = fs.valid_provider;
-    let access_ref = &access;
-    let validate = |candidates: Vec<(String, Option<Value>)>,
-                    previous: Vec<(String, Value)>|
-     -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            let mut bindings = BTreeMap::new();
-            for (path, value) in previous {
-                if let Ok(meta) = parse_metadata(&path, value, valid_provider)
-                    && let Some(digest) = meta.content_digest
-                {
-                    let binding = bindings
-                        .entry((meta.file_id, meta.revision))
-                        .or_insert(Some(digest));
-                    if *binding != Some(digest) {
-                        *binding = None;
-                    }
-                }
-            }
-            for (path, candidate) in candidates {
-                if let Some(retired) = path.strip_prefix(RETIREMENT_PREFIX) {
-                    file(retired).map_err(|error| format!("{path}: {error}"))?;
-                    if candidate != Some(RETIREMENT_MARKER) {
-                        return Err(format!("{path}: retirement marker must be permanent"));
-                    }
-                    continue;
-                }
-                file(&path).map_err(|error| format!("{path}: {error}"))?;
-                let Some(value) = candidate else { continue };
-                let meta = parse_metadata(&path, value, valid_provider)
-                    .map_err(|error| error.to_string())?;
-                let Some(digest) = meta.content_digest else {
-                    continue;
-                };
-                match bindings.entry((meta.file_id, meta.revision)) {
-                    Binding::Occupied(binding) if *binding.get() != Some(digest) => {
-                        return Err(format!("{path}: conflicting Content Revision digest"));
-                    }
-                    Binding::Occupied(_) => {}
-                    Binding::Vacant(binding) => {
-                        access_ref
-                            .verify_retained_digest(meta.file_id, meta.revision, digest)
-                            .await
-                            .map_err(|error| format!("{path}: {error}"))?;
-                        binding.insert(Some(digest));
-                    }
-                }
-            }
-            Ok(())
-        })
-    };
+    let validate = ValidateMetadata(&access);
     access
         .database()
         .exchange_history_validated(

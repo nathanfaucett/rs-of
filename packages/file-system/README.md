@@ -118,3 +118,9 @@ offline reopen, and digest rejection and retry during sync.
 
 Use the error `kind` field to distinguish failures such as `validation`,
 `rejected`, `unsupported`, `limit-exceeded`, and `storage`. Do not parse messages.
+
+## Directory conflicts
+
+A directory and a regular file can arrive at the same path during metadata sync.
+If this happens, list the directory to find the regular file at `.offs-conflict`.
+You can read, edit, move, or delete the file there. The File System reserves this name.

@@ -20,7 +20,7 @@ use ofdb_kv::{
 use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
 use tokio::{
     sync::{Mutex, mpsc},
-    time::timeout,
+    time::{sleep, timeout},
 };
 use uuid::Uuid;
 
@@ -1073,6 +1073,37 @@ async fn conflicting_content_binding_cannot_alias_retained_bytes() {
         .expect("clean replica");
     assert_invalid_exchange(&source, &clean).await;
     assert!(matches!(clean.entry("valid").await, Err(Error::NotFound)));
+    let metadata_only = root.join("metadata-only");
+    let replicas = FileSystem::open(&metadata_only, CLEAN.to_owned())
+        .await
+        .expect("metadata-only replica");
+    let one_key = SyncConfig {
+        max_inventory_entries: 1,
+        max_snapshots_per_batch: 1,
+        ..TEST_CONFIG
+    };
+    assert!(matches!(
+        exchange_with_limit(&source, &replicas, allow_all(), one_key).await,
+        Err(Error::SyncValidation(reason)) if reason.contains("Content Revision digest")
+    ));
+    replicas
+        .entry("valid")
+        .await
+        .expect("first batch committed");
+    assert!(!replicas.has_content("valid").await.expect("metadata-only"));
+    drop(replicas);
+    let replicas = FileSystem::open_existing(&metadata_only, CLEAN.to_owned())
+        .await
+        .expect("reopen metadata-only replica");
+    assert!(matches!(
+        exchange_with_limit(&source, &replicas, allow_all(), one_key).await,
+        Err(Error::SyncValidation(reason)) if reason.contains("Content Revision digest")
+    ));
+    assert!(matches!(
+        replicas.entry("z-invalid").await,
+        Err(Error::NotFound)
+    ));
+    drop(replicas);
     drop(clean);
     drop((source, target));
     fs::remove_dir_all(root).expect("remove fixture");
@@ -1247,4 +1278,485 @@ async fn rejects_retirement_history_with_hidden_invalid_operations() {
         .expect("rejected snapshot leaves path available");
     drop((source, delta, snapshot));
     fs::remove_dir_all(root).expect("remove fixture");
+}
+#[tokio::test]
+async fn concurrent_directory_delete_leaves_a_navigable_child() {
+    let root = env::temp_dir().join(format!("offs-directory-conflict-{}", Uuid::now_v7()));
+    let left = FileSystem::open(root.join("left"), SOURCE.to_owned())
+        .await
+        .expect("left Replica");
+    let right = FileSystem::open(root.join("right"), CLEAN.to_owned())
+        .await
+        .expect("right Replica");
+    for replica in [&left, &right] {
+        replica
+            .set_residency("", Residency::Full)
+            .await
+            .expect("full Replica");
+    }
+
+    left.create_dir("logs")
+        .await
+        .expect("create shared directory");
+    exchange_bounded(&left, &right, allow_all())
+        .await
+        .expect("first metadata exchange");
+    left.delete("logs").await.expect("offline directory delete");
+    right
+        .write("logs/day.txt", b"day")
+        .await
+        .expect("offline child create");
+    exchange_bounded(&left, &right, allow_all())
+        .await
+        .expect("reconcile offline edits");
+
+    let check = async {
+        let root_entries = right.list("").await?;
+        let parent = right.entry("logs").await?;
+        let children = right.list("logs").await?;
+        let bytes = right.read("logs/day.txt").await?;
+        let left_paths = left
+            .list("logs")
+            .await?
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>();
+        let right_paths = children
+            .into_iter()
+            .map(|entry| entry.path)
+            .collect::<Vec<_>>();
+        Ok::<_, Error>((root_entries, parent, bytes, left_paths, right_paths))
+    }
+    .await;
+    drop((left, right));
+    fs::remove_dir_all(root).expect("remove temporary Replicas");
+    let (root_entries, parent, bytes, left_paths, right_paths) =
+        check.expect("navigable, convergent hierarchy");
+    assert!(root_entries.iter().any(|entry| entry.path == "logs"));
+    assert_eq!(parent.meta.kind, file_system::FileKind::Directory);
+    assert!(right_paths.iter().any(|path| path == "logs/day.txt"));
+    assert_eq!(bytes, b"day");
+    assert_eq!(left_paths, right_paths);
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one scenario checks both write orders, byte transfers, and reopen"
+)]
+async fn concurrent_file_and_subtree_creations_keep_both_edits_navigable() {
+    use std::collections::{BTreeMap, BTreeSet};
+
+    async fn visible_files(replica: &FileSystem<String>) -> BTreeMap<String, Uuid> {
+        let mut pending = vec![String::new()];
+        let mut files = BTreeMap::new();
+        while let Some(path) = pending.pop() {
+            for entry in replica.list(&path).await.expect("list directory") {
+                assert_eq!(
+                    replica
+                        .entry(&entry.path)
+                        .await
+                        .expect("listed entry exists")
+                        .meta
+                        .file_id,
+                    entry.meta.file_id
+                );
+                match entry.meta.kind {
+                    file_system::FileKind::Directory => pending.push(entry.path),
+                    file_system::FileKind::File => {
+                        assert!(files.insert(entry.path, entry.meta.file_id).is_none());
+                    }
+                }
+            }
+        }
+        files
+    }
+
+    for file_first in [true, false] {
+        let root = env::temp_dir().join(format!("offs-parent-conflict-{}", Uuid::now_v7()));
+        let left = FileSystem::open(root.join("left"), SOURCE.to_owned())
+            .await
+            .expect("left Replica");
+        let right = FileSystem::open(root.join("right"), CLEAN.to_owned())
+            .await
+            .expect("right Replica");
+        for replica in [&left, &right] {
+            replica
+                .set_residency("", Residency::Full)
+                .await
+                .expect("full Replica");
+        }
+        let write_file = async {
+            left.write("docs", b"file")
+                .await
+                .expect("write parent file")
+        };
+        let write_child = async {
+            right
+                .write("docs/readme.md", b"readme")
+                .await
+                .expect("write child")
+        };
+        let interval = Duration::from_millis(2);
+        let (file, child) = if file_first {
+            let file = write_file.await;
+            sleep(interval).await;
+            (file, write_child.await)
+        } else {
+            let child = write_child.await;
+            sleep(interval).await;
+            (write_file.await, child)
+        };
+        exchange_bounded(&left, &right, allow_all())
+            .await
+            .expect("reconcile offline edits");
+
+        let (serve, fetch) = MemoryFrames::pair();
+        tokio::try_join!(
+            serve_ordered_file(
+                &left,
+                "docs/.offs-conflict",
+                CLEAN.to_owned(),
+                serve,
+                allow_all()
+            ),
+            fetch_ordered_file(
+                &right,
+                "docs/.offs-conflict",
+                SOURCE.to_owned(),
+                fetch,
+                allow_all()
+            ),
+        )
+        .expect("fetch conflict file from the original provider");
+        let (serve, fetch) = MemoryFrames::pair();
+        tokio::try_join!(
+            serve_ordered_file(
+                &right,
+                "docs/readme.md",
+                SOURCE.to_owned(),
+                serve,
+                allow_all()
+            ),
+            fetch_ordered_file(
+                &left,
+                "docs/readme.md",
+                CLEAN.to_owned(),
+                fetch,
+                allow_all()
+            ),
+        )
+        .expect("fetch concurrent child from the original provider");
+        drop((left, right));
+        let left = FileSystem::open_existing(root.join("left"), SOURCE.to_owned())
+            .await
+            .expect("reopen left");
+        let right = FileSystem::open_existing(root.join("right"), CLEAN.to_owned())
+            .await
+            .expect("reopen right");
+        for replica in [&left, &right] {
+            assert_eq!(
+                replica
+                    .read("docs/.offs-conflict")
+                    .await
+                    .expect("recovered parent file"),
+                b"file"
+            );
+            assert_eq!(
+                replica
+                    .read("docs/readme.md")
+                    .await
+                    .expect("child remains available"),
+                b"readme"
+            );
+        }
+        let left_files = visible_files(&left).await;
+        let right_files = visible_files(&right).await;
+        drop((left, right));
+        fs::remove_dir_all(root).expect("remove temporary Replicas");
+        assert_eq!(left_files, right_files);
+        let found = left_files.into_values().collect::<BTreeSet<_>>();
+        assert_eq!(
+            found,
+            BTreeSet::from([file.meta.file_id, child.meta.file_id])
+        );
+    }
+}
+
+#[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "one scenario checks the same Replica before interruption, after reopen, and after retry"
+)]
+async fn interrupted_directory_rename_keeps_children_reachable_after_reopen() {
+    let root = env::temp_dir().join(format!("offs-interrupted-rename-{}", Uuid::now_v7()));
+    let target_root = root.join("right");
+    let left = FileSystem::open(root.join("left"), SOURCE.to_owned())
+        .await
+        .expect("source Replica");
+    let right = FileSystem::open(&target_root, CLEAN.to_owned())
+        .await
+        .expect("target Replica");
+    for replica in [&left, &right] {
+        replica
+            .set_residency("", Residency::Full)
+            .await
+            .expect("Full");
+    }
+    let original = left
+        .write("a/file", b"preserved")
+        .await
+        .expect("write source child");
+    left.write("a/another", b"other")
+        .await
+        .expect("write second child");
+    exchange_bounded(&left, &right, allow_all())
+        .await
+        .expect("initial metadata");
+    let (serve, fetch) = MemoryFrames::pair();
+    tokio::try_join!(
+        serve_ordered_file(&left, "a/file", CLEAN.to_owned(), serve, allow_all()),
+        fetch_ordered_file(&right, "a/file", SOURCE.to_owned(), fetch, allow_all()),
+    )
+    .expect("retain old content");
+
+    left.rename("a", "z")
+        .await
+        .expect("move directory while offline");
+    let imports = Arc::new(AtomicUsize::new(0));
+    let control = OperationControl::new(move |_, operation| {
+        let allow = !matches!(operation, RemoteOperation::ImportSnapshots)
+            || imports.fetch_add(1, Ordering::SeqCst) < 3;
+        Box::pin(async move { allow })
+    });
+    let config = SyncConfig {
+        max_inventory_entries: 1,
+        max_snapshots_per_batch: 1,
+        ..TEST_CONFIG
+    };
+    let interrupted = exchange_with_limit(&left, &right, control, config).await;
+    drop(right);
+    let right = FileSystem::open_existing(&target_root, CLEAN.to_owned())
+        .await
+        .expect("reopen after one admitted batch");
+
+    let mut reachable = false;
+    for entry in right.list("").await.expect("list recovered root") {
+        if entry.meta.kind == file_system::FileKind::Directory {
+            reachable |= right
+                .list(&entry.path)
+                .await
+                .expect("list recovered directory")
+                .iter()
+                .any(|child| child.meta.file_id == original.meta.file_id);
+        }
+    }
+    assert_eq!(
+        right
+            .read("a/file")
+            .await
+            .expect("old revision retained across partial move"),
+        b"preserved"
+    );
+    exchange_with_limit(&left, &right, allow_all(), config)
+        .await
+        .expect("resume the rename");
+    let restored = right.entry("z/file").await.expect("new child path");
+    let left_revision = left.revision("z/file").await.expect("source revision");
+    let (serve, fetch) = MemoryFrames::pair();
+    tokio::try_join!(
+        serve_ordered_file(&left, "z/file", CLEAN.to_owned(), serve, allow_all()),
+        fetch_ordered_file(&right, "z/file", SOURCE.to_owned(), fetch, allow_all()),
+    )
+    .expect("fetch the new Content Revision");
+    let bytes = right.read("z/file").await.expect("read restored bytes");
+    let old = right.entry("a/file").await;
+    // Restore the owner's Full rule without requiring all revisions to be present.
+    drop(right);
+    let right =
+        FileSystem::open_existing_with_residency(&target_root, CLEAN.to_owned(), Residency::Full)
+            .await
+            .expect("reopen Full replica");
+    assert!(!right.has_content("z/another").await.expect("metadata only"));
+    let old_revision = right.revision("z/another").await.expect("old revision");
+    right
+        .rename("z/another", "metadata-only")
+        .await
+        .expect("move without bytes");
+    exchange_with_limit(&left, &right, allow_all(), config)
+        .await
+        .expect("reconcile metadata-only move");
+    assert_eq!(
+        left.revision("metadata-only")
+            .await
+            .expect("provider's current revision"),
+        old_revision
+    );
+    let (serve, fetch) = MemoryFrames::pair();
+    tokio::try_join!(
+        serve_ordered_file(&left, "metadata-only", CLEAN.to_owned(), serve, allow_all()),
+        fetch_ordered_file(
+            &right,
+            "metadata-only",
+            SOURCE.to_owned(),
+            fetch,
+            allow_all()
+        ),
+    )
+    .expect("fetch from original provider after a metadata-only move");
+    assert_eq!(
+        right.read("metadata-only").await.expect("read moved bytes"),
+        b"other"
+    );
+
+    drop((left, right));
+    fs::remove_dir_all(root).expect("remove temporary Replicas");
+    assert!(matches!(interrupted, Err(Error::PermissionDenied)));
+    assert!(
+        reachable,
+        "the partly moved file must stay reachable on reopen"
+    );
+    assert_eq!(restored.meta.file_id, original.meta.file_id);
+    assert_eq!(restored.meta.revision, left_revision);
+    assert_eq!(bytes, b"preserved");
+    assert!(matches!(old, Err(Error::NotFound)));
+}
+
+#[tokio::test]
+async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() {
+    let root = env::temp_dir().join(format!("offs-bounded-directory-{}", Uuid::now_v7()));
+    let source = FileSystem::open(root.join("source"), SOURCE.to_owned())
+        .await
+        .expect("source");
+    let target = FileSystem::open(root.join("target"), CLEAN.to_owned())
+        .await
+        .expect("target");
+    for replica in [&source, &target] {
+        replica
+            .set_residency("", Residency::Full)
+            .await
+            .expect("Full");
+    }
+    source
+        .write("chosen/item", &vec![5; 256 * 1024])
+        .await
+        .expect("chosen file");
+    let mut seeded = 0;
+    for unrelated in [10, 100] {
+        for index in seeded..unrelated {
+            source
+                .write(&format!("elsewhere/file-{index}"), b"unrelated")
+                .await
+                .expect("unrelated file");
+        }
+        seeded = unrelated;
+        eprintln!("list start {unrelated}");
+        let root = source.list("").await.expect("list root");
+        let chosen = source.list("chosen").await.expect("list chosen directory");
+        eprintln!("list end {unrelated}");
+        assert_eq!(
+            root.iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            ["chosen", "elsewhere"]
+        );
+        assert_eq!(
+            chosen
+                .iter()
+                .map(|entry| entry.path.as_str())
+                .collect::<Vec<_>>(),
+            ["chosen/item"]
+        );
+    }
+
+    exchange_bounded(&source, &target, allow_all())
+        .await
+        .expect("initial metadata");
+    let mut source_changes = source.content_changes().await.expect("source checkpoint");
+    let mut target_changes = target.content_changes().await.expect("target checkpoint");
+    metadata_manifest_count(&source, &target, &mut source_changes, &mut target_changes).await;
+    // Moving without local content keeps the revision that the original provider verified.
+    target
+        .rename("chosen/item", "chosen/moved")
+        .await
+        .expect("metadata-only move");
+    let (outgoing, incoming) = MemoryFrames::pair();
+    let out_log = Arc::clone(&outgoing.sent);
+    let in_log = Arc::clone(&incoming.sent);
+    eprintln!("apply start");
+    tokio::try_join!(
+        Box::pin(exchange_ordered_metadata_selected(
+            &source,
+            CLEAN.to_owned(),
+            outgoing,
+            allow_all(),
+            SyncRole::Initiator,
+            TEST_CONFIG,
+            Some(&mut source_changes)
+        )),
+        Box::pin(exchange_ordered_metadata_selected(
+            &target,
+            SOURCE.to_owned(),
+            incoming,
+            allow_all(),
+            SyncRole::Responder,
+            TEST_CONFIG,
+            Some(&mut target_changes)
+        )),
+    )
+    .expect("move metadata");
+    eprintln!("apply end");
+    let wire_bytes = out_log.lock().await.iter().map(Vec::len).sum::<usize>()
+        + in_log.lock().await.iter().map(Vec::len).sum::<usize>();
+    eprintln!("metadata exchange wire bytes {wire_bytes}");
+    assert!(wire_bytes < 16 * 1024);
+    assert_eq!(
+        source
+            .read("chosen/moved")
+            .await
+            .expect("provider still has original bytes"),
+        vec![5; 256 * 1024]
+    );
+    drop((source, target));
+    fs::remove_dir_all(root).expect("remove temporary Replicas");
+}
+
+#[tokio::test]
+async fn retirement_of_an_absent_path_hides_a_concurrent_subtree() {
+    let root = env::temp_dir().join(format!("offs-retired-subtree-{}", Uuid::now_v7()));
+    let left = FileSystem::open(root.join("left"), SOURCE.to_owned())
+        .await
+        .expect("left");
+    let right = FileSystem::open(root.join("right"), CLEAN.to_owned())
+        .await
+        .expect("right");
+    for replica in [&left, &right] {
+        replica
+            .set_residency("", Residency::Full)
+            .await
+            .expect("Full");
+    }
+    left.retire_file("blocked")
+        .await
+        .expect("retire the absent path");
+    right
+        .write("blocked/nested/file", b"offline child")
+        .await
+        .expect("create offline descendant");
+    exchange_bounded(&left, &right, allow_all())
+        .await
+        .expect("reconcile");
+    drop((left, right));
+    for (replica, peer) in [("left", SOURCE), ("right", CLEAN)] {
+        let fs = FileSystem::open_existing(root.join(replica), peer.to_owned())
+            .await
+            .expect("reopen after retirement");
+        assert_eq!(fs.list("").await.expect("list root").len(), 0);
+        assert!(matches!(fs.entry("blocked").await, Err(Error::NotFound)));
+        assert!(matches!(
+            fs.read("blocked/nested/file").await,
+            Err(Error::NotFound)
+        ));
+    }
+    fs::remove_dir_all(root).expect("remove temporary Replicas");
 }

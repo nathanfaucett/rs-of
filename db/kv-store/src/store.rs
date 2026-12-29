@@ -29,6 +29,9 @@ use crate::{
 
 pub type TimestampProvider = fn() -> Timestamp;
 
+// A zero prefix disjoint from encoded document IDs and summary keys.
+const LOCAL_PREFIX: &[u8] = &[0, 1, 0];
+
 /// A generation change also invalidates latest-generation selection for its key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum KvInvalidation {
@@ -40,10 +43,11 @@ pub enum KvInvalidation {
 /// always update the summary in the same transaction. Keep unknown keys for fallback.
 #[must_use]
 pub fn tracks_commit_key(key: &[u8]) -> bool {
-    summary_document_id(key).is_some()
-        || DocumentChangeKey::decode_ordered(key)
-            .and_then(|change| decode_document_id(&change.id))
-            .is_err()
+    !key.starts_with(LOCAL_PREFIX)
+        && (summary_document_id(key).is_some()
+            || DocumentChangeKey::decode_ordered(key)
+                .and_then(|change| decode_document_id(&change.id))
+                .is_err())
 }
 
 /// Decodes physical changes for the owned table. A gap or unknown key requires full comparison.
@@ -59,6 +63,9 @@ pub fn committed_invalidations(storage_table: &str, work: &ChangeWork) -> Vec<Kv
             StorageInvalidation::Key { table, key } if table == storage_table => key,
             _ => continue,
         };
+        if key.starts_with(LOCAL_PREFIX) {
+            continue;
+        }
         let decoded = summary_document_id(key).map_or_else(
             || {
                 DocumentChangeKey::decode_ordered(key)
@@ -150,6 +157,29 @@ where
             .await
     }
 
+    /// Reads one page inside inclusive lower and exclusive upper key bounds.
+    /// # Errors
+    /// Returns an error for storage or document decoding failure.
+    pub async fn read_range_page(
+        &self,
+        lower: &str,
+        upper: Option<&str>,
+        limit: usize,
+        now: i64,
+    ) -> BTreeResult<Vec<(String, Option<Value>)>> {
+        self.read_snapshot()
+            .await?
+            .read_range_page(lower, upper, limit, now)
+            .await
+    }
+
+    /// Reads the latest Generation, including a Tombstone.
+    /// # Errors
+    /// Returns an error if the summary cannot be read.
+    pub async fn generation(&self, key: &str) -> BTreeResult<Option<Uuid>> {
+        self.read_snapshot().await?.generation(key).await
+    }
+
     /// Starts a KV transaction.
     ///
     /// # Errors
@@ -205,6 +235,26 @@ where
 {
     const fn read(&self) -> KvReadSnapshot<&T> {
         KvReadSnapshot::new(self.inner.backend())
+    }
+
+    /// Reads the latest Generation, including a Tombstone.
+    /// # Errors
+    /// Returns an error if the summary cannot be read.
+    pub async fn generation(&self, key: &str) -> BTreeResult<Option<Uuid>> {
+        self.read().generation(key).await
+    }
+
+    /// Records an immutable local binding in the same transaction as logical writes.
+    /// Returns false if this key already has a different value.
+    /// # Errors
+    /// Returns an error if the local record cannot be read or written.
+    pub async fn bind_local(&mut self, key: &[u8], value: &[u8]) -> BTreeResult<bool> {
+        let key = [LOCAL_PREFIX, key].concat();
+        if let Some(previous) = self.inner.backend().get(&key).await? {
+            return Ok(previous == value);
+        }
+        self.inner.backend_mut().insert(key, value.to_vec()).await?;
+        Ok(true)
     }
 
     /// Gets the latest visible value for a key.

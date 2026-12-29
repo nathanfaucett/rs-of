@@ -159,6 +159,50 @@ impl Transaction {
         .await
     }
 
+    /// Reads the latest local Generation, including a Tombstone.
+    /// # Errors
+    /// Returns an error if the summary cannot be read.
+    #[cfg(feature = "sync")]
+    pub async fn generation(&self, key: &str) -> Result<Option<uuid::Uuid>, Error> {
+        Ok(match &self.backend {
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            Backend::IndexedDb(tx) => tx.generation(key).await?,
+            #[cfg(feature = "in-memory")]
+            Backend::Memory(tx) => Box::pin(tx.generation(key)).await?,
+            #[cfg(feature = "redb")]
+            Backend::Redb(tx) => {
+                Box::pin(tx.read().await.map_err(native_error)?.generation(key)).await?
+            }
+            #[cfg(feature = "remote")]
+            Backend::Remote(_) => return Err(btree::BTreeError::UnsupportedOperation.into()),
+        })
+    }
+
+    /// Records an immutable local binding or returns false for a different value.
+    /// # Errors
+    /// Returns an error if the record cannot be read or written.
+    #[cfg(feature = "sync")]
+    pub async fn bind_local(&mut self, key: &[u8], value: &[u8]) -> Result<bool, Error> {
+        Ok(match &mut self.backend {
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            Backend::IndexedDb(tx) => tx.bind_local(key, value).await?,
+            #[cfg(feature = "in-memory")]
+            Backend::Memory(tx) => Box::pin(tx.bind_local(key, value)).await?,
+            #[cfg(feature = "redb")]
+            Backend::Redb(tx) => {
+                Box::pin(
+                    tx.read()
+                        .await
+                        .map_err(native_error)?
+                        .bind_local(key, value),
+                )
+                .await?
+            }
+            #[cfg(feature = "remote")]
+            Backend::Remote(_) => return Err(btree::BTreeError::UnsupportedOperation.into()),
+        })
+    }
+
     /// Sets a value with an optional expiry.
     ///
     /// # Errors

@@ -96,7 +96,39 @@ impl<T: BTreeRead<Vec<u8>, Vec<u8>>> KvReadSnapshot<T> {
         limit: usize,
         now: i64,
     ) -> BTreeResult<Vec<(String, Option<Value>)>> {
-        let rows = self.entries(after_bounds(after));
+        self.page(after_bounds(after), limit, now).await
+    }
+
+    /// Reads one page inside inclusive lower and exclusive upper key bounds.
+    /// # Errors
+    /// Returns an error for storage or document decoding failure.
+    pub async fn read_range_page(
+        &self,
+        lower: &str,
+        upper: Option<&str>,
+        limit: usize,
+        now: i64,
+    ) -> BTreeResult<Vec<(String, Option<Value>)>> {
+        self.page(
+            (
+                Bound::Included(summary_key(&logical_prefix(lower))),
+                Bound::Excluded(
+                    upper.map_or_else(summary_end, |key| summary_key(&logical_prefix(key))),
+                ),
+            ),
+            limit,
+            now,
+        )
+        .await
+    }
+
+    async fn page(
+        &self,
+        bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+        limit: usize,
+        now: i64,
+    ) -> BTreeResult<Vec<(String, Option<Value>)>> {
+        let rows = self.entries(bounds);
         pin_mut!(rows);
         let mut page = Vec::new();
         while page.len() < limit {
@@ -165,6 +197,16 @@ impl<T: BTreeRead<Vec<u8>, Vec<u8>>> KvReadSnapshot<T> {
             }
         }
         Ok(result)
+    }
+
+    /// Reads the latest Generation, including a Tombstone.
+    /// # Errors
+    /// Returns an error if the summary cannot be read.
+    pub async fn generation(&self, key: &str) -> BTreeResult<Option<uuid::Uuid>> {
+        self.summary(key)
+            .await?
+            .map(|summary| decode_document_id(&summary.id).map(|(_, generation)| generation))
+            .transpose()
     }
 
     /// Returns the most recent generation and its heads without loading history.

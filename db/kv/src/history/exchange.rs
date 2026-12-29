@@ -14,24 +14,23 @@ use super::{
     transfer::{Apply, transfer_range},
 };
 
-/// Validates the touched reconciled values against the live values before the batch.
-/// A touched value of `None` represents deletion.
-pub trait CandidateValidator<'a>:
-    Fn(
-        Vec<(String, Option<Value>)>,
-        Vec<(String, Value)>,
-    ) -> platform::BoxFuture<'a, Result<(), String>>
-    + platform::MaybeSync
-{
+/// Local records stored atomically with the incoming KV batch.
+pub trait LocalBindings: platform::MaybeSend {
+    /// Records an immutable binding, or returns false for a different value.
+    fn bind<'a>(
+        &'a mut self,
+        key: &'a [u8],
+        value: &'a [u8],
+    ) -> platform::BoxFuture<'a, btree::BTreeResult<bool>>;
 }
 
-impl<'a, F> CandidateValidator<'a> for F where
-    F: Fn(
-            Vec<(String, Option<Value>)>,
-            Vec<(String, Value)>,
-        ) -> platform::BoxFuture<'a, Result<(), String>>
-        + platform::MaybeSync
-{
+/// Validates reconciled values before the batch commits. A value of `None` represents deletion.
+pub trait CandidateValidator: platform::MaybeSync {
+    fn validate<'a>(
+        &'a self,
+        candidates: Vec<(String, Option<Value>)>,
+        bindings: &'a mut dyn LocalBindings,
+    ) -> platform::BoxFuture<'a, Result<(), String>>;
 }
 
 /// Synchronizes history without a pre-apply check.
@@ -135,7 +134,7 @@ pub async fn synchronize_selected_validated<B, T, Q, U, L, V, G>(
     role: SyncRole,
     config: Config,
     mut check: Q,
-    (mut lock_apply, validate): (L, Option<&dyn CandidateValidator<'_>>),
+    (mut lock_apply, validate): (L, Option<&dyn CandidateValidator>),
 ) -> Result<(), Error<T::Error>>
 where
     B: BTree<Vec<u8>, Vec<u8>>,
@@ -172,7 +171,7 @@ async fn run<B, T, Q, U, L, V, G>(
     invalidations: &[KvInvalidation],
     role: SyncRole,
     exchange: &mut Exchange<'_, T>,
-    mut apply: Apply<'_, '_, Q, L>,
+    mut apply: Apply<'_, Q, L>,
 ) -> Result<(), Error<T::Error>>
 where
     B: BTree<Vec<u8>, Vec<u8>>,

@@ -10,17 +10,17 @@ use kv_store::{
 use value::Value;
 
 use super::{
-    CandidateValidator, Error, KvChange, KvChanges, KvHeads, KvSnapshot, Message, SyncRole,
-    SyncTransport,
+    CandidateValidator, Error, KvChange, KvChanges, KvHeads, KvSnapshot, LocalBindings, Message,
+    SyncRole, SyncTransport,
     discovery::{KeyRange, exchange_pair},
     frames::{Exchange, allocated, charge, decoded_bytes, measure},
     raw_history,
 };
 
-pub struct Apply<'a, 'v, Q, L> {
+pub struct Apply<'a, Q, L> {
     pub check: &'a mut Q,
     pub lock: &'a mut L,
-    pub validate: Option<&'a dyn CandidateValidator<'v>>,
+    pub validate: Option<&'a dyn CandidateValidator>,
 }
 
 type Frontiers = BTreeMap<String, KvHeads>;
@@ -30,7 +30,7 @@ pub async fn transfer_range<B, T, Q, U, L, V, G>(
     exchange: &mut Exchange<'_, T>,
     role: SyncRole,
     range: KeyRange,
-    apply: &mut Apply<'_, '_, Q, L>,
+    apply: &mut Apply<'_, Q, L>,
 ) -> Result<(), Error<T::Error>>
 where
     B: BTree<Vec<u8>, Vec<u8>>,
@@ -253,7 +253,7 @@ async fn receive_direction<B, T, Q, U, L, V, G>(
     store: &KvStore<B>,
     exchange: &mut Exchange<'_, T>,
     range: &KeyRange,
-    apply: &mut Apply<'_, '_, Q, L>,
+    apply: &mut Apply<'_, Q, L>,
 ) -> Result<(), Error<T::Error>>
 where
     B: BTree<Vec<u8>, Vec<u8>>,
@@ -347,7 +347,7 @@ async fn validate_apply<B, T, Q, U, L, V, G>(
     exchange: &mut Exchange<'_, T>,
     mut message: Message,
     keys: &BTreeSet<String>,
-    apply: &mut Apply<'_, '_, Q, L>,
+    apply: &mut Apply<'_, Q, L>,
 ) -> Result<bool, Error<T::Error>>
 where
     B: BTree<Vec<u8>, Vec<u8>>,
@@ -431,13 +431,23 @@ where
     }
 }
 
+impl<T: BTreeTransaction<Vec<u8>, Vec<u8>>> LocalBindings for KvTransaction<T> {
+    fn bind<'a>(
+        &'a mut self,
+        key: &'a [u8],
+        value: &'a [u8],
+    ) -> platform::BoxFuture<'a, btree::BTreeResult<bool>> {
+        Box::pin(self.bind_local(key, value))
+    }
+}
+
 async fn apply_batch<T, E>(
     tx: &mut KvTransaction<T>,
     max_bytes: usize,
     message: &Message,
     keys: &BTreeSet<String>,
     required: &Required,
-    validate: Option<&dyn CandidateValidator<'_>>,
+    validate: Option<&dyn CandidateValidator>,
 ) -> Result<bool, Error<E>>
 where
     T: BTreeTransaction<Vec<u8>, Vec<u8>>,
@@ -447,16 +457,6 @@ where
         value_bytes += key.capacity() + hashes.capacity() * size_of::<[u8; 32]>();
     }
     charge(max_bytes, value_bytes)?;
-    let mut previous = Vec::new();
-    if validate.is_some() {
-        for key in keys {
-            if let Some(value) = tx.candidate(key).await.map_err(storage_error)? {
-                value_bytes += measure(&value)? + key.len() + size_of::<(String, Value)>();
-                charge(max_bytes, value_bytes)?;
-                previous.push((key.clone(), value));
-            }
-        }
-    }
     let imported: Result<bool, Error<E>> = async {
         match message {
             Message::Snapshots(items) => {
@@ -518,7 +518,8 @@ where
             charge(max_bytes, value_bytes)?;
             candidates.push((key.clone(), value));
         }
-        validate(candidates, previous)
+        validate
+            .validate(candidates, tx)
             .await
             .map_err(Error::Validation)?;
     }

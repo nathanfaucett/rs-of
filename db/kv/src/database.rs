@@ -374,6 +374,24 @@ impl Database {
         }
     }
 
+    /// Reads the latest Generation, including a Tombstone.
+    /// # Errors
+    /// Returns an error if the summary cannot be read.
+    #[cfg(feature = "sync")]
+    pub async fn generation(&self, key: &str) -> Result<Option<Uuid>, Error> {
+        Ok(match &self.storage {
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            Storage::IndexedDb(store) => store.generation(key).await?,
+            #[cfg(feature = "in-memory")]
+            Storage::Memory(store) => Box::pin(store.generation(key)).await?,
+            #[cfg(feature = "redb")]
+            Storage::Redb(store) => {
+                let store = store.read().await.map_err(btree::BTreeError::custom)?;
+                Box::pin(store.generation(key)).await?
+            }
+        })
+    }
+
     /// Reads a page of local keys, in ascending order, including tombstones.
     ///
     /// # Errors
@@ -394,6 +412,31 @@ impl Database {
             Storage::Redb(store) => {
                 let store = store.read().await.map_err(btree::BTreeError::custom)?;
                 Box::pin(store.read_page(after, limit, now)).await?
+            }
+        })
+    }
+
+    /// Reads one page inside inclusive lower and exclusive upper key bounds.
+    /// # Errors
+    /// Returns an error for storage or document decoding failure.
+    pub async fn read_range_page(
+        &self,
+        lower: &str,
+        upper: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<(String, Option<Value>)>, Error> {
+        let now = current_time_millis();
+        Ok(match &self.storage {
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            Storage::IndexedDb(store) => store.read_range_page(lower, upper, limit, now).await?,
+            #[cfg(feature = "in-memory")]
+            Storage::Memory(store) => {
+                Box::pin(store.read_range_page(lower, upper, limit, now)).await?
+            }
+            #[cfg(feature = "redb")]
+            Storage::Redb(store) => {
+                let store = store.read().await.map_err(btree::BTreeError::custom)?;
+                Box::pin(store.read_range_page(lower, upper, limit, now)).await?
             }
         })
     }

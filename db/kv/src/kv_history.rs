@@ -57,7 +57,7 @@ impl Database {
             .await
     }
 
-    /// Exchanges history and optionally validates touched candidates against the previous live values before admission and commit.
+    /// Exchanges history and optionally validates touched candidates and local bindings before admission and commit.
     /// The apply guard is acquired before each incoming transaction and held through commit.
     ///
     /// # Errors
@@ -70,7 +70,7 @@ impl Database {
         config: Config,
         invalidations: &[KvInvalidation],
         check: Q,
-        apply: (L, Option<&dyn CandidateValidator<'_>>),
+        apply: (L, Option<&dyn CandidateValidator>),
     ) -> Result<(), Error<T::Error>>
     where
         T: SyncTransport + platform::MaybeSend,

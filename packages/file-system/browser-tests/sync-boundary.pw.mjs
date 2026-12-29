@@ -284,3 +284,88 @@ test("browser metadata deadline cancels a stalled receive", async ({ page }) => 
   await page.clock.fastForward(121_000);
   expect(await page.evaluate(() => window.metadataDeadline)).toBe("rejected");
 });
+
+test("OPFS preserves concurrent parent and child files after reopen", async ({ page }) => {
+  await page.goto("/packages/file-system/README.md");
+  const tree = await page.evaluate(async () => {
+    const { FileSystem } = await import("/packages/file-system/esm/index.js");
+    const leftId = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
+    const rightId = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
+    const left = await FileSystem.open("hierarchy-left", { peerId: leftId });
+    const right = await FileSystem.open("hierarchy-right", { peerId: rightId });
+
+    // Each side handles one ordered receive at a time.
+    function frames(port) {
+      const queue = [];
+      let receive;
+      port.onmessage = ({ data }) => {
+        if (receive) {
+          const resolve = receive;
+          receive = undefined;
+          resolve(data);
+        } else {
+          queue.push(data);
+        }
+      };
+      return {
+        canApply: () => true,
+        async send(frame) {
+          port.postMessage(frame);
+        },
+        async receive() {
+          return (
+            queue.shift() ??
+            new Promise((resolve) => {
+              receive = resolve;
+            })
+          );
+        },
+      };
+    }
+
+    async function exchange(run) {
+      const { port1, port2 } = new MessageChannel();
+      try {
+        await run(frames(port1), frames(port2));
+      } finally {
+        port1.close();
+        port2.close();
+      }
+    }
+
+    await left.write("docs", new Uint8Array([7, 8]));
+    await right.write("docs/readme.txt", new Uint8Array([9, 10]));
+    await exchange((outgoing, incoming) =>
+      Promise.all([
+        left.exchangeMetadata(rightId, outgoing, "initiator"),
+        right.exchangeMetadata(leftId, incoming, "responder"),
+      ])
+    );
+    await exchange((outgoing, incoming) =>
+      Promise.all([
+        left.serveFile("docs/.offs-conflict", rightId, outgoing),
+        right.fetchFile("docs/.offs-conflict", leftId, incoming),
+      ])
+    );
+    left.close();
+    right.close();
+
+    const reopened = await FileSystem.open("hierarchy-right", { peerId: rightId });
+    try {
+      return {
+        root: (await reopened.list("")).map(({ path }) => path),
+        children: (await reopened.list("docs")).map(({ path }) => path),
+        parentBytes: Array.from(await reopened.read("docs/.offs-conflict")),
+        childBytes: Array.from(await reopened.read("docs/readme.txt")),
+      };
+    } finally {
+      reopened.close();
+    }
+  });
+  expect(tree).toEqual({
+    root: ["docs"],
+    children: ["docs/.offs-conflict", "docs/readme.txt"],
+    parentBytes: [7, 8],
+    childBytes: [9, 10],
+  });
+});

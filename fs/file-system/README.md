@@ -36,6 +36,34 @@ Storage opens each native filesystem Replica in its own `databases/<user-subject
 
 Before committing an incoming history batch, `offs` validates each touched path and its reconciled File Entry. Invalid paths, malformed metadata, nil identities or Content Revisions, invalid kinds or modes, and invalid provider IDs for the Replica's peer type reject that batch. Earlier batches stay committed. Direct access to a corrupt persisted entry reports its path. Listings and Replica-wide Residency and revision scans ignore corrupt entries; targeted Residency changes and directory renames fail if they would act on corrupt metadata. Invalid existing entries are not repaired or migrated. The retirement history check also rejects invalid incoming marker operations before KV import. It accepts only the creation operations in the current KV document layout. Recreate development Replicas that use the previous layout.
 
+## Directory conflicts and moves
+
+Directory and regular file entries use separate metadata keys. A live child keeps
+its ancestors navigable when an explicit directory entry has been deleted or has
+yet to arrive. All Replicas derive the same directory identity from the path when
+there is no explicit directory entry.
+
+A directory takes precedence at a path shared with a regular file. The regular
+file is available below it as `.offs-conflict`, with its original identity, Content
+Revision, and providers. The File System reserves this name. Users can read,
+edit, move, or delete the file there. A permanent retirement marker hides its
+path and the subtree below it, including any conflict file.
+
+During a rename, each source entry retains its old revision until the destination
+Generation arrives. A subsequent destination Generation or a destination
+Tombstone also completes the move at that entry. This keeps old children
+reachable if metadata exchange stops between commits. An offline move on a Replica
+with only metadata preserves the Content Revision and its provider binding.
+
+Listing uses bounded metadata ranges and checks retirement at candidate paths
+and their ancestors. Synchronized Content Revision digests also have a durable,
+Replica-local binding. This validates aliases across distinct paths and commits.
+Routine metadata apply can reuse successful byte verification for an immutable
+retained revision. Explicit integrity checks read the bytes again.
+
+Recreate development Replicas for this metadata layout. The ordered file byte
+session still uses a path and Content Revision.
+
 ## Content publication and recovery
 
 Native publication syncs staged bytes, renames the stage, then syncs the file-ID directory and its parent before committing metadata. Browser publication closes an OPFS temporary file before moving it to the revision name. It requires OPFS file moves; Chromium is tested. It does not expose an empty final file during a fetch.
@@ -44,7 +72,7 @@ On a fresh open, both stores hold the Replica's exclusive lease while removing a
 
 On Unix, a live native Replica keeps the identity of its directory. If the path points to a different directory, existing handles reject access, reopen fails, and retirement cannot remove the replacement. Restore the original directory before you retry removal.
 
-Native process-exit tests cover interruption before file sync and after publication but before metadata commit. Browser tests cover unpublished and unreferenced OPFS files on reopen and a failed publication move. These tests do not certify power-loss durability or guarantee recovery from storage corruption. The persisted metadata and wire formats are unchanged by publication and cleanup.
+Native process-exit tests cover interruption before file sync and after publication but before metadata commit. Browser tests cover unpublished and unreferenced OPFS files on reopen and a failed publication move. These tests do not certify power-loss durability or guarantee recovery from storage corruption. The file byte session format is unchanged by publication and cleanup.
 
 ## Content integrity
 

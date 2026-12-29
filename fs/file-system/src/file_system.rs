@@ -2,6 +2,7 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::{self, Debug, Display},
     io,
+    iter::successors,
     ops::Deref,
     sync::{Arc, Mutex},
 };
@@ -34,6 +35,10 @@ use crate::native;
 use crate::staged_content::{ContentAction, ContentStep};
 
 mod content_changes;
+mod hierarchy;
+
+use hierarchy::{MoveDestination, Record, conflict_parent, metadata_key};
+pub use hierarchy::{entry_key, parse_entry};
 
 pub use content_changes::{ContentChanges, ContentWork};
 
@@ -51,8 +56,6 @@ pub struct Entry<PeerId = Uuid> {
     pub path: String,
     pub meta: FileMeta<PeerId>,
 }
-
-type ScannedMetadata<PeerId> = Vec<(String, Result<FileMeta<PeerId>, Error>)>;
 
 pub struct FileSystem<PeerId = Uuid>
 where
@@ -320,10 +323,10 @@ where
         let access = self.access().await?;
         let _execution = self.owner.execution.lock().await;
         let root_residency = access.residency("")?;
-        let raw_entries = visible_metadata(access.metadata()).await?;
+        let raw_entries = access.scan_tree("").await?;
         let mut has_passthrough = root_residency == Residency::Passthrough;
         for (path, value) in &raw_entries {
-            let meta = parse_metadata(path, value.clone(), self.valid_provider)?;
+            let meta = value.as_ref().map_err(metadata_error)?;
             if access.residency(path)? == Residency::Passthrough {
                 has_passthrough = true;
             } else if meta.kind == FileKind::File {
@@ -907,25 +910,7 @@ where
                 return Err(Error::NotDirectory);
             }
         }
-        let prefix = if path.is_empty() {
-            String::new()
-        } else {
-            format!("{path}/")
-        };
-        let mut entries = self
-            .scan_metadata()
-            .await?
-            .into_iter()
-            .filter(|(entry_path, _)| {
-                entry_path
-                    .strip_prefix(&prefix)
-                    .is_some_and(|rest| !rest.contains('/'))
-            })
-            .filter_map(|(path, meta)| meta.ok().map(|meta| (path, meta)))
-            .map(|(path, meta)| Entry { path, meta })
-            .collect::<Vec<_>>();
-        entries.sort_by(|left, right| left.path.cmp(&right.path));
-        Ok(entries)
+        self.list_prefix(path).await
     }
 
     pub async fn scan(
@@ -940,6 +925,9 @@ where
     async fn retire_file(&self, path: &str) -> Result<(), Error> {
         let _execution = self.owner.execution.lock().await;
         file(path)?;
+        if conflict_parent(path).is_some() {
+            return Err(Error::InvalidPath);
+        }
         self.require_full(path)?;
         if is_retired(self.metadata(), path).await? {
             return Ok(());
@@ -951,15 +939,6 @@ where
         {
             return Err(Error::IsDirectory);
         }
-        if !self
-            .metadata()
-            .scan_prefix(&format!("{path}/"))
-            .await
-            .map_err(metadata_error)?
-            .is_empty()
-        {
-            return Err(Error::DirectoryNotEmpty);
-        }
         self.metadata()
             .set(&retirement_key(path), RETIREMENT_MARKER, None)
             .await
@@ -970,8 +949,11 @@ where
 
     async fn require_available_path(&self, path: &str) -> Result<(), Error> {
         self.require_full(path)?;
-        if is_retired(self.metadata(), path).await? {
+        if self.retired_path(path).await? {
             return Err(Error::PermissionDenied);
+        }
+        if conflict_parent(path).is_some() && self.get(path).await?.is_none() {
+            return Err(Error::InvalidPath);
         }
         Ok(())
     }
@@ -980,19 +962,13 @@ where
         let _execution = self.owner.execution.lock().await;
         self.require_full(path)?;
         let entry = self.entry(path).await?;
-        if entry.meta.kind == FileKind::Directory {
-            for (child, _) in self
-                .metadata()
-                .scan_prefix(&format!("{path}/"))
-                .await
-                .map_err(metadata_error)?
-            {
-                if !is_retired(self.metadata(), &child).await? {
-                    return Err(Error::DirectoryNotEmpty);
-                }
-            }
+        if entry.meta.kind == FileKind::Directory && !self.list(path).await?.is_empty() {
+            return Err(Error::DirectoryNotEmpty);
         }
-        self.metadata().delete(path).await.map_err(metadata_error)?;
+        self.metadata()
+            .delete(&metadata_key(path, entry.meta.kind))
+            .await
+            .map_err(metadata_error)?;
         let _ = self.changes.send(());
         Ok(())
     }
@@ -1014,10 +990,70 @@ where
         if entry.meta.kind == FileKind::Directory && to.starts_with(&format!("{from}/")) {
             return Err(Error::InvalidPath);
         }
-        let mut moves = vec![(from.to_owned(), to.to_owned(), entry.meta)];
+        let moves = self.rename_paths(from, to, entry.meta).await?;
+        self.ensure_parent_directories(to).await?;
+        let mut prepared = Vec::new();
+        let mut destinations = Vec::new();
+        for (source, destination, meta) in moves {
+            let old = meta.clone();
+            let source_revision = meta.revision;
+            let mut meta = meta;
+            if meta.kind == FileKind::Directory && meta.providers.is_empty() {
+                meta.providers.insert(self.node_id.clone());
+            }
+            if meta.kind == FileKind::File
+                && self
+                    .content_store()
+                    .has(meta.file_id, source_revision)
+                    .await?
+            {
+                meta.revision = Uuid::now_v7();
+                meta.providers = BTreeSet::from([self.node_id.clone()]);
+                let mut stage = self.stage(meta.file_id, meta.revision).await?;
+                stage.copy_from(meta.file_id, source_revision).await?;
+                let digest = stage.digest().await?;
+                if Some(digest) != meta.content_digest {
+                    return Err(Error::ContentIntegrity);
+                }
+                self.stage_sync(&mut *stage).await?;
+                self.stage_publish(&mut *stage).await?;
+                prepared.push((stage, meta.file_id, meta.revision, digest));
+            }
+            destinations.push((
+                metadata_key(&source, meta.kind),
+                metadata_key(&destination, meta.kind),
+                old,
+                meta,
+            ));
+        }
+        let mut transaction = self
+            .metadata()
+            .transaction()
+            .await
+            .map_err(metadata_error)?;
+        for (source, destination, previous, meta) in destinations {
+            self.move_entry(&mut transaction, &source, destination, previous, &meta)
+                .await?;
+        }
+        transaction.commit().await.map_err(metadata_error)?;
+        for (mut stage, file_id, revision, digest) in prepared {
+            stage.commit();
+            self.remember_verified(file_id, revision, digest);
+        }
+        let _ = self.changes.send(());
+        Ok(())
+    }
+
+    async fn rename_paths(
+        &self,
+        from: &str,
+        to: &str,
+        meta: FileMeta<PeerId>,
+    ) -> Result<Vec<(String, String, FileMeta<PeerId>)>, Error> {
+        let mut moves = vec![(from.to_owned(), to.to_owned(), meta)];
         if moves[0].2.kind == FileKind::Directory {
             let prefix = format!("{from}/");
-            for (path, meta) in self.scan_metadata().await? {
+            for (path, meta) in self.scan_tree(from).await? {
                 if path.starts_with(&prefix) {
                     let meta = meta?;
                     moves.push((path.clone(), format!("{to}{}", &path[from.len()..]), meta));
@@ -1026,56 +1062,55 @@ where
         }
         for (source, destination, _) in &moves {
             self.require_full(source)?;
-            self.require_available_path(destination).await?;
+            self.require_full(destination)?;
+            if self.retired_path(destination).await? {
+                return Err(Error::PermissionDenied);
+            }
+            file(destination)?;
             if destination != to && self.get(destination).await?.is_some() {
                 return Err(Error::AlreadyExists);
             }
         }
-        self.ensure_parent_directories(to).await?;
-        let mut prepared = Vec::new();
-        let mut destinations = Vec::new();
-        for (_, destination, meta) in &moves {
-            let source_revision = meta.revision;
-            let mut meta = meta.clone();
-            meta.revision = Uuid::now_v7();
-            if meta.kind == FileKind::File
-                && self
-                    .content_store()
-                    .has(meta.file_id, source_revision)
-                    .await?
-            {
-                meta.providers = BTreeSet::from([self.node_id.clone()]);
-                let mut stage = self.stage(meta.file_id, meta.revision).await?;
-                stage.copy_from(meta.file_id, source_revision).await?;
-                if Some(stage.digest().await?) != meta.content_digest {
-                    return Err(Error::ContentIntegrity);
-                }
-                self.stage_sync(&mut *stage).await?;
-                self.stage_publish(&mut *stage).await?;
-                prepared.push(stage);
-            }
-            destinations.push((destination, metadata_value(&meta)?));
-        }
-        let mut transaction = self
-            .metadata()
-            .transaction()
+        Ok(moves)
+    }
+
+    async fn move_entry(
+        &self,
+        transaction: &mut ofdb_kv::Transaction,
+        source: &str,
+        destination: String,
+        mut previous: FileMeta<PeerId>,
+        meta: &FileMeta<PeerId>,
+    ) -> Result<(), Error> {
+        // Even a logically vacant destination can contain an earlier move record.
+        transaction
+            .delete(&destination)
             .await
             .map_err(metadata_error)?;
-        for (destination, value) in destinations {
-            transaction
-                .set(destination, value, None)
-                .await
-                .map_err(metadata_error)?;
+        transaction
+            .set(&destination, metadata_value(meta)?, None)
+            .await
+            .map_err(metadata_error)?;
+        bind_local_revision(transaction, meta).await?;
+        let generation = transaction
+            .generation(&destination)
+            .await
+            .map_err(metadata_error)?
+            .expect("new destination has a Generation");
+        if previous.providers.is_empty() {
+            previous.providers.insert(self.node_id.clone());
         }
-        for (source, _, _) in moves {
-            transaction.delete(&source).await.map_err(metadata_error)?;
-        }
-        transaction.commit().await.map_err(metadata_error)?;
-        for mut stage in prepared {
-            stage.commit();
-        }
-        let _ = self.changes.send(());
-        Ok(())
+        let record = Record {
+            meta: previous,
+            moved_to: Some(MoveDestination {
+                key: destination,
+                generation,
+            }),
+        };
+        transaction
+            .set(source, encode_metadata(&record)?, None)
+            .await
+            .map_err(metadata_error)
     }
 
     fn require_full(&self, path: &str) -> Result<(), Error> {
@@ -1095,7 +1130,7 @@ where
     }
 
     async fn residency_entries(&self, path: &str) -> Result<Vec<Entry<PeerId>>, Error> {
-        self.scan_metadata()
+        self.scan_tree(path)
             .await?
             .into_iter()
             .filter(|(entry_path, _)| within(path, entry_path))
@@ -1118,7 +1153,7 @@ where
 
     async fn evict_unreferenced(&self, path: &str) -> Result<(), Error> {
         let entries = self
-            .scan_metadata()
+            .scan_tree("")
             .await?
             .into_iter()
             .filter_map(|(entry_path, meta)| match meta {
@@ -1137,6 +1172,11 @@ where
                         && matches!(self.residency(other_path), Ok(Residency::Full))
                 });
                 if !retained {
+                    self.owner
+                        .verified
+                        .lock()
+                        .expect("verified revisions lock")
+                        .retain(|key, _| !key.starts_with(file_id.as_bytes()));
                     self.content_store().remove(file_id).await?;
                 }
             }
@@ -1152,7 +1192,7 @@ where
                 parent.push('/');
             }
             parent.push_str(component);
-            if is_retired(self.metadata(), &parent).await? {
+            if self.retired_path(&parent).await? {
                 return Err(Error::NotDirectory);
             }
             match self.get(&parent).await? {
@@ -1175,6 +1215,35 @@ where
             .await?
             .map(|meta| meta.revision)
             .ok_or(Error::NotFound)
+    }
+
+    pub async fn verify_metadata_content(
+        &self,
+        file_id: Uuid,
+        revision: Uuid,
+        expected: [u8; 32],
+    ) -> Result<(), Error> {
+        let key = revision_key(file_id, revision);
+        if self
+            .owner
+            .verified
+            .lock()
+            .expect("verified revisions lock")
+            .get(&key)
+            == Some(&expected)
+        {
+            return Ok(());
+        }
+        self.verify_retained_digest(file_id, revision, expected)
+            .await
+    }
+
+    fn remember_verified(&self, file_id: Uuid, revision: Uuid, digest: [u8; 32]) {
+        let mut verified = self.owner.verified.lock().expect("verified revisions lock");
+        if verified.len() >= 1024 {
+            verified.clear();
+        }
+        verified.insert(revision_key(file_id, revision), digest);
     }
 
     pub(crate) async fn verify_retained_digest(
@@ -1201,8 +1270,14 @@ where
         }
         let actual: [u8; 32] = digest.finalize().into();
         if actual != expected {
+            self.owner
+                .verified
+                .lock()
+                .expect("verified revisions lock")
+                .remove(&revision_key(file_id, revision));
             return Err(Error::ContentIntegrity);
         }
+        self.remember_verified(file_id, revision, expected);
         Ok(())
     }
 
@@ -1254,6 +1329,7 @@ where
         if !already_local {
             self.stage_publish(&mut *stage).await?;
             stage.commit();
+            self.remember_verified(file_id, revision, staged_digest);
             #[cfg(not(target_arch = "wasm32"))]
             self.owner.content_revision.fetch_add(1, Ordering::Relaxed);
         }
@@ -1348,33 +1424,42 @@ where
     }
 
     pub(crate) async fn get(&self, path: &str) -> Result<Option<FileMeta<PeerId>>, Error> {
-        let value = self.metadata().get(path).await.map_err(metadata_error)?;
-        if is_retired(self.metadata(), path).await? {
-            return Ok(None);
-        }
-        value
-            .map(|value| parse_metadata(path, value, self.valid_provider))
-            .transpose()
+        self.resolve(path).await
     }
 
-    async fn scan_metadata(&self) -> Result<ScannedMetadata<PeerId>, Error> {
-        Ok(visible_metadata(self.metadata())
-            .await?
-            .into_iter()
-            .map(|(path, value)| {
-                let meta = parse_metadata(&path, value, self.valid_provider);
-                (path, meta)
-            })
-            .collect())
-    }
-
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "commit consumes the metadata transaction"
+    )]
     async fn put(&self, path: &str, meta: FileMeta<PeerId>) -> Result<(), Error> {
         #[cfg(test)]
         self.content_checkpoint(ContentStep::Metadata)?;
-        self.metadata()
-            .set(path, metadata_value(&meta)?, None)
+        let key = metadata_key(path, meta.kind);
+        let replace_move = self
+            .metadata()
+            .get(&key)
+            .await
+            .map_err(metadata_error)?
+            .and_then(|value| parse_entry(&key, value, self.valid_provider).ok())
+            .and_then(|record| record.moved_to)
+            .is_some();
+        let mut transaction = self
+            .metadata()
+            .transaction()
             .await
             .map_err(metadata_error)?;
+        if replace_move {
+            transaction.delete(&key).await.map_err(metadata_error)?;
+        }
+        bind_local_revision(&mut transaction, &meta).await?;
+        transaction
+            .set(&key, metadata_value(&meta)?, None)
+            .await
+            .map_err(metadata_error)?;
+        transaction.commit().await.map_err(metadata_error)?;
+        if let Some(digest) = meta.content_digest {
+            self.remember_verified(meta.file_id, meta.revision, digest);
+        }
         let _ = self.changes.send(());
         Ok(())
     }
@@ -1412,22 +1497,44 @@ pub async fn is_retired(client: &Client, path: &str) -> Result<bool, Error> {
 /// # Errors
 ///
 /// Returns an error if metadata cannot be scanned.
-pub async fn visible_metadata(client: &Client) -> Result<Vec<(String, Value)>, Error> {
-    let mut entries: BTreeMap<_, _> = client
-        .scan_all()
+pub async fn visible_metadata(
+    database: &Database,
+    client: &Client,
+) -> Result<Vec<(String, Value)>, Error> {
+    #[derive(Deserialize)]
+    struct MoveRecord {
+        moved_to: Option<MoveDestination>,
+    }
+    let entries: BTreeMap<_, _> = client
+        .scan_prefix("")
         .await
         .map_err(metadata_error)?
         .into_iter()
         .collect();
-    let retired: Vec<_> = entries
-        .keys()
-        .filter_map(|key| key.strip_prefix(RETIREMENT_PREFIX).map(str::to_owned))
-        .collect();
-    for path in retired {
-        entries.remove(&retirement_key(&path));
-        entries.remove(&path);
+    let mut visible = Vec::new();
+    for (key, value) in &entries {
+        let (path, _) = entry_key(key);
+        if key.starts_with('/')
+            || successors(Some(path), |path| {
+                path.rsplit_once('/').map(|(parent, _)| parent)
+            })
+            .any(|path| entries.contains_key(&retirement_key(path)))
+        {
+            continue;
+        }
+        if let Ok(record) = decode_metadata::<MoveRecord>(value.clone())
+            && let Some(destination) = record.moved_to
+            && database
+                .generation(&destination.key)
+                .await
+                .map_err(metadata_error)?
+                >= Some(destination.generation)
+        {
+            continue;
+        }
+        visible.push((path.to_owned(), value.clone()));
     }
-    Ok(entries.into_iter().collect())
+    Ok(visible)
 }
 
 fn within(scope: &str, path: &str) -> bool {
@@ -1438,9 +1545,36 @@ fn metadata_value<PeerId>(meta: &FileMeta<PeerId>) -> Result<Value, Error>
 where
     PeerId: Serialize,
 {
-    serde_json::to_vec(meta)
+    encode_metadata(meta)
+}
+
+fn encode_metadata(value: &impl Serialize) -> Result<Value, Error> {
+    serde_json::to_vec(value)
         .map(Value::Blob)
         .map_err(metadata_error)
+}
+
+#[must_use]
+pub fn revision_key(file_id: Uuid, revision: Uuid) -> [u8; 32] {
+    let mut key = [0; 32];
+    key[..16].copy_from_slice(file_id.as_bytes());
+    key[16..].copy_from_slice(revision.as_bytes());
+    key
+}
+
+async fn bind_local_revision<PeerId: MaybeSync>(
+    tx: &mut ofdb_kv::Transaction,
+    meta: &FileMeta<PeerId>,
+) -> Result<(), Error> {
+    if let Some(digest) = meta.content_digest
+        && !tx
+            .bind_local(&revision_key(meta.file_id, meta.revision), &digest)
+            .await
+            .map_err(metadata_error)?
+    {
+        return Err(Error::ContentIntegrity);
+    }
+    Ok(())
 }
 
 fn decode_metadata<T: DeserializeOwned>(value: Value) -> Result<T, Error> {
@@ -1450,38 +1584,29 @@ fn decode_metadata<T: DeserializeOwned>(value: Value) -> Result<T, Error> {
     }
 }
 
-/// Decodes and checks a File Entry using the Replica peer type.
-///
-/// # Errors
-///
-/// Returns a path-specific metadata error for an invalid entry.
-pub fn parse_metadata<PeerId: Ord + DeserializeOwned>(
+fn validate_metadata<PeerId: Ord>(
     path: &str,
-    value: Value,
+    meta: &FileMeta<PeerId>,
     valid_provider: Option<fn(&PeerId) -> bool>,
-) -> Result<FileMeta<PeerId>, Error> {
-    let parse = || {
-        file(path)?;
-        let meta: FileMeta<PeerId> = decode_metadata(value)?;
-        if meta.file_id.is_nil() || meta.revision.is_nil() {
-            return Err(metadata_error(
-                "missing File Entry identity or Content Revision",
-            ));
-        }
-        if (meta.kind == FileKind::File) != meta.content_digest.is_some() {
-            return Err(metadata_error("invalid content digest for entry kind"));
-        }
-        if meta.mode & !0o7777 != 0 {
-            return Err(metadata_error("invalid mode"));
-        }
-        if meta.providers.is_empty()
-            || valid_provider.is_some_and(|valid| !meta.providers.iter().all(valid))
-        {
-            return Err(metadata_error("invalid provider identity"));
-        }
-        Ok(meta)
-    };
-    parse().map_err(|error| metadata_error(format_args!("{path}: {error}")))
+) -> Result<(), Error> {
+    file(path)?;
+    if meta.file_id.is_nil() || meta.revision.is_nil() {
+        return Err(metadata_error(
+            "missing File Entry identity or Content Revision",
+        ));
+    }
+    if (meta.kind == FileKind::File) != meta.content_digest.is_some() {
+        return Err(metadata_error("invalid content digest for entry kind"));
+    }
+    if meta.mode & !0o7777 != 0 {
+        return Err(metadata_error("invalid mode"));
+    }
+    if meta.providers.is_empty()
+        || valid_provider.is_some_and(|valid| !meta.providers.iter().all(valid))
+    {
+        return Err(metadata_error("invalid provider identity"));
+    }
+    Ok(())
 }
 
 fn metadata_error(error: impl Display) -> Error {
