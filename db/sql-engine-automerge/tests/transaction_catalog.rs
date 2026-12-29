@@ -88,6 +88,7 @@ impl RowCodec for CountingCodec {
         value: &Row,
         changed_columns: &[usize],
         allow_conflicts: bool,
+        max_history_bytes: Option<usize>,
     ) -> EngineResult<(Option<Row>, Option<Row>, Vec<u8>)> {
         let result = self
             .inner
@@ -98,6 +99,7 @@ impl RowCodec for CountingCodec {
                 value,
                 changed_columns,
                 allow_conflicts,
+                max_history_bytes,
             )
             .await?;
         if table == "items" && self.reads.pause_merge.swap(false, Ordering::Relaxed) {

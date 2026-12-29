@@ -382,6 +382,48 @@ impl Database {
         engine_redb::remove_retired(path)
     }
 
+    /// Returns configured local row write limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the native resource is unavailable.
+    pub fn row_write_limits(&self) -> SqlResult<engine::RowWriteLimits> {
+        match &self.backend {
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(resource) => resource
+                .inspect(engine::Engine::row_write_limits)
+                .map_err(native_error),
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => Ok(engine.row_write_limits()),
+            #[cfg(feature = "in-memory")]
+            DatabaseBackend::InMemory(engine) => Ok(engine.row_write_limits()),
+        }
+    }
+
+    /// Updates local row write limits for subsequent SQL writes on this database handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the native resource is unavailable.
+    pub fn set_row_write_limits(&self, limits: engine::RowWriteLimits) -> SqlResult<()> {
+        match &self.backend {
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(resource) => resource
+                .inspect(|engine| engine.set_row_write_limits(limits))
+                .map_err(native_error),
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => {
+                engine.set_row_write_limits(limits);
+                Ok(())
+            }
+            #[cfg(feature = "in-memory")]
+            DatabaseBackend::InMemory(engine) => {
+                engine.set_row_write_limits(limits);
+                Ok(())
+            }
+        }
+    }
+
     /// Returns an opaque process-local watermark for a native SQL copy.
     ///
     /// # Errors

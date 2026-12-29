@@ -67,6 +67,25 @@ pub struct RowStateView {
     pub conflicts: Vec<(String, Vec<Value>)>,
 }
 
+/// Compact per-row discovery metadata read from persisted row summaries.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub struct RowSyncSummary {
+    pub row: Uuid,
+    pub digest: DocumentDigest,
+    pub heads: Vec<[u8; 32]>,
+    pub metadata_digest: DocumentDigest,
+    pub deleted: bool,
+    pub retained_bytes: u64,
+}
+
+/// Result of heads-based delta export for one row.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ExportedDelta {
+    Changes(Vec<(DocumentChangeId, Vec<u8>)>),
+    Diverged,
+    UseSnapshot,
+}
+
 pub type InspectedHistory = (Row, Vec<Uuid>, Vec<(String, Value)>);
 
 /// Transaction-bound row state, history and validation capabilities; no peer or protocol state.
@@ -149,6 +168,106 @@ pub trait RowReconciler: RowCodec {
         transaction: &'a T,
         table: &'a str,
     ) -> impl futures::Stream<Item = EngineResult<Uuid>> + MaybeSend + 'a;
+    /// Returns compact persisted summaries in ascending UUID order without loading documents when summaries exist.
+    fn row_sync_summaries<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+        after: Option<Uuid>,
+        limit: Option<usize>,
+    ) -> impl Future<Output = EngineResult<Vec<RowSyncSummary>>> + MaybeSend {
+        async move {
+            let mut ids = Vec::new();
+            {
+                let stream = self.row_ids(transaction, table);
+                futures::pin_mut!(stream);
+                while let Some(id) = futures::StreamExt::next(&mut stream).await {
+                    let id = id?;
+                    if after.is_some_and(|cursor| id <= cursor) {
+                        continue;
+                    }
+                    ids.push(id);
+                }
+            }
+            ids.sort_unstable();
+            ids.dedup();
+            if let Some(limit) = limit {
+                ids.truncate(limit);
+            }
+            let mut summaries = Vec::with_capacity(ids.len());
+            for row in ids {
+                if let Some(summary) = self.row_sync_summary(transaction, table, row).await? {
+                    summaries.push(summary);
+                }
+            }
+            Ok(summaries)
+        }
+    }
+    /// Reads one row's compact sync summary without loading document chunks when a summary record exists.
+    fn row_sync_summary<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: Uuid,
+    ) -> impl Future<Output = EngineResult<Option<RowSyncSummary>>> + MaybeSend {
+        async move {
+            let Some(summary) = self
+                .history_summary(transaction, table, row, usize::MAX)
+                .await?
+            else {
+                return Ok(None);
+            };
+            let heads = summary
+                .changes
+                .into_iter()
+                .filter_map(|id| <[u8; 32]>::try_from(id.0.as_slice()).ok())
+                .collect();
+            let metadata_digest = DocumentDigest::from_metadata(&summary.metadata);
+            Ok(Some(RowSyncSummary {
+                row,
+                digest: summary.digest,
+                heads,
+                metadata_digest,
+                deleted: false,
+                retained_bytes: summary.metadata.len() as u64,
+            }))
+        }
+    }
+    /// Exports missing native changes after `known_heads` when all remote heads exist locally.
+    fn export_delta_after<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: Uuid,
+        known_heads: &[[u8; 32]],
+        max_bytes: usize,
+    ) -> impl Future<Output = EngineResult<ExportedDelta>> + MaybeSend {
+        let _ = (transaction, table, row, known_heads, max_bytes);
+        async { Ok(ExportedDelta::UseSnapshot) }
+    }
+    /// Returns a bounded, deterministic ancestor sample for diverged-branch negotiation.
+    fn head_ancestors<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: Uuid,
+        max_hashes: usize,
+    ) -> impl Future<Output = EngineResult<Vec<[u8; 32]>>> + MaybeSend {
+        let _ = (transaction, table, row, max_hashes);
+        async { Ok(Vec::new()) }
+    }
+    /// Exports native changes descending from known common hashes in `remote_ancestors`.
+    fn export_delta_from_ancestors<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: Uuid,
+        remote_ancestors: &[[u8; 32]],
+        max_bytes: usize,
+    ) -> impl Future<Output = EngineResult<ExportedDelta>> + MaybeSend {
+        let _ = (transaction, table, row, remote_ancestors, max_bytes);
+        async { Ok(ExportedDelta::UseSnapshot) }
+    }
     /// Returns `(row_id, digest)` for every row in `table` using persisted summaries when available.
     fn row_digests<T: ReadTransaction>(
         &self,

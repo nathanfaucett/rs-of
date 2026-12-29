@@ -25,10 +25,13 @@ pub use bytes_table::{BytesTable, BytesTableTransaction};
 pub use change::{Change, ChangeKey};
 pub use codec::{RowCatalog, RowCodec};
 pub use document::{
-    DocumentChangeId, DocumentDigest, DocumentSummary, InspectedHistory, RowReconciler,
-    RowStateView, TableStateView,
+    DocumentChangeId, DocumentDigest, DocumentSummary, ExportedDelta, InspectedHistory,
+    RowReconciler, RowStateView, RowSyncSummary, TableStateView,
 };
-pub use engine::{Engine, EngineError, EngineResult, EngineTransaction, TimestampProvider};
+pub use engine::{
+    Engine, EngineError, EngineResult, EngineTransaction, MAX_ROW_HISTORY_BYTES,
+    MAX_ROW_PAYLOAD_BYTES, RowWriteLimits, TimestampProvider,
+};
 pub use schema::{
     CatalogTable, ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE,
     ENGINE_INITIAL_RESTORE_STORAGE, ENGINE_PUBLISH_RECEIPTS_STORAGE, ENGINE_TABLE_FIELDS_STORAGE,

@@ -1,5 +1,6 @@
 use core::{
-    convert::Infallible, fmt::Display, future::ready, mem::take, pin::Pin, slice::from_ref,
+    array::from_fn, cmp::Ordering, convert::Infallible, fmt::Display, future::ready, mem::take,
+    pin::Pin, slice::from_ref,
 };
 
 use alloc::{
@@ -8,46 +9,58 @@ use alloc::{
     format,
     string::{String, ToString},
     sync::Arc,
+    vec,
     vec::Vec,
 };
 
-use platform::{MaybeSend, MaybeSync};
-
 use engine::{
-    DocumentSummary, ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE,
+    DocumentDigest, ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE,
     ENGINE_INITIAL_RESTORE_STORAGE, ENGINE_PUBLISH_RECEIPTS_STORAGE, ENGINE_TABLE_FIELDS_STORAGE,
-    ENGINE_TABLES_STORAGE, Engine, EngineError, Kernel, MutationSummary, ReadTransaction,
-    RowMutation, Uuid, WriteTransaction, active_table_names, catalog_table_for_storage,
-    validate_row_id,
+    ENGINE_TABLES_STORAGE, Engine, EngineError, ExportedDelta, Kernel, MAX_ROW_HISTORY_BYTES,
+    MutationSummary, ReadTransaction, RowMutation, RowSyncSummary, Uuid, WriteTransaction,
+    active_table_names, catalog_table_for_storage, validate_row_id,
 };
-use futures::{FutureExt, StreamExt, pin_mut};
-use postcard::experimental::serialized_size;
+use futures::{StreamExt, future::try_join, pin_mut};
+use platform::{BoxFuture, MaybeSend, MaybeSync};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use thiserror::Error;
 use value::Value;
 
+use crate::candidate::{CandidateValidator, read_candidate_view};
 use crate::pre_apply::{ApplyError, Check, CheckFuture, check_apply, commit_apply};
 use crate::scope::TableScope;
+use crate::wire::{
+    DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_SESSION_BYTES, DEFAULT_MAX_WORKING_SET_BYTES,
+    DeltaChunkReassembler, DirectTransportReceiver, DirectTransportSender, MAX_ANCESTOR_HASHES,
+    MAX_APPLY_BATCH_BYTES, MAX_MESSAGE_BYTES, MIN_FRAME_BYTES, ReceiveBudget, SUB_BUCKET_THRESHOLD,
+    StateChunkReassembler, TableDictReader, TableDictWriter, batch_frames, canonical_key_cmp,
+    catalog_order, chunk_delta, chunk_state_unit, partition_range_buckets, range_digest,
+    send_abort, send_message, send_message_on,
+};
 use crate::{
-    HistoryPublication, HistoryRevision, MemorySyncStageFactory, PROTOCOL_VERSION,
-    SyncCandidateView, SyncHello, SyncIncrementalChange, SyncKey, SyncManifest, SyncMessage,
-    SyncRowCodec, SyncRowInventory, SyncSelection, SyncSnapshotRequest, SyncStage,
-    SyncStageFactory, SyncStateUnit, SyncTransport, SyncValidationDirection,
-    candidate::{CandidateValidator, read_candidate_view},
-    history_revision, history_revision_from_digests,
+    HistoryPublication, HistoryRevision, LazySyncStage, MemorySyncStageFactory, PROTOCOL_VERSION,
+    RangeCursor, RowHeadAncestors, SelectionChunk, SelectionMode, StateDigest, SyncCandidateView,
+    SyncChangeId, SyncHello, SyncIncrementalChange, SyncKey, SyncManifest, SyncMessage,
+    SyncReceiver, SyncRowCodec, SyncSelection, SyncSender, SyncSnapshotRequest, SyncStage,
+    SyncStageFactory, SyncStateUnit, SyncTransport, SyncValidationDirection, TableRangeDigest,
+    WireRowSummary, WireTombstone, history_revision, history_revision_from_digests,
 };
 
-// Construct outside the caller's poll frame without erasing conditional auto-Send.
 #[inline(never)]
 fn sync_stage<F: Future>(make: impl FnOnce() -> F) -> Pin<Box<F>> {
     Box::pin(make())
 }
 
-/// Maximum serialized sync message size (1 MiB). Transports must also bound reads
-/// before buffering frames; the session checks received frames only afterward.
-pub const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
-pub const MAX_APPLY_BATCH_BYTES: usize = MAX_MESSAGE_BYTES;
-pub const DEFAULT_MAX_SESSION_BYTES: usize = 64 * 1024 * 1024;
 const MAX_CATALOG_LOOKUP_BYTES: usize = DEFAULT_MAX_SESSION_BYTES;
+const DEFAULT_MAX_PAGE_ROWS: usize = 2048;
+const DEFAULT_MAX_PAGE_BYTES: usize = 4 * 1024 * 1024;
+const CATALOG_TABLES: [&str; 4] = [
+    ENGINE_TABLES_STORAGE,
+    ENGINE_TABLE_FIELDS_STORAGE,
+    ENGINE_INDICES_STORAGE,
+    ENGINE_INDEX_FIELDS_STORAGE,
+];
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyncRole {
@@ -56,9 +69,18 @@ pub enum SyncRole {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[allow(
+    clippy::struct_field_names,
+    reason = "SessionConfig fields represent explicit upper bounds prefixed with max_"
+)]
 pub struct SessionConfig {
     pub max_units_per_frame: usize,
     pub max_session_bytes: usize,
+    pub max_frame_bytes: usize,
+    pub max_working_set_bytes: usize,
+    pub max_row_history_bytes: usize,
+    pub max_page_rows: usize,
+    pub max_page_bytes: usize,
 }
 
 impl Default for SessionConfig {
@@ -66,11 +88,29 @@ impl Default for SessionConfig {
         Self {
             max_units_per_frame: 64,
             max_session_bytes: DEFAULT_MAX_SESSION_BYTES,
+            max_frame_bytes: DEFAULT_MAX_FRAME_BYTES,
+            max_working_set_bytes: DEFAULT_MAX_WORKING_SET_BYTES,
+            max_row_history_bytes: MAX_ROW_HISTORY_BYTES,
+            max_page_rows: DEFAULT_MAX_PAGE_ROWS,
+            max_page_bytes: DEFAULT_MAX_PAGE_BYTES,
         }
     }
 }
 
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+impl SessionConfig {
+    const fn validate(&self) -> bool {
+        self.max_units_per_frame > 0
+            && self.max_session_bytes > 0
+            && self.max_frame_bytes >= MIN_FRAME_BYTES
+            && self.max_frame_bytes <= MAX_MESSAGE_BYTES
+            && self.max_working_set_bytes > 0
+            && self.max_row_history_bytes > 0
+            && self.max_page_rows > 0
+            && self.max_page_bytes > 0
+    }
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SyncResult {
     pub received_units: usize,
     pub sent_units: usize,
@@ -78,6 +118,27 @@ pub struct SyncResult {
     pub sent_changes: usize,
     pub received_snapshots: usize,
     pub sent_snapshots: usize,
+    pub received_tombstones: usize,
+    pub sent_tombstones: usize,
+    pub pages_completed: usize,
+    pub completed: bool,
+}
+
+impl Default for SyncResult {
+    fn default() -> Self {
+        Self {
+            received_units: 0,
+            sent_units: 0,
+            received_changes: 0,
+            sent_changes: 0,
+            received_snapshots: 0,
+            sent_snapshots: 0,
+            received_tombstones: 0,
+            sent_tombstones: 0,
+            pages_completed: 0,
+            completed: true,
+        }
+    }
 }
 
 #[derive(Debug, Error)]
@@ -128,11 +189,11 @@ pub enum SyncError<E> {
     RemoteAbort(String),
 }
 
-/// Synchronizes history using an in-memory stage.
+/// Synchronizes two engines using an in-memory stage factory.
 ///
 /// # Errors
 ///
-/// Returns an error for transport, protocol, staging, validation, or engine failure.
+/// Returns an error for configuration, transport, protocol, staging, or engine failure.
 pub async fn synchronize<K, R, T>(
     engine: &Engine<K, R>,
     transport: &mut T,
@@ -145,16 +206,16 @@ where
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
 {
-    let factory = MemorySyncStageFactory::new(config.max_session_bytes);
+    let factory =
+        MemorySyncStageFactory::new(config.max_working_set_bytes.min(config.max_session_bytes));
     synchronize_with_stage_factory(engine, transport, config, role, &factory).await
 }
 
-/// Unchecked sync: the caller is responsible for admission of every atomic apply.
-/// Production callers with changing authorization or cancellation use the checked variant.
+/// Synchronizes two engines using the provided stage factory.
 ///
 /// # Errors
 ///
-/// Returns an error for transport, protocol, staging, validation, or engine failure.
+/// Returns an error for configuration, transport, protocol, staging, or engine failure.
 pub async fn synchronize_with_stage_factory<K, R, T, F>(
     engine: &Engine<K, R>,
     transport: &mut T,
@@ -176,11 +237,11 @@ where
     .await
 }
 
-/// Synchronizes with a caller stage and pre-apply check.
+/// Synchronizes two engines using the provided stage factory and pre-apply check.
 ///
 /// # Errors
 ///
-/// Returns an error for transport, protocol, staging, validation, or engine failure.
+/// Returns an error for configuration, transport, protocol, staging, admission, or engine failure.
 pub async fn synchronize_with_stage_factory_checked<K, R, T, F, Q, U>(
     engine: &Engine<K, R>,
     transport: &mut T,
@@ -202,11 +263,13 @@ where
     sync_stage(|| {
         synchronize_scoped(
             engine,
+            None,
             transport,
             config,
             role,
             stage_factory,
             check,
+            None,
             None,
             None,
             false,
@@ -216,12 +279,59 @@ where
     .await
 }
 
-/// Exchanges history in one direction: the initiator receives and the responder serves.
-/// The responder rejects incoming history and the initiator never sends history.
+/// Synchronizes selected history across resumable pages and sessions.
 ///
 /// # Errors
 ///
-/// Returns an error for transport, protocol, staging, or engine failure.
+/// Returns an error for configuration, transport, protocol, staging, admission, or engine failure.
+#[allow(
+    clippy::too_many_arguments,
+    reason = "resumable sync keeps explicit cursor, selection, and admission check"
+)]
+pub async fn synchronize_resumable_with_stage_factory_checked<K, R, T, F, Q, U>(
+    engine: &Engine<K, R>,
+    transport: &mut T,
+    config: &SessionConfig,
+    role: SyncRole,
+    stage_factory: &F,
+    selection: SyncSelection,
+    cursor: &mut RangeCursor,
+    check: Q,
+) -> Result<SyncResult, SyncError<T::Error>>
+where
+    Q: FnMut() -> U + MaybeSend,
+    U: Future<Output = Result<(), String>> + MaybeSend,
+    K: Kernel,
+    R: SyncRowCodec,
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+    F: SyncStageFactory,
+    F::Stage: 'static,
+{
+    sync_stage(|| {
+        synchronize_scoped(
+            engine,
+            None,
+            transport,
+            config,
+            role,
+            stage_factory,
+            check,
+            None,
+            Some(selection),
+            Some(cursor),
+            false,
+            ReceiveBudget::new(config),
+        )
+    })
+    .await
+}
+
+/// Runs a pull-only synchronization session using the provided stage factory.
+///
+/// # Errors
+///
+/// Returns an error for configuration, transport, protocol, staging, or engine failure.
 pub async fn synchronize_pull_with_stage_factory<K, R, T, F>(
     engine: &Engine<K, R>,
     transport: &mut T,
@@ -240,6 +350,7 @@ where
     sync_stage(|| {
         synchronize_scoped(
             engine,
+            None,
             transport,
             config,
             role,
@@ -247,6 +358,86 @@ where
             || ready(Ok(())),
             None,
             None,
+            None,
+            true,
+            ReceiveBudget::new(config),
+        )
+    })
+    .await
+}
+
+/// Runs a resumable pull-only synchronization session using the provided stage factory.
+///
+/// # Errors
+///
+/// Returns an error for configuration, transport, protocol, staging, or engine failure.
+pub async fn synchronize_pull_resumable_with_stage_factory<K, R, T, F>(
+    engine: &Engine<K, R>,
+    transport: &mut T,
+    config: &SessionConfig,
+    role: SyncRole,
+    stage_factory: &F,
+    cursor: &mut RangeCursor,
+) -> Result<SyncResult, SyncError<T::Error>>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+    F: SyncStageFactory,
+    F::Stage: 'static,
+{
+    sync_stage(|| {
+        synchronize_scoped(
+            engine,
+            None,
+            transport,
+            config,
+            role,
+            stage_factory,
+            || ready(Ok(())),
+            None,
+            None,
+            Some(cursor),
+            true,
+            ReceiveBudget::new(config),
+        )
+    })
+    .await
+}
+
+/// Serves a pinned read transaction using v10 pull streaming.
+///
+/// # Errors
+///
+/// Returns an error for transport, protocol, configuration, or engine failure.
+pub async fn synchronize_pull_pinned<K, R, T>(
+    engine: &Engine<K, R>,
+    pinned_tx: &K::ReadTransaction,
+    transport: &mut T,
+    config: &SessionConfig,
+    cursor: Option<&mut RangeCursor>,
+) -> Result<SyncResult, SyncError<T::Error>>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let factory =
+        MemorySyncStageFactory::new(config.max_working_set_bytes.min(config.max_session_bytes));
+    sync_stage(|| {
+        synchronize_scoped(
+            engine,
+            Some(pinned_tx),
+            transport,
+            config,
+            SyncRole::Responder,
+            &factory,
+            || ready(Ok(())),
+            None,
+            None,
+            cursor,
             true,
             ReceiveBudget::new(config),
         )
@@ -259,6 +450,10 @@ where
 /// # Errors
 ///
 /// Returns an error for invalid history, transport, protocol, or session limits.
+#[allow(
+    clippy::too_many_lines,
+    reason = "standalone snapshot pull mirrors v10 wire phases directly"
+)]
 pub async fn synchronize_pull_snapshot<T>(
     units: Vec<SyncStateUnit>,
     transport: &mut T,
@@ -268,91 +463,312 @@ where
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
 {
-    if config.max_units_per_frame == 0 || config.max_session_bytes == 0 {
+    if !config.validate() {
         return Err(SyncError::InvalidConfiguration);
     }
     validate_state_batch_nonempty(&units)?;
     validate_row_addresses(&units, &[])?;
-    let retained_bytes = units.iter().fold(0usize, |total, unit| {
-        total.saturating_add(state_unit_payload_size(unit))
-    });
-    if retained_bytes > config.max_session_bytes {
-        return Err(SyncError::SessionTooLarge {
-            size: retained_bytes,
-            max: config.max_session_bytes,
-        });
+    let mut by_table: BTreeMap<String, Vec<SyncStateUnit>> = BTreeMap::new();
+    for unit in units {
+        let SyncKey::Row { table, .. } = &unit.key;
+        by_table.entry(table.clone()).or_default().push(unit);
     }
-
+    let mut tables: Vec<String> = by_table.keys().cloned().collect();
+    tables.sort_by(|a, b| {
+        catalog_order(a)
+            .cmp(&catalog_order(b))
+            .then_with(|| a.cmp(b))
+    });
+    let mut entries_by_table: BTreeMap<String, Vec<RowSyncSummary>> = BTreeMap::new();
+    let mut units_by_key: BTreeMap<SyncKey, SyncStateUnit> = BTreeMap::new();
+    for table in &tables {
+        let mut table_units = by_table.remove(table).unwrap_or_default();
+        table_units.sort_by(|a, b| canonical_key_cmp(&a.key, &b.key));
+        let mut summaries = Vec::with_capacity(table_units.len());
+        for unit in table_units {
+            let SyncKey::Row { row, .. } = unit.key;
+            let metadata_digest = DocumentDigest::from_metadata(&unit.metadata);
+            summaries.push(RowSyncSummary {
+                row,
+                digest: unit.digest,
+                heads: Vec::new(),
+                metadata_digest,
+                deleted: unit.state.is_empty() && !unit.metadata.is_empty(),
+                retained_bytes: unit.state.len().saturating_add(unit.metadata.len()) as u64,
+            });
+            units_by_key.insert(unit.key.clone(), unit);
+        }
+        entries_by_table.insert(table.clone(), summaries);
+    }
+    let catalog_digest = catalog_digest_from_map(&entries_by_table);
     let mut budget = ReceiveBudget::new(config);
-    exchange_hello(transport, SyncRole::Responder, &mut budget).await?;
-    let manifest = SyncManifest::new(
-        units
-            .iter()
-            .map(|unit| (unit.key.clone(), unit.digest))
-            .collect(),
-    );
-    let remote_manifest = exchange_manifest_value(
-        transport,
-        SyncRole::Responder,
-        manifest,
-        config.max_units_per_frame,
-        &mut budget,
-    )
-    .await?;
-    let _remote_inventory = exchange_inventories(
-        transport,
-        SyncRole::Responder,
-        Vec::new(),
-        config.max_units_per_frame,
-        config.max_session_bytes,
-        &mut budget,
-    )
-    .await?;
-    if budget.receive(transport).await? != SyncMessage::Done {
+    let local_hello = SyncHello {
+        protocol_version: PROTOCOL_VERSION,
+        max_frame_bytes: u32::try_from(config.max_frame_bytes.min(MAX_MESSAGE_BYTES))
+            .unwrap_or(u32::MAX),
+        selection_mode: SelectionMode::All,
+        resumable: false,
+        cursor: None,
+        catalog_digest,
+    };
+    let remote_hello =
+        exchange_hello(transport, SyncRole::Responder, &local_hello, &mut budget).await?;
+    if remote_hello.selection_mode != SelectionMode::All {
+        send_abort(
+            transport,
+            config.max_frame_bytes,
+            String::from("snapshot pull requires SelectionMode::All"),
+        )
+        .await;
         return Err(SyncError::UnexpectedMessage);
     }
-    let outbound = Outbound {
-        snapshots: units
-            .iter()
-            .filter(|unit| !remote_manifest.contains(&unit.key, unit.digest))
-            .cloned()
-            .collect(),
-        changes: Vec::new(),
-    };
-    let sent = send_outbound(transport, &outbound, config.max_units_per_frame).await?;
-    let requests =
-        exchange_snapshot_requests(transport, SyncRole::Responder, &[], &mut budget).await?;
-    let by_key = units
-        .into_iter()
-        .map(|unit| (unit.key.clone(), unit))
-        .collect::<BTreeMap<_, _>>();
-    let mut recovery = Vec::with_capacity(requests.len());
-    for request in requests {
-        let key = SyncKey::Row {
-            table: request.table,
-            row: request.row,
-        };
-        if let Some(unit) = by_key.get(&key) {
-            recovery.push(unit.clone());
+    let max_frame = config
+        .max_frame_bytes
+        .min(MAX_MESSAGE_BYTES)
+        .min(remote_hello.max_frame_bytes as usize);
+    budget.set_max_frame_bytes(max_frame);
+    let max_units = config.max_units_per_frame;
+    let mut dict = TableDictWriter::default();
+    let mut level0 = Vec::new();
+    for table in &tables {
+        let rows = &entries_by_table[table];
+        if rows.is_empty() {
+            continue;
+        }
+        let id = dict.intern(table).map_err(SyncError::Protocol)?;
+        level0.push(TableRangeDigest {
+            table_id: id,
+            start: rows[0].row,
+            end: rows[rows.len() - 1].row,
+            count: u32::try_from(rows.len()).unwrap_or(u32::MAX),
+            digest: range_digest(rows),
+        });
+    }
+    let mut remote_reader = TableDictReader::default();
+    let _remote_level0 =
+        receive_level0(transport, &mut remote_reader, max_units, &mut budget).await?;
+    let mut sent_wire_total = 0usize;
+    let dict_entries = dict.take_pending();
+    if !dict_entries.is_empty() {
+        for frame in batch_frames(
+            &dict_entries,
+            max_units,
+            max_frame,
+            SyncMessage::TableDictionary,
+        )
+        .map_err(SyncError::Protocol)?
+        {
+            sent_wire_total =
+                sent_wire_total.saturating_add(send_message(transport, max_frame, &frame).await?);
         }
     }
-    let sent_recovery = send_snapshots(transport, &recovery, config.max_units_per_frame).await?;
+    if !level0.is_empty() {
+        for frame in batch_frames(&level0, max_units, max_frame, |entries| {
+            SyncMessage::TableRangeDigests { level: 0, entries }
+        })
+        .map_err(SyncError::Protocol)?
+        {
+            sent_wire_total =
+                sent_wire_total.saturating_add(send_message(transport, max_frame, &frame).await?);
+        }
+    }
+    sent_wire_total = sent_wire_total.saturating_add(
+        send_message(
+            transport,
+            max_frame,
+            &SyncMessage::RangeDigestsEnd {
+                page_end: None,
+                has_more: false,
+            },
+        )
+        .await?,
+    );
+    let _remote_l1 = receive_level1(transport, &mut remote_reader, max_units, &mut budget).await?;
+    sent_wire_total = sent_wire_total
+        .saturating_add(send_message(transport, max_frame, &SyncMessage::PhaseEnd).await?);
+    let _remote_summaries =
+        receive_row_summaries(transport, &mut remote_reader, max_units, None, &mut budget).await?;
+    sent_wire_total = sent_wire_total
+        .saturating_add(send_message(transport, max_frame, &SyncMessage::PhaseEnd).await?);
+
+    let mut planned_items: Vec<PlannedItem> = units_by_key
+        .values()
+        .map(|unit| {
+            let SyncKey::Row { table, row } = &unit.key;
+            if unit.state.is_empty() && !unit.metadata.is_empty() {
+                PlannedItem::Tombstone {
+                    table: table.clone(),
+                    row: *row,
+                    digest: unit.digest,
+                    metadata: unit.metadata.clone(),
+                }
+            } else {
+                PlannedItem::Snapshot {
+                    table: table.clone(),
+                    row: *row,
+                    digest: unit.digest,
+                    state: unit.state.clone(),
+                    metadata: unit.metadata.clone(),
+                }
+            }
+        })
+        .collect();
+    planned_items.sort_by(|left, right| {
+        let (lt, lr, lk) = item_sort_key(left);
+        let (rt, rr, rk) = item_sort_key(right);
+        catalog_order(lt)
+            .cmp(&catalog_order(rt))
+            .then_with(|| lt.cmp(rt))
+            .then_with(|| lr.cmp(rr))
+            .then_with(|| lk.cmp(&rk))
+    });
+    let mut send_dict = TableDictWriter::default();
+    let send_res = if let Some((tx_half, rx_half)) = transport.split_duplex() {
+        try_join(
+            send_planned_items(
+                tx_half,
+                &planned_items,
+                &mut send_dict,
+                max_units,
+                max_frame,
+                config.max_session_bytes,
+                sent_wire_total,
+            ),
+            receive_pull_phase_end(rx_half, max_units, &mut budget),
+        )
+        .await
+    } else {
+        let r = receive_pull_phase_end(
+            &mut DirectTransportReceiver(transport),
+            max_units,
+            &mut budget,
+        )
+        .await;
+        match r {
+            Ok(()) => send_planned_items(
+                &mut DirectTransportSender(transport),
+                &planned_items,
+                &mut send_dict,
+                max_units,
+                max_frame,
+                config.max_session_bytes,
+                sent_wire_total,
+            )
+            .await
+            .map(|s| (s, ())),
+            Err(e) => Err(e),
+        }
+    };
+    let (send_counts, ()) = match send_res {
+        Ok(pair) => pair,
+        Err(err) => {
+            if !matches!(err, SyncError::Transport(_) | SyncError::RemoteAbort(_)) {
+                send_abort(transport, max_frame, err.to_string()).await;
+            }
+            return Err(err);
+        }
+    };
+    sent_wire_total = sent_wire_total.saturating_add(send_counts.wire_bytes);
+
+    let remote_requests = receive_snapshot_requests(transport, max_units, &mut budget).await?;
+    sent_wire_total = sent_wire_total
+        .saturating_add(send_snapshot_requests(transport, &[], max_units, max_frame).await?);
+
+    let mut recovery_items = Vec::with_capacity(remote_requests.len());
+    for (table, row) in remote_requests {
+        let key = SyncKey::Row { table, row };
+        let Some(unit) = units_by_key.get(&key) else {
+            let err = SyncError::Protocol(String::from("requested snapshot missing"));
+            send_abort(transport, max_frame, err.to_string()).await;
+            return Err(err);
+        };
+        let SyncKey::Row { table, row } = &unit.key;
+        if unit.state.is_empty() && !unit.metadata.is_empty() {
+            recovery_items.push(PlannedItem::Tombstone {
+                table: table.clone(),
+                row: *row,
+                digest: unit.digest,
+                metadata: unit.metadata.clone(),
+            });
+        } else {
+            recovery_items.push(PlannedItem::Snapshot {
+                table: table.clone(),
+                row: *row,
+                digest: unit.digest,
+                state: unit.state.clone(),
+                metadata: unit.metadata.clone(),
+            });
+        }
+    }
+    let mut rec_dict = TableDictWriter::default();
+    let rec_res = if let Some((tx_half, rx_half)) = transport.split_duplex() {
+        try_join(
+            send_planned_items(
+                tx_half,
+                &recovery_items,
+                &mut rec_dict,
+                max_units,
+                max_frame,
+                config.max_session_bytes,
+                sent_wire_total,
+            ),
+            receive_pull_phase_end(rx_half, max_units, &mut budget),
+        )
+        .await
+    } else {
+        let r = receive_pull_phase_end(
+            &mut DirectTransportReceiver(transport),
+            max_units,
+            &mut budget,
+        )
+        .await;
+        match r {
+            Ok(()) => send_planned_items(
+                &mut DirectTransportSender(transport),
+                &recovery_items,
+                &mut rec_dict,
+                max_units,
+                max_frame,
+                config.max_session_bytes,
+                sent_wire_total,
+            )
+            .await
+            .map(|s| (s, ())),
+            Err(e) => Err(e),
+        }
+    };
+    let (rec_counts, ()) = match rec_res {
+        Ok(pair) => pair,
+        Err(err) => {
+            if !matches!(err, SyncError::Transport(_) | SyncError::RemoteAbort(_)) {
+                send_abort(transport, max_frame, err.to_string()).await;
+            }
+            return Err(err);
+        }
+    };
+
+    let done = receive_done_or_phase(transport, &mut budget).await?;
+    if done != SyncMessage::Done {
+        return Err(SyncError::UnexpectedMessage);
+    }
+    send_message(transport, max_frame, &SyncMessage::Done).await?;
+    let sent_snapshots = send_counts.snapshots + rec_counts.snapshots;
+    let sent_tombstones = send_counts.tombstones + rec_counts.tombstones;
     Ok(SyncResult {
-        sent_units: sent.snapshots + sent_recovery,
-        sent_snapshots: sent.snapshots + sent_recovery,
+        sent_units: sent_snapshots + sent_tombstones,
+        sent_snapshots,
+        sent_tombstones,
+        pages_completed: 1,
+        completed: true,
         ..SyncResult::default()
     })
 }
 
-/// Checked selected discovery. Both peers must use this entry point.
-///
-/// Capture each peer's pending work before calling; acknowledge only on success. All is required
-/// on bootstrap/reconnect/gaps. Remote-only commits require caller-driven wakeups.
-/// Selection is not an authorization scope; scoped validators remain separate APIs.
+/// Synchronizes selected tables and rows with pre-apply checks.
 ///
 /// # Errors
 ///
-/// Returns an error for transport, protocol, staging, validation, or engine failure.
+/// Returns an error for configuration, transport, protocol, staging, admission, or engine failure.
 #[allow(
     clippy::too_many_arguments,
     reason = "sync orchestration keeps protocol inputs explicit"
@@ -376,39 +792,10 @@ where
     F: SyncStageFactory,
     F::Stage: 'static,
 {
-    if config.max_units_per_frame == 0 || config.max_session_bytes == 0 {
-        return Err(SyncError::InvalidConfiguration);
-    }
-    let message = SyncMessage::Selection {
-        protocol_version: PROTOCOL_VERSION,
-        selection: selection.clone(),
-    };
-    let mut budget = ReceiveBudget::new(config);
-    let remote = match role {
-        SyncRole::Initiator => {
-            send_message(transport, &message).await?;
-            budget.receive(transport).await?
-        }
-        SyncRole::Responder => {
-            let remote = budget.receive(transport).await?;
-            send_message(transport, &message).await?;
-            remote
-        }
-    };
-    let SyncMessage::Selection {
-        protocol_version,
-        selection: remote,
-    } = remote
-    else {
-        return Err(SyncError::UnexpectedMessage);
-    };
-    if protocol_version != PROTOCOL_VERSION {
-        return Err(SyncError::IncompatibleProtocol(protocol_version));
-    }
-    let selection = selection.union(remote);
     sync_stage(|| {
         synchronize_scoped(
             engine,
+            None,
             transport,
             config,
             role,
@@ -416,22 +803,23 @@ where
             check,
             None,
             Some(selection),
+            None,
             false,
-            budget,
+            ReceiveBudget::new(config),
         )
     })
     .await
 }
 
+/// Synchronizes a fixed table scope with pre-apply checks.
+///
+/// # Errors
+///
+/// Returns an error for configuration, transport, protocol, staging, admission, or engine failure.
 #[allow(
     clippy::too_many_arguments,
     reason = "sync orchestration keeps protocol inputs explicit"
 )]
-/// Synchronizes selected tables with a pre-apply check.
-///
-/// # Errors
-///
-/// Returns an error for transport, protocol, staging, validation, or engine failure.
 pub async fn synchronize_tables_with_stage_factory_checked<K, R, T, F, Q, U>(
     engine: &Engine<K, R>,
     transport: &mut T,
@@ -464,15 +852,15 @@ where
     .await
 }
 
+/// Synchronizes a fixed table scope with value validation and pre-apply checks.
+///
+/// # Errors
+///
+/// Returns an error for configuration, transport, protocol, staging, validation, admission, or engine failure.
 #[allow(
     clippy::too_many_arguments,
     reason = "sync orchestration keeps protocol inputs explicit"
 )]
-/// Synchronizes selected tables with value validation and a pre-apply check.
-///
-/// # Errors
-///
-/// Returns an error for transport, protocol, staging, validation, or engine failure.
 pub async fn synchronize_tables_with_stage_factory_validated_checked<K, R, T, F, V, Q, U>(
     engine: &Engine<K, R>,
     transport: &mut T,
@@ -510,15 +898,15 @@ where
     .await
 }
 
+/// Synchronizes a fixed table scope with value and candidate validation plus pre-apply checks.
+///
+/// # Errors
+///
+/// Returns an error for configuration, transport, protocol, staging, validation, admission, or engine failure.
 #[allow(
     clippy::too_many_arguments,
     reason = "sync orchestration keeps protocol inputs explicit"
 )]
-/// Synchronizes selected tables with candidate and pre-apply validation.
-///
-/// # Errors
-///
-/// Returns an error for transport, protocol, staging, validation, or engine failure.
 pub async fn synchronize_tables_with_stage_factory_candidate_validated_checked<
     K,
     R,
@@ -593,7 +981,7 @@ where
     F: SyncStageFactory,
     F::Stage: 'static,
 {
-    if config.max_units_per_frame == 0 || config.max_session_bytes == 0 {
+    if !config.validate() {
         return Err(SyncError::InvalidConfiguration);
     }
     let mut scope = sync_stage(|| TableScope::new(engine, tables, &validate)).await?;
@@ -631,12 +1019,14 @@ where
     sync_stage(|| {
         synchronize_scoped(
             engine,
+            None,
             transport,
             config,
             role,
             stage_factory,
             check,
             Some(scope),
+            None,
             None,
             false,
             ReceiveBudget::new(config),
@@ -645,16 +1035,908 @@ where
     .await
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "sync orchestration keeps protocol inputs explicit"
-)]
+fn unexpected_or_abort<E>(message: SyncMessage) -> SyncError<E> {
+    match message {
+        SyncMessage::Abort(reason) => SyncError::RemoteAbort(reason),
+        _ => SyncError::UnexpectedMessage,
+    }
+}
+
+const fn selection_mode(selection: Option<&SyncSelection>) -> SelectionMode {
+    match selection {
+        None | Some(SyncSelection::All) => SelectionMode::All,
+        Some(SyncSelection::Selected { tables, rows }) if tables.is_empty() && rows.is_empty() => {
+            SelectionMode::Empty
+        }
+        Some(SyncSelection::Selected { .. }) => SelectionMode::Chunks,
+    }
+}
+
+fn catalog_digest_from_map(tables: &BTreeMap<String, Vec<RowSyncSummary>>) -> StateDigest {
+    let mut all = Vec::new();
+    for table in CATALOG_TABLES {
+        if let Some(entries) = tables.get(table) {
+            for entry in entries {
+                all.push((table, entry.row, entry.digest));
+            }
+        }
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(b"ofdb-sql-catalog-digest-v10");
+    hasher.update((all.len() as u64).to_le_bytes());
+    for (table, row, digest) in all {
+        hasher.update((table.len() as u64).to_le_bytes());
+        hasher.update(table.as_bytes());
+        hasher.update(row.as_bytes());
+        hasher.update(digest.0);
+    }
+    DocumentDigest(hasher.finalize().into())
+}
+
+async fn read_catalog_digest<R, T>(codec: &R, tx: &T) -> Result<StateDigest, EngineError>
+where
+    R: SyncRowCodec,
+    T: ReadTransaction,
+{
+    let mut map = BTreeMap::new();
+    for table in CATALOG_TABLES {
+        let summaries = codec.row_sync_summaries(tx, table, None, None).await?;
+        map.insert(String::from(table), summaries);
+    }
+    Ok(catalog_digest_from_map(&map))
+}
+
+async fn exchange_hello<T>(
+    transport: &mut T,
+    role: SyncRole,
+    local: &SyncHello,
+    budget: &mut ReceiveBudget,
+) -> Result<SyncHello, SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let max_frame = local.max_frame_bytes as usize;
+    let message = SyncMessage::Hello(local.clone());
+    let (remote, ws) = match role {
+        SyncRole::Initiator => {
+            send_message(transport, max_frame, &message).await?;
+            budget.receive(transport).await?
+        }
+        SyncRole::Responder => {
+            let remote = budget.receive(transport).await?;
+            send_message(transport, max_frame, &message).await?;
+            remote
+        }
+    };
+    budget.refund_working_set(ws);
+    let SyncMessage::Hello(hello) = remote else {
+        return Err(unexpected_or_abort(remote));
+    };
+    if hello.protocol_version != PROTOCOL_VERSION {
+        send_abort(
+            transport,
+            max_frame,
+            format!("incompatible protocol version: {}", hello.protocol_version),
+        )
+        .await;
+        return Err(SyncError::IncompatibleProtocol(hello.protocol_version));
+    }
+    if hello.max_frame_bytes < u32::try_from(MIN_FRAME_BYTES).unwrap_or(256)
+        || hello.max_frame_bytes > u32::try_from(MAX_MESSAGE_BYTES).unwrap_or(u32::MAX)
+    {
+        return Err(SyncError::InvalidConfiguration);
+    }
+    Ok(hello)
+}
+
+async fn send_selection_chunks<E>(
+    sender: &mut dyn SyncSender<E>,
+    selection: &SyncSelection,
+    max_units: usize,
+    max_frame: usize,
+) -> Result<usize, SyncError<E>>
+where
+    E: Display + MaybeSend,
+{
+    let SyncSelection::Selected { tables, rows } = selection else {
+        return Ok(0);
+    };
+    let mut grouped: BTreeMap<String, Vec<Uuid>> = BTreeMap::new();
+    for SyncKey::Row { table, row } in rows {
+        grouped.entry(table.clone()).or_default().push(*row);
+    }
+    let mut sent = 0usize;
+    let mut cur_tables: Vec<String> = Vec::new();
+    let mut cur_rows: Vec<(String, Vec<Uuid>)> = Vec::new();
+    let mut cur_count = 0usize;
+
+    let flush = async |sender: &mut dyn SyncSender<E>,
+                       tables: Vec<String>,
+                       rows: Vec<(String, Vec<Uuid>)>,
+                       is_final: bool| {
+        let msg = SyncMessage::SelectionChunk(SelectionChunk {
+            tables,
+            rows,
+            is_final,
+        });
+        send_message_on(sender, max_frame, &msg).await
+    };
+
+    for table in tables {
+        if cur_count >= max_units && (!cur_tables.is_empty() || !cur_rows.is_empty()) {
+            sent += flush(sender, take(&mut cur_tables), take(&mut cur_rows), false).await?;
+            cur_count = 0;
+        }
+        cur_tables.push(table.clone());
+        cur_count += 1;
+    }
+    for (table, ids) in grouped {
+        for chunk in ids.chunks(max_units.max(1)) {
+            if cur_count + chunk.len() > max_units
+                && (!cur_tables.is_empty() || !cur_rows.is_empty())
+            {
+                sent += flush(sender, take(&mut cur_tables), take(&mut cur_rows), false).await?;
+                cur_count = 0;
+            }
+            cur_rows.push((table.clone(), chunk.to_vec()));
+            cur_count += chunk.len();
+        }
+    }
+    sent += flush(sender, cur_tables, cur_rows, true).await?;
+    Ok(sent)
+}
+
+async fn receive_selection_chunks<T>(
+    transport: &mut T,
+    max_frame: usize,
+    budget: &mut ReceiveBudget,
+) -> Result<SyncSelection, SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let mut tables = Vec::new();
+    let mut rows = Vec::new();
+    loop {
+        let (message, ws) = budget.receive(transport).await?;
+        budget.refund_working_set(ws);
+        match message {
+            SyncMessage::SelectionChunk(chunk) => {
+                tables.extend(chunk.tables);
+                for (table, ids) in chunk.rows {
+                    for row in ids {
+                        if let Err(err) = validate_row_id(&table, &row) {
+                            send_abort(transport, max_frame, err.to_string()).await;
+                            return Err(err.into());
+                        }
+                        rows.push(SyncKey::Row {
+                            table: table.clone(),
+                            row,
+                        });
+                    }
+                }
+                if chunk.is_final {
+                    return Ok(SyncSelection::Selected { tables, rows });
+                }
+            }
+            other => return Err(unexpected_or_abort(other)),
+        }
+    }
+}
+
+async fn exchange_selection<T>(
+    transport: &mut T,
+    role: SyncRole,
+    local: Option<SyncSelection>,
+    local_mode: SelectionMode,
+    remote_mode: SelectionMode,
+    max_units: usize,
+    max_frame: usize,
+    budget: &mut ReceiveBudget,
+) -> Result<(SyncSelection, bool), SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    if local_mode == SelectionMode::All || remote_mode == SelectionMode::All {
+        return Ok((SyncSelection::All, false));
+    }
+    if local_mode == SelectionMode::Empty && remote_mode == SelectionMode::Empty {
+        return Ok((
+            SyncSelection::Selected {
+                tables: Vec::new(),
+                rows: Vec::new(),
+            },
+            true,
+        ));
+    }
+    let local_sel = local.unwrap_or(SyncSelection::Selected {
+        tables: Vec::new(),
+        rows: Vec::new(),
+    });
+    let remote_sel = match role {
+        SyncRole::Initiator => {
+            if local_mode == SelectionMode::Chunks {
+                send_selection_chunks(
+                    &mut DirectSender(transport),
+                    &local_sel,
+                    max_units,
+                    max_frame,
+                )
+                .await?;
+            }
+            if remote_mode == SelectionMode::Chunks {
+                receive_selection_chunks(transport, max_frame, budget).await?
+            } else {
+                SyncSelection::Selected {
+                    tables: Vec::new(),
+                    rows: Vec::new(),
+                }
+            }
+        }
+        SyncRole::Responder => {
+            let remote = if remote_mode == SelectionMode::Chunks {
+                receive_selection_chunks(transport, max_frame, budget).await?
+            } else {
+                SyncSelection::Selected {
+                    tables: Vec::new(),
+                    rows: Vec::new(),
+                }
+            };
+            if local_mode == SelectionMode::Chunks {
+                send_selection_chunks(
+                    &mut DirectSender(transport),
+                    &local_sel,
+                    max_units,
+                    max_frame,
+                )
+                .await?;
+            }
+            remote
+        }
+    };
+    let mut union = local_sel.union(remote_sel);
+    if let SyncSelection::Selected { tables, rows } = &union {
+        for key in rows {
+            let SyncKey::Row { table, row } = key;
+            validate_row_id(table, row)?;
+        }
+        if tables
+            .iter()
+            .any(|t| catalog_table_for_storage(t).is_some())
+            || rows
+                .iter()
+                .any(|SyncKey::Row { table, .. }| catalog_table_for_storage(table).is_some())
+        {
+            union = SyncSelection::All;
+        }
+    }
+    let is_empty = matches!(
+        &union,
+        SyncSelection::Selected { tables, rows } if tables.is_empty() && rows.is_empty()
+    );
+    Ok((union, is_empty))
+}
+
+struct DirectSender<'a, T>(&'a mut T);
+
+impl<T> SyncSender<T::Error> for DirectSender<'_, T>
+where
+    T: SyncTransport + MaybeSend,
+{
+    fn send_frame(&mut self, frame: Vec<u8>) -> BoxFuture<'_, Result<(), T::Error>> {
+        Box::pin(self.0.send(frame))
+    }
+}
+
+struct Level0Page {
+    entries: Vec<TableRangeDigest>,
+    page_end: Option<SyncKey>,
+    has_more: bool,
+}
+
+async fn receive_level0<T>(
+    transport: &mut T,
+    dict: &mut TableDictReader,
+    max_units: usize,
+    budget: &mut ReceiveBudget,
+) -> Result<Level0Page, SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let mut entries = Vec::new();
+    let mut last_key: Option<(u8, String, Uuid)> = None;
+    loop {
+        let (msg, ws) = budget.receive(transport).await?;
+        check_item_count(transport, budget.max_frame_bytes(), &msg, max_units).await?;
+        budget.refund_working_set(ws);
+        match msg {
+            SyncMessage::TableDictionary(defs) => {
+                dict.insert_entries(defs).map_err(SyncError::Protocol)?;
+            }
+            SyncMessage::TableRangeDigests {
+                level: 0,
+                entries: batch,
+            } => {
+                for item in &batch {
+                    let table = dict.resolve(item.table_id).map_err(SyncError::Protocol)?;
+                    let key = (catalog_order(table), String::from(table), item.start);
+                    if last_key.as_ref().is_some_and(|prev| prev >= &key) {
+                        send_abort(
+                            transport,
+                            budget.max_frame_bytes(),
+                            String::from("manifest keys must increase"),
+                        )
+                        .await;
+                        return Err(SyncError::Protocol(String::from(
+                            "manifest keys must increase",
+                        )));
+                    }
+                    last_key = Some(key);
+                }
+                entries.extend(batch);
+            }
+            SyncMessage::RangeDigestsEnd { page_end, has_more } => {
+                return Ok(Level0Page {
+                    entries,
+                    page_end,
+                    has_more,
+                });
+            }
+            other => return Err(unexpected_or_abort(other)),
+        }
+    }
+}
+
+async fn receive_level1<T>(
+    transport: &mut T,
+    dict: &mut TableDictReader,
+    max_units: usize,
+    budget: &mut ReceiveBudget,
+) -> Result<Vec<TableRangeDigest>, SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let mut entries = Vec::new();
+    let mut last_by_table: BTreeMap<String, Uuid> = BTreeMap::new();
+    loop {
+        let (msg, ws) = budget.receive(transport).await?;
+        check_item_count(transport, budget.max_frame_bytes(), &msg, max_units).await?;
+        budget.refund_working_set(ws);
+        match msg {
+            SyncMessage::TableDictionary(defs) => {
+                dict.insert_entries(defs).map_err(SyncError::Protocol)?;
+            }
+            SyncMessage::TableRangeDigests {
+                level: 1,
+                entries: batch,
+            } => {
+                for item in &batch {
+                    let table = dict.resolve(item.table_id).map_err(SyncError::Protocol)?;
+                    if let Some(prev) = last_by_table.get(table)
+                        && *prev >= item.start
+                    {
+                        send_abort(
+                            transport,
+                            budget.max_frame_bytes(),
+                            String::from("manifest keys must increase"),
+                        )
+                        .await;
+                        return Err(SyncError::Protocol(String::from(
+                            "manifest keys must increase",
+                        )));
+                    }
+                    last_by_table.insert(String::from(table), item.start);
+                }
+                entries.extend(batch);
+            }
+            SyncMessage::PhaseEnd => return Ok(entries),
+            other => return Err(unexpected_or_abort(other)),
+        }
+    }
+}
+
+async fn receive_row_summaries<T>(
+    transport: &mut T,
+    dict: &mut TableDictReader,
+    max_units: usize,
+    scope: Option<&TableScope<'_>>,
+    budget: &mut ReceiveBudget,
+) -> Result<BTreeMap<SyncKey, WireRowSummary>, SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let mut map = BTreeMap::new();
+    let mut last_key: Option<SyncKey> = None;
+    loop {
+        let (msg, ws) = budget.receive(transport).await?;
+        check_item_count(transport, budget.max_frame_bytes(), &msg, max_units).await?;
+        budget.refund_working_set(ws);
+        match msg {
+            SyncMessage::TableDictionary(defs) => {
+                dict.insert_entries(defs).map_err(SyncError::Protocol)?;
+            }
+            SyncMessage::RowSummaries(batch) => {
+                for item in batch {
+                    let table = dict.resolve(item.table_id).map_err(SyncError::Protocol)?;
+                    validate_history_row_address(table, &item.row)?;
+                    if let Some(scope) = scope
+                        && !scope.permits_address(table)
+                    {
+                        return Err(SyncError::Engine(EngineError::InvalidQuery(
+                            "Summary outside table scope",
+                        )));
+                    }
+                    let key = SyncKey::Row {
+                        table: String::from(table),
+                        row: item.row,
+                    };
+                    if last_key
+                        .as_ref()
+                        .is_some_and(|prev| canonical_key_cmp(prev, &key).is_ge())
+                    {
+                        send_abort(
+                            transport,
+                            budget.max_frame_bytes(),
+                            String::from("manifest keys must increase"),
+                        )
+                        .await;
+                        return Err(SyncError::Protocol(String::from(
+                            "manifest keys must increase",
+                        )));
+                    }
+                    last_key = Some(key.clone());
+                    map.insert(key, item);
+                }
+            }
+            SyncMessage::PhaseEnd => return Ok(map),
+            other => return Err(unexpected_or_abort(other)),
+        }
+    }
+}
+
+async fn receive_head_ancestors<T>(
+    transport: &mut T,
+    dict: &mut TableDictReader,
+    max_units: usize,
+    budget: &mut ReceiveBudget,
+) -> Result<BTreeMap<SyncKey, Vec<[u8; 32]>>, SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let mut map = BTreeMap::new();
+    loop {
+        let (msg, ws) = budget.receive(transport).await?;
+        check_item_count(transport, budget.max_frame_bytes(), &msg, max_units).await?;
+        budget.refund_working_set(ws);
+        match msg {
+            SyncMessage::TableDictionary(defs) => {
+                dict.insert_entries(defs).map_err(SyncError::Protocol)?;
+            }
+            SyncMessage::HeadAncestors(batch) => {
+                for item in batch {
+                    if item.ancestors.len() > MAX_ANCESTOR_HASHES {
+                        return Err(SyncError::Protocol(String::from(
+                            "too many ancestor hashes",
+                        )));
+                    }
+                    let table = dict.resolve(item.table_id).map_err(SyncError::Protocol)?;
+                    map.insert(
+                        SyncKey::Row {
+                            table: String::from(table),
+                            row: item.row,
+                        },
+                        item.ancestors,
+                    );
+                }
+            }
+            SyncMessage::PhaseEnd => return Ok(map),
+            other => return Err(unexpected_or_abort(other)),
+        }
+    }
+}
+
+async fn receive_snapshot_requests<T>(
+    transport: &mut T,
+    max_units: usize,
+    budget: &mut ReceiveBudget,
+) -> Result<Vec<(String, Uuid)>, SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let mut dict = TableDictReader::default();
+    let mut out = Vec::new();
+    loop {
+        let (msg, ws) = budget.receive(transport).await?;
+        budget.refund_working_set(ws);
+        match msg {
+            SyncMessage::RequestSnapshots {
+                tables,
+                requests,
+                is_final,
+            } => {
+                if requests.len() > max_units {
+                    let err = SyncError::MessageTooManyItems {
+                        count: requests.len(),
+                        max: max_units,
+                    };
+                    send_abort(transport, budget.max_frame_bytes(), err.to_string()).await;
+                    return Err(err);
+                }
+                dict.insert_entries(tables).map_err(SyncError::Protocol)?;
+                for req in requests {
+                    let table = dict.resolve(req.table_id).map_err(SyncError::Protocol)?;
+                    validate_history_row_address(table, &req.row)?;
+                    out.push((String::from(table), req.row));
+                }
+                if is_final {
+                    return Ok(out);
+                }
+            }
+            other => return Err(unexpected_or_abort(other)),
+        }
+    }
+}
+
+async fn send_snapshot_requests<T>(
+    transport: &mut T,
+    requests: &[(String, Uuid)],
+    max_units: usize,
+    max_frame: usize,
+) -> Result<usize, SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    if requests.is_empty() {
+        return send_message(
+            transport,
+            max_frame,
+            &SyncMessage::RequestSnapshots {
+                tables: Vec::new(),
+                requests: Vec::new(),
+                is_final: true,
+            },
+        )
+        .await;
+    }
+    let mut sent = 0usize;
+    let mut dict = TableDictWriter::default();
+    let mut chunk_reqs = Vec::new();
+    for (index, (table, row)) in requests.iter().enumerate() {
+        let table_id = dict.intern(table).map_err(SyncError::Protocol)?;
+        chunk_reqs.push(SyncSnapshotRequest {
+            table_id,
+            row: *row,
+        });
+        let is_last = index + 1 == requests.len();
+        if chunk_reqs.len() >= max_units || is_last {
+            let msg = SyncMessage::RequestSnapshots {
+                tables: dict.take_pending(),
+                requests: take(&mut chunk_reqs),
+                is_final: is_last,
+            };
+            sent += send_message(transport, max_frame, &msg).await?;
+        }
+    }
+    Ok(sent)
+}
+
+async fn receive_done_or_phase<T>(
+    transport: &mut T,
+    budget: &mut ReceiveBudget,
+) -> Result<SyncMessage, SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let (msg, ws) = budget.receive(transport).await?;
+    budget.refund_working_set(ws);
+    match msg {
+        SyncMessage::Abort(reason) => Err(SyncError::RemoteAbort(reason)),
+        other => Ok(other),
+    }
+}
+
+async fn check_item_count<T>(
+    transport: &mut T,
+    max_frame: usize,
+    message: &SyncMessage,
+    max: usize,
+) -> Result<(), SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let count = match message {
+        SyncMessage::TableDictionary(items) => items.len(),
+        SyncMessage::TableRangeDigests { entries, .. } => entries.len(),
+        SyncMessage::RowSummaries(items) => items.len(),
+        SyncMessage::HeadAncestors(items) => items.len(),
+        SyncMessage::StateChunks(items) => items.len(),
+        SyncMessage::DeltaChunks(items) => items.len(),
+        SyncMessage::TombstoneBatch(items) => items.len(),
+        SyncMessage::RequestSnapshots { requests, .. } => requests.len(),
+        _ => 0,
+    };
+    if count > max {
+        let error = SyncError::MessageTooManyItems { count, max };
+        send_abort(transport, max_frame, error.to_string()).await;
+        return Err(error);
+    }
+    Ok(())
+}
+
+const fn check_item_count_raw<E>(message: &SyncMessage, max: usize) -> Result<(), SyncError<E>> {
+    let count = match message {
+        SyncMessage::TableDictionary(items) => items.len(),
+        SyncMessage::TableRangeDigests { entries, .. } => entries.len(),
+        SyncMessage::RowSummaries(items) => items.len(),
+        SyncMessage::HeadAncestors(items) => items.len(),
+        SyncMessage::StateChunks(items) => items.len(),
+        SyncMessage::DeltaChunks(items) => items.len(),
+        SyncMessage::TombstoneBatch(items) => items.len(),
+        SyncMessage::RequestSnapshots { requests, .. } => requests.len(),
+        _ => 0,
+    };
+    if count > max {
+        return Err(SyncError::MessageTooManyItems { count, max });
+    }
+    Ok(())
+}
+
+fn min_opt_key(left: Option<&SyncKey>, right: Option<&SyncKey>) -> Option<SyncKey> {
+    match (left, right) {
+        (Some(l), Some(r)) => {
+            if canonical_key_cmp(l, r).is_le() {
+                Some(l.clone())
+            } else {
+                Some(r.clone())
+            }
+        }
+        (Some(l), None) => Some(l.clone()),
+        (None, Some(r)) => Some(r.clone()),
+        (None, None) => None,
+    }
+}
+
+struct PageDiscovery {
+    tables: BTreeMap<String, Vec<RowSyncSummary>>,
+    page_end: Option<SyncKey>,
+    has_more: bool,
+    narrow_exact: bool,
+}
+
 #[allow(
     clippy::too_many_lines,
-    reason = "one session coordinates manifest, inventory, changes, and recovery"
+    reason = "single pinned read transaction collects catalog and bounded user page"
+)]
+async fn discover_page_in_tx<R, T>(
+    codec: &R,
+    tx: &T,
+    selection: &SyncSelection,
+    scope: Option<&TableScope<'_>>,
+    cursor: Option<&SyncKey>,
+    max_page_rows: usize,
+    max_page_bytes: usize,
+) -> Result<PageDiscovery, EngineError>
+where
+    R: SyncRowCodec,
+    T: ReadTransaction,
+{
+    let mut tables_map: BTreeMap<String, Vec<RowSyncSummary>> = BTreeMap::new();
+    if let SyncSelection::Selected { tables, rows } = selection
+        && tables.is_empty()
+        && cursor.is_none()
+        && rows.len() <= max_page_rows
+    {
+        for key in rows {
+            let SyncKey::Row { table, row } = key;
+            if scope.is_some_and(|s| !s.permits_address(table)) {
+                continue;
+            }
+            if let Some(summary) = codec.row_sync_summary(tx, table, *row).await? {
+                tables_map.entry(table.clone()).or_default().push(summary);
+            }
+        }
+        for list in tables_map.values_mut() {
+            list.sort_by_key(|s| s.row);
+        }
+        return Ok(PageDiscovery {
+            tables: tables_map,
+            page_end: None,
+            has_more: false,
+            narrow_exact: true,
+        });
+    }
+
+    for table in CATALOG_TABLES {
+        let mut summaries = codec.row_sync_summaries(tx, table, None, None).await?;
+        if let Some(scope) = scope {
+            summaries.retain(|s| {
+                scope.permits(&SyncKey::Row {
+                    table: String::from(table),
+                    row: s.row,
+                })
+            });
+        }
+        if !summaries.is_empty() {
+            tables_map.insert(String::from(table), summaries);
+        }
+    }
+
+    let mut user_tables = match selection {
+        SyncSelection::All => {
+            if let Some(scope) = scope {
+                scope.names.clone()
+            } else {
+                active_table_names(tx, codec).await?
+            }
+        }
+        SyncSelection::Selected { tables, rows } => {
+            let mut set: BTreeSet<String> = tables.iter().cloned().collect();
+            for SyncKey::Row { table, .. } in rows {
+                if catalog_order(table) == 4 {
+                    set.insert(table.clone());
+                }
+            }
+            set.into_iter().collect()
+        }
+    };
+    user_tables.retain(|t| catalog_order(t) == 4 && scope.is_none_or(|s| s.permits_address(t)));
+    user_tables.sort_unstable();
+    user_tables.dedup();
+
+    let selected_rows_filter: Option<BTreeMap<String, BTreeSet<Uuid>>> = match selection {
+        SyncSelection::All => None,
+        SyncSelection::Selected { tables, rows } => {
+            let mut map: BTreeMap<String, BTreeSet<Uuid>> = BTreeMap::new();
+            for SyncKey::Row { table, row } in rows {
+                if !tables.contains(table) {
+                    map.entry(table.clone()).or_default().insert(*row);
+                }
+            }
+            Some(map)
+        }
+    };
+
+    let mut user_rows_collected = 0usize;
+    let mut user_bytes_collected = 0usize;
+    let mut page_end: Option<SyncKey> = None;
+    let mut has_more = false;
+
+    for table in user_tables {
+        let (after_row, should_skip_table) = match cursor {
+            Some(SyncKey::Row { table: ct, row: cr }) if catalog_order(ct) == 4 => {
+                match table.as_str().cmp(ct.as_str()) {
+                    Ordering::Less => (None, true),
+                    Ordering::Equal => (Some(*cr), false),
+                    Ordering::Greater => (None, false),
+                }
+            }
+            _ => (None, false),
+        };
+        if should_skip_table {
+            continue;
+        }
+
+        let remaining_rows = max_page_rows.saturating_sub(user_rows_collected);
+        if user_rows_collected > 0 && remaining_rows == 0 {
+            let peek = codec
+                .row_sync_summaries(tx, &table, after_row, Some(1))
+                .await?;
+            if !peek.is_empty() {
+                has_more = true;
+                break;
+            }
+            continue;
+        }
+
+        let fetch_limit = if selected_rows_filter
+            .as_ref()
+            .is_some_and(|m| m.contains_key(&table))
+        {
+            None
+        } else {
+            Some(remaining_rows.saturating_add(1).max(2))
+        };
+        let mut summaries = codec
+            .row_sync_summaries(tx, &table, after_row, fetch_limit)
+            .await?;
+        if let Some(filter) = selected_rows_filter.as_ref().and_then(|m| m.get(&table)) {
+            summaries.retain(|s| filter.contains(&s.row));
+        }
+
+        let mut admitted = Vec::new();
+        for summary in summaries {
+            let row_weight = usize::try_from(summary.retained_bytes)
+                .unwrap_or(usize::MAX)
+                .max(64);
+            if user_rows_collected > 0
+                && (user_rows_collected >= max_page_rows
+                    || user_bytes_collected.saturating_add(row_weight) > max_page_bytes)
+            {
+                has_more = true;
+                break;
+            }
+            page_end = Some(SyncKey::Row {
+                table: table.clone(),
+                row: summary.row,
+            });
+            user_rows_collected += 1;
+            user_bytes_collected = user_bytes_collected.saturating_add(row_weight);
+            admitted.push(summary);
+        }
+        if !admitted.is_empty() {
+            tables_map.insert(table, admitted);
+        }
+        if has_more {
+            break;
+        }
+    }
+
+    Ok(PageDiscovery {
+        tables: tables_map,
+        page_end: if has_more { page_end } else { None },
+        has_more,
+        narrow_exact: false,
+    })
+}
+
+enum PlannedItem {
+    Tombstone {
+        table: String,
+        row: Uuid,
+        digest: StateDigest,
+        metadata: Vec<u8>,
+    },
+    Snapshot {
+        table: String,
+        row: Uuid,
+        digest: StateDigest,
+        state: Vec<u8>,
+        metadata: Vec<u8>,
+    },
+    Delta {
+        table: String,
+        row: Uuid,
+        id: SyncChangeId,
+        payload: Vec<u8>,
+    },
+}
+
+#[derive(Default)]
+struct SendCounts {
+    snapshots: usize,
+    tombstones: usize,
+    changes: usize,
+    wire_bytes: usize,
+}
+
+#[derive(Default)]
+struct RecvCounts {
+    catalog_snapshots: usize,
+    catalog_changes: usize,
+    data_snapshots: usize,
+    data_changes: usize,
+    tombstones: usize,
+    working_set_charged: usize,
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "session engine coordinates handshake, discovery, streaming, apply, recovery, and paging"
 )]
 async fn synchronize_scoped<K, R, T, F, Q, U>(
     engine: &Engine<K, R>,
+    pinned_tx: Option<&K::ReadTransaction>,
     transport: &mut T,
     config: &SessionConfig,
     role: SyncRole,
@@ -662,6 +1944,7 @@ async fn synchronize_scoped<K, R, T, F, Q, U>(
     mut check: Q,
     mut scope: Option<TableScope<'_>>,
     selection: Option<SyncSelection>,
+    mut cursor: Option<&mut RangeCursor>,
     pull_only: bool,
     mut budget: ReceiveBudget,
 ) -> Result<SyncResult, SyncError<T::Error>>
@@ -675,6 +1958,10 @@ where
     F: SyncStageFactory,
     F::Stage: 'static,
 {
+    if !config.validate() {
+        return Err(SyncError::InvalidConfiguration);
+    }
+
     let authority = scope.clone();
     let mut check = || {
         let pending = sync_stage(&mut check);
@@ -689,333 +1976,2324 @@ where
             Ok(())
         }) as CheckFuture<'_>
     };
-    if config.max_units_per_frame == 0 || config.max_session_bytes == 0 {
-        return Err(SyncError::InvalidConfiguration);
-    }
 
     if scope.is_some() {
-        // Preserve complete outgoing scoped history/candidate validation before publication.
-        with_engine_abort(
-            transport,
-            sync_stage(|| {
-                export_sync_state_limited(engine, config.max_session_bytes, scope.as_ref())
-            })
-            .await,
-        )
-        .await?;
+        let res = sync_stage(|| {
+            export_sync_state_limited(engine, config.max_session_bytes, scope.as_ref())
+        })
+        .await;
+        if let Err(err) = res {
+            send_abort(transport, config.max_frame_bytes, err.to_string()).await;
+            return Err(err.into());
+        }
     }
-    exchange_hello(transport, role, &mut budget).await?;
 
     let receiving_only = pull_only && role == SyncRole::Initiator;
-    let summaries = if receiving_only {
-        Vec::new()
+    let local_mode = selection_mode(selection.as_ref());
+    let local_catalog_digest = if local_mode == SelectionMode::Empty || receiving_only {
+        DocumentDigest([0u8; 32])
+    } else if let Some(tx) = pinned_tx {
+        match read_catalog_digest(engine.reconciler(), tx).await {
+            Ok(d) => d,
+            Err(err) => {
+                send_abort(transport, config.max_frame_bytes, err.to_string()).await;
+                return Err(err.into());
+            }
+        }
     } else {
-        with_engine_abort(
-            transport,
-            discover(engine, config.max_session_bytes, scope.as_ref(), selection).await,
-        )
-        .await?
-    };
-    let local_manifest = SyncManifest::new(
-        summaries
-            .iter()
-            .map(|(key, summary)| (key.clone(), summary.digest))
-            .collect(),
-    );
-    let remote_manifest = exchange_manifest_value(
-        transport,
-        role,
-        local_manifest,
-        config.max_units_per_frame,
-        &mut budget,
-    )
-    .await?;
-    let local_inventories =
-        with_engine_abort(transport, inventory_for(&summaries, &remote_manifest)).await?;
-
-    let remote_inventories = exchange_inventories(
-        transport,
-        role,
-        local_inventories,
-        config.max_units_per_frame,
-        config.max_session_bytes,
-        &mut budget,
-    )
-    .await?;
-
-    if let Some(scope) = &scope {
-        for inventory in &remote_inventories {
-            if !scope.permits_address(&inventory.table) {
-                return Err(SyncError::Engine(EngineError::InvalidQuery(
-                    "Inventory outside table scope",
-                )));
-            }
-        }
-        for (key, _) in &remote_manifest.entries {
-            let SyncKey::Row { table, .. } = key;
-            if !scope.permits_address(table) {
-                return Err(SyncError::Engine(EngineError::InvalidQuery(
-                    "Manifest outside table scope",
-                )));
-            }
-        }
-    }
-    let remote_inventories = remote_inventories
-        .into_iter()
-        .map(|inventory| (inventory.key(), inventory))
-        .collect::<BTreeMap<_, _>>();
-    let outbound = with_engine_abort(
-        transport,
-        sync_stage(|| {
-            build_outbound(
-                engine,
-                summaries,
-                &remote_manifest,
-                remote_inventories,
-                config.max_session_bytes,
-                scope.as_ref(),
-            )
-        })
-        .await,
-    )
-    .await?;
-
-    let (sent, mut received) = match role {
-        SyncRole::Initiator => {
-            let sent = send_outbound(transport, &outbound, config.max_units_per_frame).await?;
-            let received = sync_stage(|| {
-                receive_outbound(
-                    engine,
-                    transport,
-                    &remote_manifest,
-                    config,
-                    stage_factory,
-                    &mut check,
-                    scope.as_mut(),
-                    &mut budget,
-                )
-            })
-            .await?;
-            (sent, received)
-        }
-        SyncRole::Responder if pull_only => {
-            let sent = send_outbound(transport, &outbound, config.max_units_per_frame).await?;
-            (
-                sent,
-                Received {
-                    snapshots: 0,
-                    changes: 0,
-                    requests: Vec::new(),
-                },
-            )
-        }
-        SyncRole::Responder => {
-            let received = sync_stage(|| {
-                receive_outbound(
-                    engine,
-                    transport,
-                    &remote_manifest,
-                    config,
-                    stage_factory,
-                    &mut check,
-                    scope.as_mut(),
-                    &mut budget,
-                )
-            })
-            .await?;
-            let sent = send_outbound(transport, &outbound, config.max_units_per_frame).await?;
-            (sent, received)
-        }
-    };
-
-    let local_requests = take(&mut received.requests);
-    let remote_requests =
-        exchange_snapshot_requests(transport, role, &local_requests, &mut budget).await?;
-
-    if receiving_only && !remote_requests.is_empty() {
-        return Err(SyncError::UnexpectedMessage);
-    }
-    let recovery = with_engine_abort(
-        transport,
-        sync_stage(|| {
-            recovery_snapshots(
-                engine,
-                remote_requests,
-                config.max_session_bytes,
-                scope.as_ref(),
-            )
-        })
-        .await,
-    )
-    .await?;
-    let (sent_recovery, (received_recovery, retried_changes)) = match role {
-        SyncRole::Initiator => {
-            let sent = send_snapshots(transport, &recovery, config.max_units_per_frame).await?;
-            let received = sync_stage(|| {
-                receive_recovery(
-                    engine,
-                    transport,
-                    &local_requests,
-                    &remote_manifest,
-                    config,
-                    stage_factory,
-                    &mut check,
-                    scope.as_mut(),
-                    &mut budget,
-                )
-            })
-            .await?;
-            (sent, received)
-        }
-        SyncRole::Responder if pull_only => {
-            let sent = send_snapshots(transport, &recovery, config.max_units_per_frame).await?;
-            (sent, (0, 0))
-        }
-        SyncRole::Responder => {
-            let received = sync_stage(|| {
-                receive_recovery(
-                    engine,
-                    transport,
-                    &local_requests,
-                    &remote_manifest,
-                    config,
-                    stage_factory,
-                    &mut check,
-                    scope.as_mut(),
-                    &mut budget,
-                )
-            })
-            .await?;
-            let sent = send_snapshots(transport, &recovery, config.max_units_per_frame).await?;
-            (sent, received)
-        }
-    };
-
-    Ok(SyncResult {
-        received_units: received.snapshots + received_recovery,
-        sent_units: sent.snapshots + sent_recovery,
-        received_changes: received.changes + retried_changes,
-        sent_changes: sent.changes,
-        received_snapshots: received.snapshots + received_recovery,
-        sent_snapshots: sent.snapshots + sent_recovery,
-    })
-}
-
-#[derive(Default)]
-struct Outbound {
-    snapshots: Vec<SyncStateUnit>,
-    changes: Vec<SyncIncrementalChange>,
-}
-
-#[derive(Default)]
-struct TransferCount {
-    snapshots: usize,
-    changes: usize,
-}
-
-struct Received {
-    snapshots: usize,
-    changes: usize,
-    requests: Vec<SyncSnapshotRequest>,
-}
-
-async fn discover<K, R>(
-    engine: &Engine<K, R>,
-    max_bytes: usize,
-    scope: Option<&TableScope<'_>>,
-    selection: Option<SyncSelection>,
-) -> Result<Vec<(SyncKey, DocumentSummary)>, EngineError>
-where
-    K: Kernel,
-    R: SyncRowCodec,
-{
-    let mut selection = selection.unwrap_or(SyncSelection::All);
-    if let SyncSelection::Selected { tables, rows } = &selection {
-        for key in rows {
-            let SyncKey::Row { table, row } = key;
-            validate_row_id(table, row)?;
-        }
-        if tables
-            .iter()
-            .any(|table| catalog_table_for_storage(table).is_some())
-            || rows.iter().any(|key| {
-                let SyncKey::Row { table, .. } = key;
-                catalog_table_for_storage(table).is_some()
-            })
+        match engine
+            .read_transaction(|codec, tx| Box::pin(read_catalog_digest(codec, tx)))
+            .await
         {
-            selection = SyncSelection::All;
-        }
-    }
-    let (tables, mut keys) = match selection {
-        SyncSelection::All => {
-            let mut tables = Vec::from([
-                String::from(ENGINE_TABLES_STORAGE),
-                String::from(ENGINE_TABLE_FIELDS_STORAGE),
-                String::from(ENGINE_INDICES_STORAGE),
-                String::from(ENGINE_INDEX_FIELDS_STORAGE),
-            ]);
-            if let Some(scope) = scope {
-                tables.extend(scope.names.iter().cloned());
-            } else {
-                tables.extend(engine.table_names().await?);
+            Ok(d) => d,
+            Err(err) => {
+                send_abort(transport, config.max_frame_bytes, err.to_string()).await;
+                return Err(err.into());
             }
-            (tables, BTreeSet::new())
         }
-        SyncSelection::Selected { tables, rows } => (tables, rows.into_iter().collect()),
     };
-    let scope_keys = scope.map(|scope| (scope.names.clone(), scope.keys.clone()));
-    engine
-        .read_transaction(move |codec, transaction| {
-            Box::pin(async move {
-                for table in tables {
-                    let rows = codec.row_ids(transaction, &table);
-                    pin_mut!(rows);
-                    while let Some(row) = rows.next().await {
-                        keys.insert(SyncKey::Row {
-                            table: table.clone(),
-                            row: row?,
-                        });
-                        // Bound identity discovery even for absent-state/hostile codecs.
-                        if keys.len() > max_bytes / 32 {
-                            return Err(EngineError::InvalidQuery(
-                                "MaybeSync discovery budget exceeded",
-                            ));
+
+    let resumable = cursor.is_some();
+    let initial_cursor_key = cursor.as_ref().and_then(|c| c.next_after.clone());
+    let local_hello = SyncHello {
+        protocol_version: PROTOCOL_VERSION,
+        max_frame_bytes: u32::try_from(config.max_frame_bytes.min(MAX_MESSAGE_BYTES))
+            .unwrap_or(u32::MAX),
+        selection_mode: local_mode,
+        resumable,
+        cursor: initial_cursor_key.clone(),
+        catalog_digest: local_catalog_digest,
+    };
+    let remote_hello = exchange_hello(transport, role, &local_hello, &mut budget).await?;
+    let max_frame = config
+        .max_frame_bytes
+        .min(MAX_MESSAGE_BYTES)
+        .min(remote_hello.max_frame_bytes as usize);
+    budget.set_max_frame_bytes(max_frame);
+    let session_resumable = resumable && remote_hello.resumable;
+    let mut current_cursor =
+        if !session_resumable || local_catalog_digest != remote_hello.catalog_digest {
+            None
+        } else {
+            min_opt_key(initial_cursor_key.as_ref(), remote_hello.cursor.as_ref())
+        };
+    if let Some(c) = cursor.as_deref_mut()
+        && local_catalog_digest != remote_hello.catalog_digest
+    {
+        c.reset();
+    }
+
+    let (active_selection, is_empty_selection) = exchange_selection(
+        transport,
+        role,
+        selection,
+        local_mode,
+        remote_hello.selection_mode,
+        config.max_units_per_frame,
+        max_frame,
+        &mut budget,
+    )
+    .await?;
+
+    if is_empty_selection {
+        match role {
+            SyncRole::Initiator => {
+                send_message(transport, max_frame, &SyncMessage::Done).await?;
+                let msg = receive_done_or_phase(transport, &mut budget).await?;
+                if msg != SyncMessage::Done {
+                    return Err(SyncError::UnexpectedMessage);
+                }
+            }
+            SyncRole::Responder => {
+                let msg = receive_done_or_phase(transport, &mut budget).await?;
+                if msg != SyncMessage::Done {
+                    return Err(SyncError::UnexpectedMessage);
+                }
+                send_message(transport, max_frame, &SyncMessage::Done).await?;
+            }
+        }
+        if let Some(c) = cursor.as_deref_mut() {
+            c.next_after = None;
+            c.complete = true;
+        }
+        return Ok(SyncResult::default());
+    }
+
+    let mut total = SyncResult {
+        completed: false,
+        ..SyncResult::default()
+    };
+    let mut sent_wire_total = 0usize;
+
+    loop {
+        let owned_tx = if pinned_tx.is_none() {
+            Some(engine.kernel().read_transaction().await?)
+        } else {
+            None
+        };
+        let tx = pinned_tx
+            .or(owned_tx.as_ref())
+            .expect("pinned or owned read transaction");
+        let codec = engine.reconciler();
+
+        let mut discovery = if receiving_only {
+            PageDiscovery {
+                tables: BTreeMap::new(),
+                page_end: None,
+                has_more: false,
+                narrow_exact: false,
+            }
+        } else {
+            match discover_page_in_tx(
+                codec,
+                tx,
+                &active_selection,
+                scope.as_ref(),
+                current_cursor.as_ref(),
+                config.max_page_rows,
+                config.max_page_bytes,
+            )
+            .await
+            {
+                Ok(d) => d,
+                Err(err) => {
+                    drop(owned_tx);
+                    send_abort(transport, max_frame, err.to_string()).await;
+                    return Err(err.into());
+                }
+            }
+        };
+
+        let mut local_dict = TableDictWriter::default();
+        let mut remote_dict = TableDictReader::default();
+        let mut level0_local = Vec::new();
+        if !discovery.narrow_exact {
+            let mut ordered_tables: Vec<&String> = discovery.tables.keys().collect();
+            ordered_tables.sort_by(|a, b| {
+                catalog_order(a)
+                    .cmp(&catalog_order(b))
+                    .then_with(|| a.cmp(b))
+            });
+            for table in ordered_tables {
+                let rows = &discovery.tables[table];
+                if rows.is_empty() {
+                    continue;
+                }
+                let table_id = local_dict.intern(table).map_err(SyncError::Protocol)?;
+                let digest = TableRangeDigest {
+                    table_id,
+                    start: rows[0].row,
+                    end: rows[rows.len() - 1].row,
+                    count: u32::try_from(rows.len()).unwrap_or(u32::MAX),
+                    digest: range_digest(rows),
+                };
+                level0_local.push(digest);
+            }
+        }
+
+        let remote_level0 = if discovery.narrow_exact {
+            Level0Page {
+                entries: Vec::new(),
+                page_end: None,
+                has_more: false,
+            }
+        } else {
+            let local_dict_entries = local_dict.take_pending();
+            let local_page_end = discovery.page_end.clone();
+            let local_has_more = discovery.has_more;
+            match role {
+                SyncRole::Initiator => {
+                    if !local_dict_entries.is_empty() {
+                        for frame in batch_frames(
+                            &local_dict_entries,
+                            config.max_units_per_frame,
+                            max_frame,
+                            SyncMessage::TableDictionary,
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    if !level0_local.is_empty() {
+                        for frame in batch_frames(
+                            &level0_local,
+                            config.max_units_per_frame,
+                            max_frame,
+                            |entries| SyncMessage::TableRangeDigests { level: 0, entries },
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    sent_wire_total = sent_wire_total.saturating_add(
+                        send_message(
+                            transport,
+                            max_frame,
+                            &SyncMessage::RangeDigestsEnd {
+                                page_end: local_page_end,
+                                has_more: local_has_more,
+                            },
+                        )
+                        .await?,
+                    );
+                    receive_level0(
+                        transport,
+                        &mut remote_dict,
+                        config.max_units_per_frame,
+                        &mut budget,
+                    )
+                    .await?
+                }
+                SyncRole::Responder => {
+                    let remote = receive_level0(
+                        transport,
+                        &mut remote_dict,
+                        config.max_units_per_frame,
+                        &mut budget,
+                    )
+                    .await?;
+                    if !local_dict_entries.is_empty() {
+                        for frame in batch_frames(
+                            &local_dict_entries,
+                            config.max_units_per_frame,
+                            max_frame,
+                            SyncMessage::TableDictionary,
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    if !level0_local.is_empty() {
+                        for frame in batch_frames(
+                            &level0_local,
+                            config.max_units_per_frame,
+                            max_frame,
+                            |entries| SyncMessage::TableRangeDigests { level: 0, entries },
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    sent_wire_total = sent_wire_total.saturating_add(
+                        send_message(
+                            transport,
+                            max_frame,
+                            &SyncMessage::RangeDigestsEnd {
+                                page_end: local_page_end,
+                                has_more: local_has_more,
+                            },
+                        )
+                        .await?,
+                    );
+                    remote
+                }
+            }
+        };
+
+        let page_has_more = discovery.has_more || remote_level0.has_more;
+        let common_end = min_opt_key(discovery.page_end.as_ref(), remote_level0.page_end.as_ref());
+        let local_differs_from_common = discovery.page_end.as_ref() != common_end.as_ref();
+        let remote_differs_from_common = remote_level0.page_end.as_ref() != common_end.as_ref();
+        let mut clipped_tables: BTreeSet<String> = BTreeSet::new();
+        if let Some(SyncKey::Row {
+            table: end_table,
+            row: end_row,
+        }) = &common_end
+        {
+            discovery.tables.retain(|table, rows| {
+                if catalog_order(table) < 4 {
+                    return true;
+                }
+                if table.as_str() > end_table.as_str() {
+                    clipped_tables.insert(table.clone());
+                    return false;
+                }
+                if table.as_str() == end_table.as_str() {
+                    let before = rows.len();
+                    rows.retain(|s| s.row <= *end_row);
+                    if rows.len() != before
+                        || local_differs_from_common
+                        || remote_differs_from_common
+                    {
+                        clipped_tables.insert(table.clone());
+                    }
+                }
+                !rows.is_empty()
+            });
+        }
+
+        let mut remote_l0_by_name: BTreeMap<String, TableRangeDigest> = BTreeMap::new();
+        for entry in remote_level0.entries {
+            let name = String::from(
+                remote_dict
+                    .resolve(entry.table_id)
+                    .map_err(SyncError::Protocol)?,
+            );
+            if catalog_order(&name) == 4
+                && let Some(SyncKey::Row {
+                    table: end_table, ..
+                }) = &common_end
+                && name.as_str() > end_table.as_str()
+            {
+                clipped_tables.insert(name);
+                continue;
+            }
+            remote_l0_by_name.insert(name, entry);
+        }
+
+        let mut matched_tables: BTreeSet<String> = BTreeSet::new();
+        let mut local_only_tables: BTreeSet<String> = BTreeSet::new();
+        let mut bucket_tables: BTreeSet<String> = BTreeSet::new();
+        let mut summary_tables: BTreeSet<String> = BTreeSet::new();
+
+        if discovery.narrow_exact {
+            for table in discovery.tables.keys() {
+                summary_tables.insert(table.clone());
+            }
+        } else {
+            let all_names: BTreeSet<String> = discovery
+                .tables
+                .keys()
+                .chain(remote_l0_by_name.keys())
+                .cloned()
+                .collect();
+            for name in all_names {
+                let local_rows = discovery.tables.get(&name);
+                let remote_entry = remote_l0_by_name.get(&name);
+                match (local_rows, remote_entry) {
+                    (Some(_), None) => {
+                        local_only_tables.insert(name);
+                    }
+                    (None, Some(_) | None) => {}
+                    (Some(rows), Some(remote)) => {
+                        let clipped = clipped_tables.contains(&name)
+                            || common_end.as_ref().is_some_and(
+                                |SyncKey::Row {
+                                     table: end_table, ..
+                                 }| {
+                                    name == *end_table
+                                        && (local_differs_from_common || remote_differs_from_common)
+                                },
+                            );
+                        let local_end_matches = rows.last().is_some_and(|r| r.row == remote.end);
+                        let local_digest = range_digest(rows);
+                        if !clipped
+                            && rows.len() == remote.count as usize
+                            && rows[0].row == remote.start
+                            && local_end_matches
+                            && local_digest == remote.digest
+                        {
+                            matched_tables.insert(name);
+                        } else if !clipped
+                            && rows.len().max(remote.count as usize) > SUB_BUCKET_THRESHOLD
+                        {
+                            bucket_tables.insert(name);
+                        } else {
+                            summary_tables.insert(name);
                         }
                     }
                 }
-                let mut summaries = Vec::new();
-                let mut used = 0;
-                for key in keys {
-                    let SyncKey::Row { table, row } = &key;
-                    if scope_keys
-                        .as_ref()
-                        .is_some_and(|(names, keys)| !names.contains(table) && !keys.contains(&key))
-                    {
-                        continue;
+            }
+        }
+
+        let mut local_buckets_by_table: BTreeMap<
+            String,
+            Vec<(TableRangeDigest, &[RowSyncSummary])>,
+        > = BTreeMap::new();
+        let mut send_l1 = Vec::new();
+        let mut ordered_bucket_tables: Vec<String> = bucket_tables.iter().cloned().collect();
+        ordered_bucket_tables.sort_by(|a, b| {
+            catalog_order(a)
+                .cmp(&catalog_order(b))
+                .then_with(|| a.cmp(b))
+        });
+        for name in &ordered_bucket_tables {
+            if let Some(rows) = discovery.tables.get(name) {
+                let tid = local_dict.intern(name).map_err(SyncError::Protocol)?;
+                let parts = partition_range_buckets(tid, rows);
+                for (digest, _) in &parts {
+                    send_l1.push(digest.clone());
+                }
+                local_buckets_by_table.insert(name.clone(), parts);
+            }
+        }
+        let remote_l1 = if discovery.narrow_exact {
+            Vec::new()
+        } else {
+            let extra_dict = local_dict.take_pending();
+            match role {
+                SyncRole::Initiator => {
+                    if !extra_dict.is_empty() {
+                        for frame in batch_frames(
+                            &extra_dict,
+                            config.max_units_per_frame,
+                            max_frame,
+                            SyncMessage::TableDictionary,
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
                     }
-                    used = account_engine_payload(used, table.len().saturating_add(80), max_bytes)?;
-                    if let Some(summary) = codec
-                        .history_summary(transaction, table, *row, max_bytes.saturating_sub(used))
-                        .await?
-                    {
-                        used = account_engine_payload(
-                            used,
-                            summary.metadata.len().saturating_add(
-                                summary
-                                    .changes
-                                    .iter()
-                                    .map(|id| id.0.len().saturating_add(32))
-                                    .sum::<usize>(),
-                            ),
-                            max_bytes,
-                        )?;
-                        summaries.push((key, summary));
+                    if !send_l1.is_empty() {
+                        for frame in batch_frames(
+                            &send_l1,
+                            config.max_units_per_frame,
+                            max_frame,
+                            |entries| SyncMessage::TableRangeDigests { level: 1, entries },
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    sent_wire_total = sent_wire_total.saturating_add(
+                        send_message(transport, max_frame, &SyncMessage::PhaseEnd).await?,
+                    );
+                    receive_level1(
+                        transport,
+                        &mut remote_dict,
+                        config.max_units_per_frame,
+                        &mut budget,
+                    )
+                    .await?
+                }
+                SyncRole::Responder => {
+                    let remote = receive_level1(
+                        transport,
+                        &mut remote_dict,
+                        config.max_units_per_frame,
+                        &mut budget,
+                    )
+                    .await?;
+                    if !extra_dict.is_empty() {
+                        for frame in batch_frames(
+                            &extra_dict,
+                            config.max_units_per_frame,
+                            max_frame,
+                            SyncMessage::TableDictionary,
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    if !send_l1.is_empty() {
+                        for frame in batch_frames(
+                            &send_l1,
+                            config.max_units_per_frame,
+                            max_frame,
+                            |entries| SyncMessage::TableRangeDigests { level: 1, entries },
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    sent_wire_total = sent_wire_total.saturating_add(
+                        send_message(transport, max_frame, &SyncMessage::PhaseEnd).await?,
+                    );
+                    remote
+                }
+            }
+        };
+
+        let mut remote_l1_by_table: BTreeMap<String, BTreeSet<(Uuid, Uuid, u32, StateDigest)>> =
+            BTreeMap::new();
+        for entry in remote_l1 {
+            let name = String::from(
+                remote_dict
+                    .resolve(entry.table_id)
+                    .map_err(SyncError::Protocol)?,
+            );
+            remote_l1_by_table.entry(name).or_default().insert((
+                entry.start,
+                entry.end,
+                entry.count,
+                entry.digest,
+            ));
+        }
+
+        let mut local_summaries_to_send: Vec<WireRowSummary> = Vec::new();
+        let mut local_summary_map: BTreeMap<SyncKey, RowSyncSummary> = BTreeMap::new();
+        let mut direct_send_keys: Vec<(String, RowSyncSummary)> = Vec::new();
+
+        for name in &local_only_tables {
+            if let Some(rows) = discovery.tables.get(name) {
+                for row in rows {
+                    direct_send_keys.push((name.clone(), row.clone()));
+                }
+            }
+        }
+
+        let mut ordered_summary_tables: Vec<String> = summary_tables.iter().cloned().collect();
+        ordered_summary_tables.sort_by(|a, b| {
+            catalog_order(a)
+                .cmp(&catalog_order(b))
+                .then_with(|| a.cmp(b))
+        });
+        for name in ordered_summary_tables {
+            if let Some(rows) = discovery.tables.get(&name) {
+                let tid = local_dict.intern(&name).map_err(SyncError::Protocol)?;
+                for row in rows {
+                    local_summaries_to_send.push(WireRowSummary {
+                        table_id: tid,
+                        row: row.row,
+                        digest: row.digest,
+                        heads: row.heads.clone(),
+                        metadata_digest: row.metadata_digest,
+                        deleted: row.deleted,
+                    });
+                    local_summary_map.insert(
+                        SyncKey::Row {
+                            table: name.clone(),
+                            row: row.row,
+                        },
+                        row.clone(),
+                    );
+                }
+            }
+        }
+
+        for (name, buckets) in &local_buckets_by_table {
+            let remote_set = remote_l1_by_table.get(name);
+            let tid = local_dict.intern(name).map_err(SyncError::Protocol)?;
+            for (digest, rows) in buckets {
+                let tuple = (digest.start, digest.end, digest.count, digest.digest);
+                if remote_set.is_some_and(|set| set.contains(&tuple)) {
+                    continue;
+                }
+                for row in *rows {
+                    local_summaries_to_send.push(WireRowSummary {
+                        table_id: tid,
+                        row: row.row,
+                        digest: row.digest,
+                        heads: row.heads.clone(),
+                        metadata_digest: row.metadata_digest,
+                        deleted: row.deleted,
+                    });
+                    local_summary_map.insert(
+                        SyncKey::Row {
+                            table: name.clone(),
+                            row: row.row,
+                        },
+                        row.clone(),
+                    );
+                }
+            }
+        }
+
+        let _ = matched_tables;
+        let dict_for_summaries = local_dict.take_pending();
+        let remote_summaries = if discovery.narrow_exact
+            && local_summaries_to_send.is_empty()
+            && receiving_only
+        {
+            BTreeMap::new()
+        } else {
+            match role {
+                SyncRole::Initiator => {
+                    if !dict_for_summaries.is_empty() {
+                        for frame in batch_frames(
+                            &dict_for_summaries,
+                            config.max_units_per_frame,
+                            max_frame,
+                            SyncMessage::TableDictionary,
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    if !local_summaries_to_send.is_empty() {
+                        for frame in batch_frames(
+                            &local_summaries_to_send,
+                            config.max_units_per_frame,
+                            max_frame,
+                            SyncMessage::RowSummaries,
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    sent_wire_total = sent_wire_total.saturating_add(
+                        send_message(transport, max_frame, &SyncMessage::PhaseEnd).await?,
+                    );
+                    receive_row_summaries(
+                        transport,
+                        &mut remote_dict,
+                        config.max_units_per_frame,
+                        scope.as_ref(),
+                        &mut budget,
+                    )
+                    .await?
+                }
+                SyncRole::Responder => {
+                    let remote = receive_row_summaries(
+                        transport,
+                        &mut remote_dict,
+                        config.max_units_per_frame,
+                        scope.as_ref(),
+                        &mut budget,
+                    )
+                    .await?;
+                    if !dict_for_summaries.is_empty() {
+                        for frame in batch_frames(
+                            &dict_for_summaries,
+                            config.max_units_per_frame,
+                            max_frame,
+                            SyncMessage::TableDictionary,
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    if !local_summaries_to_send.is_empty() {
+                        for frame in batch_frames(
+                            &local_summaries_to_send,
+                            config.max_units_per_frame,
+                            max_frame,
+                            SyncMessage::RowSummaries,
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    sent_wire_total = sent_wire_total.saturating_add(
+                        send_message(transport, max_frame, &SyncMessage::PhaseEnd).await?,
+                    );
+                    remote
+                }
+            }
+        };
+
+        let mut head_mismatch_rows: BTreeSet<SyncKey> = BTreeSet::new();
+        for (key, local) in &local_summary_map {
+            if let Some(remote) = remote_summaries.get(key)
+                && local.digest != remote.digest
+                && !local.deleted
+                && !remote.deleted
+                && local.metadata_digest == remote.metadata_digest
+                && !local.heads.is_empty()
+                && !remote.heads.is_empty()
+            {
+                head_mismatch_rows.insert(key.clone());
+            }
+        }
+
+        let mut planned_items: Vec<PlannedItem> = Vec::new();
+        let mut diverged_rows: Vec<(SyncKey, String, Uuid)> = Vec::new();
+        let mut fast_forward_rows: BTreeMap<SyncKey, Vec<[u8; 32]>> = BTreeMap::new();
+        let mut snapshot_fallback_rows: Vec<(SyncKey, String, Uuid)> = Vec::new();
+
+        let export_row_snapshot = |table: String, row: RowSyncSummary| async move {
+            let metadata = codec.export_metadata(tx, &table, row.row).await?;
+            if row.deleted {
+                return Ok::<PlannedItem, EngineError>(PlannedItem::Tombstone {
+                    table,
+                    row: row.row,
+                    digest: row.digest,
+                    metadata,
+                });
+            }
+            let state = codec
+                .export_state(tx, &table, row.row, config.max_row_history_bytes)
+                .await?
+                .unwrap_or_default();
+            if state.len().saturating_add(metadata.len()) > config.max_row_history_bytes {
+                return Err(EngineError::LimitExceeded);
+            }
+            Ok(PlannedItem::Snapshot {
+                table,
+                row: row.row,
+                digest: row.digest,
+                state,
+                metadata,
+            })
+        };
+
+        for (table, row) in direct_send_keys {
+            match export_row_snapshot(table, row).await {
+                Ok(item) => planned_items.push(item),
+                Err(err) => {
+                    drop(owned_tx);
+                    send_abort(transport, max_frame, err.to_string()).await;
+                    return Err(err.into());
+                }
+            }
+        }
+
+        for (key, local) in &local_summary_map {
+            let SyncKey::Row { table, row } = key;
+            let remote = remote_summaries.get(key);
+            if remote.is_some_and(|r| r.digest == local.digest) {
+                continue;
+            }
+            let use_delta = remote.is_some_and(|r| {
+                !local.deleted
+                    && !r.deleted
+                    && local.metadata_digest == r.metadata_digest
+                    && !local.heads.is_empty()
+                    && !r.heads.is_empty()
+            });
+            if !use_delta {
+                match export_row_snapshot(table.clone(), local.clone()).await {
+                    Ok(item) => planned_items.push(item),
+                    Err(err) => {
+                        drop(owned_tx);
+                        send_abort(transport, max_frame, err.to_string()).await;
+                        return Err(err.into());
                     }
                 }
-                Ok(summaries)
-            })
-        })
+                continue;
+            }
+            let remote = remote.expect("checked above");
+            match codec
+                .export_delta_after(tx, table, *row, &remote.heads, config.max_row_history_bytes)
+                .await
+            {
+                Ok(ExportedDelta::Changes(changes)) => {
+                    fast_forward_rows.insert(key.clone(), remote.heads.clone());
+                    for (id, payload) in changes {
+                        planned_items.push(PlannedItem::Delta {
+                            table: table.clone(),
+                            row: *row,
+                            id,
+                            payload,
+                        });
+                    }
+                }
+                Ok(ExportedDelta::Diverged) => {
+                    diverged_rows.push((key.clone(), table.clone(), *row));
+                }
+                Ok(ExportedDelta::UseSnapshot) => {
+                    snapshot_fallback_rows.push((key.clone(), table.clone(), *row));
+                    match export_row_snapshot(table.clone(), local.clone()).await {
+                        Ok(item) => planned_items.push(item),
+                        Err(err) => {
+                            drop(owned_tx);
+                            send_abort(transport, max_frame, err.to_string()).await;
+                            return Err(err.into());
+                        }
+                    }
+                }
+                Err(err) => {
+                    drop(owned_tx);
+                    send_abort(transport, max_frame, err.to_string()).await;
+                    return Err(err.into());
+                }
+            }
+        }
+
+        if !head_mismatch_rows.is_empty() {
+            let mut local_ancestors = Vec::new();
+            for (SyncKey::Row { table, row }, remote_heads) in &fast_forward_rows {
+                let tid = local_dict.intern(table).map_err(SyncError::Protocol)?;
+                if !remote_heads.is_empty() {
+                    local_ancestors.push(RowHeadAncestors {
+                        table_id: tid,
+                        row: *row,
+                        ancestors: remote_heads.clone(),
+                    });
+                }
+            }
+            for (_key, table, row) in diverged_rows.iter().chain(snapshot_fallback_rows.iter()) {
+                let tid = local_dict.intern(table).map_err(SyncError::Protocol)?;
+                let ancestors = match codec
+                    .head_ancestors(tx, table, *row, MAX_ANCESTOR_HASHES)
+                    .await
+                {
+                    Ok(a) => a,
+                    Err(err) => {
+                        drop(owned_tx);
+                        send_abort(transport, max_frame, err.to_string()).await;
+                        return Err(err.into());
+                    }
+                };
+                if !ancestors.is_empty() {
+                    local_ancestors.push(RowHeadAncestors {
+                        table_id: tid,
+                        row: *row,
+                        ancestors,
+                    });
+                }
+            }
+            let anc_dict = local_dict.take_pending();
+            let remote_ancestors = match role {
+                SyncRole::Initiator => {
+                    if !anc_dict.is_empty() {
+                        for frame in batch_frames(
+                            &anc_dict,
+                            config.max_units_per_frame,
+                            max_frame,
+                            SyncMessage::TableDictionary,
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    if !local_ancestors.is_empty() {
+                        for frame in batch_frames(
+                            &local_ancestors,
+                            config.max_units_per_frame,
+                            max_frame,
+                            SyncMessage::HeadAncestors,
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    sent_wire_total = sent_wire_total.saturating_add(
+                        send_message(transport, max_frame, &SyncMessage::PhaseEnd).await?,
+                    );
+                    receive_head_ancestors(
+                        transport,
+                        &mut remote_dict,
+                        config.max_units_per_frame,
+                        &mut budget,
+                    )
+                    .await?
+                }
+                SyncRole::Responder => {
+                    let remote = receive_head_ancestors(
+                        transport,
+                        &mut remote_dict,
+                        config.max_units_per_frame,
+                        &mut budget,
+                    )
+                    .await?;
+                    if !anc_dict.is_empty() {
+                        for frame in batch_frames(
+                            &anc_dict,
+                            config.max_units_per_frame,
+                            max_frame,
+                            SyncMessage::TableDictionary,
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    if !local_ancestors.is_empty() {
+                        for frame in batch_frames(
+                            &local_ancestors,
+                            config.max_units_per_frame,
+                            max_frame,
+                            SyncMessage::HeadAncestors,
+                        )
+                        .map_err(SyncError::Protocol)?
+                        {
+                            sent_wire_total = sent_wire_total
+                                .saturating_add(send_message(transport, max_frame, &frame).await?);
+                        }
+                    }
+                    sent_wire_total = sent_wire_total.saturating_add(
+                        send_message(transport, max_frame, &SyncMessage::PhaseEnd).await?,
+                    );
+                    remote
+                }
+            };
+            for (key, table, row) in diverged_rows {
+                let maybe_anc = remote_ancestors.get(&key).filter(|a| !a.is_empty());
+                if let Some(anc) = maybe_anc {
+                    match codec
+                        .export_delta_from_ancestors(
+                            tx,
+                            &table,
+                            row,
+                            anc,
+                            config.max_row_history_bytes,
+                        )
+                        .await
+                    {
+                        Ok(ExportedDelta::Changes(changes)) => {
+                            for (id, payload) in changes {
+                                planned_items.push(PlannedItem::Delta {
+                                    table: table.clone(),
+                                    row,
+                                    id,
+                                    payload,
+                                });
+                            }
+                        }
+                        Ok(ExportedDelta::UseSnapshot | ExportedDelta::Diverged) => {
+                            let summary = local_summary_map[&key].clone();
+                            match export_row_snapshot(table, summary).await {
+                                Ok(item) => planned_items.push(item),
+                                Err(err) => {
+                                    drop(owned_tx);
+                                    send_abort(transport, max_frame, err.to_string()).await;
+                                    return Err(err.into());
+                                }
+                            }
+                        }
+                        Err(err) => {
+                            drop(owned_tx);
+                            send_abort(transport, max_frame, err.to_string()).await;
+                            return Err(err.into());
+                        }
+                    }
+                } else {
+                    let summary = local_summary_map[&key].clone();
+                    match export_row_snapshot(table, summary).await {
+                        Ok(item) => planned_items.push(item),
+                        Err(err) => {
+                            drop(owned_tx);
+                            send_abort(transport, max_frame, err.to_string()).await;
+                            return Err(err.into());
+                        }
+                    }
+                }
+            }
+        }
+
+        if let Some(scope_ref) = scope.as_ref() {
+            let mut candidate_keys = Vec::new();
+            for item in &planned_items {
+                let (key, valid) = match item {
+                    PlannedItem::Snapshot {
+                        table,
+                        row,
+                        state,
+                        metadata,
+                        ..
+                    } => {
+                        let mut s = scope_ref.clone();
+                        let res = s
+                            .validate_payload(engine, table, *row, state, metadata)
+                            .await;
+                        (
+                            SyncKey::Row {
+                                table: table.clone(),
+                                row: *row,
+                            },
+                            res,
+                        )
+                    }
+                    PlannedItem::Tombstone {
+                        table,
+                        row,
+                        metadata,
+                        ..
+                    } => {
+                        let mut s = scope_ref.clone();
+                        let res = s.validate_payload(engine, table, *row, &[], metadata).await;
+                        (
+                            SyncKey::Row {
+                                table: table.clone(),
+                                row: *row,
+                            },
+                            res,
+                        )
+                    }
+                    PlannedItem::Delta {
+                        table,
+                        row,
+                        payload,
+                        ..
+                    } => {
+                        let mut s = scope_ref.clone();
+                        let res = s.validate_payload(engine, table, *row, payload, &[]).await;
+                        (
+                            SyncKey::Row {
+                                table: table.clone(),
+                                row: *row,
+                            },
+                            res,
+                        )
+                    }
+                };
+                if let Err(err) = valid {
+                    drop(owned_tx);
+                    send_abort(transport, max_frame, err.to_string()).await;
+                    return Err(err.into());
+                }
+                candidate_keys.push(key);
+            }
+            if scope_ref.validate_candidate.is_some() && !candidate_keys.is_empty() {
+                let view = match read_candidate_view(
+                    codec,
+                    tx,
+                    candidate_keys,
+                    SyncValidationDirection::Outgoing,
+                    scope_ref.candidate_tables(),
+                )
+                .await
+                {
+                    Ok(v) => v,
+                    Err(err) => {
+                        drop(owned_tx);
+                        send_abort(transport, max_frame, err.to_string()).await;
+                        return Err(err.into());
+                    }
+                };
+                if let Err(err) = scope_ref.validate_candidates(view.as_ref()) {
+                    drop(owned_tx);
+                    send_abort(transport, max_frame, err.to_string()).await;
+                    return Err(err.into());
+                }
+            }
+        }
+
+        planned_items.sort_by(|left, right| {
+            let (lt, lr, lk) = item_sort_key(left);
+            let (rt, rr, rk) = item_sort_key(right);
+            catalog_order(lt)
+                .cmp(&catalog_order(rt))
+                .then_with(|| lt.cmp(rt))
+                .then_with(|| lr.cmp(rr))
+                .then_with(|| lk.cmp(&rk))
+        });
+
+        let mut catalog_stages: [LazySyncStage<'_, F>; 8] =
+            from_fn(|_| LazySyncStage::new(stage_factory));
+        let mut data_snapshot_stage = LazySyncStage::new(stage_factory);
+        let mut data_change_stage = LazySyncStage::new(stage_factory);
+        let is_disk_stage = !stage_factory.is_in_memory();
+
+        let pull_respond_only = pull_only && role == SyncRole::Responder;
+        let max_units = config.max_units_per_frame;
+        let max_row_hist = config.max_row_history_bytes;
+        let mut recv_counts = RecvCounts::default();
+        let mut received_data_tables = BTreeSet::new();
+        let max_send_bytes = if session_resumable {
+            usize::MAX
+        } else {
+            config.max_session_bytes
+        };
+        let send_counts = if pull_respond_only {
+            let res = if let Some((tx_half, rx_half)) = transport.split_duplex() {
+                try_join(
+                    send_planned_items(
+                        tx_half,
+                        &planned_items,
+                        &mut local_dict,
+                        max_units,
+                        max_frame,
+                        max_send_bytes,
+                        sent_wire_total,
+                    ),
+                    receive_pull_phase_end(rx_half, max_units, &mut budget),
+                )
+                .await
+            } else {
+                match role {
+                    SyncRole::Initiator => {
+                        match send_planned_items(
+                            &mut DirectTransportSender(transport),
+                            &planned_items,
+                            &mut local_dict,
+                            max_units,
+                            max_frame,
+                            max_send_bytes,
+                            sent_wire_total,
+                        )
+                        .await
+                        {
+                            Ok(s) => receive_pull_phase_end(
+                                &mut DirectTransportReceiver(transport),
+                                max_units,
+                                &mut budget,
+                            )
+                            .await
+                            .map(|()| (s, ())),
+                            Err(e) => Err(e),
+                        }
+                    }
+                    SyncRole::Responder => {
+                        match receive_pull_phase_end(
+                            &mut DirectTransportReceiver(transport),
+                            max_units,
+                            &mut budget,
+                        )
+                        .await
+                        {
+                            Ok(()) => send_planned_items(
+                                &mut DirectTransportSender(transport),
+                                &planned_items,
+                                &mut local_dict,
+                                max_units,
+                                max_frame,
+                                max_send_bytes,
+                                sent_wire_total,
+                            )
+                            .await
+                            .map(|s| (s, ())),
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
+            };
+            match res {
+                Ok((s, ())) => s,
+                Err(err) => {
+                    drop(owned_tx);
+                    if !matches!(
+                        err,
+                        SyncError::Transport(_)
+                            | SyncError::RemoteAbort(_)
+                            | SyncError::UnexpectedMessage
+                    ) {
+                        send_abort(transport, max_frame, err.to_string()).await;
+                    }
+                    return Err(err);
+                }
+            }
+        } else {
+            let res = if let Some((tx_half, rx_half)) = transport.split_duplex() {
+                try_join(
+                    send_planned_items(
+                        tx_half,
+                        &planned_items,
+                        &mut local_dict,
+                        max_units,
+                        max_frame,
+                        max_send_bytes,
+                        sent_wire_total,
+                    ),
+                    receive_planned_items(
+                        rx_half,
+                        &remote_dict,
+                        max_units,
+                        max_frame,
+                        max_row_hist,
+                        is_disk_stage,
+                        scope.as_ref(),
+                        None,
+                        &mut catalog_stages,
+                        &mut data_snapshot_stage,
+                        &mut data_change_stage,
+                        &mut received_data_tables,
+                        &mut recv_counts,
+                        &mut budget,
+                    ),
+                )
+                .await
+            } else {
+                match role {
+                    SyncRole::Initiator => {
+                        match send_planned_items(
+                            &mut DirectTransportSender(transport),
+                            &planned_items,
+                            &mut local_dict,
+                            max_units,
+                            max_frame,
+                            max_send_bytes,
+                            sent_wire_total,
+                        )
+                        .await
+                        {
+                            Ok(s) => receive_planned_items(
+                                &mut DirectTransportReceiver(transport),
+                                &remote_dict,
+                                max_units,
+                                max_frame,
+                                max_row_hist,
+                                is_disk_stage,
+                                scope.as_ref(),
+                                None,
+                                &mut catalog_stages,
+                                &mut data_snapshot_stage,
+                                &mut data_change_stage,
+                                &mut received_data_tables,
+                                &mut recv_counts,
+                                &mut budget,
+                            )
+                            .await
+                            .map(|()| (s, ())),
+                            Err(e) => Err(e),
+                        }
+                    }
+                    SyncRole::Responder => {
+                        match receive_planned_items(
+                            &mut DirectTransportReceiver(transport),
+                            &remote_dict,
+                            max_units,
+                            max_frame,
+                            max_row_hist,
+                            is_disk_stage,
+                            scope.as_ref(),
+                            None,
+                            &mut catalog_stages,
+                            &mut data_snapshot_stage,
+                            &mut data_change_stage,
+                            &mut received_data_tables,
+                            &mut recv_counts,
+                            &mut budget,
+                        )
+                        .await
+                        {
+                            Ok(()) => send_planned_items(
+                                &mut DirectTransportSender(transport),
+                                &planned_items,
+                                &mut local_dict,
+                                max_units,
+                                max_frame,
+                                max_send_bytes,
+                                sent_wire_total,
+                            )
+                            .await
+                            .map(|s| (s, ())),
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
+            };
+            match res {
+                Ok((s, ())) => s,
+                Err(err) => {
+                    drop(owned_tx);
+                    if !matches!(
+                        err,
+                        SyncError::Transport(_)
+                            | SyncError::RemoteAbort(_)
+                            | SyncError::UnexpectedMessage
+                    ) {
+                        send_abort(transport, max_frame, err.to_string()).await;
+                    }
+                    return Err(err);
+                }
+            }
+        };
+
+        drop(owned_tx);
+        sent_wire_total = sent_wire_total.saturating_add(send_counts.wire_bytes);
+
+        let mut requests: Vec<(String, Uuid)> = Vec::new();
+        let mut applied_snapshots = 0usize;
+        let mut applied_changes = 0usize;
+
+        if !pull_respond_only {
+            for stage in &mut catalog_stages {
+                stage.finish().await.map_err(SyncError::Staging)?;
+            }
+            data_snapshot_stage
+                .finish()
+                .await
+                .map_err(SyncError::Staging)?;
+            data_change_stage
+                .finish()
+                .await
+                .map_err(SyncError::Staging)?;
+
+            if recv_counts.catalog_snapshots > 0 || recv_counts.catalog_changes > 0 {
+                let mut created_catalog = Vec::with_capacity(8);
+                for stage in catalog_stages {
+                    created_catalog.push(stage);
+                }
+                if let Err(err) = sync_stage(|| {
+                    apply_catalog_lazy_stages(engine, created_catalog, scope.as_mut(), &mut check)
+                })
+                .await
+                {
+                    let reason = format!("{err} (catalog batch)");
+                    send_abort(transport, max_frame, reason).await;
+                    return Err(err.into());
+                }
+                applied_snapshots += recv_counts.catalog_snapshots;
+                applied_changes += recv_counts.catalog_changes;
+            }
+            if !received_data_tables.is_empty() {
+                let tables_check = received_data_tables.clone();
+                if let Err(err) = engine
+                    .read_transaction(move |codec, tx| {
+                        Box::pin(validate_data_tables_exist(codec, tx, tables_check))
+                    })
+                    .await
+                {
+                    send_abort(transport, max_frame, format!("{err} (data table check)")).await;
+                    return Err(err.into());
+                }
+            }
+            if data_snapshot_stage.was_created() {
+                let applied = match apply_staged_data(
+                    engine,
+                    &mut data_snapshot_stage,
+                    true,
+                    scope.as_ref(),
+                    None,
+                    config.max_row_history_bytes,
+                    &mut check,
+                )
+                .await
+                {
+                    Ok(a) => a,
+                    Err(err) => {
+                        send_abort(transport, max_frame, format!("{err} (data state batch)")).await;
+                        return Err(err.into());
+                    }
+                };
+                applied_snapshots += applied.snapshots;
+                requests.extend(applied.requests);
+            }
+            if data_change_stage.was_created() {
+                let applied = match apply_staged_data(
+                    engine,
+                    &mut data_change_stage,
+                    false,
+                    scope.as_ref(),
+                    None,
+                    config.max_row_history_bytes,
+                    &mut check,
+                )
+                .await
+                {
+                    Ok(a) => a,
+                    Err(err) => {
+                        send_abort(transport, max_frame, format!("{err} (data change batch)"))
+                            .await;
+                        return Err(err.into());
+                    }
+                };
+                applied_changes += applied.changes;
+                requests.extend(applied.requests);
+            }
+            if !is_disk_stage {
+                budget.refund_working_set(recv_counts.working_set_charged);
+            }
+        }
+
+        requests.sort_unstable();
+        requests.dedup();
+        let remote_requests = match role {
+            SyncRole::Initiator => {
+                sent_wire_total = sent_wire_total.saturating_add(
+                    send_snapshot_requests(transport, &requests, max_units, max_frame).await?,
+                );
+                receive_snapshot_requests(transport, max_units, &mut budget).await?
+            }
+            SyncRole::Responder => {
+                let remote = receive_snapshot_requests(transport, max_units, &mut budget).await?;
+                sent_wire_total = sent_wire_total.saturating_add(
+                    send_snapshot_requests(transport, &requests, max_units, max_frame).await?,
+                );
+                remote
+            }
+        };
+        if receiving_only && !remote_requests.is_empty() {
+            return Err(SyncError::UnexpectedMessage);
+        }
+
+        let recovery_items = if remote_requests.is_empty() {
+            Vec::new()
+        } else {
+            let owned_rtx = if pinned_tx.is_none() {
+                Some(engine.kernel().read_transaction().await?)
+            } else {
+                None
+            };
+            let rtx = pinned_tx
+                .or(owned_rtx.as_ref())
+                .expect("pinned or owned tx");
+            let mut out = Vec::with_capacity(remote_requests.len());
+            for (table, row) in remote_requests {
+                if scope.as_ref().is_some_and(|s| !s.permits_address(&table)) {
+                    drop(owned_rtx);
+                    return Err(SyncError::Engine(EngineError::InvalidQuery(
+                        "Recovery request outside table scope",
+                    )));
+                }
+                let summary = engine
+                    .reconciler()
+                    .row_sync_summary(rtx, &table, row)
+                    .await?;
+                if let Some(summary) = summary {
+                    let metadata = engine
+                        .reconciler()
+                        .export_metadata(rtx, &table, row)
+                        .await?;
+                    if summary.deleted {
+                        out.push(PlannedItem::Tombstone {
+                            table,
+                            row,
+                            digest: summary.digest,
+                            metadata,
+                        });
+                    } else {
+                        let state = engine
+                            .reconciler()
+                            .export_state(rtx, &table, row, config.max_row_history_bytes)
+                            .await?
+                            .unwrap_or_default();
+                        out.push(PlannedItem::Snapshot {
+                            table,
+                            row,
+                            digest: summary.digest,
+                            state,
+                            metadata,
+                        });
+                    }
+                }
+            }
+            drop(owned_rtx);
+            if let Some(scope_ref) = scope.as_ref()
+                && !out.is_empty()
+            {
+                let mut candidate_keys = Vec::with_capacity(out.len());
+                for item in &out {
+                    let (key, valid) = match item {
+                        PlannedItem::Snapshot {
+                            table,
+                            row,
+                            state,
+                            metadata,
+                            ..
+                        } => {
+                            let mut s = scope_ref.clone();
+                            let res = s
+                                .validate_payload(engine, table, *row, state, metadata)
+                                .await;
+                            (
+                                SyncKey::Row {
+                                    table: table.clone(),
+                                    row: *row,
+                                },
+                                res,
+                            )
+                        }
+                        PlannedItem::Tombstone {
+                            table,
+                            row,
+                            metadata,
+                            ..
+                        } => {
+                            let mut s = scope_ref.clone();
+                            let res = s.validate_payload(engine, table, *row, &[], metadata).await;
+                            (
+                                SyncKey::Row {
+                                    table: table.clone(),
+                                    row: *row,
+                                },
+                                res,
+                            )
+                        }
+                        PlannedItem::Delta {
+                            table,
+                            row,
+                            payload,
+                            ..
+                        } => {
+                            let mut s = scope_ref.clone();
+                            let res = s.validate_payload(engine, table, *row, payload, &[]).await;
+                            (
+                                SyncKey::Row {
+                                    table: table.clone(),
+                                    row: *row,
+                                },
+                                res,
+                            )
+                        }
+                    };
+                    if let Err(err) = valid {
+                        send_abort(transport, max_frame, err.to_string()).await;
+                        return Err(err.into());
+                    }
+                    candidate_keys.push(key);
+                }
+                if scope_ref.validate_candidate.is_some() {
+                    let candidate_tables = scope_ref.candidate_tables();
+                    let owned_vtx = if pinned_tx.is_none() {
+                        Some(engine.kernel().read_transaction().await?)
+                    } else {
+                        None
+                    };
+                    let vtx = pinned_tx
+                        .or(owned_vtx.as_ref())
+                        .expect("pinned or owned tx");
+                    let view = read_candidate_view(
+                        engine.reconciler(),
+                        vtx,
+                        candidate_keys,
+                        SyncValidationDirection::Outgoing,
+                        candidate_tables,
+                    )
+                    .await;
+                    drop(owned_vtx);
+                    match view {
+                        Ok(v) => {
+                            if let Err(err) = scope_ref.validate_candidates(v.as_ref()) {
+                                send_abort(transport, max_frame, err.to_string()).await;
+                                return Err(err.into());
+                            }
+                        }
+                        Err(err) => {
+                            send_abort(transport, max_frame, err.to_string()).await;
+                            return Err(err.into());
+                        }
+                    }
+                }
+            }
+            out
+        };
+
+        let expected_recovery: BTreeSet<(String, Uuid)> = requests.iter().cloned().collect();
+        let mut rec_stage = LazySyncStage::new(stage_factory);
+        let mut rec_dict = TableDictWriter::default();
+        let mut rec_recv_counts = RecvCounts::default();
+        let mut rec_tables = BTreeSet::new();
+        let rec_sent = if pull_respond_only {
+            let res = if let Some((tx_half, rx_half)) = transport.split_duplex() {
+                try_join(
+                    send_planned_items(
+                        tx_half,
+                        &recovery_items,
+                        &mut rec_dict,
+                        max_units,
+                        max_frame,
+                        max_send_bytes,
+                        sent_wire_total,
+                    ),
+                    receive_pull_phase_end(rx_half, max_units, &mut budget),
+                )
+                .await
+            } else {
+                match role {
+                    SyncRole::Initiator => {
+                        match send_planned_items(
+                            &mut DirectTransportSender(transport),
+                            &recovery_items,
+                            &mut rec_dict,
+                            max_units,
+                            max_frame,
+                            max_send_bytes,
+                            sent_wire_total,
+                        )
+                        .await
+                        {
+                            Ok(s) => receive_pull_phase_end(
+                                &mut DirectTransportReceiver(transport),
+                                max_units,
+                                &mut budget,
+                            )
+                            .await
+                            .map(|()| (s, ())),
+                            Err(e) => Err(e),
+                        }
+                    }
+                    SyncRole::Responder => {
+                        match receive_pull_phase_end(
+                            &mut DirectTransportReceiver(transport),
+                            max_units,
+                            &mut budget,
+                        )
+                        .await
+                        {
+                            Ok(()) => send_planned_items(
+                                &mut DirectTransportSender(transport),
+                                &recovery_items,
+                                &mut rec_dict,
+                                max_units,
+                                max_frame,
+                                max_send_bytes,
+                                sent_wire_total,
+                            )
+                            .await
+                            .map(|s| (s, ())),
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
+            };
+            match res {
+                Ok((s, ())) => s,
+                Err(err) => {
+                    if !matches!(
+                        err,
+                        SyncError::Transport(_)
+                            | SyncError::RemoteAbort(_)
+                            | SyncError::UnexpectedMessage
+                    ) {
+                        send_abort(transport, max_frame, err.to_string()).await;
+                    }
+                    return Err(err);
+                }
+            }
+        } else {
+            let mut dummy_cat: [LazySyncStage<'_, F>; 8] =
+                from_fn(|_| LazySyncStage::new(stage_factory));
+            let mut dummy_chg = LazySyncStage::new(stage_factory);
+            let dummy_dict = TableDictReader::default();
+            let res = if let Some((tx_half, rx_half)) = transport.split_duplex() {
+                try_join(
+                    send_planned_items(
+                        tx_half,
+                        &recovery_items,
+                        &mut rec_dict,
+                        max_units,
+                        max_frame,
+                        max_send_bytes,
+                        sent_wire_total,
+                    ),
+                    receive_planned_items(
+                        rx_half,
+                        &dummy_dict,
+                        max_units,
+                        max_frame,
+                        max_row_hist,
+                        is_disk_stage,
+                        scope.as_ref(),
+                        Some(&expected_recovery),
+                        &mut dummy_cat,
+                        &mut rec_stage,
+                        &mut dummy_chg,
+                        &mut rec_tables,
+                        &mut rec_recv_counts,
+                        &mut budget,
+                    ),
+                )
+                .await
+            } else {
+                match role {
+                    SyncRole::Initiator => {
+                        match send_planned_items(
+                            &mut DirectTransportSender(transport),
+                            &recovery_items,
+                            &mut rec_dict,
+                            max_units,
+                            max_frame,
+                            max_send_bytes,
+                            sent_wire_total,
+                        )
+                        .await
+                        {
+                            Ok(s) => receive_planned_items(
+                                &mut DirectTransportReceiver(transport),
+                                &dummy_dict,
+                                max_units,
+                                max_frame,
+                                max_row_hist,
+                                is_disk_stage,
+                                scope.as_ref(),
+                                Some(&expected_recovery),
+                                &mut dummy_cat,
+                                &mut rec_stage,
+                                &mut dummy_chg,
+                                &mut rec_tables,
+                                &mut rec_recv_counts,
+                                &mut budget,
+                            )
+                            .await
+                            .map(|()| (s, ())),
+                            Err(e) => Err(e),
+                        }
+                    }
+                    SyncRole::Responder => {
+                        match receive_planned_items(
+                            &mut DirectTransportReceiver(transport),
+                            &dummy_dict,
+                            max_units,
+                            max_frame,
+                            max_row_hist,
+                            is_disk_stage,
+                            scope.as_ref(),
+                            Some(&expected_recovery),
+                            &mut dummy_cat,
+                            &mut rec_stage,
+                            &mut dummy_chg,
+                            &mut rec_tables,
+                            &mut rec_recv_counts,
+                            &mut budget,
+                        )
+                        .await
+                        {
+                            Ok(()) => send_planned_items(
+                                &mut DirectTransportSender(transport),
+                                &recovery_items,
+                                &mut rec_dict,
+                                max_units,
+                                max_frame,
+                                max_send_bytes,
+                                sent_wire_total,
+                            )
+                            .await
+                            .map(|s| (s, ())),
+                            Err(e) => Err(e),
+                        }
+                    }
+                }
+            };
+            match res {
+                Ok((s, ())) => s,
+                Err(err) => {
+                    if !matches!(
+                        err,
+                        SyncError::Transport(_)
+                            | SyncError::RemoteAbort(_)
+                            | SyncError::UnexpectedMessage
+                    ) {
+                        send_abort(transport, max_frame, err.to_string()).await;
+                    }
+                    return Err(err);
+                }
+            }
+        };
+        sent_wire_total = sent_wire_total.saturating_add(rec_sent.wire_bytes);
+
+        let mut seen_recovery = BTreeSet::new();
+        if rec_stage.was_created() {
+            rec_stage.finish().await.map_err(SyncError::Staging)?;
+            let applied = match apply_staged_data(
+                engine,
+                &mut rec_stage,
+                true,
+                scope.as_ref(),
+                Some((&expected_recovery, &mut seen_recovery)),
+                config.max_row_history_bytes,
+                &mut check,
+            )
+            .await
+            {
+                Ok(a) => a,
+                Err(err) => {
+                    send_abort(transport, max_frame, format!("{err} (recovery batch)")).await;
+                    return Err(err.into());
+                }
+            };
+            applied_snapshots += applied.snapshots;
+            if !is_disk_stage {
+                budget.refund_working_set(rec_recv_counts.working_set_charged);
+            }
+        }
+        if !pull_respond_only && seen_recovery.len() != expected_recovery.len() {
+            let reason = String::from("incomplete snapshot recovery");
+            send_abort(transport, max_frame, reason.clone()).await;
+            return Err(SyncError::Protocol(reason));
+        }
+
+        total.received_snapshots += applied_snapshots;
+        total.received_tombstones += recv_counts.tombstones + rec_recv_counts.tombstones;
+        total.received_units = total.received_snapshots;
+        total.received_changes += applied_changes;
+        total.sent_snapshots += send_counts.snapshots + rec_sent.snapshots;
+        total.sent_tombstones += send_counts.tombstones + rec_sent.tombstones;
+        total.sent_units = total.sent_snapshots + total.sent_tombstones;
+        total.sent_changes += send_counts.changes + rec_sent.changes;
+        total.pages_completed += 1;
+
+        if !page_has_more {
+            match role {
+                SyncRole::Initiator => {
+                    send_message(transport, max_frame, &SyncMessage::Done).await?;
+                    let msg = receive_done_or_phase(transport, &mut budget).await?;
+                    if msg != SyncMessage::Done {
+                        return Err(SyncError::UnexpectedMessage);
+                    }
+                }
+                SyncRole::Responder => {
+                    let msg = receive_done_or_phase(transport, &mut budget).await?;
+                    if msg != SyncMessage::Done {
+                        return Err(SyncError::UnexpectedMessage);
+                    }
+                    send_message(transport, max_frame, &SyncMessage::Done).await?;
+                }
+            }
+            if let Some(c) = cursor.as_deref_mut() {
+                c.next_after = None;
+                c.complete = true;
+            }
+            total.completed = true;
+            return Ok(total);
+        }
+
+        let local_pause = session_resumable
+            && (budget.session_wire_bytes() >= config.max_session_bytes * 3 / 4
+                || sent_wire_total >= config.max_session_bytes * 3 / 4
+                || config
+                    .max_session_bytes
+                    .saturating_sub(budget.session_wire_bytes())
+                    < max_frame.saturating_mul(2));
+        let local_cont = SyncMessage::PageContinue {
+            next_after: common_end.clone(),
+            pause: local_pause,
+        };
+        let remote_cont = match role {
+            SyncRole::Initiator => {
+                send_message(transport, max_frame, &local_cont).await?;
+                receive_done_or_phase(transport, &mut budget).await?
+            }
+            SyncRole::Responder => {
+                let remote = receive_done_or_phase(transport, &mut budget).await?;
+                send_message(transport, max_frame, &local_cont).await?;
+                remote
+            }
+        };
+        let SyncMessage::PageContinue {
+            pause: remote_pause,
+            ..
+        } = remote_cont
+        else {
+            return Err(SyncError::UnexpectedMessage);
+        };
+        current_cursor = common_end;
+        if local_pause || remote_pause {
+            if let Some(c) = cursor.as_deref_mut() {
+                c.next_after = current_cursor;
+                c.complete = false;
+            }
+            total.completed = false;
+            return Ok(total);
+        }
+    }
+}
+
+const fn item_sort_key(item: &PlannedItem) -> (&str, &Uuid, u8) {
+    match item {
+        PlannedItem::Tombstone { table, row, .. } => (table.as_str(), row, 0),
+        PlannedItem::Snapshot { table, row, .. } => (table.as_str(), row, 1),
+        PlannedItem::Delta { table, row, .. } => (table.as_str(), row, 2),
+    }
+}
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "streaming sender interns tables, batches tombstones, and chunks state/deltas"
+)]
+async fn send_planned_items<E>(
+    sender: &mut dyn SyncSender<E>,
+    items: &[PlannedItem],
+    dict: &mut TableDictWriter,
+    max_units: usize,
+    max_frame: usize,
+    max_session_bytes: usize,
+    wire_base: usize,
+) -> Result<SendCounts, SyncError<E>>
+where
+    E: Display + MaybeSend,
+{
+    let mut counts = SendCounts::default();
+    let mut tombstones = Vec::new();
+    let flush_dict = async |sender: &mut dyn SyncSender<E>,
+                            dict: &mut TableDictWriter,
+                            counts: &mut SendCounts| {
+        let pending = dict.take_pending();
+        if !pending.is_empty() {
+            for frame in batch_frames(&pending, max_units, max_frame, SyncMessage::TableDictionary)
+                .map_err(SyncError::Protocol)?
+            {
+                let sent = send_message_on(sender, max_frame, &frame).await?;
+                counts.wire_bytes = counts.wire_bytes.saturating_add(sent);
+                if wire_base.saturating_add(counts.wire_bytes) > max_session_bytes {
+                    return Err(SyncError::SessionTooLarge {
+                        size: wire_base.saturating_add(counts.wire_bytes),
+                        max: max_session_bytes,
+                    });
+                }
+            }
+        }
+        Ok::<(), SyncError<E>>(())
+    };
+    let flush_tombstones = async |sender: &mut dyn SyncSender<E>,
+                                  tombstones: &mut Vec<WireTombstone>,
+                                  counts: &mut SendCounts| {
+        if !tombstones.is_empty() {
+            for frame in batch_frames(
+                tombstones,
+                max_units,
+                max_frame,
+                SyncMessage::TombstoneBatch,
+            )
+            .map_err(SyncError::Protocol)?
+            {
+                let sent = send_message_on(sender, max_frame, &frame).await?;
+                counts.wire_bytes = counts.wire_bytes.saturating_add(sent);
+                if wire_base.saturating_add(counts.wire_bytes) > max_session_bytes {
+                    return Err(SyncError::SessionTooLarge {
+                        size: wire_base.saturating_add(counts.wire_bytes),
+                        max: max_session_bytes,
+                    });
+                }
+            }
+            tombstones.clear();
+        }
+        Ok::<(), SyncError<E>>(())
+    };
+
+    for item in items {
+        match item {
+            PlannedItem::Tombstone {
+                table,
+                row,
+                digest,
+                metadata,
+            } => {
+                let table_id = dict.intern(table).map_err(SyncError::Protocol)?;
+                flush_dict(sender, dict, &mut counts).await?;
+                tombstones.push(WireTombstone {
+                    table_id,
+                    row: *row,
+                    digest: *digest,
+                    metadata: metadata.clone(),
+                });
+                counts.tombstones += 1;
+                if tombstones.len() >= max_units {
+                    flush_tombstones(sender, &mut tombstones, &mut counts).await?;
+                }
+            }
+            PlannedItem::Snapshot {
+                table,
+                row,
+                digest,
+                state,
+                metadata,
+            } => {
+                flush_tombstones(sender, &mut tombstones, &mut counts).await?;
+                let table_id = dict.intern(table).map_err(SyncError::Protocol)?;
+                flush_dict(sender, dict, &mut counts).await?;
+                let chunks = chunk_state_unit(table_id, *row, *digest, state, metadata, max_frame)
+                    .map_err(SyncError::Protocol)?;
+                for frame in batch_frames(&chunks, max_units, max_frame, SyncMessage::StateChunks)
+                    .map_err(SyncError::Protocol)?
+                {
+                    let sent = send_message_on(sender, max_frame, &frame).await?;
+                    counts.wire_bytes = counts.wire_bytes.saturating_add(sent);
+                    if wire_base.saturating_add(counts.wire_bytes) > max_session_bytes {
+                        return Err(SyncError::SessionTooLarge {
+                            size: wire_base.saturating_add(counts.wire_bytes),
+                            max: max_session_bytes,
+                        });
+                    }
+                }
+                counts.snapshots += 1;
+            }
+            PlannedItem::Delta {
+                table,
+                row,
+                id,
+                payload,
+            } => {
+                flush_tombstones(sender, &mut tombstones, &mut counts).await?;
+                let table_id = dict.intern(table).map_err(SyncError::Protocol)?;
+                flush_dict(sender, dict, &mut counts).await?;
+                let chunks = chunk_delta(table_id, *row, id, payload, max_frame)
+                    .map_err(SyncError::Protocol)?;
+                for frame in batch_frames(&chunks, max_units, max_frame, SyncMessage::DeltaChunks)
+                    .map_err(SyncError::Protocol)?
+                {
+                    let sent = send_message_on(sender, max_frame, &frame).await?;
+                    counts.wire_bytes = counts.wire_bytes.saturating_add(sent);
+                    if wire_base.saturating_add(counts.wire_bytes) > max_session_bytes {
+                        return Err(SyncError::SessionTooLarge {
+                            size: wire_base.saturating_add(counts.wire_bytes),
+                            max: max_session_bytes,
+                        });
+                    }
+                }
+                counts.changes += 1;
+            }
+        }
+    }
+    flush_tombstones(sender, &mut tombstones, &mut counts).await?;
+    counts.wire_bytes = counts
+        .wire_bytes
+        .saturating_add(send_message_on(sender, max_frame, &SyncMessage::PhaseEnd).await?);
+    Ok(counts)
+}
+
+async fn receive_pull_phase_end<E>(
+    receiver: &mut dyn SyncReceiver<E>,
+    max_units: usize,
+    budget: &mut ReceiveBudget,
+) -> Result<(), SyncError<E>>
+where
+    E: Display + MaybeSend,
+{
+    let frame = receiver
+        .receive_frame()
         .await
+        .map_err(SyncError::Transport)?;
+    let (message, ws) = budget.decode_and_charge(&frame)?;
+    check_item_count_raw(&message, max_units)?;
+    budget.refund_working_set(ws);
+    match message {
+        SyncMessage::PhaseEnd => Ok(()),
+        other => Err(unexpected_or_abort(other)),
+    }
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    clippy::too_many_lines,
+    reason = "streaming receiver stages records lazily with chunk reassembly"
+)]
+async fn receive_planned_items<E, F>(
+    receiver: &mut dyn SyncReceiver<E>,
+    initial_dict: &TableDictReader,
+    max_units: usize,
+    _max_frame: usize,
+    max_row_history_bytes: usize,
+    is_disk_stage: bool,
+    scope: Option<&TableScope<'_>>,
+    expected_recovery: Option<&BTreeSet<(String, Uuid)>>,
+    catalog_stages: &mut [LazySyncStage<'_, F>; 8],
+    data_snapshot_stage: &mut LazySyncStage<'_, F>,
+    data_change_stage: &mut LazySyncStage<'_, F>,
+    received_data_tables: &mut BTreeSet<String>,
+    counts: &mut RecvCounts,
+    budget: &mut ReceiveBudget,
+) -> Result<(), SyncError<E>>
+where
+    E: Display + MaybeSend,
+    F: SyncStageFactory,
+{
+    let mut local_dict = TableDictReader::default();
+    let mut state_asm = StateChunkReassembler::new(max_row_history_bytes);
+    let mut delta_asm = DeltaChunkReassembler::new(max_row_history_bytes);
+    let mut current_changes: Vec<SyncIncrementalChange> = Vec::new();
+    let mut current_change_key: Option<(String, Uuid)> = None;
+    let recovery_mode = expected_recovery.is_some();
+
+    let resolve_table = |id: u32, local: &TableDictReader| -> Result<String, SyncError<E>> {
+        if let Ok(name) = local.resolve(id) {
+            return Ok(String::from(name));
+        }
+        initial_dict
+            .resolve(id)
+            .map(String::from)
+            .map_err(SyncError::Protocol)
+    };
+
+    loop {
+        let frame = receiver
+            .receive_frame()
+            .await
+            .map_err(SyncError::Transport)?;
+        let (message, ws) = budget.decode_and_charge(&frame)?;
+        check_item_count_raw(&message, max_units)?;
+        if is_disk_stage {
+            budget.refund_working_set(ws);
+        } else {
+            counts.working_set_charged = counts.working_set_charged.saturating_add(ws);
+        }
+
+        match message {
+            SyncMessage::TableDictionary(defs) => {
+                local_dict
+                    .insert_entries(defs)
+                    .map_err(SyncError::Protocol)?;
+            }
+            SyncMessage::TombstoneBatch(items) => {
+                for item in items {
+                    let table = resolve_table(item.table_id, &local_dict)?;
+                    validate_history_row_address(&table, &item.row)?;
+                    if let Some(scope) = scope
+                        && !scope.permits_address(&table)
+                    {
+                        return Err(SyncError::Engine(EngineError::InvalidQuery(
+                            "Tombstone outside table scope",
+                        )));
+                    }
+                    let order = catalog_order(&table);
+                    if recovery_mode && order < 4 {
+                        return Err(SyncError::Protocol(String::from(
+                            "unexpected catalog record during recovery",
+                        )));
+                    }
+                    let unit = SyncStateUnit::with_digest(
+                        SyncKey::Row {
+                            table: table.clone(),
+                            row: item.row,
+                        },
+                        Vec::new(),
+                        item.metadata,
+                        item.digest,
+                    );
+                    let record = postcard::to_allocvec(&StagedRecord::State(unit))
+                        .map_err(|e| SyncError::Protocol(e.to_string()))?;
+                    if order < 4 {
+                        catalog_stages[order as usize]
+                            .append(record)
+                            .await
+                            .map_err(SyncError::Staging)?;
+                        counts.catalog_snapshots += 1;
+                    } else {
+                        received_data_tables.insert(table);
+                        data_snapshot_stage
+                            .append(record)
+                            .await
+                            .map_err(SyncError::Staging)?;
+                        counts.data_snapshots += 1;
+                    }
+                    counts.tombstones += 1;
+                }
+            }
+            SyncMessage::StateChunks(chunks) => {
+                for chunk in chunks {
+                    let table = resolve_table(chunk.table_id, &local_dict)?;
+                    validate_history_row_address(&table, &chunk.row)?;
+                    if let Some(unit) = state_asm
+                        .push(&table, &chunk)
+                        .map_err(SyncError::Protocol)?
+                    {
+                        let unit_table = {
+                            let SyncKey::Row { table, .. } = &unit.key;
+                            table.clone()
+                        };
+                        if let Some(scope) = scope
+                            && !scope.permits_address(&unit_table)
+                        {
+                            return Err(SyncError::Engine(EngineError::InvalidQuery(
+                                "State outside table scope",
+                            )));
+                        }
+                        let order = catalog_order(&unit_table);
+                        if recovery_mode && order < 4 {
+                            return Err(SyncError::Protocol(String::from(
+                                "unexpected catalog record during recovery",
+                            )));
+                        }
+                        let record = postcard::to_allocvec(&StagedRecord::State(unit))
+                            .map_err(|e| SyncError::Protocol(e.to_string()))?;
+                        if order < 4 {
+                            catalog_stages[order as usize]
+                                .append(record)
+                                .await
+                                .map_err(SyncError::Staging)?;
+                            counts.catalog_snapshots += 1;
+                        } else {
+                            received_data_tables.insert(unit_table);
+                            data_snapshot_stage
+                                .append(record)
+                                .await
+                                .map_err(SyncError::Staging)?;
+                            counts.data_snapshots += 1;
+                        }
+                    }
+                }
+            }
+            SyncMessage::DeltaChunks(chunks) => {
+                if expected_recovery.is_some() {
+                    return Err(SyncError::Protocol(String::from(
+                        "unexpected delta during recovery",
+                    )));
+                }
+                for chunk in chunks {
+                    let table = resolve_table(chunk.table_id, &local_dict)?;
+                    validate_history_row_address(&table, &chunk.row)?;
+                    if let Some(change) =
+                        delta_asm.push(&table, chunk).map_err(SyncError::Protocol)?
+                    {
+                        if let Some(scope) = scope
+                            && !scope.permits_address(&change.table)
+                        {
+                            return Err(SyncError::Engine(EngineError::InvalidQuery(
+                                "Delta outside table scope",
+                            )));
+                        }
+                        let order = catalog_order(&change.table);
+                        if order < 4 {
+                            let record =
+                                postcard::to_allocvec(&StagedRecord::Changes(vec![change]))
+                                    .map_err(|e| SyncError::Protocol(e.to_string()))?;
+                            catalog_stages[4 + order as usize]
+                                .append(record)
+                                .await
+                                .map_err(SyncError::Staging)?;
+                            counts.catalog_changes += 1;
+                        } else {
+                            received_data_tables.insert(change.table.clone());
+                            let key = (change.table.clone(), change.row);
+                            if current_change_key.as_ref().is_some_and(|prev| prev != &key) {
+                                let record = postcard::to_allocvec(&StagedRecord::Changes(take(
+                                    &mut current_changes,
+                                )))
+                                .map_err(|e| SyncError::Protocol(e.to_string()))?;
+                                data_change_stage
+                                    .append(record)
+                                    .await
+                                    .map_err(SyncError::Staging)?;
+                            }
+                            current_change_key = Some(key);
+                            current_changes.push(change);
+                            counts.data_changes += 1;
+                        }
+                    }
+                }
+            }
+            SyncMessage::PhaseEnd => {
+                if state_asm.has_pending() || delta_asm.has_pending() {
+                    return Err(SyncError::Protocol(String::from(
+                        "incomplete chunked record at phase end",
+                    )));
+                }
+                if !current_changes.is_empty() {
+                    let record = postcard::to_allocvec(&StagedRecord::Changes(current_changes))
+                        .map_err(|e| SyncError::Protocol(e.to_string()))?;
+                    data_change_stage
+                        .append(record)
+                        .await
+                        .map_err(SyncError::Staging)?;
+                }
+                return Ok(());
+            }
+            other => return Err(unexpected_or_abort(other)),
+        }
+    }
+}
+
+#[derive(Serialize, Deserialize)]
+enum StagedRecord {
+    State(SyncStateUnit),
+    Changes(Vec<SyncIncrementalChange>),
+}
+
+/// Computes the canonical history revision inside one caller-pinned read transaction.
+///
+/// # Errors
+///
+/// Returns an error for storage or summary decoding failure.
+pub async fn history_revision_in_tx<R, T>(
+    codec: &R,
+    transaction: &T,
+) -> Result<HistoryRevision, EngineError>
+where
+    R: SyncRowCodec,
+    T: ReadTransaction,
+{
+    let mut tables = CATALOG_TABLES
+        .iter()
+        .map(|t| String::from(*t))
+        .collect::<Vec<_>>();
+    tables.extend(active_table_names(transaction, codec).await?);
+    tables.sort_unstable();
+    tables.dedup();
+    let mut entries = Vec::new();
+    for table in tables {
+        for (row, digest) in codec.row_digests(transaction, &table).await? {
+            entries.push((
+                SyncKey::Row {
+                    table: table.clone(),
+                    row,
+                },
+                digest,
+            ));
+        }
+    }
+    entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+    entries.dedup_by(|left, right| left.0 == right.0);
+    Ok(history_revision_from_digests(
+        entries.iter().map(|(key, digest)| (key, *digest)),
+    ))
+}
+
+async fn validate_data_tables_exist<R, T>(
+    codec: &R,
+    transaction: &T,
+    tables: BTreeSet<String>,
+) -> Result<(), EngineError>
+where
+    R: SyncRowCodec,
+    T: ReadTransaction,
+{
+    let mut table_names = BTreeSet::new();
+    let rows = codec.scan_row_states(transaction, ENGINE_TABLES_STORAGE);
+    pin_mut!(rows);
+    while let Some(state) = rows.next().await {
+        let (_, value, deleted) = state?;
+        if deleted {
+            continue;
+        }
+        if let Some(name) = value.values.first().and_then(Value::as_text) {
+            table_names.insert(name.to_string());
+        }
+    }
+    for table in tables {
+        if catalog_order(&table) == 4
+            && !table_names.contains(&table)
+            && codec
+                .table_drop_events(transaction, &table)
+                .await?
+                .is_empty()
+        {
+            return Err(EngineError::custom(format!(
+                "Incomplete catalog: data table {table} has no definition"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// Computes the canonical history revision from persisted summaries in one read transaction.
@@ -1038,7 +4316,7 @@ where
 
 async fn sync_manifest_via_digests<K, R>(
     engine: &Engine<K, R>,
-) -> Result<Vec<(SyncKey, crate::StateDigest)>, EngineError>
+) -> Result<Vec<(SyncKey, StateDigest)>, EngineError>
 where
     K: Kernel,
     R: SyncRowCodec,
@@ -1046,12 +4324,10 @@ where
     engine
         .read_transaction(|codec, transaction| {
             Box::pin(async move {
-                let mut tables = alloc::vec![
-                    String::from(ENGINE_TABLES_STORAGE),
-                    String::from(ENGINE_TABLE_FIELDS_STORAGE),
-                    String::from(ENGINE_INDICES_STORAGE),
-                    String::from(ENGINE_INDEX_FIELDS_STORAGE),
-                ];
+                let mut tables = CATALOG_TABLES
+                    .iter()
+                    .map(|t| String::from(*t))
+                    .collect::<Vec<_>>();
                 tables.extend(active_table_names(transaction, codec).await?);
                 tables.sort_unstable();
                 tables.dedup();
@@ -1075,11 +4351,11 @@ where
         .await
 }
 
-/// Builds a manifest for the current history using persisted summaries when available.
+/// Builds the canonical manifest of all persisted rows and digests.
 ///
 /// # Errors
 ///
-/// Returns an error for storage, history reconstruction, or budget failure.
+/// Returns an error on storage or digest failure.
 pub async fn sync_manifest_for<K, R>(engine: &Engine<K, R>) -> Result<SyncManifest, EngineError>
 where
     K: Kernel,
@@ -1090,11 +4366,11 @@ where
     })
 }
 
-/// Tests for retained catalog history, including dropped definitions.
+/// Returns whether all catalog history tables are empty.
 ///
 /// # Errors
 ///
-/// Returns an error if the catalog cannot be read.
+/// Returns an error on storage failure.
 pub async fn catalog_history_is_empty_for<K, R>(engine: &Engine<K, R>) -> Result<bool, EngineError>
 where
     K: Kernel,
@@ -1112,13 +4388,7 @@ where
     T: ReadTransaction,
     R: SyncRowCodec,
 {
-    // User row history cannot be created without a catalog definition. Drops retain that history.
-    for table in [
-        ENGINE_TABLES_STORAGE,
-        ENGINE_TABLE_FIELDS_STORAGE,
-        ENGINE_INDICES_STORAGE,
-        ENGINE_INDEX_FIELDS_STORAGE,
-    ] {
+    for table in CATALOG_TABLES {
         let rows = codec.row_ids(transaction, table);
         pin_mut!(rows);
         if rows.next().await.transpose()?.is_some() {
@@ -1128,13 +4398,11 @@ where
     Ok(true)
 }
 
-/// Publishes a private staging database into a destination with no catalog history.
-/// The emptiness check, all writes, and the final authorization check share one transaction.
+/// Publishes staged initial history when the destination has no retained history.
 ///
 /// # Errors
 ///
-/// Returns an error for an empty upload, existing destination history, denied authorization,
-/// invalid staged history, or transaction failure.
+/// Returns an error if the destination has history, admission fails, or storage fails.
 pub async fn publish_initial_history_for<K, R, S, C, Q, U, E>(
     engine: &Engine<K, R>,
     staged: &Engine<S, C>,
@@ -1164,9 +4432,11 @@ where
     .await
 }
 
-/// Reads the caller's local-only tag from a successful initial restore.
+/// Reads the persisted initial restore tag, if present.
+///
 /// # Errors
-/// Returns an error if the storage read fails.
+///
+/// Returns an error on storage failure.
 pub async fn initial_restore_tag_for<K, R>(
     engine: &Engine<K, R>,
 ) -> Result<Option<Vec<u8>>, EngineError>
@@ -1181,10 +4451,11 @@ where
         .await
 }
 
-/// Replaces the local-only replica tag if its current bytes match `expected`.
+/// Replaces the persisted initial restore tag when it matches `expected`.
 ///
 /// # Errors
-/// Returns an error if storage fails or transaction conflicts exhaust the retry limit.
+///
+/// Returns an error on storage or transaction failure.
 pub async fn replace_initial_restore_tag_for<K, R>(
     engine: &Engine<K, R>,
     expected: Option<Vec<u8>>,
@@ -1197,10 +4468,11 @@ where
     replace_initial_restore_tag_checked_for(engine, expected, tag, || Ok(())).await
 }
 
-/// Replaces a matching local-only replica tag after a final caller check.
+/// Replaces the persisted initial restore tag with an admission check.
 ///
 /// # Errors
-/// Returns an error if the check denies the commit, storage fails, or conflicts exhaust retries.
+///
+/// Returns an error on admission, storage, or transaction failure.
 #[allow(
     clippy::future_not_send,
     reason = "check closure is MaybeSend and only used in commit callback which is Send on native targets"
@@ -1254,7 +4526,6 @@ where
                 },
             )
             .await;
-        // The rejected commit wrote nothing. Retry against a fresh snapshot with the same expected tag.
         if !matches!(result, Err(EngineError::TransactionConflict)) || retries == 0 {
             return result;
         }
@@ -1262,12 +4533,11 @@ where
     }
 }
 
-/// Restores a private stage using the destination's optimistic revision check to fence writes.
+/// Restores staged initial history together with its local restore tag.
 ///
 /// # Errors
 ///
-/// Returns an error if the destination has history, the stage is invalid, the caller cancels,
-/// or the transaction fails.
+/// Returns an error if the destination has history, admission fails, or storage fails.
 pub async fn restore_initial_history_for<K, R, S, C, Q, E>(
     engine: &Engine<K, R>,
     staged: &Engine<S, C>,
@@ -1298,10 +4568,11 @@ where
     .await
 }
 
-/// Applies a validated candidate and saves the first local binding in one optimistic transaction.
-/// A caller must confirm the remote receipt before calling this function.
+/// Publishes staged local history if the destination revision still matches `expected`.
+///
 /// # Errors
-/// Returns an error for stale history, an existing tag, cancellation, or a failed commit.
+///
+/// Returns an error on revision mismatch, admission failure, or storage failure.
 pub async fn publish_local_history_for<K, R, S, C, Q>(
     engine: &Engine<K, R>,
     staged: &Engine<S, C>,
@@ -1381,10 +4652,11 @@ fn publication_status(bytes: &[u8], publication: HistoryPublication) -> Option<b
     }
 }
 
-/// Looks up the exact publication without making any writes.
+/// Checks whether a durable publication receipt exists for `publication`.
 ///
 /// # Errors
-/// Returns an error if the read fails or the operation belongs to different revisions.
+///
+/// Returns an error if the operation ID was reused with different revisions or storage fails.
 pub async fn check_history_publication_for<K, R, E>(
     engine: &Engine<K, R>,
     publication: HistoryPublication,
@@ -1410,11 +4682,11 @@ where
     })
 }
 
-/// Returns an existing receipt or records a permanent cancellation for the exact operation.
-/// Compare publish uses the same key, so only one outcome can commit.
+/// Resolves a publication receipt, permanently cancelling it if uncommitted.
 ///
 /// # Errors
-/// Returns an error on conflicting use, authorization failure, or storage failure.
+///
+/// Returns an error on conflicting operation reuse, admission failure, or storage failure.
 pub async fn resolve_history_publication_for<K, R, Q, U, E>(
     engine: &Engine<K, R>,
     publication: HistoryPublication,
@@ -1446,7 +4718,6 @@ where
                         ),
                         None => (false, cancelled_receipt_bytes(publication)),
                     };
-                    // Keep even an existing result on the checked writer path in shared Redb.
                     transaction
                         .ensure_table(ENGINE_PUBLISH_RECEIPTS_STORAGE)
                         .await?;
@@ -1470,11 +4741,11 @@ where
         })
 }
 
-/// Publishes only the exact candidate extending the expected destination history.
-/// The receipt and history share the same transaction and guarded commit.
+/// Publishes staged history using compare-and-swap semantics with a durable receipt.
 ///
 /// # Errors
-/// Returns an error on mismatch, duplicate operation, invalid history, authorization or storage failure.
+///
+/// Returns an error on revision mismatch, reused operation ID, admission failure, or storage failure.
 pub async fn compare_publish_history_for<K, R, S, C, Q, U, E>(
     engine: &Engine<K, R>,
     staged: &Engine<S, C>,
@@ -1507,7 +4778,7 @@ where
 
 #[allow(
     clippy::too_many_lines,
-    reason = "complex transactional logic that is difficult to split cleanly"
+    reason = "transactional publication verifies revisions and applies atomically"
 )]
 async fn publish_initial_history_with<K, R, S, C, Q, U, E>(
     engine: &Engine<K, R>,
@@ -1707,11 +4978,11 @@ where
         })
 }
 
-/// Exports current state units.
+/// Exports all persisted sync state units.
 ///
 /// # Errors
 ///
-/// Returns an error for storage, history reconstruction, validation, or budget failure.
+/// Returns an error on storage or codec failure.
 pub async fn export_sync_state_for<K, R>(
     engine: &Engine<K, R>,
 ) -> Result<Vec<SyncStateUnit>, EngineError>
@@ -1722,11 +4993,11 @@ where
     export_sync_state_bounded_for(engine, usize::MAX).await
 }
 
-/// Exports history from one read transaction, with a retained payload budget.
+/// Exports all persisted sync state units up to `max_bytes`.
 ///
 /// # Errors
 ///
-/// Returns an error for storage, history reconstruction, or budget failure.
+/// Returns an error if payload exceeds `max_bytes` or storage fails.
 pub async fn export_sync_state_bounded_for<K, R>(
     engine: &Engine<K, R>,
     max_bytes: usize,
@@ -1798,15 +5069,10 @@ where
     T: ReadTransaction,
     R: SyncRowCodec,
 {
-    let mut tables = [
-        ENGINE_TABLES_STORAGE,
-        ENGINE_TABLE_FIELDS_STORAGE,
-        ENGINE_INDICES_STORAGE,
-        ENGINE_INDEX_FIELDS_STORAGE,
-    ]
-    .into_iter()
-    .map(String::from)
-    .collect::<Vec<_>>();
+    let mut tables = CATALOG_TABLES
+        .iter()
+        .map(|t| String::from(*t))
+        .collect::<Vec<_>>();
     if let Some((names, _)) = scope {
         tables.extend(names.iter().cloned());
     } else {
@@ -1814,7 +5080,7 @@ where
     }
     tables.sort_unstable();
     tables.dedup();
-    let mut used_bytes = 0;
+    let mut used_bytes = 0usize;
     let mut units = Vec::new();
     for table_for_rows in tables {
         let rows = codec.row_ids(transaction, &table_for_rows);
@@ -1866,12 +5132,11 @@ where
     Ok(units)
 }
 
-/// Direct unchecked apply. The caller must authorize each atomic catalog/data apply;
-/// use checked sync for received production operations with changing decisions.
+/// Applies one sync state unit.
 ///
 /// # Errors
 ///
-/// Returns an error for validation, storage, or history application failure.
+/// Returns an error on validation or storage failure.
 pub async fn apply_sync_state_for<K, R>(
     engine: &Engine<K, R>,
     unit: SyncStateUnit,
@@ -1883,13 +5148,11 @@ where
     apply_sync_state_batch_for(engine, alloc::vec![unit]).await
 }
 
-/// Direct unchecked apply; this batch may contain multiple atomic operations.
-///
-/// The caller is responsible for authorizing each operation; prefer checked sync.
+/// Applies a batch of sync state units.
 ///
 /// # Errors
 ///
-/// Returns an error for validation, storage, or history application failure.
+/// Returns an error on validation or storage failure.
 pub async fn apply_sync_state_batch_for<K, R>(
     engine: &Engine<K, R>,
     batch: Vec<SyncStateUnit>,
@@ -1898,6 +5161,10 @@ where
     K: Kernel,
     R: SyncRowCodec,
 {
+    let max_row_bytes = engine
+        .row_write_limits()
+        .max_row_history_bytes
+        .max(MAX_APPLY_BATCH_BYTES);
     apply_received_batch(
         engine,
         Arc::new(batch),
@@ -1905,6 +5172,38 @@ where
         None,
         false,
         None,
+        max_row_bytes,
+        &mut || Box::pin(ready(Ok(()))),
+    )
+    .await
+    .map_err(ApplyError::into_engine)
+}
+
+/// Applies a batch of incremental sync changes.
+///
+/// # Errors
+///
+/// Returns an error on validation or storage failure.
+pub async fn apply_incremental_changes_for<K, R>(
+    engine: &Engine<K, R>,
+    batch: &[SyncIncrementalChange],
+) -> Result<(), EngineError>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+{
+    let max_row_bytes = engine
+        .row_write_limits()
+        .max_row_history_bytes
+        .max(MAX_APPLY_BATCH_BYTES);
+    apply_received_batch(
+        engine,
+        Arc::new(Vec::new()),
+        Arc::new(batch.to_vec()),
+        None,
+        false,
+        None,
+        max_row_bytes,
         &mut || Box::pin(ready(Ok(()))),
     )
     .await
@@ -1912,8 +5211,9 @@ where
 }
 
 #[allow(
+    clippy::too_many_arguments,
     clippy::too_many_lines,
-    reason = "received batches share validation, application, and retry state"
+    reason = "received batches share validation, application, and batching"
 )]
 async fn apply_received_batch<K, R>(
     engine: &Engine<K, R>,
@@ -1922,6 +5222,7 @@ async fn apply_received_batch<K, R>(
     manifest: Option<&SyncManifest>,
     catalog_already_validated: bool,
     scope: Option<&TableScope<'_>>,
+    max_row_history_bytes: usize,
     check: &mut Check<'_>,
 ) -> Result<(), ApplyError>
 where
@@ -2035,13 +5336,11 @@ where
             }
         }
         let mut batch = Vec::new();
-        let mut batch_bytes = 0_usize;
+        let mut batch_bytes = 0usize;
+        let single_row_cap = max_row_history_bytes.max(MAX_APPLY_BATCH_BYTES);
         for ((table, _), (snapshot_indices, change_indices, bytes)) in rows {
-            if bytes > MAX_APPLY_BATCH_BYTES {
-                return Err(EngineError::custom(format!(
-                    "MaybeSync row batch is {bytes} bytes, exceeds {MAX_APPLY_BATCH_BYTES} bytes"
-                ))
-                .into());
+            if bytes > single_row_cap {
+                return Err(EngineError::LimitExceeded.into());
             }
             if !batch.is_empty() && batch_bytes.saturating_add(bytes) > MAX_APPLY_BATCH_BYTES {
                 Box::pin(apply_data_row_batch(
@@ -2069,10 +5368,6 @@ where
     Ok(())
 }
 
-#[allow(
-    clippy::too_many_lines,
-    reason = "one data batch shares candidate validation and atomic application"
-)]
 async fn apply_data_row_batch<K, R>(
     engine: &Engine<K, R>,
     snapshots: Arc<Vec<SyncStateUnit>>,
@@ -2150,11 +5445,451 @@ where
         .map(|_| ())
 }
 
+#[allow(
+    clippy::too_many_lines,
+    reason = "drains and validates staged catalog snapshots and changes in apply order"
+)]
+async fn apply_catalog_lazy_stages<K, R, S>(
+    engine: &Engine<K, R>,
+    stages: Vec<S>,
+    scope: Option<&mut TableScope<'_>>,
+    check: &mut Check<'_>,
+) -> Result<(), ApplyError>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+    S: SyncStage,
+{
+    let mut catalog_snapshots = Vec::new();
+    let mut catalog_changes = Vec::new();
+    for (slot_idx, mut stage) in stages.into_iter().enumerate() {
+        while let Some(record) = stage
+            .next_record()
+            .await
+            .map_err(|error| EngineError::custom(error.to_string()))?
+        {
+            let decoded_record: StagedRecord = postcard::from_bytes(&record)
+                .map_err(|error| EngineError::custom(error.to_string()))?;
+            let expected_order = u8::try_from(slot_idx % 4).expect("four catalog stages");
+            match decoded_record {
+                StagedRecord::State(unit) => {
+                    validate_row_addresses(from_ref(&unit), &[])?;
+                    let SyncKey::Row { table, .. } = &unit.key;
+                    if catalog_order(table) != expected_order {
+                        return Err(EngineError::custom(
+                            "Staged catalog state has an invalid apply order",
+                        )
+                        .into());
+                    }
+                    catalog_snapshots.push(unit);
+                }
+                StagedRecord::Changes(changes) => {
+                    validate_row_addresses(&[], &changes)?;
+                    for change in &changes {
+                        if catalog_order(&change.table) != expected_order {
+                            return Err(EngineError::custom(
+                                "Staged catalog change has an invalid apply order",
+                            )
+                            .into());
+                        }
+                    }
+                    catalog_changes.extend(changes);
+                }
+            }
+        }
+    }
+    if let Some(scope) = scope {
+        for order in 0..4 {
+            for unit in &catalog_snapshots {
+                let SyncKey::Row { table, .. } = &unit.key;
+                if catalog_order(table) == order {
+                    scope.validate(engine, unit).await?;
+                }
+            }
+        }
+        for order in 0..4 {
+            for change in &catalog_changes {
+                if catalog_order(&change.table) == order {
+                    scope
+                        .validate_payload(engine, &change.table, change.row, &change.payload, &[])
+                        .await?;
+                }
+            }
+        }
+    }
+    let tables = CATALOG_TABLES
+        .iter()
+        .map(|t| String::from(*t))
+        .collect::<Vec<_>>();
+    check_apply(check).await?;
+    sync_stage(|| {
+        engine.mutate_tables_with_commit(
+            &tables,
+            move |codec, transaction| {
+                sync_stage(|| async move {
+                    let mut mutations = MutationSummary::default();
+                    validate_state_batch(codec, &catalog_snapshots)?;
+                    for order in 0..4 {
+                        for unit in &catalog_snapshots {
+                            let SyncKey::Row { table, .. } = &unit.key;
+                            if catalog_order(table) == order {
+                                merge_snapshot(codec, transaction, unit).await?;
+                                mutations.record_table(table);
+                            }
+                        }
+                    }
+                    for order in 0..4 {
+                        let mut grouped =
+                            BTreeMap::<(String, Uuid), Vec<&SyncIncrementalChange>>::new();
+                        for change in &catalog_changes {
+                            if catalog_order(&change.table) == order {
+                                grouped
+                                    .entry((change.table.clone(), change.row))
+                                    .or_default()
+                                    .push(change);
+                            }
+                        }
+                        for ((table, row), row_changes) in grouped {
+                            merge_changes(codec, transaction, &table, row, &row_changes).await?;
+                            mutations.record_table(&table);
+                        }
+                    }
+                    sync_stage(|| {
+                        validate_catalog(
+                            codec,
+                            transaction,
+                            &catalog_snapshots,
+                            &catalog_changes,
+                            None,
+                        )
+                    })
+                    .await?;
+                    Ok(((), mutations))
+                })
+            },
+            |()| Ok(()),
+            |transaction| commit_apply(transaction, check),
+        )
+    })
+    .await
+}
+
+struct StagedDataApply {
+    snapshots: usize,
+    changes: usize,
+    requests: Vec<(String, Uuid)>,
+}
+
+type ExpectedRecovery<'a> = (
+    &'a BTreeSet<(String, Uuid)>,
+    &'a mut BTreeSet<(String, Uuid)>,
+);
+
+#[allow(
+    clippy::too_many_lines,
+    reason = "applies staged snapshots and changes in bounded atomic batches"
+)]
+async fn apply_staged_data<K, R, S>(
+    engine: &Engine<K, R>,
+    stage: &mut S,
+    snapshots: bool,
+    scope: Option<&TableScope<'_>>,
+    mut expected_recovery: Option<ExpectedRecovery<'_>>,
+    max_row_history_bytes: usize,
+    check: &mut Check<'_>,
+) -> Result<StagedDataApply, ApplyError>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+    S: SyncStage,
+{
+    let mut applied = StagedDataApply {
+        snapshots: 0,
+        changes: 0,
+        requests: Vec::new(),
+    };
+    let mut pending_snapshots = Vec::new();
+    let mut pending_snapshot_bytes = 0usize;
+    let mut pending_changes = Vec::new();
+    let mut pending_change_bytes = 0usize;
+    let single_row_cap = max_row_history_bytes.max(MAX_APPLY_BATCH_BYTES);
+
+    while let Some(record) = stage
+        .next_record()
+        .await
+        .map_err(|error| EngineError::custom(error.to_string()))?
+    {
+        let staged: StagedRecord = postcard::from_bytes(&record)
+            .map_err(|error| EngineError::custom(error.to_string()))?;
+        match (snapshots, staged) {
+            (true, StagedRecord::State(unit)) => {
+                let bytes = sync_state_unit_estimate(&unit);
+                if bytes > single_row_cap {
+                    return Err(EngineError::LimitExceeded.into());
+                }
+                if !pending_snapshots.is_empty()
+                    && pending_snapshot_bytes.saturating_add(bytes) > MAX_APPLY_BATCH_BYTES
+                {
+                    let recovery_arg = expected_recovery
+                        .as_mut()
+                        .map(|(expected, seen)| (*expected, &mut **seen));
+                    let completed = apply_staged_snapshot_batch(
+                        engine,
+                        take(&mut pending_snapshots),
+                        scope,
+                        recovery_arg,
+                        max_row_history_bytes,
+                        check,
+                    )
+                    .await?;
+                    merge_staged_apply(&mut applied, completed);
+                    pending_snapshot_bytes = 0;
+                }
+                pending_snapshot_bytes = pending_snapshot_bytes.saturating_add(bytes);
+                pending_snapshots.push(unit);
+            }
+            (false, StagedRecord::Changes(changes)) => {
+                let Some(first) = changes.first() else {
+                    continue;
+                };
+                if changes
+                    .iter()
+                    .any(|change| change.table != first.table || change.row != first.row)
+                {
+                    return Err(EngineError::custom(
+                        "Change record in data stage spans multiple rows",
+                    )
+                    .into());
+                }
+                let bytes = changes.iter().fold(0usize, |total, change| {
+                    total.saturating_add(sync_incremental_change_estimate(change))
+                });
+                if bytes > single_row_cap {
+                    return Err(EngineError::LimitExceeded.into());
+                }
+                if !pending_changes.is_empty()
+                    && pending_change_bytes.saturating_add(bytes) > MAX_APPLY_BATCH_BYTES
+                {
+                    let completed = apply_staged_change_batch(
+                        engine,
+                        take(&mut pending_changes),
+                        scope,
+                        max_row_history_bytes,
+                        check,
+                    )
+                    .await?;
+                    merge_staged_apply(&mut applied, completed);
+                    pending_change_bytes = 0;
+                }
+                pending_change_bytes = pending_change_bytes.saturating_add(bytes);
+                pending_changes.extend(changes);
+            }
+            _ => return Err(EngineError::custom("Unexpected record in data stage").into()),
+        }
+    }
+    if !pending_snapshots.is_empty() {
+        let recovery_arg = expected_recovery
+            .as_mut()
+            .map(|(expected, seen)| (*expected, &mut **seen));
+        let completed = apply_staged_snapshot_batch(
+            engine,
+            take(&mut pending_snapshots),
+            scope,
+            recovery_arg,
+            max_row_history_bytes,
+            check,
+        )
+        .await?;
+        merge_staged_apply(&mut applied, completed);
+    }
+    if !pending_changes.is_empty() {
+        let completed = apply_staged_change_batch(
+            engine,
+            take(&mut pending_changes),
+            scope,
+            max_row_history_bytes,
+            check,
+        )
+        .await?;
+        merge_staged_apply(&mut applied, completed);
+    }
+    Ok(applied)
+}
+
+fn merge_staged_apply(target: &mut StagedDataApply, source: StagedDataApply) {
+    target.snapshots = target.snapshots.saturating_add(source.snapshots);
+    target.changes = target.changes.saturating_add(source.changes);
+    for request in source.requests {
+        if !target.requests.contains(&request) {
+            target.requests.push(request);
+        }
+    }
+}
+
+async fn apply_staged_snapshot_batch<K, R>(
+    engine: &Engine<K, R>,
+    units: Vec<SyncStateUnit>,
+    scope: Option<&TableScope<'_>>,
+    expected_recovery: Option<ExpectedRecovery<'_>>,
+    max_row_history_bytes: usize,
+    check: &mut Check<'_>,
+) -> Result<StagedDataApply, ApplyError>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+{
+    if let Some(scope_ref) = scope {
+        for unit in &units {
+            let mut s = scope_ref.clone();
+            s.validate(engine, unit).await?;
+        }
+    }
+    if let Some((expected, seen)) = expected_recovery {
+        for unit in &units {
+            let SyncKey::Row { table, row } = &unit.key;
+            let addr = (table.clone(), *row);
+            if !expected.contains(&addr) || !seen.insert(addr) {
+                return Err(ApplyError::Engine(EngineError::custom(
+                    "unexpected or duplicate recovery snapshot",
+                )));
+            }
+        }
+    }
+    let count = units.len();
+    let units = Arc::new(units);
+    match Box::pin(apply_received_batch(
+        engine,
+        Arc::clone(&units),
+        Arc::new(Vec::new()),
+        None,
+        true,
+        scope,
+        max_row_history_bytes,
+        check,
+    ))
+    .await
+    {
+        Ok(()) => Ok(StagedDataApply {
+            snapshots: count,
+            changes: 0,
+            requests: Vec::new(),
+        }),
+        Err(ApplyError::Engine(EngineError::SyncDependencyUnavailable)) => {
+            let units = Arc::try_unwrap(units).unwrap_or_else(|shared| shared.as_ref().clone());
+            let mut applied = StagedDataApply {
+                snapshots: 0,
+                changes: 0,
+                requests: Vec::new(),
+            };
+            for unit in units {
+                let SyncKey::Row { table, row } = unit.key.clone();
+                match Box::pin(apply_received_batch(
+                    engine,
+                    Arc::new(alloc::vec![unit]),
+                    Arc::new(Vec::new()),
+                    None,
+                    true,
+                    scope,
+                    max_row_history_bytes,
+                    check,
+                ))
+                .await
+                {
+                    Ok(()) => applied.snapshots += 1,
+                    Err(ApplyError::Engine(EngineError::SyncDependencyUnavailable)) => {
+                        applied.requests.push((table, row));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(applied)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+async fn apply_staged_change_batch<K, R>(
+    engine: &Engine<K, R>,
+    changes: Vec<SyncIncrementalChange>,
+    scope: Option<&TableScope<'_>>,
+    max_row_history_bytes: usize,
+    check: &mut Check<'_>,
+) -> Result<StagedDataApply, ApplyError>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+{
+    if let Some(scope_ref) = scope {
+        for change in &changes {
+            let mut s = scope_ref.clone();
+            s.validate_payload(engine, &change.table, change.row, &change.payload, &[])
+                .await?;
+        }
+    }
+    let count = changes.len();
+    let changes = Arc::new(changes);
+    match Box::pin(apply_received_batch(
+        engine,
+        Arc::new(Vec::new()),
+        Arc::clone(&changes),
+        None,
+        true,
+        scope,
+        max_row_history_bytes,
+        check,
+    ))
+    .await
+    {
+        Ok(()) => Ok(StagedDataApply {
+            snapshots: 0,
+            changes: count,
+            requests: Vec::new(),
+        }),
+        Err(ApplyError::Engine(EngineError::SyncDependencyUnavailable)) => {
+            let changes = Arc::try_unwrap(changes).unwrap_or_else(|shared| shared.as_ref().clone());
+            let mut rows = BTreeMap::<(String, Uuid), Vec<SyncIncrementalChange>>::new();
+            for change in changes {
+                rows.entry((change.table.clone(), change.row))
+                    .or_default()
+                    .push(change);
+            }
+            let mut applied = StagedDataApply {
+                snapshots: 0,
+                changes: 0,
+                requests: Vec::new(),
+            };
+            for ((table, row), row_changes) in rows {
+                let len = row_changes.len();
+                match Box::pin(apply_received_batch(
+                    engine,
+                    Arc::new(Vec::new()),
+                    Arc::new(row_changes),
+                    None,
+                    true,
+                    scope,
+                    max_row_history_bytes,
+                    check,
+                ))
+                .await
+                {
+                    Ok(()) => applied.changes += len,
+                    Err(ApplyError::Engine(EngineError::SyncDependencyUnavailable)) => {
+                        applied.requests.push((table, row));
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            Ok(applied)
+        }
+        Err(error) => Err(error),
+    }
+}
+
 const fn sync_state_unit_estimate(unit: &SyncStateUnit) -> usize {
-    let SyncKey::Row { table, row } = &unit.key;
+    let SyncKey::Row { table, .. } = &unit.key;
     size_of::<SyncStateUnit>()
         .saturating_add(table.len())
-        .saturating_add(row_identity_estimate(row))
+        .saturating_add(16)
         .saturating_add(unit.state.len())
         .saturating_add(unit.metadata.len())
 }
@@ -2162,13 +5897,9 @@ const fn sync_state_unit_estimate(unit: &SyncStateUnit) -> usize {
 const fn sync_incremental_change_estimate(change: &SyncIncrementalChange) -> usize {
     size_of::<SyncIncrementalChange>()
         .saturating_add(change.table.len())
-        .saturating_add(row_identity_estimate(&change.row))
+        .saturating_add(16)
         .saturating_add(change.id.0.len())
         .saturating_add(change.payload.len())
-}
-
-const fn row_identity_estimate(_: &Uuid) -> usize {
-    16
 }
 
 async fn merge_snapshot<T, R>(
@@ -2199,7 +5930,7 @@ where
     };
     if new.is_none() && !codec.row_is_deleted(transaction, table, row).await? {
         return Err(EngineError::custom(format!(
-            "MaybeSync state for {table} row {row} produced no row"
+            "Sync state for {table} row {row} produced no row"
         )));
     }
     Ok(RowMutation {
@@ -2252,32 +5983,13 @@ where
     if snapshots.is_empty() && changes.is_empty() && manifest.is_none() {
         return Ok(());
     }
-    let catalog_tables = [
-        ENGINE_TABLES_STORAGE,
-        ENGINE_TABLE_FIELDS_STORAGE,
-        ENGINE_INDICES_STORAGE,
-        ENGINE_INDEX_FIELDS_STORAGE,
-    ];
-    if let Some(manifest) = manifest {
-        for (key, _) in &manifest.entries {
-            let SyncKey::Row { table, row } = key;
-            if catalog_order(table) < 4
-                && !catalog_has_active_row(codec, transaction, table, row).await?
-                && !codec.row_is_deleted(transaction, table, row).await?
-            {
-                return Err(EngineError::custom(format!(
-                    "Incomplete catalog: missing {table} row {row} advertised in manifest"
-                )));
-            }
-        }
-    }
     let mut field_status: BTreeMap<Uuid, BTreeMap<String, bool>> = BTreeMap::new();
     let mut table_columns: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     let mut index_columns: BTreeMap<Uuid, Vec<String>> = BTreeMap::new();
     let mut table_definitions = Vec::new();
     let mut index_definitions = Vec::new();
     let mut lookup_bytes = 0usize;
-    for table in catalog_tables {
+    for table in CATALOG_TABLES {
         let rows = codec.scan_row_states(transaction, table);
         pin_mut!(rows);
         while let Some(state) = rows.next().await {
@@ -2285,7 +5997,6 @@ where
             if deleted {
                 continue;
             }
-
             let values = &value.values;
             let valid = match table {
                 ENGINE_TABLES_STORAGE => values.len() == 1 && values[0].as_text().is_some(),
@@ -2321,32 +6032,21 @@ where
             }
             match table {
                 ENGINE_TABLES_STORAGE => {
-                    let name = values[0]
-                        .as_text()
-                        .expect("catalog table name was validated");
+                    let name = values[0].as_text().expect("validated");
                     table_definitions.push((id, name.to_string()));
                 }
                 ENGINE_TABLE_FIELDS_STORAGE => {
-                    let table_id = values[0]
-                        .to_uuid()
-                        .expect("catalog field table identity was validated");
-                    let name = values[1]
-                        .as_text()
-                        .expect("catalog field table name was validated");
-                    let column = values[2]
-                        .as_text()
-                        .expect("catalog field column was validated");
-                    let next_bytes = lookup_bytes
+                    let table_id = values[0].to_uuid().expect("validated");
+                    let name = values[1].as_text().expect("validated");
+                    let column = values[2].as_text().expect("validated");
+                    lookup_bytes = lookup_bytes
                         .saturating_add(name.len().saturating_mul(2))
                         .saturating_add(column.len())
                         .saturating_add(1024);
-                    if next_bytes > MAX_CATALOG_LOOKUP_BYTES {
-                        return Err(EngineError::custom(format!(
-                            "Catalog field lookup exceeds the {MAX_CATALOG_LOOKUP_BYTES}-byte validation limit"
-                        )));
+                    if lookup_bytes > MAX_CATALOG_LOOKUP_BYTES {
+                        return Err(EngineError::custom("Catalog field lookup exceeds limit"));
                     }
-                    lookup_bytes = next_bytes;
-                    let has_primary_key = field_status
+                    let has_pk = field_status
                         .entry(table_id)
                         .or_default()
                         .entry(name.to_string())
@@ -2357,7 +6057,7 @@ where
                                 "Invalid catalog: table {name} has a null-type primary key"
                             )));
                         }
-                        *has_primary_key = true;
+                        *has_pk = true;
                     }
                     table_columns
                         .entry(name.to_string())
@@ -2365,33 +6065,22 @@ where
                         .insert(column.to_string());
                 }
                 ENGINE_INDEX_FIELDS_STORAGE => {
-                    let index_id = values[0]
-                        .to_uuid()
-                        .expect("catalog index field identity was validated");
-                    let column = values[2]
-                        .as_text()
-                        .expect("catalog index field column was validated");
-                    let next_bytes = lookup_bytes
+                    let index_id = values[0].to_uuid().expect("validated");
+                    let column = values[2].as_text().expect("validated");
+                    lookup_bytes = lookup_bytes
                         .saturating_add(column.len())
                         .saturating_add(256);
-                    if next_bytes > MAX_CATALOG_LOOKUP_BYTES {
-                        return Err(EngineError::custom(format!(
-                            "Catalog field lookup exceeds the {MAX_CATALOG_LOOKUP_BYTES}-byte validation limit"
-                        )));
+                    if lookup_bytes > MAX_CATALOG_LOOKUP_BYTES {
+                        return Err(EngineError::custom("Catalog field lookup exceeds limit"));
                     }
-                    lookup_bytes = next_bytes;
                     index_columns
                         .entry(index_id)
                         .or_default()
                         .push(column.to_string());
                 }
                 ENGINE_INDICES_STORAGE => {
-                    let name = values[1]
-                        .as_text()
-                        .expect("catalog index name was validated");
-                    let table_id = values[3]
-                        .to_uuid()
-                        .expect("catalog index table identity was validated");
+                    let name = values[1].as_text().expect("validated");
+                    let table_id = values[3].to_uuid().expect("validated");
                     index_definitions.push((id, name.to_string(), table_id));
                 }
                 _ => {}
@@ -2399,7 +6088,6 @@ where
         }
     }
     let mut table_names = BTreeSet::new();
-    let mut table_lookup_bytes = 0usize;
     for (table_id, name) in table_definitions {
         if matches!(
             name.as_str(),
@@ -2407,31 +6095,28 @@ where
         ) {
             return Err(EngineError::InvalidQuery("reserved local metadata storage"));
         }
-        let next_bytes = table_lookup_bytes
-            .saturating_add(name.len())
-            .saturating_add(256);
-        if next_bytes > MAX_CATALOG_LOOKUP_BYTES {
-            return Err(EngineError::custom(format!(
-                "Catalog table-name index exceeds the {MAX_CATALOG_LOOKUP_BYTES}-byte validation limit"
-            )));
-        }
-        table_lookup_bytes = next_bytes;
         table_names.insert(name.clone());
-        let has_primary_key = field_status
+        let Some(has_pk) = field_status
             .get(&table_id)
-            .and_then(|names| names.get(&name));
-        let Some(has_primary_key) = has_primary_key else {
+            .and_then(|names| names.get(&name))
+        else {
             return Err(EngineError::custom(format!(
                 "Incomplete catalog: table {name} has no fields"
             )));
         };
-        if !has_primary_key {
+        if !has_pk {
             return Err(EngineError::custom(format!(
                 "Incomplete catalog: table {name} has no primary key"
             )));
         }
     }
-    for table in touched_tables(snapshots, changes) {
+    for table in snapshots
+        .iter()
+        .map(|u| match &u.key {
+            SyncKey::Row { table, .. } => table.as_str(),
+        })
+        .chain(changes.iter().map(|c| c.table.as_str()))
+    {
         if catalog_order(table) == 4
             && !table_names.contains(table)
             && codec
@@ -2461,78 +6146,14 @@ where
                 "Incomplete catalog: index {id} has no fields"
             )));
         };
-        let available_columns = table_columns.get(&name);
+        let available = table_columns.get(&name);
         for column in columns {
-            if !available_columns.is_some_and(|columns| columns.contains(column)) {
+            if !available.is_some_and(|cols| cols.contains(column)) {
                 return Err(EngineError::custom(format!(
                     "Incomplete catalog: index {id} references missing column {column}"
                 )));
             }
         }
-    }
-    Ok(())
-}
-
-async fn catalog_has_active_row<T, R>(
-    codec: &R,
-    transaction: &T,
-    table: &str,
-    target: &Uuid,
-) -> Result<bool, EngineError>
-where
-    T: ReadTransaction,
-    R: SyncRowCodec,
-{
-    Ok(codec.get_row(transaction, table, target).await?.is_some())
-}
-
-fn touched_tables<'a>(
-    snapshots: &'a [SyncStateUnit],
-    changes: &'a [SyncIncrementalChange],
-) -> impl Iterator<Item = &'a str> + 'a {
-    snapshots
-        .iter()
-        .map(|unit| match &unit.key {
-            SyncKey::Row { table, .. } => table.as_str(),
-        })
-        .chain(changes.iter().map(|change| change.table.as_str()))
-}
-
-fn catalog_order(table: &str) -> u8 {
-    match table {
-        ENGINE_TABLES_STORAGE => 0,
-        ENGINE_TABLE_FIELDS_STORAGE => 1,
-        ENGINE_INDICES_STORAGE => 2,
-        ENGINE_INDEX_FIELDS_STORAGE => 3,
-        _ => 4,
-    }
-}
-
-fn consume_recovery_snapshot(
-    remaining: &mut BTreeSet<SyncSnapshotRequest>,
-    snapshot: &SyncStateUnit,
-) -> Result<(), EngineError> {
-    let SyncKey::Row { table, row } = &snapshot.key;
-    let request = SyncSnapshotRequest {
-        table: table.clone(),
-        row: *row,
-    };
-    if !remaining.remove(&request) {
-        return Err(EngineError::custom(format!(
-            "Unexpected or duplicate recovery snapshot for {table} row {row}"
-        )));
-    }
-    Ok(())
-}
-
-fn validate_recovery_complete(
-    remaining: &BTreeSet<SyncSnapshotRequest>,
-) -> Result<(), EngineError> {
-    if let Some(request) = remaining.first() {
-        return Err(EngineError::custom(format!(
-            "Incomplete sync: recovery snapshot missing for {} row {}",
-            request.table, request.row
-        )));
     }
     Ok(())
 }
@@ -2547,14 +6168,6 @@ fn validate_row_addresses(
     }
     for change in changes {
         validate_history_row_address(&change.table, &change.row)?;
-    }
-    Ok(())
-}
-
-fn validate_manifest_row_addresses(manifest: &SyncManifest) -> Result<(), EngineError> {
-    for (key, _) in &manifest.entries {
-        let SyncKey::Row { table, row } = key;
-        validate_history_row_address(table, row)?;
     }
     Ok(())
 }
@@ -2594,33 +6207,6 @@ fn validate_state_batch<R: SyncRowCodec>(
     Ok(())
 }
 
-/// Direct unchecked apply; caller authorization is required for each atomic operation.
-/// Applies incremental changes without a pre-apply check.
-///
-/// # Errors
-///
-/// Returns an error for validation, storage, or history application failure.
-pub async fn apply_incremental_changes_for<K, R>(
-    engine: &Engine<K, R>,
-    batch: &[SyncIncrementalChange],
-) -> Result<(), EngineError>
-where
-    K: Kernel,
-    R: SyncRowCodec,
-{
-    apply_received_batch(
-        engine,
-        Arc::new(Vec::new()),
-        Arc::new(batch.to_vec()),
-        None,
-        false,
-        None,
-        &mut || Box::pin(ready(Ok(()))),
-    )
-    .await
-    .map_err(ApplyError::into_engine)
-}
-
 fn validate_change_batch(batch: &[SyncIncrementalChange]) -> Result<(), EngineError> {
     for change in batch {
         if change.id.0.is_empty() || change.payload.is_empty() {
@@ -2628,1417 +6214,6 @@ fn validate_change_batch(batch: &[SyncIncrementalChange]) -> Result<(), EngineEr
         }
     }
     Ok(())
-}
-
-fn inventory_for(
-    summaries: &[(SyncKey, DocumentSummary)],
-    remote_manifest: &SyncManifest,
-) -> Result<Vec<SyncRowInventory>, EngineError> {
-    let mut inventory = Vec::new();
-    for (key, summary) in summaries {
-        if remote_manifest.contains(key, summary.digest) {
-            continue;
-        }
-        let SyncKey::Row { table, row } = key;
-        let item = SyncRowInventory {
-            table: table.clone(),
-            row: *row,
-            metadata_digest: engine::DocumentDigest::from_metadata(&summary.metadata),
-            changes: summary.changes.clone(),
-        };
-        let size = serialized_size(&item).map_err(EngineError::custom)?;
-        if size > MAX_MESSAGE_BYTES.saturating_sub(16) {
-            // One oversized row inventory uses the existing snapshot recovery path.
-            continue;
-        }
-        inventory.push(item);
-    }
-    Ok(inventory)
-}
-
-async fn exchange_inventories<T>(
-    transport: &mut T,
-    role: SyncRole,
-    local: Vec<SyncRowInventory>,
-    batch_size: usize,
-    max_session_bytes: usize,
-    budget: &mut ReceiveBudget,
-) -> Result<Vec<SyncRowInventory>, SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    match role {
-        SyncRole::Initiator => {
-            send_inventory(transport, &local, batch_size, max_session_bytes).await?;
-            receive_inventory(transport, batch_size, budget).await
-        }
-        SyncRole::Responder => {
-            let remote = receive_inventory(transport, batch_size, budget).await?;
-            send_inventory(transport, &local, batch_size, max_session_bytes).await?;
-            Ok(remote)
-        }
-    }
-}
-
-async fn send_inventory<T>(
-    transport: &mut T,
-    inventory: &[SyncRowInventory],
-    batch_size: usize,
-    max_session_bytes: usize,
-) -> Result<(), SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    let header = serialized_size(&SyncMessage::Inventory(Vec::new()))
-        .map_err(|error| SyncError::Protocol(error.to_string()))?
-        - 1;
-    let mut used_session = 0usize;
-    let mut bytes = 0usize;
-    let mut frame = Vec::new();
-    for item in inventory {
-        let size = serialized_size(item).map_err(|error| SyncError::Protocol(error.to_string()))?;
-        let count = frame.len() + 1;
-        let prefix =
-            serialized_size(&count).map_err(|error| SyncError::Protocol(error.to_string()))?;
-        if !frame.is_empty()
-            && (count > batch_size || header + prefix + bytes + size > MAX_MESSAGE_BYTES)
-        {
-            let message = SyncMessage::Inventory(take(&mut frame));
-            used_session =
-                account_inventory_message(transport, used_session, &message, max_session_bytes)
-                    .await?;
-            send_message(transport, &message).await?;
-            bytes = 0;
-        }
-        bytes += size;
-        frame.push(item.clone());
-    }
-    let message = SyncMessage::Inventory(frame);
-    account_inventory_message(transport, used_session, &message, max_session_bytes).await?;
-    send_message(transport, &message).await?;
-    send_message(transport, &SyncMessage::Done).await
-}
-
-async fn account_inventory_message<T>(
-    transport: &mut T,
-    used: usize,
-    message: &SyncMessage,
-    max: usize,
-) -> Result<usize, SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    let encoded =
-        serialized_size(message).map_err(|error| SyncError::Protocol(error.to_string()))?;
-    let retained = retained_message_bytes(message);
-    account_message(transport, used, encoded, retained, max).await
-}
-
-async fn receive_inventory<T>(
-    transport: &mut T,
-    max_units_per_frame: usize,
-    budget: &mut ReceiveBudget,
-) -> Result<Vec<SyncRowInventory>, SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    let mut inventories = Vec::new();
-    let mut seen = BTreeSet::new();
-    loop {
-        let message = budget.receive(transport).await?;
-        check_message_items(transport, &message, max_units_per_frame).await?;
-        if message == SyncMessage::Done {
-            return Ok(inventories);
-        }
-        match message {
-            SyncMessage::Inventory(inventory) => {
-                for item in inventory {
-                    if !seen.insert(item.key()) {
-                        return Err(SyncError::Protocol(String::from("duplicate row inventory")));
-                    }
-                    inventories.push(item);
-                }
-            }
-            SyncMessage::Abort(reason) => return Err(SyncError::RemoteAbort(reason)),
-            _ => return Err(SyncError::UnexpectedMessage),
-        }
-    }
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "outbound construction shares inventory comparison and candidate validation"
-)]
-async fn build_outbound<K, R>(
-    engine: &Engine<K, R>,
-    summaries: Vec<(SyncKey, DocumentSummary)>,
-    remote_manifest: &SyncManifest,
-    remote_inventories: BTreeMap<SyncKey, SyncRowInventory>,
-    max_bytes: usize,
-    scope: Option<&TableScope<'_>>,
-) -> Result<Outbound, EngineError>
-where
-    K: Kernel,
-    R: SyncRowCodec,
-{
-    let mut used_bytes = 0_usize;
-    let mut outbound = Outbound::default();
-    let mut snapshot_requests = Vec::new();
-    for (unit_key, summary) in summaries {
-        let SyncKey::Row { table, row } = unit_key.clone();
-        if remote_manifest.contains(&unit_key, summary.digest) {
-            continue;
-        }
-        let remote = remote_inventories.get(&unit_key);
-        // Metadata is outside document history. Never select document-only deltas
-        // when metadata must travel with them.
-        if remote.is_none_or(|remote| {
-            remote.metadata_digest != engine::DocumentDigest::from_metadata(&summary.metadata)
-        }) {
-            snapshot_requests.push(SyncSnapshotRequest { table, row });
-            continue;
-        }
-        let remote = remote.expect("inventory checked above");
-        let has_history = !summary.changes.is_empty();
-        let remote_changes = remote.changes.iter().collect::<BTreeSet<_>>();
-        let local = summary
-            .changes
-            .into_iter()
-            .filter(|id| !remote_changes.contains(id))
-            .collect::<Vec<_>>();
-        if local.is_empty() {
-            if !has_history {
-                snapshot_requests.push(SyncSnapshotRequest { table, row });
-            }
-            continue;
-        }
-        let candidate_tables = scope.and_then(TableScope::candidate_tables);
-        let table_for_export = table.clone();
-        let row_bytes_start = used_bytes;
-        let (changes, view) = engine
-            .read_transaction(move |codec, transaction| {
-                Box::pin(async move {
-                    let overhead = local
-                        .iter()
-                        .map(|id| id.0.len() + table_for_export.len() + 16 + 64)
-                        .sum::<usize>();
-                    let Some(payloads) = codec
-                        .export_changes(
-                            transaction,
-                            &table_for_export,
-                            row,
-                            &local,
-                            max_bytes.saturating_sub(row_bytes_start.saturating_add(overhead)),
-                        )
-                        .await?
-                    else {
-                        return Ok((None, None));
-                    };
-                    let mut changes = Vec::with_capacity(local.len());
-                    let mut used = row_bytes_start;
-                    for (id, payload) in local.into_iter().zip(payloads) {
-                        let overhead = id.0.len() + table_for_export.len() + 16 + 64;
-                        used = account_engine_payload(used, payload.len() + overhead, max_bytes)?;
-                        changes.push(SyncIncrementalChange {
-                            table: table_for_export.clone(),
-                            row,
-                            id,
-                            payload,
-                        });
-                    }
-                    let view = if changes.is_empty() {
-                        None
-                    } else {
-                        read_candidate_view(
-                            codec,
-                            transaction,
-                            Vec::from([SyncKey::Row {
-                                table: table_for_export,
-                                row,
-                            }]),
-                            SyncValidationDirection::Outgoing,
-                            candidate_tables,
-                        )
-                        .await?
-                    };
-                    Ok((Some(changes), view))
-                })
-            })
-            .await?;
-        if let Some(scope) = scope {
-            scope.validate_candidates(view.as_ref())?;
-        }
-        if let Some(changes) = changes.filter(|changes| !changes.is_empty()) {
-            for change in &changes {
-                if let Some(scope) = scope {
-                    scope
-                        .clone()
-                        .validate_payload(engine, &table, row, &change.payload, &[])
-                        .await?;
-                }
-                used_bytes = account_engine_payload(
-                    used_bytes,
-                    change.payload.len() + change.id.0.len() + table.len() + 16 + 64,
-                    max_bytes,
-                )?;
-            }
-            outbound.changes.extend(changes);
-        } else {
-            snapshot_requests.push(SyncSnapshotRequest { table, row });
-        }
-    }
-    outbound.snapshots = recovery_snapshots(
-        engine,
-        snapshot_requests,
-        max_bytes.saturating_sub(used_bytes),
-        scope,
-    )
-    .await?;
-    outbound.snapshots.sort_unstable_by(|left, right| {
-        let (
-            SyncKey::Row {
-                table: left_table, ..
-            },
-            SyncKey::Row {
-                table: right_table, ..
-            },
-        ) = (&left.key, &right.key);
-        catalog_order(left_table)
-            .cmp(&catalog_order(right_table))
-            .then_with(|| left.key.cmp(&right.key))
-    });
-    // Preserve each codec inventory's dependency order within its row.
-    outbound.changes.sort_by(|left, right| {
-        catalog_order(&left.table)
-            .cmp(&catalog_order(&right.table))
-            .then_with(|| left.table.cmp(&right.table))
-            .then_with(|| left.row.cmp(&right.row))
-    });
-    Ok(outbound)
-}
-
-async fn send_batches<T, U>(
-    transport: &mut T,
-    units: &[U],
-    batch_size: usize,
-    message: fn(Vec<U>) -> SyncMessage,
-) -> Result<(), SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-    U: serde::Serialize + Clone + MaybeSync,
-{
-    let header = serialized_size(&message(Vec::new()))
-        .map_err(|error| SyncError::Protocol(error.to_string()))?
-        - 1;
-    let sizes = units
-        .iter()
-        .map(|unit| serialized_size(unit).map_err(|error| SyncError::Protocol(error.to_string())))
-        .collect::<Result<Vec<_>, _>>()?;
-    let mut start = 0;
-    let mut bytes = 0;
-    for (index, size) in sizes.into_iter().enumerate() {
-        let count = index - start + 1;
-        let prefix =
-            serialized_size(&count).map_err(|error| SyncError::Protocol(error.to_string()))?;
-        if index > start
-            && (count > batch_size || header + prefix + bytes + size > MAX_MESSAGE_BYTES)
-        {
-            send_message(transport, &message(units[start..index].to_vec())).await?;
-            start = index;
-            bytes = 0;
-        }
-        bytes += size;
-    }
-    if start < units.len() {
-        send_message(transport, &message(units[start..].to_vec())).await?;
-    }
-    Ok(())
-}
-
-async fn send_outbound<T>(
-    transport: &mut T,
-    outbound: &Outbound,
-    batch_size: usize,
-) -> Result<TransferCount, SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    send_batches(
-        transport,
-        &outbound.snapshots,
-        batch_size,
-        SyncMessage::State,
-    )
-    .await?;
-    send_batches(
-        transport,
-        &outbound.changes,
-        batch_size,
-        SyncMessage::Changes,
-    )
-    .await?;
-    send_message(transport, &SyncMessage::Done).await?;
-    Ok(TransferCount {
-        snapshots: outbound.snapshots.len(),
-        changes: outbound.changes.len(),
-    })
-}
-
-async fn exchange_snapshot_requests<T>(
-    transport: &mut T,
-    role: SyncRole,
-    local: &[SyncSnapshotRequest],
-    budget: &mut ReceiveBudget,
-) -> Result<Vec<SyncSnapshotRequest>, SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    let message = SyncMessage::RequestSnapshots(local.to_vec());
-    match role {
-        SyncRole::Initiator => {
-            send_message(transport, &message).await?;
-            receive_snapshot_requests(transport, budget).await
-        }
-        SyncRole::Responder => {
-            let remote = receive_snapshot_requests(transport, budget).await?;
-            send_message(transport, &message).await?;
-            Ok(remote)
-        }
-    }
-}
-
-async fn receive_snapshot_requests<T>(
-    transport: &mut T,
-    budget: &mut ReceiveBudget,
-) -> Result<Vec<SyncSnapshotRequest>, SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    match budget.receive(transport).await? {
-        SyncMessage::RequestSnapshots(requests) => Ok(requests),
-        _ => Err(SyncError::UnexpectedMessage),
-    }
-}
-
-async fn recovery_snapshots<K, R>(
-    engine: &Engine<K, R>,
-    requests: Vec<SyncSnapshotRequest>,
-    max_bytes: usize,
-    scope: Option<&TableScope<'_>>,
-) -> Result<Vec<SyncStateUnit>, EngineError>
-where
-    K: Kernel,
-    R: SyncRowCodec,
-{
-    if requests.is_empty() {
-        return Ok(Vec::new());
-    }
-    for request in &requests {
-        if scope.is_some_and(|scope| {
-            !scope.permits(&SyncKey::Row {
-                table: request.table.clone(),
-                row: request.row,
-            })
-        }) {
-            return Err(EngineError::InvalidQuery(
-                "Recovery request outside table scope",
-            ));
-        }
-    }
-    let candidate_tables = scope.and_then(TableScope::candidate_tables);
-    let (snapshots, view) = engine
-        .read_transaction(|codec, transaction| {
-            Box::pin(async move {
-                let mut used_bytes = 0;
-                let mut snapshots = Vec::new();
-                for request in requests {
-                    let state = codec
-                        .export_state(
-                            transaction,
-                            &request.table,
-                            request.row,
-                            max_bytes.saturating_sub(used_bytes),
-                        )
-                        .await?
-                        .unwrap_or_default();
-                    let metadata = codec
-                        .export_metadata(transaction, &request.table, request.row)
-                        .await?;
-                    if !state.is_empty() || !metadata.is_empty() {
-                        let snapshot = SyncStateUnit::from_codec(
-                            codec,
-                            SyncKey::Row {
-                                table: request.table,
-                                row: request.row,
-                            },
-                            state,
-                            metadata,
-                        )?;
-                        used_bytes = account_engine_payload(
-                            used_bytes,
-                            state_unit_payload_size(&snapshot),
-                            max_bytes,
-                        )?;
-                        snapshots.push(snapshot);
-                    }
-                }
-                let candidates = snapshots.iter().map(|unit| unit.key.clone()).collect();
-                let view = read_candidate_view(
-                    codec,
-                    transaction,
-                    candidates,
-                    SyncValidationDirection::Outgoing,
-                    candidate_tables,
-                )
-                .await?;
-                Ok((snapshots, view))
-            })
-        })
-        .await?;
-    if let Some(scope) = scope {
-        scope.validate_candidates(view.as_ref())?;
-        for snapshot in &snapshots {
-            scope.clone().validate(engine, snapshot).await?;
-        }
-    }
-    Ok(snapshots)
-}
-
-async fn send_snapshots<T>(
-    transport: &mut T,
-    snapshots: &[SyncStateUnit],
-    batch_size: usize,
-) -> Result<usize, SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    send_batches(transport, snapshots, batch_size, SyncMessage::State).await?;
-    send_message(transport, &SyncMessage::Done).await?;
-    Ok(snapshots.len())
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "recovery receives, stages, and validates one remote history"
-)]
-async fn receive_recovery<K, R, T, F>(
-    engine: &Engine<K, R>,
-    transport: &mut T,
-    requested: &[SyncSnapshotRequest],
-    manifest: &SyncManifest,
-    config: &SessionConfig,
-    stage_factory: &F,
-    check: &mut Check<'_>,
-    mut scope: Option<&mut TableScope<'_>>,
-    budget: &mut ReceiveBudget,
-) -> Result<(usize, usize), SyncError<T::Error>>
-where
-    K: Kernel,
-    R: SyncRowCodec,
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-    F: SyncStageFactory,
-    F::Error: Display,
-    F::Stage: 'static,
-{
-    let mut stage = stage_factory
-        .create()
-        .await
-        .map_err(|error| SyncError::Staging(error.to_string()))?;
-    let mut remaining = requested.iter().cloned().collect::<BTreeSet<_>>();
-    let mut count = 0;
-    loop {
-        let message = budget.receive(transport).await?;
-        check_message_items(transport, &message, config.max_units_per_frame).await?;
-        match message {
-            SyncMessage::State(batch) => {
-                for snapshot in batch {
-                    if let Some(scope) = scope.as_deref_mut() {
-                        with_engine_abort(transport, scope.validate(engine, &snapshot).await)
-                            .await?;
-                    }
-                    if let Err(error) = consume_recovery_snapshot(&mut remaining, &snapshot) {
-                        let _ = send_message(
-                            transport,
-                            &SyncMessage::Abort(format!("{error} (recovery snapshot batch)")),
-                        )
-                        .now_or_never();
-                        return Err(error.into());
-                    }
-                    let record = postcard::to_allocvec(&SyncMessage::State(alloc::vec![snapshot]))
-                        .map_err(|error| SyncError::Protocol(error.to_string()))?;
-                    stage
-                        .append(record)
-                        .await
-                        .map_err(|error| SyncError::Staging(error.to_string()))?;
-                    count += 1;
-                }
-            }
-            SyncMessage::Done => break,
-            SyncMessage::Abort(reason) => return Err(SyncError::RemoteAbort(reason)),
-            _ => return Err(SyncError::UnexpectedMessage),
-        }
-    }
-    if let Err(error) = validate_recovery_complete(&remaining) {
-        let _ = send_message(
-            transport,
-            &SyncMessage::Abort(format!("{error} (recovery snapshot batch)")),
-        )
-        .now_or_never();
-        return Err(error.into());
-    }
-    if requested.is_empty() && count == 0 {
-        return Ok((0, 0));
-    }
-
-    stage
-        .finish()
-        .await
-        .map_err(|error| SyncError::Staging(error.to_string()))?;
-    while let Some(record) = stage
-        .next_record()
-        .await
-        .map_err(|error| SyncError::Staging(error.to_string()))?
-    {
-        let message: SyncMessage = postcard::from_bytes(&record)
-            .map_err(|error| SyncError::Protocol(error.to_string()))?;
-        let SyncMessage::State(snapshot) = message else {
-            return Err(SyncError::UnexpectedMessage);
-        };
-        if let Err(error) = Box::pin(apply_received_batch(
-            engine,
-            Arc::new(snapshot),
-            Arc::new(Vec::new()),
-            Some(manifest),
-            true,
-            scope.as_deref(),
-            check,
-        ))
-        .await
-        {
-            let reason = format!("{error} (recovery snapshot batch)");
-            let _ = send_message(transport, &SyncMessage::Abort(reason)).now_or_never();
-            return Err(error.into());
-        }
-    }
-
-    // A recovery snapshot is the sender's complete current row state. It includes
-    // the history needed by pending changes and supersedes their payloads.
-    Ok((count, 0))
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "catalog stages apply in one ordered transaction"
-)]
-async fn apply_catalog_stages<K, R, S>(
-    engine: &Engine<K, R>,
-    stages: Vec<S>,
-    manifest: &SyncManifest,
-    check: &mut Check<'_>,
-) -> Result<(), ApplyError>
-where
-    K: Kernel,
-    R: SyncRowCodec,
-    S: SyncStage + 'static,
-{
-    let tables = [
-        String::from(ENGINE_TABLES_STORAGE),
-        String::from(ENGINE_TABLE_FIELDS_STORAGE),
-        String::from(ENGINE_INDICES_STORAGE),
-        String::from(ENGINE_INDEX_FIELDS_STORAGE),
-    ];
-    let manifest = manifest.clone();
-    check_apply(check).await?;
-    sync_stage(|| {
-        engine.mutate_tables_with_commit(
-            &tables,
-            move |codec, transaction| {
-                sync_stage(|| async move {
-                    let mut mutations = MutationSummary::default();
-                    for (stage_index, mut stage) in stages.into_iter().enumerate() {
-                        while let Some(record) = stage
-                            .next_record()
-                            .await
-                            .map_err(|error| EngineError::custom(error.to_string()))?
-                        {
-                            let message: SyncMessage = postcard::from_bytes(&record)
-                                .map_err(|error| EngineError::custom(error.to_string()))?;
-                            match message {
-                                SyncMessage::State(units) => {
-                                    for unit in units {
-                                        validate_row_addresses(from_ref(&unit), &[])?;
-                                        validate_state_batch(codec, from_ref(&unit))?;
-                                        let SyncKey::Row { table, .. } = &unit.key;
-                                        if catalog_order(table)
-                                            != u8::try_from(stage_index % 4)
-                                                .expect("four catalog stages")
-                                        {
-                                            return Err(EngineError::custom(
-                                                "Staged catalog state has an invalid apply order",
-                                            ));
-                                        }
-                                        merge_snapshot(codec, transaction, &unit).await?;
-                                        mutations.record_table(table);
-                                    }
-                                }
-                                SyncMessage::Changes(changes) => {
-                                    validate_row_addresses(&[], &changes)?;
-                                    let mut grouped = BTreeMap::<
-                                        (String, Uuid),
-                                        Vec<&SyncIncrementalChange>,
-                                    >::new();
-                                    for change in &changes {
-                                        if catalog_order(&change.table)
-                                            != u8::try_from(stage_index % 4)
-                                                .expect("four catalog stages")
-                                        {
-                                            return Err(EngineError::custom(
-                                                "Staged catalog change has an invalid apply order",
-                                            ));
-                                        }
-                                        grouped
-                                            .entry((change.table.clone(), change.row))
-                                            .or_default()
-                                            .push(change);
-                                    }
-                                    for ((table, row), row_changes) in grouped {
-                                        merge_changes(
-                                            codec,
-                                            transaction,
-                                            &table,
-                                            row,
-                                            &row_changes,
-                                        )
-                                        .await?;
-                                        mutations.record_table(&table);
-                                    }
-                                }
-                                _ => {
-                                    return Err(EngineError::custom(
-                                        "Unexpected message in catalog stage",
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    sync_stage(|| validate_catalog(codec, transaction, &[], &[], Some(&manifest)))
-                        .await?;
-                    Ok(((), mutations))
-                })
-            },
-            |()| Ok(()),
-            |transaction| commit_apply(transaction, check),
-        )
-    })
-    .await
-}
-
-struct StagedDataApply {
-    snapshots: usize,
-    changes: usize,
-    requests: Vec<SyncSnapshotRequest>,
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "staged data applies snapshots and changes with consistent checks"
-)]
-async fn apply_staged_data<K, R, S>(
-    engine: &Engine<K, R>,
-    stage: &mut S,
-    manifest: &SyncManifest,
-    snapshots: bool,
-    scope: Option<&TableScope<'_>>,
-    check: &mut Check<'_>,
-) -> Result<StagedDataApply, ApplyError>
-where
-    K: Kernel,
-    R: SyncRowCodec,
-    S: SyncStage,
-{
-    let mut applied = StagedDataApply {
-        snapshots: 0,
-        changes: 0,
-        requests: Vec::new(),
-    };
-    let mut pending_snapshots = Vec::new();
-    let mut pending_snapshot_bytes = 0_usize;
-    let mut pending_changes = Vec::new();
-    let mut pending_change_bytes = 0_usize;
-    while let Some(record) = stage
-        .next_record()
-        .await
-        .map_err(|error| EngineError::custom(error.to_string()))?
-    {
-        let message: SyncMessage = postcard::from_bytes(&record)
-            .map_err(|error| EngineError::custom(error.to_string()))?;
-        match (snapshots, message) {
-            (true, SyncMessage::State(units)) => {
-                if units.is_empty() {
-                    return Err(EngineError::custom("Empty state record in data stage").into());
-                }
-                for unit in units {
-                    let bytes = sync_state_unit_estimate(&unit);
-                    if bytes > MAX_APPLY_BATCH_BYTES {
-                        return Err(EngineError::custom(format!(
-                            "MaybeSync row batch is {bytes} bytes, exceeds {MAX_APPLY_BATCH_BYTES} bytes"
-                        ))
-                        .into());
-                    }
-                    if !pending_snapshots.is_empty()
-                        && pending_snapshot_bytes.saturating_add(bytes) > MAX_APPLY_BATCH_BYTES
-                    {
-                        let completed = apply_staged_snapshot_batch(
-                            engine,
-                            manifest,
-                            take(&mut pending_snapshots),
-                            scope,
-                            check,
-                        )
-                        .await?;
-                        merge_staged_apply(&mut applied, completed);
-                        pending_snapshot_bytes = 0;
-                    }
-                    pending_snapshot_bytes = pending_snapshot_bytes.saturating_add(bytes);
-                    pending_snapshots.push(unit);
-                }
-            }
-            (false, SyncMessage::Changes(changes)) => {
-                let Some(first) = changes.first() else {
-                    return Err(EngineError::custom("Empty change record in data stage").into());
-                };
-                if changes
-                    .iter()
-                    .any(|change| change.table != first.table || change.row != first.row)
-                {
-                    return Err(EngineError::custom(
-                        "Change record in data stage spans multiple rows",
-                    )
-                    .into());
-                }
-                let bytes = changes.iter().fold(0_usize, |total, change| {
-                    total.saturating_add(sync_incremental_change_estimate(change))
-                });
-                if bytes > MAX_APPLY_BATCH_BYTES {
-                    return Err(EngineError::custom(format!(
-                        "MaybeSync row batch is {bytes} bytes, exceeds {MAX_APPLY_BATCH_BYTES} bytes"
-                    ))
-                    .into());
-                }
-                if !pending_changes.is_empty()
-                    && pending_change_bytes.saturating_add(bytes) > MAX_APPLY_BATCH_BYTES
-                {
-                    let completed = apply_staged_change_batch(
-                        engine,
-                        manifest,
-                        take(&mut pending_changes),
-                        scope,
-                        check,
-                    )
-                    .await?;
-                    merge_staged_apply(&mut applied, completed);
-                    pending_change_bytes = 0;
-                }
-                pending_change_bytes = pending_change_bytes.saturating_add(bytes);
-                pending_changes.extend(changes);
-            }
-            _ => return Err(EngineError::custom("Unexpected message in data stage").into()),
-        }
-    }
-    if !pending_snapshots.is_empty() {
-        let completed = apply_staged_snapshot_batch(
-            engine,
-            manifest,
-            take(&mut pending_snapshots),
-            scope,
-            check,
-        )
-        .await?;
-        merge_staged_apply(&mut applied, completed);
-    }
-    if !pending_changes.is_empty() {
-        let completed =
-            apply_staged_change_batch(engine, manifest, take(&mut pending_changes), scope, check)
-                .await?;
-        merge_staged_apply(&mut applied, completed);
-    }
-    Ok(applied)
-}
-
-fn merge_staged_apply(target: &mut StagedDataApply, source: StagedDataApply) {
-    target.snapshots = target.snapshots.saturating_add(source.snapshots);
-    target.changes = target.changes.saturating_add(source.changes);
-    for request in source.requests {
-        if !target
-            .requests
-            .iter()
-            .any(|existing| existing.table == request.table && existing.row == request.row)
-        {
-            target.requests.push(request);
-        }
-    }
-}
-
-async fn apply_staged_snapshot_batch<K, R>(
-    engine: &Engine<K, R>,
-    manifest: &SyncManifest,
-    units: Vec<SyncStateUnit>,
-    scope: Option<&TableScope<'_>>,
-    check: &mut Check<'_>,
-) -> Result<StagedDataApply, ApplyError>
-where
-    K: Kernel,
-    R: SyncRowCodec,
-{
-    let count = units.len();
-    let units = Arc::new(units);
-    match Box::pin(apply_received_batch(
-        engine,
-        Arc::clone(&units),
-        Arc::new(Vec::new()),
-        Some(manifest),
-        true,
-        scope,
-        check,
-    ))
-    .await
-    {
-        Ok(()) => Ok(StagedDataApply {
-            snapshots: count,
-            changes: 0,
-            requests: Vec::new(),
-        }),
-        Err(ApplyError::Engine(EngineError::SyncDependencyUnavailable)) => {
-            let units = Arc::try_unwrap(units).unwrap_or_else(|shared| shared.as_ref().clone());
-            let mut rows = BTreeMap::<(String, Uuid), Vec<SyncStateUnit>>::new();
-            for unit in units {
-                let SyncKey::Row { table, row } = &unit.key;
-                rows.entry((table.clone(), *row)).or_default().push(unit);
-            }
-            let mut applied = StagedDataApply {
-                snapshots: 0,
-                changes: 0,
-                requests: Vec::new(),
-            };
-            for (_, units) in rows {
-                let request = snapshot_request(&units[0]);
-                let count = units.len();
-                match Box::pin(apply_received_batch(
-                    engine,
-                    Arc::new(units),
-                    Arc::new(Vec::new()),
-                    Some(manifest),
-                    true,
-                    scope,
-                    check,
-                ))
-                .await
-                {
-                    Ok(()) => applied.snapshots += count,
-                    Err(ApplyError::Engine(EngineError::SyncDependencyUnavailable)) => {
-                        applied.requests.push(request);
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok(applied)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-async fn apply_staged_change_batch<K, R>(
-    engine: &Engine<K, R>,
-    manifest: &SyncManifest,
-    changes: Vec<SyncIncrementalChange>,
-    scope: Option<&TableScope<'_>>,
-    check: &mut Check<'_>,
-) -> Result<StagedDataApply, ApplyError>
-where
-    K: Kernel,
-    R: SyncRowCodec,
-{
-    let count = changes.len();
-    let changes = Arc::new(changes);
-    match Box::pin(apply_received_batch(
-        engine,
-        Arc::new(Vec::new()),
-        Arc::clone(&changes),
-        Some(manifest),
-        true,
-        scope,
-        check,
-    ))
-    .await
-    {
-        Ok(()) => Ok(StagedDataApply {
-            snapshots: 0,
-            changes: count,
-            requests: Vec::new(),
-        }),
-        Err(ApplyError::Engine(EngineError::SyncDependencyUnavailable)) => {
-            let changes = Arc::try_unwrap(changes).unwrap_or_else(|shared| shared.as_ref().clone());
-            let mut rows = BTreeMap::<(String, Uuid), Vec<SyncIncrementalChange>>::new();
-            for change in changes {
-                rows.entry((change.table.clone(), change.row))
-                    .or_default()
-                    .push(change);
-            }
-            let mut applied = StagedDataApply {
-                snapshots: 0,
-                changes: 0,
-                requests: Vec::new(),
-            };
-            for ((table, row), changes) in rows {
-                let request = SyncSnapshotRequest { table, row };
-                let count = changes.len();
-                match Box::pin(apply_received_batch(
-                    engine,
-                    Arc::new(Vec::new()),
-                    Arc::new(changes),
-                    Some(manifest),
-                    true,
-                    scope,
-                    check,
-                ))
-                .await
-                {
-                    Ok(()) => applied.changes += count,
-                    Err(ApplyError::Engine(EngineError::SyncDependencyUnavailable)) => {
-                        applied.requests.push(request);
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-            Ok(applied)
-        }
-        Err(error) => Err(error),
-    }
-}
-
-fn snapshot_request(unit: &SyncStateUnit) -> SyncSnapshotRequest {
-    match &unit.key {
-        SyncKey::Row { table, row } => SyncSnapshotRequest {
-            table: table.clone(),
-            row: *row,
-        },
-    }
-}
-
-#[allow(
-    clippy::too_many_lines,
-    reason = "outbound reception owns staging, ordering, and completion checks"
-)]
-async fn receive_outbound<K, R, T, F>(
-    engine: &Engine<K, R>,
-    transport: &mut T,
-    manifest: &SyncManifest,
-    config: &SessionConfig,
-    stage_factory: &F,
-    check: &mut Check<'_>,
-    mut scope: Option<&mut TableScope<'_>>,
-    budget: &mut ReceiveBudget,
-) -> Result<Received, SyncError<T::Error>>
-where
-    K: Kernel,
-    R: SyncRowCodec,
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-    F: SyncStageFactory,
-    F::Error: Display,
-    F::Stage: 'static,
-{
-    let mut count = Received {
-        snapshots: 0,
-        changes: 0,
-        requests: Vec::new(),
-    };
-    let mut catalog_stages = Vec::with_capacity(8);
-    for _ in 0..8 {
-        catalog_stages.push(
-            stage_factory
-                .create()
-                .await
-                .map_err(|error| SyncError::Staging(error.to_string()))?,
-        );
-    }
-    let mut catalog_snapshots = 0;
-    let mut catalog_changes = 0;
-    let mut data_snapshot_stage = stage_factory
-        .create()
-        .await
-        .map_err(|error| SyncError::Staging(error.to_string()))?;
-    let mut data_change_stage = stage_factory
-        .create()
-        .await
-        .map_err(|error| SyncError::Staging(error.to_string()))?;
-
-    let mut current_changes: Vec<SyncIncrementalChange> = Vec::new();
-    let mut current_change_bytes = 0usize;
-    let mut current_change_key: Option<(String, Uuid)> = None;
-    let mut previous_change_key: Option<(String, Uuid)> = None;
-    let mut current_change_ids = BTreeSet::new();
-    loop {
-        let message = budget.receive(transport).await?;
-        check_message_items(transport, &message, config.max_units_per_frame).await?;
-        match message {
-            SyncMessage::State(batch) => {
-                for unit in batch {
-                    if let Some(scope) = scope.as_deref_mut() {
-                        with_engine_abort(transport, scope.validate(engine, &unit).await).await?;
-                    }
-                    let SyncKey::Row { table, .. } = &unit.key;
-                    let order = catalog_order(table);
-                    if order < 4 {
-                        let record = postcard::to_allocvec(&SyncMessage::State(alloc::vec![unit]))
-                            .map_err(|error| SyncError::Protocol(error.to_string()))?;
-                        catalog_stages[order as usize]
-                            .append(record)
-                            .await
-                            .map_err(|error| SyncError::Staging(error.to_string()))?;
-                        catalog_snapshots += 1;
-                    } else {
-                        let record = postcard::to_allocvec(&SyncMessage::State(alloc::vec![unit]))
-                            .map_err(|error| SyncError::Protocol(error.to_string()))?;
-                        data_snapshot_stage
-                            .append(record)
-                            .await
-                            .map_err(|error| SyncError::Staging(error.to_string()))?;
-                    }
-                }
-            }
-            SyncMessage::Changes(batch) => {
-                for change in batch {
-                    if let Some(scope) = scope.as_deref_mut() {
-                        with_engine_abort(
-                            transport,
-                            scope
-                                .validate_payload(
-                                    engine,
-                                    &change.table,
-                                    change.row,
-                                    &change.payload,
-                                    &[],
-                                )
-                                .await,
-                        )
-                        .await?;
-                    }
-                    let order = catalog_order(&change.table);
-                    if order < 4 {
-                        let record =
-                            postcard::to_allocvec(&SyncMessage::Changes(alloc::vec![change]))
-                                .map_err(|error| SyncError::Protocol(error.to_string()))?;
-                        catalog_stages[4 + order as usize]
-                            .append(record)
-                            .await
-                            .map_err(|error| SyncError::Staging(error.to_string()))?;
-                        catalog_changes += 1;
-                    } else {
-                        let key = (change.table.clone(), change.row);
-                        if current_change_key
-                            .as_ref()
-                            .is_some_and(|current| current != &key)
-                        {
-                            let record = postcard::to_allocvec(&SyncMessage::Changes(take(
-                                &mut current_changes,
-                            )))
-                            .map_err(|error| SyncError::Protocol(error.to_string()))?;
-                            data_change_stage
-                                .append(record)
-                                .await
-                                .map_err(|error| SyncError::Staging(error.to_string()))?;
-                            current_change_bytes = 0;
-                            previous_change_key = current_change_key.take();
-                            current_change_ids.clear();
-                        }
-                        if current_change_key.is_none() {
-                            if previous_change_key
-                                .as_ref()
-                                .is_some_and(|previous| previous >= &key)
-                            {
-                                return Err(SyncError::Protocol(String::from(
-                                    "incremental changes are not ordered by row",
-                                )));
-                            }
-                            current_change_key = Some(key);
-                        }
-                        if !current_change_ids.insert(change.id.clone()) {
-                            return Err(SyncError::Protocol(String::from(
-                                "duplicate row change ID",
-                            )));
-                        }
-                        let change_bytes = incremental_change_estimate(&change);
-                        current_change_bytes = current_change_bytes.saturating_add(change_bytes);
-                        if current_change_bytes > MAX_APPLY_BATCH_BYTES {
-                            return Err(SyncError::SessionTooLarge {
-                                size: current_change_bytes,
-                                max: MAX_APPLY_BATCH_BYTES,
-                            });
-                        }
-                        current_changes.push(change);
-                    }
-                }
-            }
-            SyncMessage::Done => {
-                if !current_changes.is_empty() {
-                    let record = postcard::to_allocvec(&SyncMessage::Changes(current_changes))
-                        .map_err(|error| SyncError::Protocol(error.to_string()))?;
-                    data_change_stage
-                        .append(record)
-                        .await
-                        .map_err(|error| SyncError::Staging(error.to_string()))?;
-                }
-                for stage in &mut catalog_stages {
-                    stage
-                        .finish()
-                        .await
-                        .map_err(|error| SyncError::Staging(error.to_string()))?;
-                }
-                data_snapshot_stage
-                    .finish()
-                    .await
-                    .map_err(|error| SyncError::Staging(error.to_string()))?;
-                data_change_stage
-                    .finish()
-                    .await
-                    .map_err(|error| SyncError::Staging(error.to_string()))?;
-                if (catalog_snapshots > 0 || catalog_changes > 0)
-                    && let Err(error) =
-                        sync_stage(|| apply_catalog_stages(engine, catalog_stages, manifest, check))
-                            .await
-                {
-                    return abort(transport, error, "catalog batch").await;
-                }
-                let staged_snapshots = match apply_staged_data(
-                    engine,
-                    &mut data_snapshot_stage,
-                    manifest,
-                    true,
-                    scope.as_deref(),
-                    check,
-                )
-                .await
-                {
-                    Ok(applied) => applied,
-                    Err(error) => {
-                        return abort(transport, error, "data state batch").await;
-                    }
-                };
-                count.snapshots = catalog_snapshots + staged_snapshots.snapshots;
-                count.requests.extend(staged_snapshots.requests);
-
-                let staged_changes = match apply_staged_data(
-                    engine,
-                    &mut data_change_stage,
-                    manifest,
-                    false,
-                    scope.as_deref(),
-                    check,
-                )
-                .await
-                {
-                    Ok(applied) => applied,
-                    Err(error) => {
-                        return abort(transport, error, "data change batch").await;
-                    }
-                };
-                count.changes = catalog_changes + staged_changes.changes;
-                count.requests.extend(staged_changes.requests);
-
-                count.requests.sort_unstable();
-                count.requests.dedup();
-                return Ok(count);
-            }
-            SyncMessage::Abort(reason) => return Err(SyncError::RemoteAbort(reason)),
-            SyncMessage::Selection { .. }
-            | SyncMessage::Hello(_)
-            | SyncMessage::Manifest(_)
-            | SyncMessage::ManifestEnd
-            | SyncMessage::Inventory(_)
-            | SyncMessage::RequestSnapshots(_) => {
-                return Err(SyncError::UnexpectedMessage);
-            }
-        }
-    }
-}
-
-fn abort<T>(
-    transport: &mut T,
-    error: ApplyError,
-    context: &str,
-) -> impl Future<Output = Result<Received, SyncError<T::Error>>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    let reason = format!("{error} ({context})");
-    let _ = send_message(transport, &SyncMessage::Abort(reason)).now_or_never();
-    ready(Err(error.into()))
-}
-
-async fn exchange_hello<T>(
-    transport: &mut T,
-    role: SyncRole,
-    budget: &mut ReceiveBudget,
-) -> Result<(), SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    let hello = SyncMessage::Hello(SyncHello {
-        protocol_version: PROTOCOL_VERSION,
-        manifest: SyncManifest::default(),
-    });
-    match role {
-        SyncRole::Initiator => {
-            send_message(transport, &hello).await?;
-            validate_hello(budget.receive(transport).await?)
-        }
-        SyncRole::Responder => {
-            validate_hello(budget.receive(transport).await?)?;
-            send_message(transport, &hello).await
-        }
-    }
-}
-
-fn validate_hello<E>(message: SyncMessage) -> Result<(), SyncError<E>> {
-    let SyncMessage::Hello(hello) = message else {
-        if let SyncMessage::Abort(reason) = message {
-            return Err(SyncError::RemoteAbort(reason));
-        }
-        return Err(SyncError::UnexpectedMessage);
-    };
-    if hello.protocol_version != PROTOCOL_VERSION {
-        return Err(SyncError::IncompatibleProtocol(hello.protocol_version));
-    }
-    Ok(())
-}
-
-async fn exchange_manifest_value<T>(
-    transport: &mut T,
-    role: SyncRole,
-    manifest: SyncManifest,
-    max_units_per_frame: usize,
-    budget: &mut ReceiveBudget,
-) -> Result<SyncManifest, SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    match role {
-        SyncRole::Initiator => {
-            send_manifest(transport, &manifest, max_units_per_frame).await?;
-            receive_manifest(transport, max_units_per_frame, budget).await
-        }
-        SyncRole::Responder => {
-            let remote = receive_manifest(transport, max_units_per_frame, budget).await?;
-            send_manifest(transport, &manifest, max_units_per_frame).await?;
-            Ok(remote)
-        }
-    }
-}
-
-async fn send_manifest<T>(
-    transport: &mut T,
-    manifest: &SyncManifest,
-    max_units_per_frame: usize,
-) -> Result<(), SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    send_batches(
-        transport,
-        &manifest.entries,
-        max_units_per_frame,
-        |entries| SyncMessage::Manifest(SyncManifest { entries }),
-    )
-    .await?;
-    send_message(transport, &SyncMessage::ManifestEnd).await
-}
-
-async fn receive_manifest<T>(
-    transport: &mut T,
-    max_units_per_frame: usize,
-    budget: &mut ReceiveBudget,
-) -> Result<SyncManifest, SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    let mut manifest = SyncManifest::default();
-    loop {
-        let message = budget.receive(transport).await?;
-        check_message_items(transport, &message, max_units_per_frame).await?;
-        match message {
-            SyncMessage::Manifest(batch) => {
-                if batch.entries.is_empty() {
-                    return Err(SyncError::Protocol("empty manifest batch".into()));
-                }
-                validate_manifest_row_addresses(&batch)?;
-                for (key, digest) in batch.entries {
-                    if manifest
-                        .entries
-                        .last()
-                        .is_some_and(|(last, _)| last >= &key)
-                    {
-                        return Err(SyncError::Protocol("manifest keys must increase".into()));
-                    }
-                    manifest.entries.push((key, digest));
-                }
-            }
-            SyncMessage::ManifestEnd => return Ok(manifest),
-            SyncMessage::Abort(reason) => return Err(SyncError::RemoteAbort(reason)),
-            _ => return Err(SyncError::UnexpectedMessage),
-        }
-    }
-}
-
-fn with_engine_abort<T, O>(
-    transport: &mut T,
-    result: Result<O, EngineError>,
-) -> impl Future<Output = Result<O, SyncError<T::Error>>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    ready(match result {
-        Ok(output) => Ok(output),
-        Err(error) => {
-            let _ = send_message(transport, &SyncMessage::Abort(error.to_string())).now_or_never();
-            Err(error.into())
-        }
-    })
-}
-
-const fn incremental_change_estimate(change: &SyncIncrementalChange) -> usize {
-    let identity_bytes = change.row.as_bytes().len();
-    size_of::<SyncIncrementalChange>()
-        .saturating_add(change.table.len())
-        .saturating_add(identity_bytes)
-        .saturating_add(change.id.0.len())
-        .saturating_add(change.payload.len())
-}
-
-const fn state_unit_payload_size(unit: &SyncStateUnit) -> usize {
-    let SyncKey::Row { table, row } = &unit.key;
-    unit.state
-        .len()
-        .saturating_add(unit.metadata.len())
-        .saturating_add(table.len())
-        .saturating_add(row.as_bytes().len())
-        .saturating_add(64)
 }
 
 fn account_engine_payload(used: usize, incoming: usize, max: usize) -> Result<usize, EngineError> {
@@ -4052,1050 +6227,542 @@ fn account_engine_payload(used: usize, incoming: usize, max: usize) -> Result<us
     }
 }
 
-fn retained_message_bytes(message: &SyncMessage) -> usize {
-    fn keys_bytes<'a>(keys: impl Iterator<Item = &'a SyncKey>) -> usize {
-        keys.fold(0usize, |used, SyncKey::Row { table, .. }| {
-            used.saturating_add(table.capacity())
-        })
-    }
-
-    fn manifest_bytes(manifest: &SyncManifest) -> usize {
-        manifest
-            .entries
-            .capacity()
-            .saturating_mul(size_of::<(SyncKey, crate::StateDigest)>())
-            .saturating_add(keys_bytes(manifest.entries.iter().map(|(key, _)| key)))
-    }
-
-    match message {
-        SyncMessage::Hello(hello) => manifest_bytes(&hello.manifest),
-        SyncMessage::Manifest(manifest) => manifest_bytes(manifest),
-        SyncMessage::Selection {
-            selection: SyncSelection::Selected { tables, rows },
-            ..
-        } => tables
-            .capacity()
-            .saturating_mul(size_of::<String>())
-            .saturating_add(rows.capacity().saturating_mul(size_of::<SyncKey>()))
-            .saturating_add(
-                tables
-                    .iter()
-                    .fold(0usize, |used, table| used.saturating_add(table.capacity())),
-            )
-            .saturating_add(keys_bytes(rows.iter())),
-        SyncMessage::Abort(reason) => reason.capacity(),
-        SyncMessage::State(units) => units.iter().fold(0usize, |used, unit| {
-            let SyncKey::Row { table, row } = &unit.key;
-            used.saturating_add(size_of::<SyncStateUnit>())
-                .saturating_add(
-                    unit.state
-                        .len()
-                        .saturating_add(unit.metadata.len())
-                        .saturating_add(table.len())
-                        .saturating_add(row.as_bytes().len())
-                        .saturating_mul(2),
-                )
-                .saturating_add(128)
-        }),
-        SyncMessage::Changes(changes) => changes.iter().fold(0usize, |used, change| {
-            used.saturating_add(size_of::<SyncIncrementalChange>())
-                .saturating_add(
-                    change
-                        .table
-                        .len()
-                        .saturating_add(change.row.as_bytes().len())
-                        .saturating_add(change.id.0.len())
-                        .saturating_add(change.payload.len())
-                        .saturating_mul(2),
-                )
-                .saturating_add(128)
-        }),
-        SyncMessage::RequestSnapshots(requests) => requests.iter().fold(0usize, |used, request| {
-            used.saturating_add(size_of::<SyncSnapshotRequest>())
-                .saturating_add(
-                    request
-                        .table
-                        .len()
-                        .saturating_add(request.row.as_bytes().len()),
-                )
-                .saturating_add(128)
-        }),
-        SyncMessage::Inventory(inventories) => {
-            inventories.iter().fold(0usize, |used, inventory| {
-                used.saturating_add(size_of::<SyncRowInventory>())
-                    .saturating_add(inventory.table.len())
-                    .saturating_add(inventory.row.as_bytes().len())
-                    .saturating_add(size_of::<engine::DocumentDigest>())
-                    .saturating_add(
-                        inventory
-                            .changes
-                            .iter()
-                            .fold(0usize, |bytes, id| bytes.saturating_add(id.0.len())),
-                    )
-                    .saturating_add(128)
-            })
-        }
-        _ => 0,
-    }
-}
-
-struct ReceiveBudget {
-    used: usize,
-    max: usize,
-}
-
-impl ReceiveBudget {
-    const fn new(config: &SessionConfig) -> Self {
-        Self {
-            used: 0,
-            max: config.max_session_bytes,
-        }
-    }
-
-    async fn receive<T>(&mut self, transport: &mut T) -> Result<SyncMessage, SyncError<T::Error>>
-    where
-        T: SyncTransport + MaybeSend,
-        T::Error: Display + MaybeSend,
-    {
-        let frame = receive_frame(transport).await?;
-        self.used = account_message(transport, self.used, frame.len(), 0, self.max).await?;
-        let message = decode_message(&frame)?;
-        self.used = account_message(
-            transport,
-            self.used,
-            0,
-            retained_message_bytes(&message),
-            self.max,
-        )
-        .await?;
-        Ok(message)
-    }
-}
-
-fn account_message<T>(
-    transport: &mut T,
-    used: usize,
-    message_bytes: usize,
-    retained_bytes: usize,
-    max: usize,
-) -> impl Future<Output = Result<usize, SyncError<T::Error>>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    let size = used
-        .saturating_add(message_bytes)
-        .saturating_add(retained_bytes);
-    ready(if size > max {
-        let error = SyncError::SessionTooLarge { size, max };
-        let _ = send_message(transport, &SyncMessage::Abort(error.to_string())).now_or_never();
-        Err(error)
-    } else {
-        Ok(size)
-    })
-}
-
-async fn send_message<T>(
-    transport: &mut T,
-    message: &SyncMessage,
-) -> Result<(), SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    let size = serialized_size(message).map_err(|error| SyncError::Protocol(error.to_string()))?;
-    if size > MAX_MESSAGE_BYTES {
-        let error = SyncError::MessageTooLarge {
-            size,
-            max: MAX_MESSAGE_BYTES,
-        };
-        if let Ok(abort) = postcard::to_allocvec(&SyncMessage::Abort(error.to_string())) {
-            let _ = transport.send(abort).now_or_never();
-        }
-        return Err(error);
-    }
-    let frame =
-        postcard::to_allocvec(message).map_err(|error| SyncError::Protocol(error.to_string()))?;
-    transport.send(frame).await.map_err(SyncError::Transport)
-}
-
-async fn receive_frame<T>(transport: &mut T) -> Result<Vec<u8>, SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    let frame = transport.receive().await.map_err(SyncError::Transport)?;
-    if frame.len() > MAX_MESSAGE_BYTES {
-        return Err(SyncError::MessageTooLarge {
-            size: frame.len(),
-            max: MAX_MESSAGE_BYTES,
-        });
-    }
-    Ok(frame)
-}
-
-fn decode_message<E>(frame: &[u8]) -> Result<SyncMessage, SyncError<E>> {
-    let (message, rest) =
-        postcard::take_from_bytes(frame).map_err(|error| SyncError::Protocol(error.to_string()))?;
-    if !rest.is_empty() {
-        return Err(SyncError::Protocol("trailing bytes in sync message".into()));
-    }
-    Ok(message)
-}
-
-#[cfg(test)]
-async fn receive_message<T>(transport: &mut T) -> Result<(SyncMessage, usize), SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    let frame = receive_frame(transport).await?;
-    Ok((decode_message(&frame)?, frame.len()))
-}
-
-fn check_message_items<T>(
-    transport: &mut T,
-    message: &SyncMessage,
-    max: usize,
-) -> impl Future<Output = Result<(), SyncError<T::Error>>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    let count = match message {
-        SyncMessage::Manifest(manifest) => manifest.entries.len(),
-        SyncMessage::Inventory(items) => items.len(),
-        SyncMessage::State(items) => items.len(),
-        SyncMessage::Changes(items) => items.len(),
-        _ => 0,
-    };
-    ready(if count > max {
-        let error = SyncError::MessageTooManyItems { count, max };
-        let _ = send_message(transport, &SyncMessage::Abort(error.to_string())).now_or_never();
-        Err(error)
-    } else {
-        Ok(())
-    })
-}
-
 #[cfg(test)]
 #[path = "../tests/support/mod.rs"]
 mod test_support;
 
 #[cfg(test)]
 mod tests {
-    use alloc::{
-        boxed::Box,
-        collections::{BTreeMap, BTreeSet},
-        string::String,
-        sync::Arc,
-        vec,
-        vec::Vec,
-    };
+    use alloc::{boxed::Box, string::String, vec, vec::Vec};
+    use core::future::ready;
 
-    use core::{
-        future::ready,
-        slice::from_ref,
-        sync::atomic::{AtomicUsize, Ordering},
-    };
     use engine::{
-        ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE, ENGINE_TABLE_FIELDS_STORAGE,
-        ENGINE_TABLES_STORAGE, Uuid,
-    };
-    use futures::TryStreamExt;
-    use futures::executor::block_on;
-    use postcard::experimental::serialized_size;
-
-    use super::test_support::TestCodec;
-    use super::{
-        DEFAULT_MAX_SESSION_BYTES, MAX_MESSAGE_BYTES, Outbound, SyncError, account_message,
-        apply_received_batch, build_outbound, catalog_order, consume_recovery_snapshot,
-        inventory_for, receive_message, retained_message_bytes, send_inventory, send_message,
-        send_outbound, send_snapshots, synchronize_pull_snapshot, validate_hello,
-        validate_recovery_complete, validate_state_batch,
-    };
-    use crate::SyncIncrementalChange;
-    use crate::{
-        PROTOCOL_VERSION, StateDigest, SyncChangeId, SyncHello, SyncKey, SyncManifest, SyncMessage,
-        SyncRowInventory, SyncSnapshotRequest, SyncStateUnit, SyncTransport,
-    };
-    use engine::{
-        DocumentSummary, Engine, EngineResult, InMemoryKernel, Kernel, RowCodec, RowReconciler,
+        DocumentChangeId, DocumentDigest, Engine, EngineResult, InMemoryKernel, Kernel,
+        ReadTransaction, RowCatalog, RowCodec, RowReconciler, RowSyncSummary, Uuid,
         WriteTransaction,
     };
+    use futures::{
+        SinkExt, Stream, StreamExt,
+        channel::mpsc::{Receiver, Sender, UnboundedReceiver, UnboundedSender, channel, unbounded},
+        executor::block_on,
+        join,
+        stream::empty as empty_stream,
+    };
+    use platform::BoxFuture;
+
+    use super::{
+        SessionConfig, SyncError, SyncHello, SyncMessage, SyncRole, SyncSelection, SyncTransport,
+        exchange_hello, synchronize, synchronize_pull_pinned,
+        synchronize_selected_with_stage_factory_checked,
+    };
+    use crate::{
+        MemorySyncStageFactory, PROTOCOL_VERSION, SelectionMode, SyncReceiver, SyncSender,
+        decode_frame, encode_frame,
+    };
 
     #[derive(Default)]
-    struct Transport {
-        inbound: Option<Vec<u8>>,
-        outbound: Option<Vec<u8>>,
-    }
-
-    impl SyncTransport for Transport {
-        type Error = &'static str;
-
-        fn receive(&mut self) -> impl Future<Output = Result<Vec<u8>, Self::Error>> + Send {
-            ready(self.inbound.take().ok_or("no inbound frame"))
-        }
-
-        fn send(&mut self, frame: Vec<u8>) -> impl Future<Output = Result<(), Self::Error>> + Send {
-            self.outbound = Some(frame);
-            ready(Ok(()))
-        }
-    }
-
-    #[derive(Default)]
-    struct RecordingTransport {
-        frames: Vec<Vec<u8>>,
-    }
-
-    impl SyncTransport for RecordingTransport {
-        type Error = &'static str;
-
-        fn receive(&mut self) -> impl Future<Output = Result<Vec<u8>, Self::Error>> + Send {
-            ready(Err("send-only transport"))
-        }
-
-        fn send(&mut self, frame: Vec<u8>) -> impl Future<Output = Result<(), Self::Error>> + Send {
-            assert!(frame.len() <= MAX_MESSAGE_BYTES);
-            self.frames.push(frame);
-            ready(Ok(()))
-        }
-    }
-
-    struct PullTransport {
+    struct VecTransport {
         inbound: Vec<Vec<u8>>,
-        frames: Vec<Vec<u8>>,
+        outbound: Vec<Vec<u8>>,
     }
 
-    impl SyncTransport for PullTransport {
+    impl SyncTransport for VecTransport {
         type Error = &'static str;
 
         fn receive(&mut self) -> impl Future<Output = Result<Vec<u8>, Self::Error>> + Send {
             ready(if self.inbound.is_empty() {
-                Err("no inbound frame")
+                Err("eof")
             } else {
                 Ok(self.inbound.remove(0))
             })
         }
 
         fn send(&mut self, frame: Vec<u8>) -> impl Future<Output = Result<(), Self::Error>> + Send {
-            self.frames.push(frame);
+            self.outbound.push(frame);
             ready(Ok(()))
         }
     }
 
-    struct CountingKernel {
-        inner: InMemoryKernel,
-        reads: Arc<AtomicUsize>,
-    }
-
-    impl Kernel for CountingKernel {
-        type ReadTransaction = <InMemoryKernel as Kernel>::ReadTransaction;
-        type WriteTransaction = <InMemoryKernel as Kernel>::WriteTransaction;
-
-        async fn read_transaction(&self) -> EngineResult<Self::ReadTransaction> {
-            self.reads.fetch_add(1, Ordering::Relaxed);
-            self.inner.read_transaction().await
-        }
-
-        async fn write_transaction(&self) -> EngineResult<Self::WriteTransaction> {
-            self.inner.write_transaction().await
-        }
-    }
-
-    fn history(changes: Vec<SyncChangeId>) -> (SyncKey, DocumentSummary) {
-        let digest = TestCodec
-            .manifest_digest(b"history", b"")
-            .expect("synthetic digest");
-        (
-            SyncKey::Row {
-                table: "people".into(),
-                row: Uuid::from_bytes([1; 16]),
-            },
-            DocumentSummary {
-                digest,
-                metadata: Vec::new(),
-                changes,
-            },
-        )
-    }
-
-    fn unit(key: SyncKey, state: Vec<u8>, metadata: Vec<u8>) -> SyncStateUnit {
-        SyncStateUnit::from_codec(&TestCodec, key, state, metadata).expect("synthetic state unit")
-    }
-
-    fn row_inventory(
-        table: String,
-        row: Uuid,
-        changes: Vec<SyncChangeId>,
-        metadata: &[u8],
-    ) -> SyncRowInventory {
-        SyncRowInventory {
-            table,
-            row,
-            metadata_digest: engine::DocumentDigest::from_metadata(metadata),
-            changes,
-        }
-    }
-
     #[test]
-    fn outbound_and_recovery_split_on_bytes_and_preserve_order() {
+    fn rejects_v9_and_v11_protocol_versions() {
         block_on(async {
-            let snapshots = (0..3)
-                .map(|id| {
-                    unit(
-                        SyncKey::Row {
-                            table: "people".into(),
-                            row: Uuid::from_bytes([id; 16]),
-                        },
-                        vec![id; 600_000],
-                        Vec::new(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            let changes = (0..3)
-                .map(|id| crate::SyncIncrementalChange {
-                    table: "people".into(),
-                    row: Uuid::from_bytes([id; 16]),
-                    id: SyncChangeId(vec![id]),
-                    payload: vec![id; 600_000],
-                })
-                .collect::<Vec<_>>();
-            let outbound = Outbound {
-                snapshots: snapshots.clone(),
-                changes: changes.clone(),
-            };
-            let mut transport = RecordingTransport::default();
-            let count = send_outbound(&mut transport, &outbound, 64)
-                .await
-                .expect("byte bounded transfer");
-            assert_eq!((count.snapshots, count.changes), (3, 3));
-            assert_eq!(transport.frames.len(), 7);
-            let mut actual_snapshots = Vec::new();
-            let mut actual_changes = Vec::new();
-            for frame in &transport.frames {
-                match postcard::from_bytes::<SyncMessage>(frame).expect("decode transfer") {
-                    SyncMessage::State(units) => actual_snapshots.extend(units),
-                    SyncMessage::Changes(units) => actual_changes.extend(units),
-                    SyncMessage::Done => {}
-                    other => panic!("unexpected message: {other:?}"),
-                }
-            }
-            assert_eq!(actual_snapshots, snapshots);
-            assert_eq!(actual_changes, changes);
-            let mut recovery = RecordingTransport::default();
-            assert_eq!(
-                send_snapshots(&mut recovery, &snapshots, 64)
-                    .await
-                    .expect("recovery transfer"),
-                3
-            );
-            assert_eq!(recovery.frames.len(), 4);
-        });
-    }
-
-    #[test]
-    fn pull_serves_the_captured_snapshot_without_reimport() {
-        block_on(async {
-            let unit = unit(
-                SyncKey::Row {
-                    table: String::from("people"),
-                    row: Uuid::now_v7(),
-                },
-                vec![4, 5, 6],
-                Vec::new(),
-            );
-            let inbound = [
-                SyncMessage::Hello(SyncHello {
+            for bad_version in [9u16, 11u16] {
+                let bad = SyncMessage::Hello(SyncHello {
+                    protocol_version: bad_version,
+                    max_frame_bytes: 4096,
+                    selection_mode: SelectionMode::All,
+                    resumable: false,
+                    cursor: None,
+                    catalog_digest: DocumentDigest([0; 32]),
+                });
+                let mut tx = VecTransport {
+                    inbound: vec![encode_frame(&bad).expect("encode bad hello")],
+                    outbound: Vec::new(),
+                };
+                let local = SyncHello {
                     protocol_version: PROTOCOL_VERSION,
-                    manifest: SyncManifest::default(),
-                }),
-                SyncMessage::ManifestEnd,
-                SyncMessage::Inventory(Vec::new()),
-                SyncMessage::Done,
-                SyncMessage::Done,
-                SyncMessage::RequestSnapshots(Vec::new()),
-                SyncMessage::Done,
-            ]
-            .into_iter()
-            .map(|message| postcard::to_allocvec(&message).expect("encode peer message"))
-            .collect();
-            let mut transport = PullTransport {
-                inbound,
-                frames: Vec::new(),
-            };
-            let result = synchronize_pull_snapshot(
-                vec![unit.clone()],
-                &mut transport,
-                &crate::SessionConfig::default(),
-            )
-            .await
-            .expect("serve captured snapshot");
-            assert_eq!(result.sent_snapshots, 1);
-            let messages = transport
-                .frames
-                .iter()
-                .map(|frame| postcard::from_bytes::<SyncMessage>(frame).expect("decode response"))
-                .collect::<Vec<_>>();
-            assert!(messages.iter().any(|message| {
-                matches!(message, SyncMessage::State(state) if state == from_ref(&unit))
-            }));
-        });
-    }
-
-    #[test]
-    fn outbound_respects_count_limit_and_rejects_oversized_single_unit() {
-        block_on(async {
-            let snapshot = unit(history(Vec::new()).0, vec![1], Vec::new());
-            let mut transport = RecordingTransport::default();
-            send_snapshots(&mut transport, &vec![snapshot.clone(); 3], 2)
-                .await
-                .expect("count bounded transfer");
-            assert_eq!(transport.frames.len(), 3);
-            let oversized = unit(snapshot.key, vec![0; MAX_MESSAGE_BYTES], Vec::new());
-            let mut transport = RecordingTransport::default();
-            assert!(matches!(
-                send_snapshots(&mut transport, &[oversized], 64).await,
-                Err(SyncError::MessageTooLarge { .. })
-            ));
-            assert_eq!(transport.frames.len(), 1);
-            assert!(matches!(
-                postcard::from_bytes::<SyncMessage>(&transport.frames[0]).expect("decode abort"),
-                SyncMessage::Abort(_)
-            ));
-        });
-    }
-
-    #[test]
-    fn inventories_span_frames_without_dropping_rows() {
-        let summaries = (0..4)
-            .map(|id| {
-                let (mut key, summary) = history(vec![SyncChangeId(vec![id; 400_000])]);
-                let SyncKey::Row { row, .. } = &mut key;
-                *row = Uuid::from_bytes([id; 16]);
-                (key, summary)
-            })
-            .collect::<Vec<_>>();
-        let manifest = SyncManifest::new(vec![(summaries[0].0.clone(), summaries[0].1.digest)]);
-        let inventory = inventory_for(&summaries, &manifest).expect("bounded inventory");
-        assert_eq!(inventory.len(), 3);
-        assert_eq!(inventory[0].key(), summaries[1].0);
-        assert_eq!(inventory[1].key(), summaries[2].0);
-        assert_eq!(inventory[2].key(), summaries[3].0);
-        block_on(async {
-            let mut transport = RecordingTransport::default();
-            send_inventory(&mut transport, &inventory, 64, DEFAULT_MAX_SESSION_BYTES)
-                .await
-                .expect("send complete inventory");
-            let mut received = Vec::new();
-            for frame in &transport.frames {
-                assert!(frame.len() <= MAX_MESSAGE_BYTES);
-                match postcard::from_bytes::<SyncMessage>(frame).expect("decode inventory") {
-                    SyncMessage::Inventory(items) => received.extend(items),
-                    SyncMessage::Done => {}
-                    other => panic!("unexpected inventory frame: {other:?}"),
-                }
-            }
-            assert_eq!(received, inventory);
-            assert!(transport.frames.len() > 2);
-        });
-        assert_eq!(
-            inventory_for(
-                &[history(vec![SyncChangeId(vec![0; MAX_MESSAGE_BYTES])])],
-                &SyncManifest::default()
-            )
-            .expect("oversized row uses snapshot"),
-            [] as [SyncRowInventory; 0]
-        );
-    }
-
-    #[test]
-    fn outbound_exports_missing_history_in_one_transaction_per_row() {
-        block_on(async {
-            let kernel = CountingKernel {
-                inner: InMemoryKernel::new(),
-                reads: Arc::new(AtomicUsize::new(0)),
-            };
-            let mut tx = kernel
-                .inner
-                .write_transaction()
-                .await
-                .expect("seed transaction");
-            tx.ensure_table("__test_changes")
-                .await
-                .expect("history table");
-            for id in [9, 2, 7] {
-                tx.put_bytes("__test_changes", vec![id], vec![id; 4])
+                    max_frame_bytes: 4096,
+                    selection_mode: SelectionMode::All,
+                    resumable: false,
+                    cursor: None,
+                    catalog_digest: DocumentDigest([0; 32]),
+                };
+                let mut budget = super::ReceiveBudget::new(&SessionConfig::default());
+                let err = exchange_hello(&mut tx, SyncRole::Responder, &local, &mut budget)
                     .await
-                    .expect("seed change");
+                    .expect_err("must reject legacy version");
+                assert!(matches!(err, SyncError::IncompatibleProtocol(v) if v == bad_version));
+                assert!(matches!(
+                    decode_frame(tx.outbound.last().expect("abort sent")).expect("decode abort"),
+                    SyncMessage::Abort(_)
+                ));
             }
-            tx.commit().await.expect("commit history");
-            let reads = Arc::clone(&kernel.reads);
-            let engine = Engine::new(kernel, TestCodec);
-            let (key, summary) = history(
-                [9, 2, 7, 1]
-                    .into_iter()
-                    .map(|id| SyncChangeId(vec![id]))
-                    .collect(),
-            );
-            let SyncKey::Row { table, row } = key.clone();
-            let remote = BTreeMap::from([(
-                key.clone(),
-                row_inventory(table, row, vec![SyncChangeId(vec![1])], b""),
-            )]);
-            let outbound = build_outbound(
-                &engine,
-                vec![(key, summary)],
-                &SyncManifest::default(),
-                remote,
-                DEFAULT_MAX_SESSION_BYTES,
-                None,
-            )
-            .await
-            .expect("export history");
-            assert_eq!(outbound.snapshots, [] as [SyncStateUnit; 0]);
-            assert_eq!(
-                outbound
-                    .changes
-                    .iter()
-                    .map(|change| change.id.0[0])
-                    .collect::<Vec<_>>(),
-                vec![9, 2, 7]
-            );
-            assert_eq!(reads.load(Ordering::Relaxed), 1);
         });
     }
 
     #[test]
-    fn unchanged_metadata_keeps_deltas_eligible() {
+    fn empty_selection_finishes_with_zero_stage_creations_and_minimal_wire() {
+        struct Chan {
+            tx: UnboundedSender<Vec<u8>>,
+            rx: UnboundedReceiver<Vec<u8>>,
+            sent_bytes: usize,
+        }
+        impl SyncTransport for Chan {
+            type Error = &'static str;
+            async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
+                self.rx.next().await.ok_or("eof")
+            }
+            fn send(
+                &mut self,
+                frame: Vec<u8>,
+            ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+                self.sent_bytes += frame.len();
+                ready(self.tx.unbounded_send(frame).map_err(|_error| "closed"))
+            }
+        }
         block_on(async {
-            let kernel = CountingKernel {
-                inner: InMemoryKernel::new(),
-                reads: Arc::new(AtomicUsize::new(0)),
+            let left = Engine::new(InMemoryKernel::new(), super::test_support::TestCodec);
+            let right = Engine::new(InMemoryKernel::new(), super::test_support::TestCodec);
+            let (tx_lr, rx_lr) = unbounded();
+            let (tx_rl, rx_rl) = unbounded();
+
+            let mut ltx = Chan {
+                tx: tx_lr,
+                rx: rx_rl,
+                sent_bytes: 0,
             };
-            let mut tx = kernel
-                .inner
-                .write_transaction()
-                .await
-                .expect("seed transaction");
-            tx.ensure_table("__test_changes")
-                .await
-                .expect("history table");
-            for id in [9, 2] {
-                tx.put_bytes("__test_changes", vec![id], vec![id; 4])
-                    .await
-                    .expect("seed change");
-            }
-            tx.commit().await.expect("commit history");
-            let engine = Engine::new(kernel, TestCodec);
-            let (key, mut summary) = history(vec![SyncChangeId(vec![9]), SyncChangeId(vec![2])]);
-            summary.metadata = vec![7, 8];
-            summary.digest = TestCodec
-                .manifest_digest(b"history", &summary.metadata)
-                .expect("digest");
-            let SyncKey::Row { table, row } = key.clone();
-            let remote = BTreeMap::from([(
-                key.clone(),
-                row_inventory(table, row, vec![SyncChangeId(vec![2])], &summary.metadata),
-            )]);
-            let outbound = build_outbound(
-                &engine,
-                vec![(key, summary)],
-                &SyncManifest::default(),
-                remote,
-                DEFAULT_MAX_SESSION_BYTES,
-                None,
-            )
-            .await
-            .expect("export unchanged-metadata delta");
-            assert_eq!(
-                outbound
-                    .changes
-                    .iter()
-                    .map(|change| change.id.0[0])
-                    .collect::<Vec<_>>(),
-                vec![9]
-            );
-            assert_eq!(outbound.snapshots, []);
-        });
-    }
-
-    #[test]
-    fn changed_metadata_uses_snapshot_recovery() {
-        block_on(async {
-            let kernel = CountingKernel {
-                inner: InMemoryKernel::new(),
-                reads: Arc::new(AtomicUsize::new(0)),
+            let mut rtx = Chan {
+                tx: tx_rl,
+                rx: rx_lr,
+                sent_bytes: 0,
             };
-            let (key, mut summary) = history(vec![SyncChangeId(vec![9])]);
-            let SyncKey::Row { table, row } = key.clone();
-            let state =
-                postcard::to_allocvec(&value::Row::from(["current"])).expect("encode row state");
-            let mut tx = kernel
-                .inner
-                .write_transaction()
-                .await
-                .expect("seed transaction");
-            tx.ensure_table(&table).await.expect("row table");
-            tx.put_bytes(&table, row.as_bytes().to_vec(), state.clone())
-                .await
-                .expect("seed row state");
-            tx.commit().await.expect("commit row state");
-            summary.metadata = vec![1];
-            summary.digest = TestCodec
-                .manifest_digest(b"history", &summary.metadata)
-                .expect("digest");
-            let remote =
-                BTreeMap::from([(key.clone(), row_inventory(table, row, Vec::new(), b""))]);
-            let engine = Engine::new(kernel, TestCodec);
-            let outbound = build_outbound(
-                &engine,
-                vec![(key, summary)],
-                &SyncManifest::default(),
-                remote,
-                DEFAULT_MAX_SESSION_BYTES,
-                None,
-            )
-            .await
-            .expect("recover changed metadata");
-            assert_eq!(outbound.changes, []);
-            assert_eq!(outbound.snapshots.len(), 1);
-            assert_eq!(outbound.snapshots[0].state, state);
+            let lf = MemorySyncStageFactory::new(1024 * 1024);
+            let rf = MemorySyncStageFactory::new(1024 * 1024);
+            let cfg = SessionConfig::default();
+            let empty = SyncSelection::Selected {
+                tables: Vec::new(),
+                rows: Vec::new(),
+            };
+            let (lres, rres) = futures::join!(
+                synchronize_selected_with_stage_factory_checked(
+                    &left,
+                    &mut ltx,
+                    &cfg,
+                    SyncRole::Initiator,
+                    &lf,
+                    empty.clone(),
+                    || ready(Ok(())),
+                ),
+                synchronize_selected_with_stage_factory_checked(
+                    &right,
+                    &mut rtx,
+                    &cfg,
+                    SyncRole::Responder,
+                    &rf,
+                    empty,
+                    || ready(Ok(())),
+                ),
+            );
+            let lres = lres.expect("left empty sync");
+            let rres = rres.expect("right empty sync");
+            assert!(lres.completed && rres.completed);
+            assert_eq!(lf.created_count(), 0);
+            assert_eq!(rf.created_count(), 0);
+            assert!(ltx.sent_bytes < 100 && rtx.sent_bytes < 100);
         });
     }
 
     #[test]
-    fn validated_catalog_skips_scans_for_later_data_batches() {
-        block_on(async {
-            let engine = Engine::new(InMemoryKernel::new(), TestCodec);
-            for byte in [1, 2] {
-                let unit = unit(
-                    SyncKey::Row {
-                        table: String::from("items"),
-                        row: Uuid::now_v7(),
-                    },
-                    postcard::to_allocvec(&value::Row::from([i64::from(byte)]))
-                        .expect("encode row"),
-                    Vec::new(),
-                );
-                apply_received_batch(
-                    &engine,
-                    Arc::new(vec![unit]),
-                    Arc::new(Vec::new()),
-                    None,
-                    true,
-                    None,
-                    &mut || Box::pin(ready(Ok(()))),
-                )
-                .await
-                .expect("apply data after catalog validation");
+    #[allow(
+        clippy::too_many_lines,
+        reason = "synthetic codec verifies v10 discovery avoids full change inventory"
+    )]
+    fn high_commit_count_discovery_stays_bounded() {
+        struct CountingChan {
+            tx: UnboundedSender<Vec<u8>>,
+            rx: UnboundedReceiver<Vec<u8>>,
+            sent_bytes: usize,
+        }
+        impl SyncTransport for CountingChan {
+            type Error = &'static str;
+            async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
+                self.rx.next().await.ok_or("eof")
             }
-            assert_eq!(
-                engine
-                    .read_transaction(|codec, tx| {
-                        Box::pin(codec.scan_row_states(tx, "items").try_collect::<Vec<_>>())
-                    })
-                    .await
-                    .expect("read applied rows")
-                    .len(),
-                2
+            fn send(
+                &mut self,
+                frame: Vec<u8>,
+            ) -> impl Future<Output = Result<(), Self::Error>> + Send {
+                self.sent_bytes += frame.len();
+                ready(self.tx.unbounded_send(frame).map_err(|_error| "closed"))
+            }
+        }
+        struct SyntheticCodec;
+        impl RowCodec for SyntheticCodec {
+            fn ensure_table<T: WriteTransaction>(
+                &self,
+                _tx: &mut T,
+                _t: &str,
+            ) -> impl Future<Output = EngineResult<()>> + Send {
+                ready(Ok(()))
+            }
+            fn drop_table<T: WriteTransaction>(
+                &self,
+                _tx: &mut T,
+                _t: &str,
+            ) -> impl Future<Output = EngineResult<()>> + Send {
+                ready(Ok(()))
+            }
+            fn get_row<T: ReadTransaction>(
+                &self,
+                _tx: &T,
+                _t: &str,
+                _r: &Uuid,
+            ) -> impl Future<Output = EngineResult<Option<value::Row>>> + Send {
+                ready(Ok(None))
+            }
+            fn scan_rows<'a, T: ReadTransaction>(
+                &'a self,
+                _tx: &'a T,
+                _t: &'a str,
+                _c: Option<RowCatalog<'a>>,
+            ) -> impl Stream<Item = EngineResult<(Uuid, value::Row)>> + Send + 'a {
+                empty_stream()
+            }
+            fn put_row<T: WriteTransaction>(
+                &self,
+                _tx: &mut T,
+                _t: &str,
+                _r: Uuid,
+                _v: value::Row,
+            ) -> impl Future<Output = EngineResult<()>> + Send {
+                ready(Ok(()))
+            }
+            fn remove_row<T: WriteTransaction>(
+                &self,
+                _tx: &mut T,
+                _t: &str,
+                _r: &Uuid,
+            ) -> impl Future<Output = EngineResult<Option<value::Row>>> + Send {
+                ready(Ok(None))
+            }
+            fn encode_row<T: ReadTransaction>(
+                &self,
+                _tx: &T,
+                _t: &str,
+                _r: &Uuid,
+                _v: &value::Row,
+                _c: &[usize],
+            ) -> impl Future<Output = EngineResult<Vec<u8>>> + Send {
+                ready(Ok(Vec::new()))
+            }
+            fn conflicted_columns<T: ReadTransaction>(
+                &self,
+                _tx: &T,
+                _t: &str,
+                _r: &Uuid,
+                _tr: &[(Uuid, value::Row)],
+                _tf: &[value::Row],
+            ) -> impl Future<Output = EngineResult<Vec<usize>>> + Send {
+                ready(Ok(Vec::new()))
+            }
+            fn conflict_values<T: ReadTransaction>(
+                &self,
+                _tx: &T,
+                _t: &str,
+                _r: &Uuid,
+            ) -> impl Future<Output = EngineResult<Vec<(usize, Vec<value::Value>)>>> + Send
+            {
+                ready(Ok(Vec::new()))
+            }
+            fn encode_resolution<T: ReadTransaction>(
+                &self,
+                _tx: &T,
+                _t: &str,
+                _r: &Uuid,
+                _v: &value::Row,
+                _c: &[usize],
+            ) -> impl Future<Output = EngineResult<Vec<u8>>> + Send {
+                ready(Ok(Vec::new()))
+            }
+            fn merge_row<T: WriteTransaction>(
+                &self,
+                _tx: &mut T,
+                _t: &str,
+                _r: Uuid,
+                _v: &[u8],
+            ) -> impl Future<Output = EngineResult<(Option<value::Row>, Option<value::Row>)>> + Send
+            {
+                ready(Ok((None, None)))
+            }
+            fn delete_row<T: WriteTransaction>(
+                &self,
+                _tx: &mut T,
+                _t: &str,
+                _r: &Uuid,
+            ) -> impl Future<Output = EngineResult<(Option<value::Row>, Option<value::Row>)>> + Send
+            {
+                ready(Ok((None, None)))
+            }
+            fn row_is_deleted<T: ReadTransaction>(
+                &self,
+                _tx: &T,
+                _t: &str,
+                _r: &Uuid,
+            ) -> impl Future<Output = EngineResult<bool>> + Send {
+                ready(Ok(false))
+            }
+        }
+        impl RowReconciler for SyntheticCodec {
+            fn row_ids<'a, T: ReadTransaction>(
+                &'a self,
+                _tx: &'a T,
+                _t: &'a str,
+            ) -> impl Stream<Item = EngineResult<Uuid>> + Send + 'a {
+                empty_stream()
+            }
+            fn row_sync_summaries<T: ReadTransaction>(
+                &self,
+                _tx: &T,
+                table: &str,
+                _after: Option<Uuid>,
+                _limit: Option<usize>,
+            ) -> impl Future<Output = EngineResult<Vec<RowSyncSummary>>> + Send {
+                let out = if table == "items" {
+                    (0u32..500)
+                        .map(|i| {
+                            let mut b = [0u8; 16];
+                            b[12..16].copy_from_slice(&i.to_be_bytes());
+                            let heads = vec![[u8::try_from(i % 256).expect("mod 256"); 32]];
+                            RowSyncSummary {
+                                row: Uuid::from_bytes(b),
+                                digest: DocumentDigest::from_heads_and_metadata(&heads, &[]),
+                                heads,
+                                metadata_digest: DocumentDigest::from_metadata(&[]),
+                                deleted: false,
+                                retained_bytes: 100,
+                            }
+                        })
+                        .collect()
+                } else {
+                    Vec::new()
+                };
+                ready(Ok(out))
+            }
+            fn export_state<T: ReadTransaction>(
+                &self,
+                _tx: &T,
+                _t: &str,
+                _r: Uuid,
+                _m: usize,
+            ) -> impl Future<Output = EngineResult<Option<Vec<u8>>>> + Send {
+                ready(Ok(None))
+            }
+            fn manifest_digest(
+                &self,
+                _state: &[u8],
+                metadata: &[u8],
+            ) -> EngineResult<DocumentDigest> {
+                Ok(DocumentDigest::from_metadata(metadata))
+            }
+            fn merge_state<T: WriteTransaction>(
+                &self,
+                _tx: &mut T,
+                _t: &str,
+                _r: Uuid,
+                _s: &[u8],
+            ) -> impl Future<Output = EngineResult<(Option<value::Row>, Option<value::Row>)>> + Send
+            {
+                ready(Ok((None, None)))
+            }
+            fn export_metadata<T: ReadTransaction>(
+                &self,
+                _tx: &T,
+                _t: &str,
+                _r: Uuid,
+            ) -> impl Future<Output = EngineResult<Vec<u8>>> + Send {
+                ready(Ok(Vec::new()))
+            }
+            fn merge_metadata<T: WriteTransaction>(
+                &self,
+                _tx: &mut T,
+                _t: &str,
+                _r: Uuid,
+                _m: &[u8],
+            ) -> impl Future<Output = EngineResult<()>> + Send {
+                ready(Ok(()))
+            }
+            #[allow(
+                clippy::unused_async,
+                reason = "matches trait signature while panicking if full inventory is called"
+            )]
+            async fn change_inventory<T: ReadTransaction>(
+                &self,
+                _tx: &T,
+                _t: &str,
+                _r: Uuid,
+                _m: usize,
+            ) -> EngineResult<Vec<DocumentChangeId>> {
+                panic!("v10 discovery must never enumerate full lifetime change inventory");
+            }
+            fn export_change<T: ReadTransaction>(
+                &self,
+                _tx: &T,
+                _t: &str,
+                _r: Uuid,
+                _id: &DocumentChangeId,
+                _m: usize,
+            ) -> impl Future<Output = EngineResult<Option<Vec<u8>>>> + Send {
+                ready(Ok(None))
+            }
+            fn apply_change<T: WriteTransaction>(
+                &self,
+                _tx: &mut T,
+                _t: &str,
+                _r: Uuid,
+                _id: &DocumentChangeId,
+                _p: &[u8],
+            ) -> impl Future<Output = EngineResult<(Option<value::Row>, Option<value::Row>)>> + Send
+            {
+                ready(Ok((None, None)))
+            }
+        }
+        block_on(async {
+            let left = Engine::new(InMemoryKernel::new(), SyntheticCodec);
+            let right = Engine::new(InMemoryKernel::new(), SyntheticCodec);
+            let (tx_lr, rx_lr) = unbounded();
+            let (tx_rl, rx_rl) = unbounded();
+            let mut ltx = CountingChan {
+                tx: tx_lr,
+                rx: rx_rl,
+                sent_bytes: 0,
+            };
+            let mut rtx = CountingChan {
+                tx: tx_rl,
+                rx: rx_lr,
+                sent_bytes: 0,
+            };
+            let cfg = SessionConfig::default();
+            let (lres, rres) = join!(
+                synchronize(&left, &mut ltx, &cfg, SyncRole::Initiator),
+                synchronize(&right, &mut rtx, &cfg, SyncRole::Responder),
+            );
+            assert!(lres.expect("left sync").completed);
+            assert!(rres.expect("right sync").completed);
+            assert!(
+                ltx.sent_bytes < 10 * 1024 && rtx.sent_bytes < 10 * 1024,
+                "expected < 10 KiB wire, got left={} right={}",
+                ltx.sent_bytes,
+                rtx.sent_bytes
             );
         });
     }
 
-    #[test]
-    fn missing_change_discards_partial_deltas_and_exports_snapshot() {
-        block_on(async {
-            let kernel = CountingKernel {
-                inner: InMemoryKernel::new(),
-                reads: Arc::new(AtomicUsize::new(0)),
-            };
-            let (key, summary) = history(vec![SyncChangeId(vec![9]), SyncChangeId(vec![2])]);
-            let SyncKey::Row { table, row } = key.clone();
-            let state = vec![42];
-            let mut tx = kernel
-                .inner
-                .write_transaction()
-                .await
-                .expect("seed transaction");
-            tx.ensure_table("__test_changes")
-                .await
-                .expect("history table");
-            tx.put_bytes("__test_changes", vec![9], vec![9])
-                .await
-                .expect("first change");
-            tx.ensure_table(&table).await.expect("row table");
-            tx.put_bytes(&table, row.as_bytes().to_vec(), state.clone())
-                .await
-                .expect("snapshot");
-            tx.commit().await.expect("commit seed");
-            let engine = Engine::new(kernel, TestCodec);
-            for remote in [
-                BTreeMap::from([(
-                    key.clone(),
-                    row_inventory(table.clone(), row, Vec::new(), b""),
-                )]),
-                BTreeMap::new(),
-            ] {
-                let outbound = build_outbound(
-                    &engine,
-                    vec![(key.clone(), summary.clone())],
-                    &SyncManifest::default(),
-                    remote,
-                    DEFAULT_MAX_SESSION_BYTES,
-                    None,
-                )
-                .await
-                .expect("snapshot fallback");
-                assert_eq!(outbound.changes, [] as [SyncIncrementalChange; 0]);
-                assert_eq!(outbound.snapshots.len(), 1);
-                assert_eq!(outbound.snapshots[0].state, state);
-            }
-        });
+    struct DuplexSlotTx(Sender<Vec<u8>>);
+    struct DuplexSlotRx(Receiver<Vec<u8>>);
+
+    impl SyncSender<&'static str> for DuplexSlotTx {
+        fn send_frame(&mut self, frame: Vec<u8>) -> BoxFuture<'_, Result<(), &'static str>> {
+            Box::pin(async move { self.0.send(frame).await.map_err(|_error| "closed") })
+        }
     }
 
-    #[test]
-    fn shared_long_history_needs_no_export_transaction() {
-        block_on(async {
-            let reads = Arc::new(AtomicUsize::new(0));
-            let kernel = CountingKernel {
-                inner: InMemoryKernel::new(),
-                reads: Arc::clone(&reads),
-            };
-            let engine = Engine::new(kernel, TestCodec);
-            let changes = (0u32..20_000)
-                .map(|id| SyncChangeId(id.to_be_bytes().to_vec()))
-                .collect::<Vec<_>>();
-            let (key, summary) = history(changes.clone());
-            let SyncKey::Row { table, row } = key.clone();
-            let remote = BTreeMap::from([(key.clone(), row_inventory(table, row, changes, b""))]);
-            let outbound = build_outbound(
-                &engine,
-                vec![(key, summary)],
-                &SyncManifest::default(),
-                remote,
-                DEFAULT_MAX_SESSION_BYTES,
-                None,
-            )
-            .await
-            .expect("compare shared history");
-            assert_eq!(outbound.changes, [] as [SyncIncrementalChange; 0]);
-            assert_eq!(outbound.snapshots, [] as [SyncStateUnit; 0]);
-            assert_eq!(reads.load(Ordering::Relaxed), 0);
-        });
+    impl SyncReceiver<&'static str> for DuplexSlotRx {
+        fn receive_frame(&mut self) -> BoxFuture<'_, Result<Vec<u8>, &'static str>> {
+            Box::pin(async move { self.0.next().await.ok_or("eof") })
+        }
     }
 
-    #[test]
-    fn snapshot_at_frame_limit_sends_before_next_snapshot() {
-        block_on(async {
-            let mut snapshot = unit(
-                history(Vec::new()).0,
-                vec![1; MAX_MESSAGE_BYTES - 100],
-                Vec::new(),
-            );
-            let size =
-                serialized_size(&SyncMessage::State(vec![snapshot.clone()])).expect("encoded size");
-            snapshot
-                .state
-                .resize(snapshot.state.len() + MAX_MESSAGE_BYTES - size, 1);
-            let mut transport = RecordingTransport::default();
-            send_snapshots(
-                &mut transport,
-                &[snapshot, unit(history(Vec::new()).0, vec![2], Vec::new())],
-                64,
-            )
-            .await
-            .expect("boundary transfer");
-            assert_eq!(transport.frames.len(), 3);
-            assert_eq!(transport.frames[0].len(), MAX_MESSAGE_BYTES);
-        });
+    struct DuplexSlotTransport {
+        tx: DuplexSlotTx,
+        rx: DuplexSlotRx,
     }
 
-    fn abort_with_encoded_size(size: usize) -> SyncMessage {
-        let empty = postcard::to_allocvec(&SyncMessage::Abort(String::new()))
-            .expect("empty abort serializes");
-        let mut payload_len = size - empty.len();
-        loop {
-            let message = SyncMessage::Abort("x".repeat(payload_len));
-            let encoded = postcard::to_allocvec(&message).expect("abort serializes");
-            if encoded.len() == size {
-                return message;
-            }
-            payload_len -= encoded.len() - size;
+    impl SyncTransport for DuplexSlotTransport {
+        type Error = &'static str;
+
+        async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
+            self.tx.send_frame(frame).await
+        }
+
+        async fn receive(&mut self) -> Result<Vec<u8>, Self::Error> {
+            self.rx.receive_frame().await
+        }
+
+        fn split_duplex(
+            &mut self,
+        ) -> Option<(
+            &mut dyn SyncSender<Self::Error>,
+            &mut dyn SyncReceiver<Self::Error>,
+        )> {
+            Some((&mut self.tx, &mut self.rx))
         }
     }
 
     #[test]
-    fn catalog_order_places_system_tables_before_user_tables() {
-        assert_eq!(catalog_order(ENGINE_TABLES_STORAGE), 0);
-        assert_eq!(catalog_order(ENGINE_TABLE_FIELDS_STORAGE), 1);
-        assert_eq!(catalog_order(ENGINE_INDICES_STORAGE), 2);
-        assert_eq!(catalog_order(ENGINE_INDEX_FIELDS_STORAGE), 3);
-        assert_eq!(catalog_order("user_table"), 4);
-    }
-
-    #[test]
-    fn recovery_requires_exactly_one_snapshot_for_each_requested_row() {
-        let requests = [
-            SyncSnapshotRequest {
-                table: String::from("people"),
-                row: Uuid::from_bytes([1; 16]),
-            },
-            SyncSnapshotRequest {
-                table: String::from("people"),
-                row: Uuid::from_bytes([2; 16]),
-            },
-        ];
-        let snapshot = |row| {
-            unit(
-                SyncKey::Row {
-                    table: String::from("people"),
-                    row: Uuid::from_bytes([row; 16]),
-                },
-                vec![1],
-                Vec::new(),
-            )
-        };
-
-        let remaining = || requests.iter().cloned().collect::<BTreeSet<_>>();
-        let mut received = remaining();
-        consume_recovery_snapshot(&mut received, &snapshot(1)).unwrap();
-        assert!(validate_recovery_complete(&received).is_err());
-
-        let mut received = remaining();
-        consume_recovery_snapshot(&mut received, &snapshot(1)).unwrap();
-        consume_recovery_snapshot(&mut received, &snapshot(2)).unwrap();
-        validate_recovery_complete(&received).unwrap();
-
-        let mut received = remaining();
-        consume_recovery_snapshot(&mut received, &snapshot(1)).unwrap();
-        assert!(consume_recovery_snapshot(&mut received, &snapshot(1)).is_err());
-
-        let mut received = remaining();
-        assert!(consume_recovery_snapshot(&mut received, &snapshot(3)).is_err());
-    }
-
-    #[test]
-    fn catalog_row_state_uses_the_same_digest_validation_as_user_rows() {
-        let key = SyncKey::Row {
-            table: ENGINE_TABLES_STORAGE.into(),
-            row: Uuid::from_bytes([1; 16]),
-        };
-        let unit = unit(key, vec![3], vec![4]);
-        validate_state_batch(&TestCodec, from_ref(&unit)).unwrap();
-        let mut corrupted = unit;
-        corrupted.state.push(5);
-        assert!(validate_state_batch(&TestCodec, &[corrupted]).is_err());
-    }
-
-    #[test]
-    fn rejects_out_of_order_manifest_batches() {
-        let frame = |row| {
-            let mut bytes = [row; 16];
-            bytes[6] = 0x70;
-            bytes[8] = 0x80;
-            let key = SyncKey::Row {
-                table: "entries".into(),
-                row: Uuid::from_bytes(bytes),
+    fn duplex_single_slot_channel_completes_without_deadlock_and_pull_pinned_works() {
+        block_on(async {
+            let left = Engine::new(InMemoryKernel::new(), super::test_support::TestCodec);
+            let right = Engine::new(InMemoryKernel::new(), super::test_support::TestCodec);
+            let (tx_lr, rx_lr) = channel(1);
+            let (tx_rl, rx_rl) = channel(1);
+            let mut ltx = DuplexSlotTransport {
+                tx: DuplexSlotTx(tx_lr),
+                rx: DuplexSlotRx(rx_rl),
             };
-            let manifest = SyncManifest::new(vec![(key, StateDigest::from_metadata(&[]))]);
-            postcard::to_allocvec(&SyncMessage::Manifest(manifest)).expect("encode manifest")
-        };
-        let mut transport = PullTransport {
-            inbound: vec![frame(2), frame(1)],
-            frames: Vec::new(),
-        };
-        let mut budget = super::ReceiveBudget::new(&super::SessionConfig::default());
-        let result = block_on(super::receive_manifest(&mut transport, 2, &mut budget));
-        assert!(matches!(
-            result,
-            Err(SyncError::Protocol(message)) if message == "manifest keys must increase"
-        ));
-    }
+            let mut rtx = DuplexSlotTransport {
+                tx: DuplexSlotTx(tx_rl),
+                rx: DuplexSlotRx(rx_lr),
+            };
+            let cfg = SessionConfig::default();
+            let (lres, rres) = futures::join!(
+                synchronize(&left, &mut ltx, &cfg, SyncRole::Initiator),
+                synchronize(&right, &mut rtx, &cfg, SyncRole::Responder),
+            );
+            assert!(lres.expect("left duplex sync").completed);
+            assert!(rres.expect("right duplex sync").completed);
 
-    #[test]
-    fn rejects_previous_protocol_version() {
-        let message = SyncMessage::Hello(SyncHello {
-            protocol_version: PROTOCOL_VERSION - 1,
-            manifest: SyncManifest::default(),
+            let (tx_lr2, rx_lr2) = channel(1);
+            let (tx_rl2, rx_rl2) = channel(1);
+            let mut pull_tx = DuplexSlotTransport {
+                tx: DuplexSlotTx(tx_lr2),
+                rx: DuplexSlotRx(rx_rl2),
+            };
+            let mut recv_tx = DuplexSlotTransport {
+                tx: DuplexSlotTx(tx_rl2),
+                rx: DuplexSlotRx(rx_lr2),
+            };
+            let pinned_tx = left
+                .kernel()
+                .read_transaction()
+                .await
+                .expect("pinned read tx");
+            let (pull_res, recv_res) = futures::join!(
+                synchronize_pull_pinned(&left, &pinned_tx, &mut pull_tx, &cfg, None),
+                synchronize(&right, &mut recv_tx, &cfg, SyncRole::Initiator),
+            );
+            assert!(pull_res.expect("pull pinned").completed);
+            assert!(recv_res.expect("recv pull").completed);
+            let _ = String::new();
         });
-        assert!(matches!(
-            validate_hello::<&'static str>(message),
-            Err(SyncError::IncompatibleProtocol(version)) if version == PROTOCOL_VERSION - 1
-        ));
-    }
-
-    #[test]
-    fn outbound_message_over_limit_aborts_the_peer() {
-        let mut transport = Transport::default();
-        let error = block_on(send_message(
-            &mut transport,
-            &abort_with_encoded_size(MAX_MESSAGE_BYTES + 1),
-        ))
-        .expect_err("oversized outbound message must fail");
-        assert!(
-            matches!(error, SyncError::MessageTooLarge { size, max } if size == MAX_MESSAGE_BYTES + 1 && max == MAX_MESSAGE_BYTES)
-        );
-        let frame = transport
-            .outbound
-            .expect("notify the waiting peer of rejection");
-        assert!(frame.len() <= MAX_MESSAGE_BYTES);
-        assert!(matches!(
-            postcard::from_bytes::<SyncMessage>(&frame).expect("valid abort frame"),
-            SyncMessage::Abort(_)
-        ));
-    }
-
-    #[test]
-    fn inbound_message_over_limit_is_rejected_before_decode() {
-        let mut transport = Transport {
-            inbound: Some(vec![0xff; MAX_MESSAGE_BYTES + 1]),
-            ..Transport::default()
-        };
-        let error = block_on(receive_message(&mut transport))
-            .expect_err("oversized inbound frame must fail before decoding");
-        assert!(
-            matches!(error, SyncError::MessageTooLarge { size, max } if size == MAX_MESSAGE_BYTES + 1 && max == MAX_MESSAGE_BYTES)
-        );
-    }
-
-    #[test]
-    fn retained_record_estimate_counts_decoded_overhead_against_session_budget() {
-        let message = SyncMessage::State(vec![unit(
-            SyncKey::Row {
-                table: String::from("rows"),
-                row: Uuid::from_bytes([1; 16]),
-            },
-            vec![1; 600_000],
-            Vec::new(),
-        )]);
-        let retained = retained_message_bytes(&message);
-        assert!(retained > 600_000);
-
-        let mut transport = Transport::default();
-        let error = block_on(account_message(
-            &mut transport,
-            0,
-            600_000,
-            retained,
-            MAX_MESSAGE_BYTES,
-        ))
-        .expect_err("decoded storage must count against the bounded session budget");
-        assert!(matches!(error, SyncError::SessionTooLarge { .. }));
-        assert!(transport.outbound.is_some(), "send an abort to the peer");
-    }
-
-    #[test]
-    fn message_at_limit_round_trips() {
-        let message = abort_with_encoded_size(MAX_MESSAGE_BYTES);
-        let mut transport = Transport::default();
-        block_on(send_message(&mut transport, &message)).expect("boundary message must send");
-        let frame = transport.outbound.take().expect("message was sent");
-        assert_eq!(frame.len(), MAX_MESSAGE_BYTES);
-        transport.inbound = Some(frame);
-        let (received, encoded_size) =
-            block_on(receive_message(&mut transport)).expect("boundary message must decode");
-        assert_eq!(received, message);
-        assert_eq!(encoded_size, MAX_MESSAGE_BYTES);
     }
 }

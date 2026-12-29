@@ -1,6 +1,7 @@
 #![cfg(all(any(feature = "in-memory", feature = "redb"), feature = "sql"))]
 
 use core::future::pending;
+#[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
 use std::fs;
 #[cfg(all(target_os = "linux", feature = "redb", feature = "validated-history"))]
 use std::path::Path;
@@ -520,16 +521,32 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
 #[tokio::test]
 async fn peer_session_charges_hello_and_manifest_to_one_budget() {
     use history_transport::{Channel, unbounded_channel};
-    use ofdb_sql::history::{SessionConfig, SyncError, SyncRole};
+    use ofdb_sql::history::{
+        PROTOCOL_VERSION, SelectionMode, SessionConfig, StateDigest, SyncError, SyncHello,
+        SyncMessage, SyncRole, encode_frame,
+    };
 
+    let hello = encode_frame(&SyncMessage::Hello(SyncHello {
+        protocol_version: PROTOCOL_VERSION,
+        max_frame_bytes: 4096,
+        selection_mode: SelectionMode::All,
+        resumable: false,
+        cursor: None,
+        catalog_digest: StateDigest::from_metadata(&[]),
+    }))
+    .expect("encode hello");
+    let end = encode_frame(&SyncMessage::RangeDigestsEnd {
+        page_end: None,
+        has_more: false,
+    })
+    .expect("encode end");
     let (inject, recv) = unbounded_channel();
     let (send, _responses) = unbounded_channel();
-    // SQL v9 Hello followed by the empty manifest terminator.
-    inject.send(vec![0, 9, 0]).expect("deliver hello");
-    inject.send(vec![9]).expect("deliver manifest end");
+    inject.send(hello.clone()).expect("deliver hello");
+    inject.send(end.clone()).expect("deliver range digests end");
     drop(inject);
     let config = SessionConfig {
-        max_session_bytes: 3,
+        max_session_bytes: hello.len(),
         ..SessionConfig::default()
     };
     let result = Database::in_memory()
@@ -542,7 +559,11 @@ async fn peer_session_charges_hello_and_manifest_to_one_budget() {
         )
         .await;
     assert!(
-        matches!(result, Err(SyncError::SessionTooLarge { size: 4, max: 3 })),
+        matches!(
+            result,
+            Err(SyncError::SessionTooLarge { size, max })
+                if size == hello.len() + end.len() && max == hello.len()
+        ),
         "{result:?}"
     );
 }
@@ -857,6 +878,10 @@ async fn native_exchange_leaves_no_named_stage_and_fails_on_write_denial() {
         [false, false]
     );
     let before = right.history_manifest().await.expect("retained history");
+    left.client()
+        .execute_sql("INSERT INTO items DEFAULT VALUES", None)
+        .await
+        .expect("insert new row so stage creation is required");
     fs::set_permissions(paths[1], fs::Permissions::from_mode(0o500)).expect("deny stage creation");
     // A privileged test process can bypass Unix mode bits.
     let denied = tempfile::tempfile_in(paths[1]).is_err();
@@ -1407,7 +1432,10 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
     use history_transport::{Channel, unbounded_channel};
     use ofdb_sql::{
         SharedHost,
-        history::{SessionConfig, SyncError, SyncManifest, SyncRole, SyncTransport},
+        history::{
+            SessionConfig, SyncError, SyncManifest, SyncMessage, SyncRole, SyncTransport,
+            decode_frame,
+        },
     };
     use tokio::{sync::Notify, time::timeout};
 
@@ -1416,8 +1444,7 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
         type Error = &'static str;
 
         async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
-            // SQL v9 sends a Done after initial transfer and again after recovery.
-            if frame == [8] {
+            if decode_frame(&frame) == Ok(SyncMessage::Done) {
                 self.1.fetch_add(1, Ordering::Relaxed);
             }
             self.0.send(frame).await
@@ -1504,7 +1531,7 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
         publish.map(|receipt| assert_eq!(receipt, None))
     }
     let mut waiting_upload = Box::pin(upload(&source, &waiting, &waiting_done, || async {
-        if waiting_done.load(Ordering::Relaxed) == 2 && checked.fetch_add(1, Ordering::Relaxed) == 0
+        if waiting_done.load(Ordering::Relaxed) == 1 && checked.fetch_add(1, Ordering::Relaxed) == 0
         {
             staged.notify_one();
             allow_publish.notified().await;
@@ -1518,7 +1545,7 @@ async fn shared_first_upload_rechecks_after_host_writer_and_allows_control_reads
     }));
     let winner_checks = AtomicUsize::new(0);
     let mut winner_upload = Box::pin(upload(&source, &winner, &winner_done, || async {
-        if winner_done.load(Ordering::Relaxed) == 2
+        if winner_done.load(Ordering::Relaxed) == 1
             && winner_checks.fetch_add(1, Ordering::Relaxed) == 1
         {
             control_read().await;
@@ -1703,21 +1730,54 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
 
 #[cfg(all(feature = "in-memory", feature = "validated-history"))]
 #[tokio::test]
+#[allow(
+    clippy::too_many_lines,
+    reason = "verifies v9 rejection, interrupted stream, ordering, duplicate, frame, and budget errors"
+)]
 async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
     use core::future::ready;
 
     use history_transport::{Channel, unbounded_channel};
-    use ofdb_sql::history::{MAX_MESSAGE_BYTES, SessionConfig, SyncError, SyncRole};
+    use ofdb_sql::history::{
+        MAX_MESSAGE_BYTES, PROTOCOL_VERSION, SelectionMode, SessionConfig, StateDigest, SyncError,
+        SyncHello, SyncMessage, SyncRole, TableDictionaryEntry, TableRangeDigest, encode_frame,
+    };
 
-    // Postcard manifest tag, one Row key, table "items", UUID, and digest.
-    let entry = |id| {
-        let mut frame = vec![2, 1, 0, 5, b'i', b't', b'e', b'm', b's', 16];
+    let row_id = |id: u8| {
         let mut row = [id; 16];
         row[6] = 0x70;
         row[8] = 0x80;
-        frame.extend(row);
-        frame.extend([0; 32]);
-        frame
+        ofdb_sql::Uuid::from_bytes(row)
+    };
+    let hello = |version: u16| {
+        encode_frame(&SyncMessage::Hello(SyncHello {
+            protocol_version: version,
+            max_frame_bytes: 4096,
+            selection_mode: SelectionMode::All,
+            resumable: false,
+            cursor: None,
+            catalog_digest: StateDigest::from_metadata(&[]),
+        }))
+        .expect("encode hello")
+    };
+    let dict = encode_frame(&SyncMessage::TableDictionary(vec![TableDictionaryEntry {
+        id: 0,
+        name: String::from("items"),
+    }]))
+    .expect("encode dict");
+    let entry = |id: u8| {
+        let r = row_id(id);
+        encode_frame(&SyncMessage::TableRangeDigests {
+            level: 0,
+            entries: vec![TableRangeDigest {
+                table_id: 0,
+                start: r,
+                end: r,
+                count: 1,
+                digest: StateDigest::from_metadata(&[]),
+            }],
+        })
+        .expect("encode range digest")
     };
     let target = Database::in_memory();
     let client = target.client();
@@ -1734,17 +1794,23 @@ async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
         let (inject, recv) = unbounded_channel();
         let (send, _responses) = unbounded_channel();
         if case == "old" {
-            inject.send(vec![0, 8, 0]).expect("old Hello");
+            inject.send(hello(9)).expect("old Hello");
         } else {
-            inject.send(vec![0, 9, 0]).expect("Hello");
-            inject.send(entry(2)).expect("first manifest frame");
+            inject.send(hello(PROTOCOL_VERSION)).expect("Hello");
+            inject.send(dict.clone()).expect("table dictionary");
+            inject.send(entry(2)).expect("first range digest frame");
             match case {
-                "ordering" => inject.send(entry(1)).expect("descending manifest frame"),
-                "duplicate" => inject.send(entry(2)).expect("duplicate manifest frame"),
+                "ordering" => inject
+                    .send(entry(1))
+                    .expect("descending range digest frame"),
+                "duplicate" => inject.send(entry(2)).expect("duplicate range digest frame"),
                 "frame" => inject
                     .send(vec![0; MAX_MESSAGE_BYTES + 1])
                     .expect("oversized frame"),
-                "budget" => inject.send(entry(3)).expect("second manifest frame"),
+                "budget" => {
+                    inject.send(entry(3)).expect("second range digest frame");
+                    inject.send(entry(4)).expect("third range digest frame");
+                }
                 _ => {}
             }
         }
@@ -1764,7 +1830,7 @@ async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
             .await;
         assert!(
             match case {
-                "old" => matches!(result, Err(SyncError::IncompatibleProtocol(8))),
+                "old" => matches!(result, Err(SyncError::IncompatibleProtocol(9))),
                 "interrupted" => matches!(result, Err(SyncError::Transport("peer closed"))),
                 "ordering" | "duplicate" =>
                     matches!(&result, Err(SyncError::Protocol(message)) if message.contains("manifest keys")),

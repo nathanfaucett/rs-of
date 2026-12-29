@@ -6,8 +6,10 @@ use core::pin::Pin;
 use std::io;
 
 #[cfg(feature = "redb")]
+use engine::Kernel;
+#[cfg(feature = "redb")]
 use history::HistoryRevision;
-use history::{SessionConfig, SyncError, SyncResult, SyncRole, SyncTransport};
+use history::{RangeCursor, SessionConfig, SyncError, SyncResult, SyncRole, SyncTransport};
 
 use super::{DatabaseBackend, HistorySession};
 
@@ -65,7 +67,9 @@ impl HistorySession<'_> {
         Q: FnMut() -> U + platform::MaybeSend,
         U: Future<Output = Result<(), String>> + platform::MaybeSend,
     {
-        let memory = history::MemorySyncStageFactory::new(config.max_session_bytes);
+        let memory = history::MemorySyncStageFactory::new(
+            config.max_working_set_bytes.min(config.max_session_bytes),
+        );
         match &self.database.backend {
             #[cfg(feature = "in-memory")]
             DatabaseBackend::InMemory(engine) => {
@@ -121,7 +125,9 @@ impl HistorySession<'_> {
         Q: FnMut() -> U + platform::MaybeSend,
         U: Future<Output = Result<(), String>> + platform::MaybeSend,
     {
-        let memory = history::MemorySyncStageFactory::new(config.max_session_bytes);
+        let memory = history::MemorySyncStageFactory::new(
+            config.max_working_set_bytes.min(config.max_session_bytes),
+        );
         match &self.database.backend {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             DatabaseBackend::IndexedDb(engine) => {
@@ -163,7 +169,72 @@ impl HistorySession<'_> {
                 .map_err(|error| SyncError::PreApply(error.to_string()))?,
         }
     }
-    /// Serves one SQL v9 history snapshot and returns the revision of the history delivered.
+    /// Exchanges history using a resumable range cursor across bounded sessions.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for transport, validation, staging, or synchronization failure.
+    pub async fn exchange_resumable<T, Q, U>(
+        self,
+        transport: &mut T,
+        config: &SessionConfig,
+        role: SyncRole,
+        selection: history::SyncSelection,
+        cursor: &mut RangeCursor,
+        check: Q,
+    ) -> Result<SyncResult, SyncError<T::Error>>
+    where
+        T: SyncTransport + platform::MaybeSend,
+        T::Error: Display + platform::MaybeSend,
+        Q: FnMut() -> U + platform::MaybeSend,
+        U: Future<Output = Result<(), String>> + platform::MaybeSend,
+    {
+        let memory = history::MemorySyncStageFactory::new(
+            config.max_working_set_bytes.min(config.max_session_bytes),
+        );
+        match &self.database.backend {
+            #[cfg(feature = "in-memory")]
+            DatabaseBackend::InMemory(engine) => {
+                history::synchronize_resumable_with_stage_factory_checked(
+                    engine, transport, config, role, &memory, selection, cursor, check,
+                )
+                .await
+            }
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(resource) => resource
+                .session(sync_stage(|| async {
+                    let engine = resource
+                        .read()
+                        .await
+                        .map_err(|error| SyncError::PreApply(error.to_string()))?;
+                    let Some(factory) = replica_stage_factory(resource)
+                        .map_err(|error| SyncError::Staging(error.to_string()))?
+                    else {
+                        return sync_stage(|| {
+                            history::synchronize_resumable_with_stage_factory_checked(
+                                &*engine, transport, config, role, &memory, selection, cursor,
+                                check,
+                            )
+                        })
+                        .await;
+                    };
+                    history::synchronize_resumable_with_stage_factory_checked(
+                        &*engine, transport, config, role, &factory, selection, cursor, check,
+                    )
+                    .await
+                }))
+                .await
+                .map_err(|error| SyncError::PreApply(error.to_string()))?,
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => {
+                history::synchronize_resumable_with_stage_factory_checked(
+                    engine, transport, config, role, &memory, selection, cursor, check,
+                )
+                .await
+            }
+        }
+    }
+    /// Serves one SQL v10 history snapshot from a pinned read transaction and returns its revision.
     /// The caller must authorize admission and use a transport that checks every read and send.
     /// # Errors
     /// Returns an error for transport, protocol, storage, or native admission failure.
@@ -188,13 +259,59 @@ impl HistorySession<'_> {
                     .read()
                     .await
                     .map_err(|error| SyncError::PreApply(error.to_string()))?;
-                let units = sync_stage(|| {
-                    history::export_sync_state_bounded_for(&*engine, config.max_session_bytes)
-                })
-                .await?;
+                let tx = engine.kernel().read_transaction().await?;
+                let revision =
+                    Box::pin(history::history_revision_in_tx(engine.reconciler(), &tx)).await?;
+                let result =
+                    history::synchronize_pull_pinned(&*engine, &tx, transport, config, None)
+                        .await?;
+                drop(tx);
                 drop(engine);
-                let revision = history::history_revision(&units);
-                let result = history::synchronize_pull_snapshot(units, transport, config).await?;
+                Ok((result, revision))
+            }))
+            .await
+            .map_err(|error| SyncError::PreApply(error.to_string()))?
+    }
+    /// Serves one SQL v10 history snapshot using a resumable range cursor from a pinned read transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for transport, protocol, storage, or native admission failure.
+    #[cfg(feature = "redb")]
+    pub async fn serve_pull_resumable<T>(
+        self,
+        transport: &mut T,
+        config: &SessionConfig,
+        cursor: &mut RangeCursor,
+    ) -> Result<(SyncResult, HistoryRevision), SyncError<T::Error>>
+    where
+        T: SyncTransport + platform::MaybeSend,
+        T::Error: Display + platform::MaybeSend,
+    {
+        let DatabaseBackend::File(resource) = &self.database.backend else {
+            return Err(engine::EngineError::Unsupported("native history serving").into());
+        };
+        resource
+            .session(sync_stage(|| async {
+                native_stage_factory(resource)
+                    .map_err(|error| SyncError::Staging(error.to_string()))?;
+                let engine = resource
+                    .read()
+                    .await
+                    .map_err(|error| SyncError::PreApply(error.to_string()))?;
+                let tx = engine.kernel().read_transaction().await?;
+                let revision =
+                    Box::pin(history::history_revision_in_tx(engine.reconciler(), &tx)).await?;
+                let result = history::synchronize_pull_pinned(
+                    &*engine,
+                    &tx,
+                    transport,
+                    config,
+                    Some(cursor),
+                )
+                .await?;
+                drop(tx);
+                drop(engine);
                 Ok((result, revision))
             }))
             .await

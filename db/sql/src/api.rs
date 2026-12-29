@@ -1,3 +1,10 @@
+#[cfg(any(
+    feature = "redb",
+    feature = "in-memory",
+    all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"),
+    feature = "sync"
+))]
+pub use engine::{MAX_ROW_HISTORY_BYTES, MAX_ROW_PAYLOAD_BYTES, RowWriteLimits};
 #[cfg(feature = "macros")]
 pub use macros::FromRow;
 pub use query::{
@@ -14,9 +21,11 @@ pub use sql_translator::SqlTranslator;
 
 #[cfg(feature = "validated-history")]
 pub use history::{
-    SessionConfig, SyncCandidateView, SyncError, SyncKey, SyncManifest, SyncResult, SyncRole,
-    SyncRowView, SyncSelection, SyncStageFactory, SyncStateUnit, SyncTableView, SyncTransport,
-    SyncValidationDirection,
+    DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_WORKING_SET_BYTES, OUTER_TRANSPORT_FRAMING_OVERHEAD,
+    RangeCursor, RangeCursorScope, SessionConfig, SyncCandidateView, SyncError, SyncKey,
+    SyncManifest, SyncResult, SyncRole, SyncRowView, SyncSelection, SyncStageFactory,
+    SyncStateUnit, SyncTableView, SyncTransport, SyncValidationDirection, decode_frame,
+    encode_frame,
 };
 
 pub use uuid::Uuid;

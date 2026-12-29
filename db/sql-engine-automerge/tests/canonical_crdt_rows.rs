@@ -865,6 +865,7 @@ fn single_load_mutate_row_batch_apply_changes_and_compaction_invalidation() {
                 &Row::new(vec![Value::Uuid(row_id), Value::from("v1")]),
                 &[1],
                 false,
+                None,
             )
             .await
             .expect("mutate_row");

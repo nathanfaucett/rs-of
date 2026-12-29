@@ -818,7 +818,7 @@ fn mutate_transaction_and_mutate_rows_update_indexes_without_rebuild() {
                         Value::from("g1-u"),
                     ]);
                     let (_, new, _) = codec
-                        .mutate_row(tx, "items", id1, &row, &[1, 2], false)
+                        .mutate_row(tx, "items", id1, &row, &[1, 2], false, None)
                         .await?;
                     Ok(((), new))
                 })
@@ -855,7 +855,7 @@ fn mutate_transaction_and_mutate_rows_update_indexes_without_rebuild() {
                         Value::from("g2-u"),
                     ]);
                     let (old, new, _) = codec
-                        .mutate_row(tx, "items", id2, &row, &[1, 2], false)
+                        .mutate_row(tx, "items", id2, &row, &[1, 2], false, None)
                         .await?;
                     Ok((
                         (),

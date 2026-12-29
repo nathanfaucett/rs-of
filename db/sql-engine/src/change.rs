@@ -1,12 +1,13 @@
 #[cfg(not(feature = "std"))]
 use alloc::{string::String, vec::Vec};
 
+use postcard::experimental::serialized_size;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use value::Row;
 
 use crate::{
-    EngineResult, RowCodec, WriteTransaction,
+    EngineError, EngineResult, RowCodec, RowWriteLimits, WriteTransaction,
     index::update_row,
     schema::{active_user_row, catalog_table_for_storage, columns},
 };
@@ -48,11 +49,21 @@ pub async fn apply_local_mutation<T: WriteTransaction, R: RowCodec>(
     value: &Row,
     changed_columns: &[usize],
     allow_conflicts: bool,
+    write_limits: Option<RowWriteLimits>,
 ) -> EngineResult<()> {
     let catalog = catalog_table_for_storage(table).is_some();
     if !catalog && columns(transaction, codec, table).await.is_err() {
         return Ok(());
     }
+    let max_history_bytes = if !catalog && let Some(limits) = write_limits {
+        let payload_bytes = serialized_size(value).map_err(|_error| EngineError::LimitExceeded)?;
+        if payload_bytes > limits.max_row_payload_bytes {
+            return Err(EngineError::LimitExceeded);
+        }
+        Some(limits.max_row_history_bytes)
+    } else {
+        None
+    };
     let (old, new, encoded) = codec
         .mutate_row(
             transaction,
@@ -61,6 +72,7 @@ pub async fn apply_local_mutation<T: WriteTransaction, R: RowCodec>(
             value,
             changed_columns,
             allow_conflicts,
+            max_history_bytes,
         )
         .await?;
     if !catalog

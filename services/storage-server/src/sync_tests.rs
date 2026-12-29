@@ -930,7 +930,7 @@ impl SyncTransport for WriteAfterPullManifest {
         let frame = self.transport.receive().await?;
         if matches!(
             postcard::from_bytes(&frame),
-            Ok(SqlSyncMessage::Manifest(_))
+            Ok(SqlSyncMessage::TableRangeDigests { .. } | SqlSyncMessage::RangeDigestsEnd { .. })
         ) && let Some(writer) = self.writer.take()
         {
             sql(
@@ -1737,7 +1737,7 @@ impl SyncTransport for DisconnectBeforeRecovery {
     async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
         if matches!(
             postcard::from_bytes(&frame),
-            Ok(SqlSyncMessage::RequestSnapshots(_))
+            Ok(SqlSyncMessage::RequestSnapshots { .. })
         ) {
             self.transport
                 .0
@@ -2001,20 +2001,41 @@ async fn ws_sql_exchanges_a_manifest_larger_than_one_frame() {
     let mut interrupted = ClientTransport(fixture.attach().await);
     let hello = SqlSyncMessage::Hello(ofdb_sql::history::SyncHello {
         protocol_version: ofdb_sql::history::PROTOCOL_VERSION,
-        manifest: SyncManifest::default(),
+        max_frame_bytes: u32::try_from(ofdb_sql::history::DEFAULT_MAX_FRAME_BYTES)
+            .expect("fits u32"),
+        selection_mode: ofdb_sql::history::SelectionMode::All,
+        resumable: false,
+        cursor: None,
+        catalog_digest: ofdb_sql::history::StateDigest::from_metadata(&[]),
     });
     interrupted
         .send(postcard::to_allocvec(&hello).expect("encode Hello"))
         .await
         .expect("send Hello");
     interrupted.receive().await.expect("receive Hello");
-    let partial = SqlSyncMessage::Manifest(SyncManifest {
-        entries: manifest.entries[..64].to_vec(),
-    });
+    let dict = SqlSyncMessage::TableDictionary(vec![ofdb_sql::history::TableDictionaryEntry {
+        id: 0,
+        name: table.clone(),
+    }]);
     interrupted
-        .send(postcard::to_allocvec(&partial).expect("encode partial manifest"))
+        .send(postcard::to_allocvec(&dict).expect("encode table dictionary"))
         .await
-        .expect("send partial manifest");
+        .expect("send table dictionary");
+    let ofdb_sql::history::SyncKey::Row { row: first_row, .. } = manifest.entries[0].0;
+    let partial = SqlSyncMessage::TableRangeDigests {
+        level: 0,
+        entries: vec![ofdb_sql::history::TableRangeDigest {
+            table_id: 0,
+            start: first_row,
+            end: first_row,
+            count: 1,
+            digest: manifest.entries[0].1,
+        }],
+    };
+    interrupted
+        .send(postcard::to_allocvec(&partial).expect("encode partial range digests"))
+        .await
+        .expect("send partial range digests");
     interrupted
         .0
         .close(None)

@@ -1,3 +1,5 @@
+use core::sync::atomic::{AtomicUsize, Ordering};
+
 #[cfg(not(feature = "std"))]
 use alloc::boxed::Box;
 #[cfg(not(feature = "std"))]
@@ -35,6 +37,24 @@ use crate::{
 #[cfg(feature = "std")]
 use crate::{index::update_row, schema::active_user_row};
 
+pub const MAX_ROW_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_ROW_HISTORY_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RowWriteLimits {
+    pub max_row_payload_bytes: usize,
+    pub max_row_history_bytes: usize,
+}
+
+impl Default for RowWriteLimits {
+    fn default() -> Self {
+        Self {
+            max_row_payload_bytes: MAX_ROW_PAYLOAD_BYTES,
+            max_row_history_bytes: MAX_ROW_HISTORY_BYTES,
+        }
+    }
+}
+
 #[derive(Error, Debug)]
 pub enum EngineError {
     #[error("Translate error: {0}")]
@@ -46,7 +66,7 @@ pub enum EngineError {
     #[error("Invalid query: {0}")]
     InvalidQuery(&'static str),
 
-    #[error("Read limit exceeded")]
+    #[error("Limit exceeded")]
     LimitExceeded,
 
     #[error("Sync dependency is unavailable")]
@@ -95,6 +115,7 @@ pub struct Engine<K, R> {
     pub(crate) kernel: Arc<K>,
     pub(crate) reconciler: Arc<R>,
     pub(crate) timestamp_provider: TimestampProvider,
+    pub(crate) row_write_limits: Arc<(AtomicUsize, AtomicUsize)>,
 }
 
 impl<K, R> Clone for Engine<K, R> {
@@ -103,6 +124,7 @@ impl<K, R> Clone for Engine<K, R> {
             kernel: Arc::clone(&self.kernel),
             reconciler: Arc::clone(&self.reconciler),
             timestamp_provider: self.timestamp_provider,
+            row_write_limits: Arc::clone(&self.row_write_limits),
         }
     }
 }
@@ -114,6 +136,10 @@ impl<K, R> From<(K, R)> for Engine<K, R> {
             kernel: Arc::new(kernel),
             reconciler: Arc::new(reconciler),
             timestamp_provider: default_timestamp_provider,
+            row_write_limits: Arc::new((
+                AtomicUsize::new(MAX_ROW_PAYLOAD_BYTES),
+                AtomicUsize::new(MAX_ROW_HISTORY_BYTES),
+            )),
         }
     }
 }
@@ -130,6 +156,34 @@ impl<K, R> Engine<K, R> {
         &self.kernel
     }
 
+    #[must_use]
+    pub fn reconciler(&self) -> &R {
+        &self.reconciler
+    }
+
+    #[must_use]
+    pub fn row_write_limits(&self) -> RowWriteLimits {
+        RowWriteLimits {
+            max_row_payload_bytes: self.row_write_limits.0.load(Ordering::Relaxed),
+            max_row_history_bytes: self.row_write_limits.1.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn set_row_write_limits(&self, limits: RowWriteLimits) {
+        self.row_write_limits
+            .0
+            .store(limits.max_row_payload_bytes, Ordering::Relaxed);
+        self.row_write_limits
+            .1
+            .store(limits.max_row_history_bytes, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn with_row_write_limits(self, limits: RowWriteLimits) -> Self {
+        self.set_row_write_limits(limits);
+        self
+    }
+
     pub fn with_timestamp_provider(
         kernel: K,
         reconciler: R,
@@ -139,6 +193,10 @@ impl<K, R> Engine<K, R> {
             kernel: Arc::new(kernel),
             reconciler: Arc::new(reconciler),
             timestamp_provider,
+            row_write_limits: Arc::new((
+                AtomicUsize::new(MAX_ROW_PAYLOAD_BYTES),
+                AtomicUsize::new(MAX_ROW_HISTORY_BYTES),
+            )),
         }
     }
 }
@@ -650,6 +708,7 @@ where
             &mut transaction,
             self.reconciler.as_ref(),
             self.timestamp_provider,
+            self.row_write_limits(),
             table_name,
             key,
             values,

@@ -126,6 +126,10 @@ pub trait RowCodec: MaybeSend + MaybeSync {
         value: &[u8],
     ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>)>> + MaybeSend;
     /// Mutates one row from a single load and returns `(old_row, new_row, encoded_delta)`.
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "single-load row mutation keeps limit enforcement explicit"
+    )]
     fn mutate_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
@@ -134,6 +138,7 @@ pub trait RowCodec: MaybeSend + MaybeSync {
         value: &Row,
         changed_columns: &[usize],
         allow_conflicts: bool,
+        max_history_bytes: Option<usize>,
     ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>, Vec<u8>)>> + MaybeSend {
         async move {
             let encoded = if allow_conflicts {
@@ -143,6 +148,9 @@ pub trait RowCodec: MaybeSend + MaybeSync {
                 self.encode_row(transaction, table, &row, value, changed_columns)
                     .await?
             };
+            if max_history_bytes.is_some_and(|limit| encoded.len() > limit) {
+                return Err(crate::EngineError::LimitExceeded);
+            }
             let (old, new) = self.merge_row(transaction, table, row, &encoded).await?;
             Ok((old, new, encoded))
         }

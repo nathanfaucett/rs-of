@@ -36,7 +36,7 @@ fn next_uuid(timestamp_provider: TimestampProvider) -> EngineResult<Uuid> {
 }
 
 use crate::{
-    Change, EngineError, EngineResult,
+    Change, EngineError, EngineResult, RowWriteLimits,
     change::{apply_local_change, apply_local_mutation},
     codec::RowCodec,
     engine::{Engine, TimestampProvider},
@@ -131,6 +131,7 @@ where
                     transaction,
                     engine.reconciler.as_ref(),
                     engine.timestamp_provider,
+                    engine.row_write_limits(),
                     changes,
                     query,
                     catalog,
@@ -157,6 +158,7 @@ async fn execute_query<T, R>(
     transaction: &mut T,
     reconciler: &R,
     timestamp_provider: TimestampProvider,
+    write_limits: RowWriteLimits,
     changes: &mut Vec<Change>,
     query: Query,
     catalog: &mut Option<CatalogSnapshot>,
@@ -178,13 +180,27 @@ where
     match query {
         Query::Insert(insert) => {
             execution_stage(|| {
-                insert_row(transaction, reconciler, timestamp_provider, changes, insert)
+                insert_row(
+                    transaction,
+                    reconciler,
+                    timestamp_provider,
+                    write_limits,
+                    changes,
+                    insert,
+                )
             })
             .await
         }
         Query::InsertValues(insert) => {
             execution_stage(|| {
-                insert_values(transaction, reconciler, timestamp_provider, changes, insert)
+                insert_values(
+                    transaction,
+                    reconciler,
+                    timestamp_provider,
+                    write_limits,
+                    changes,
+                    insert,
+                )
             })
             .await
         }
@@ -193,7 +209,14 @@ where
         }
         Query::Update(update) => {
             execution_stage(|| {
-                update_rows(transaction, reconciler, timestamp_provider, changes, update)
+                update_rows(
+                    transaction,
+                    reconciler,
+                    timestamp_provider,
+                    write_limits,
+                    changes,
+                    update,
+                )
             })
             .await
         }
@@ -1003,6 +1026,7 @@ async fn catalog_put<T: WriteTransaction, R: RowCodec>(
         &row,
         &fields,
         false,
+        None,
     )
     .await
 }
@@ -1030,6 +1054,7 @@ async fn insert_row<T, R>(
     transaction: &mut T,
     reconciler: &R,
     timestamp_provider: TimestampProvider,
+    write_limits: RowWriteLimits,
     changes: &mut Vec<Change>,
     insert: QueryInsert,
 ) -> EngineResult<QueryResult>
@@ -1043,6 +1068,7 @@ where
         transaction,
         reconciler,
         timestamp_provider,
+        write_limits,
         changes,
         &schema,
         row,
@@ -1051,10 +1077,15 @@ where
     .await
 }
 
+#[allow(
+    clippy::too_many_arguments,
+    reason = "row insertion keeps limit admission explicit"
+)]
 async fn insert_materialized_row<T, R>(
     transaction: &mut T,
     reconciler: &R,
     timestamp_provider: TimestampProvider,
+    write_limits: RowWriteLimits,
     changes: &mut Vec<Change>,
     schema: &TableSchema,
     row_value: Row,
@@ -1099,6 +1130,7 @@ where
         &row_value,
         &changed_columns,
         false,
+        Some(write_limits),
     )
     .await?;
 
@@ -1156,6 +1188,7 @@ async fn insert_values<T, R>(
     transaction: &mut T,
     reconciler: &R,
     timestamp_provider: TimestampProvider,
+    write_limits: RowWriteLimits,
     changes: &mut Vec<Change>,
     insert: QueryInsertValues,
 ) -> EngineResult<QueryResult>
@@ -1331,6 +1364,7 @@ where
                     &existing,
                     &changed_columns,
                     false,
+                    Some(write_limits),
                 )
                 .await?;
                 continue;
@@ -1340,6 +1374,7 @@ where
             transaction,
             reconciler,
             timestamp_provider,
+            write_limits,
             changes,
             &schema,
             row,
@@ -1358,6 +1393,7 @@ async fn update_rows<T, R>(
     transaction: &mut T,
     reconciler: &R,
     timestamp_provider: TimestampProvider,
+    write_limits: RowWriteLimits,
     changes: &mut Vec<Change>,
     update: QueryUpdate,
 ) -> EngineResult<QueryResult>
@@ -1430,6 +1466,7 @@ where
             &row,
             &changed_columns,
             false,
+            Some(write_limits),
         )
         .await?;
         if let Some(returning) = &returning {
@@ -1619,6 +1656,7 @@ pub async fn resolve_row<T, R>(
     transaction: &mut T,
     reconciler: &R,
     timestamp_provider: TimestampProvider,
+    write_limits: RowWriteLimits,
     table_name: &str,
     key: &Row,
     values: Vec<(String, Value)>,
@@ -1679,6 +1717,7 @@ where
         &row,
         &changed_columns,
         true,
+        Some(write_limits),
     )
     .await?;
     Ok(())

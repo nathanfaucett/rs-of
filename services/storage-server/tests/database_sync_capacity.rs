@@ -785,19 +785,42 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
     }
     // Give background workers time to attempt the over-limit Resources; verify they stay isolated.
     sleep(Duration::from_secs(2)).await;
+    // Node 1 and Node 2 both synchronize the 1.6 MiB SQL row over multi-frame StateChunks,
+    // while over_kv remains isolated until reset.
     let one_sel = get_selections(&router_one, device_one, user, application).await;
     let two_sel = get_selections(&router_two, device_two, user, application).await;
-    assert_eq!(readiness_for(&one_sel, "sql", &over_sql_id), Some("local"));
     assert_eq!(readiness_for(&one_sel, "kv", &over_kv_str), Some("local"));
-    assert_eq!(
-        readiness_for(&two_sel, "sql", &over_sql_id),
-        Some("pending")
-    );
     assert_eq!(readiness_for(&two_sel, "kv", &over_kv_str), Some("pending"));
+    for (router, device) in [(&router_one, device_one), (&router_two, device_two)] {
+        wait_for_readiness(
+            router,
+            device,
+            user,
+            application,
+            "sql",
+            &over_sql_id,
+            "synchronized",
+        )
+        .await;
+    }
     assert_no_stage_files(&root_one.join("replicas"));
     assert_no_stage_files(&root_two.join("replicas"));
 
-    // Node 1 can still read and write over_sql through HTTP.
+    // Node 1 rejects a > 4 MiB local SQL row write before commit, while smaller writes succeed.
+    let (too_big_status, _too_big_body) = execute_sql(
+        &router_one,
+        &over_sql_id,
+        &format!(
+            "INSERT INTO notes (id, body) VALUES ('too-big', '{}')",
+            sized_text("too-big-sql", 4 * 1024 * 1024 + 128)
+        ),
+    )
+    .await;
+    assert_ne!(
+        too_big_status,
+        StatusCode::OK,
+        "> 4 MiB SQL write must be rejected"
+    );
     let (status, body) = execute_sql(
         &router_one,
         &over_sql_id,
@@ -969,16 +992,27 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
         .await;
     }
     sleep(Duration::from_secs(1)).await;
-    let one_final = get_selections(&router_one, device_one, user, application).await;
-    let two_final = get_selections(&router_two, device_two, user, application).await;
+    for (router, device) in [(&router_one, device_one), (&router_two, device_two)] {
+        wait_for_readiness(
+            router,
+            device,
+            user,
+            application,
+            "sql",
+            &over_sql_id,
+            "synchronized",
+        )
+        .await;
+    }
+    let (status, body) = execute_sql(&router_two, &over_sql_id, "SELECT id FROM notes").await;
     assert_eq!(
-        readiness_for(&one_final, "sql", &over_sql_id),
-        Some("local")
+        status,
+        StatusCode::OK,
+        "over_sql synced to node two: {body}"
     );
-    assert_eq!(
-        readiness_for(&two_final, "sql", &over_sql_id),
-        Some("pending")
-    );
+    assert!(body.to_string().contains("local-ok"));
+    assert!(body.to_string().contains("big"));
+    assert!(!body.to_string().contains("too-big"));
     let (status, body) = execute_sql(&router_one, &over_sql_id, "SELECT id FROM notes").await;
     assert_eq!(status, StatusCode::OK, "over_sql remains readable: {body}");
     assert!(body.to_string().contains("local-ok"));

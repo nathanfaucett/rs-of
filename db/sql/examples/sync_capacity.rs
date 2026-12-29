@@ -458,6 +458,7 @@ mod linux_main {
                 .await
             }
             "near-frame-bound" | "beyond-frame-bound" => {
+                // Re-open check is unchanged; note that beyond-frame-bound now exercises multi-frame chunking.
                 let len = if workload == "near-frame-bound" {
                     1_100 * 1024
                 } else {
