@@ -103,6 +103,14 @@ impl Kernel for CountingKernel {
         Some(self.inner.subscribe_changes())
     }
 
+    fn subscribe_local_commits(&self) -> Option<btree::ChangeSubscription> {
+        Some(self.inner.subscribe_local_commits())
+    }
+
+    fn change_signal(&self) -> Option<btree::ChangeSignal> {
+        Some(self.inner.change_signal())
+    }
+
     async fn read_transaction(&self) -> EngineResult<Self::ReadTransaction> {
         Ok(CountingReadTx {
             inner: self.inner.read_transaction().await?,
@@ -226,6 +234,24 @@ impl WriteTransaction for CountingWriteTx {
         key: &[u8],
     ) -> impl Future<Output = EngineResult<Option<Vec<u8>>>> + Send {
         self.inner.remove_bytes(table, key)
+    }
+
+    fn set_commit_origin(&mut self, origin: btree::CommitOrigin) {
+        self.inner.set_commit_origin(origin);
+    }
+
+    fn mark_derived_table(&mut self, table: &str) {
+        self.inner.mark_derived_table(table);
+    }
+
+    fn set_key_invalidation(
+        &mut self,
+        table: &str,
+        physical_key: &[u8],
+        logical_key: Option<Vec<u8>>,
+    ) {
+        self.inner
+            .set_key_invalidation(table, physical_key, logical_key);
     }
 
     fn commit(self) -> impl Future<Output = EngineResult<()>> + Send {
@@ -509,11 +535,11 @@ fn merge_row_combines_schema_stamp_and_incoming_delta_with_matching_chunk_hash()
         encoded.extend_from_slice(&delta);
 
         let mut tx = kernel.write_transaction().await.expect("merge tx");
-        let merged = codec
+        let (_, merged) = codec
             .merge_row(&mut tx, "items", row_id, &encoded)
             .await
-            .expect("merge_row")
-            .expect("live row");
+            .expect("merge_row");
+        let merged = merged.expect("live row");
         assert_eq!(merged.values[1], Value::from("v2"));
         tx.commit().await.expect("commit merge");
 

@@ -6,7 +6,9 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use btree::{BTreeError, BTreeResult, ChangeSignal, ChangeSubscription, StorageInvalidation};
+use btree::{
+    BTreeError, BTreeResult, ChangeSignal, ChangeSubscription, CommitOrigin, StorageInvalidation,
+};
 use futures::channel::oneshot;
 use js_sys::{Array, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
@@ -73,6 +75,10 @@ impl Database {
         self.changes.subscribe()
     }
 
+    pub fn subscribe_local_commits(&self) -> ChangeSubscription {
+        self.changes.subscribe_local_commits()
+    }
+
     pub fn read_transaction(&self) -> ReadTransaction {
         ReadTransaction::new(self.clone())
     }
@@ -105,6 +111,31 @@ impl Database {
             .take()
             .and_then(Result::ok)
             .ok_or_else(|| BTreeError::custom("Invalid IndexedDB revision"))
+    }
+
+    /// Calls `inspect` before writers can change the observed logical commit revision.
+    /// No write or asynchronous work can run inside this callback.
+    /// # Errors
+    /// Returns an error if the connection or the logical revision read fails.
+    pub async fn inspect_logical_revision<T: 'static>(
+        &self,
+        inspect: impl FnOnce(u64) -> T + 'static,
+    ) -> BTreeResult<T> {
+        let result = Rc::new(Cell::new(None));
+        let output = Rc::clone(&result);
+        let callback = Closure::once_assert_unwind_safe(move |revision: String| {
+            output.set(Some(revision.parse().map(inspect)));
+        });
+        JsFuture::from(
+            platform::inspect_logical_revision(&self.handle.0, callback.as_ref().unchecked_ref())
+                .map_err(error)?,
+        )
+        .await
+        .map_err(error)?;
+        result
+            .take()
+            .and_then(Result::ok)
+            .ok_or_else(|| BTreeError::custom("Invalid IndexedDB logical revision"))
     }
 
     pub(crate) async fn range_page(
@@ -159,12 +190,37 @@ impl Database {
         records: Array,
         emit_table_invalidations: bool,
     ) -> BTreeResult<()> {
+        self.apply_with_origin(
+            revision,
+            tables,
+            records,
+            emit_table_invalidations,
+            CommitOrigin::LocalClient,
+            |raw| raw,
+        )
+        .await
+    }
+
+    pub(crate) async fn apply_with_origin<F>(
+        &self,
+        revision: u64,
+        tables: Array,
+        records: Array,
+        emit_table_invalidations: bool,
+        origin: CommitOrigin,
+        map_invalidations: F,
+    ) -> BTreeResult<()>
+    where
+        F: FnOnce(Vec<StorageInvalidation>) -> Vec<StorageInvalidation> + 'static,
+    {
+        let emit_logical = origin != CommitOrigin::LocalMetadata;
         let promise = platform::commit(
             &self.handle.0,
             &revision.to_string(),
             &tables,
             &records,
             emit_table_invalidations,
+            emit_logical,
         )
         .map_err(error)?;
         let (sender, receiver) = oneshot::channel();
@@ -176,9 +232,12 @@ impl Database {
                 .map_err(error)
                 .and_then(|value| decode_invalidations(&value));
             if let Ok(invalidations) = &result
-                && !invalidations.is_empty()
+                && emit_logical
             {
-                database.changes.committed_with(invalidations.clone());
+                let filtered = map_invalidations(invalidations.clone());
+                if !filtered.is_empty() {
+                    database.changes.committed_with_origin(origin, filtered);
+                }
             }
             let _ = sender.send(result.map(|_| ()));
         });

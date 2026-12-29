@@ -45,9 +45,9 @@ impl RowCodec for CountingCodec {
         conflicted_columns<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, tables: &[(Uuid, Row)], fields: &[Row]) -> Vec<usize>;
         conflict_values<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> Vec<(usize, Vec<Value>)>;
         encode_resolution<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
-        merge_row<WriteTransaction>(transaction: &mut T, table: &str, row: Uuid, value: &[u8]) -> Option<Row>;
+        merge_row<WriteTransaction>(transaction: &mut T, table: &str, row: Uuid, value: &[u8]) -> (Option<Row>, Option<Row>);
         mutate_row<WriteTransaction>(transaction: &mut T, table: &str, row: Uuid, value: &Row, changed_columns: &[usize], allow_conflicts: bool) -> (Option<Row>, Option<Row>, Vec<u8>);
-        delete_row<WriteTransaction>(transaction: &mut T, table: &str, row: &Uuid) -> Option<Row>;
+        delete_row<WriteTransaction>(transaction: &mut T, table: &str, row: &Uuid) -> (Option<Row>, Option<Row>);
         row_is_deleted<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> bool;
         row_has_dropped_definition<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> bool;
         table_definition_was_dropped<ReadTransaction>(transaction: &T, row: &Uuid) -> bool;

@@ -3,7 +3,9 @@ use std::sync::Arc;
 use async_lock::Mutex;
 use redb::{Database, ReadableDatabase};
 
-use btree::{BTreeError, BTreeResult, ChangeSignal, ChangeSubscription};
+use btree::{
+    BTreeError, BTreeResult, ChangeSignal, ChangeSubscription, CommitOrigin, StorageInvalidation,
+};
 
 use crate::{
     RedbBTreeScopedReadTransaction, RedbBTreeScopedTransaction,
@@ -45,10 +47,28 @@ impl RedbDatabase {
         self.changes.revision()
     }
 
+    /// Returns the current local-client commit revision of the native commit signal.
+    #[must_use]
+    pub fn local_client_revision(&self) -> u64 {
+        self.changes.local_client_revision()
+    }
+
     /// Subscribes to successfully committed storage changes.
     #[must_use]
     pub fn subscribe_changes(&self) -> ChangeSubscription {
         self.changes.subscribe()
+    }
+
+    /// Subscribes to successfully committed local-client storage changes.
+    #[must_use]
+    pub fn subscribe_local_commits(&self) -> ChangeSubscription {
+        self.changes.subscribe_local_commits()
+    }
+
+    /// Returns a handle to the native commit signal.
+    #[must_use]
+    pub fn change_signal(&self) -> ChangeSignal {
+        self.changes.clone()
     }
 
     /// Opens a read-only snapshot without acquiring writer admission.
@@ -174,6 +194,29 @@ impl RedbDatabaseTransaction {
         U: Future<Output = Result<(), E>>,
     {
         self.inner.commit_checked(check).await
+    }
+
+    /// Runs an asynchronous read-only check under the actual writer before persisting changes,
+    /// tagging the commit signal with `origin` and mapping raw invalidations before release.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error on admission, commit, or rollback failure. A denied check is
+    /// returned separately, without persisting changes.
+    pub async fn commit_checked_with_origin<F, Q, U, E>(
+        self,
+        origin: CommitOrigin,
+        map_invalidations: F,
+        check: Q,
+    ) -> BTreeResult<Result<(), E>>
+    where
+        F: FnOnce(Vec<StorageInvalidation>) -> Vec<StorageInvalidation>,
+        Q: FnOnce() -> U,
+        U: Future<Output = Result<(), E>>,
+    {
+        self.inner
+            .commit_checked_with_origin(origin, map_invalidations, check)
+            .await
     }
     /// Rolls back the transaction.
     ///

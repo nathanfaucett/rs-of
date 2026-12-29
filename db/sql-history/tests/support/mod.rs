@@ -142,11 +142,12 @@ impl RowCodec for TestCodec {
         table: &str,
         row: Uuid,
         value: &[u8],
-    ) -> EngineResult<Option<Row>> {
+    ) -> EngineResult<(Option<Row>, Option<Row>)> {
+        let old = self.get_row(transaction, table, &row).await?;
         let decoded = decode(value)?;
         self.put_row(transaction, table, row, decoded.clone())
             .await?;
-        Ok(Some(decoded))
+        Ok((old, Some(decoded)))
     }
 
     async fn delete_row<T: WriteTransaction>(
@@ -154,8 +155,8 @@ impl RowCodec for TestCodec {
         transaction: &mut T,
         table: &str,
         row: &Uuid,
-    ) -> EngineResult<Option<Row>> {
-        self.remove_row(transaction, table, row).await
+    ) -> EngineResult<(Option<Row>, Option<Row>)> {
+        Ok((self.remove_row(transaction, table, row).await?, None))
     }
 
     fn row_is_deleted<T: ReadTransaction>(
@@ -223,7 +224,7 @@ impl SyncRowCodec for TestCodec {
         table: &str,
         row: Uuid,
         state: &[u8],
-    ) -> EngineResult<Option<Row>> {
+    ) -> EngineResult<(Option<Row>, Option<Row>)> {
         self.merge_row(transaction, table, row, state).await
     }
 
@@ -281,7 +282,7 @@ impl SyncRowCodec for TestCodec {
         _row: Uuid,
         _id: &SyncChangeId,
         _payload: &[u8],
-    ) -> impl Future<Output = EngineResult<()>> + Send {
+    ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>)>> + Send {
         ready(Err(EngineError::SyncDependencyUnavailable))
     }
 }

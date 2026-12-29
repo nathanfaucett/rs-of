@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, ops::Bound};
 
-use btree::{BTreeRead, BTreeResult, BTreeTransaction};
+use btree::{BTreeRead, BTreeResult, BTreeTransaction, CommitOrigin, StorageInvalidation};
 use futures::{Stream, TryStreamExt, future::Either};
 use js_sys::Array;
 use wasm_bindgen::JsValue;
@@ -103,15 +103,34 @@ impl WriteTransaction {
     }
 
     pub async fn commit(self) -> BTreeResult<()> {
+        self.commit_with_origin(CommitOrigin::LocalClient, |_| true, |_, _| true, |raw| raw)
+            .await
+    }
+
+    pub async fn commit_with_origin<FT, FR, FM>(
+        self,
+        origin: CommitOrigin,
+        is_logical_table: FT,
+        is_logical_record: FR,
+        map_invalidations: FM,
+    ) -> BTreeResult<()>
+    where
+        FT: Fn(&str) -> bool,
+        FR: Fn(&str, &[u8]) -> bool,
+        FM: FnOnce(Vec<StorageInvalidation>) -> Vec<StorageInvalidation> + 'static,
+    {
         self.database.check_open()?;
         let tables = Array::new();
         let records = Array::new();
         for (name, table) in self.tables {
-            table.transaction.append_changes(&records);
+            table
+                .transaction
+                .append_changes_filtered(&records, |t, k| is_logical_record(t, k));
             if let Some(present) = table.desired_present {
                 let change = Array::new();
                 change.push(&name.as_str().into());
                 change.push(&JsValue::from_bool(present));
+                change.push(&JsValue::from_bool(is_logical_table(&name)));
                 tables.push(&change);
             }
         }
@@ -119,7 +138,14 @@ impl WriteTransaction {
             return Ok(());
         }
         self.database
-            .apply(self.revision, tables, records, true)
+            .apply_with_origin(
+                self.revision,
+                tables,
+                records,
+                true,
+                origin,
+                map_invalidations,
+            )
             .await
     }
 }

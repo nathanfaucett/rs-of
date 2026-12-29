@@ -19,6 +19,9 @@ use async_lock::RwLock;
 
 use futures::{Stream, stream};
 
+#[cfg(feature = "std")]
+use btree::CommitOrigin;
+
 use crate::{
     EngineError, EngineResult,
     kernel::{Kernel, ReadTransaction, WriteTransaction},
@@ -44,6 +47,18 @@ impl InMemoryKernel {
     #[must_use]
     pub fn subscribe_changes(&self) -> btree::ChangeSubscription {
         self.changes.subscribe()
+    }
+
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn subscribe_local_commits(&self) -> btree::ChangeSubscription {
+        self.changes.subscribe_local_commits()
+    }
+
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn change_signal(&self) -> btree::ChangeSignal {
+        self.changes.clone()
     }
 
     #[must_use]
@@ -78,6 +93,12 @@ pub struct InMemoryKernelTransaction {
     touched_tables: BTreeSet<String>,
     touched_keys: BTreeSet<(String, Vec<u8>)>,
     #[cfg(feature = "std")]
+    origin: CommitOrigin,
+    #[cfg(feature = "std")]
+    derived_tables: BTreeSet<String>,
+    #[cfg(feature = "std")]
+    key_invalidations: BTreeMap<(String, Vec<u8>), Option<Vec<u8>>>,
+    #[cfg(feature = "std")]
     changes: btree::ChangeSignal,
 }
 
@@ -88,6 +109,16 @@ impl Kernel for InMemoryKernel {
     #[cfg(feature = "std")]
     fn subscribe_changes(&self) -> Option<btree::ChangeSubscription> {
         Some(Self::subscribe_changes(self))
+    }
+
+    #[cfg(feature = "std")]
+    fn subscribe_local_commits(&self) -> Option<btree::ChangeSubscription> {
+        Some(Self::subscribe_local_commits(self))
+    }
+
+    #[cfg(feature = "std")]
+    fn change_signal(&self) -> Option<btree::ChangeSignal> {
+        Some(Self::change_signal(self))
     }
 
     async fn read_transaction(&self) -> EngineResult<Self::ReadTransaction> {
@@ -105,6 +136,12 @@ impl Kernel for InMemoryKernel {
             tables: (*state.tables).clone(),
             touched_tables: BTreeSet::new(),
             touched_keys: BTreeSet::new(),
+            #[cfg(feature = "std")]
+            origin: CommitOrigin::LocalClient,
+            #[cfg(feature = "std")]
+            derived_tables: BTreeSet::new(),
+            #[cfg(feature = "std")]
+            key_invalidations: BTreeMap::new(),
             #[cfg(feature = "std")]
             changes: self.changes.clone(),
         })
@@ -238,6 +275,39 @@ impl WriteTransaction for InMemoryKernelTransaction {
         ready(self.table_mut(table).map(|table| table.remove(key)))
     }
 
+    fn set_commit_origin(&mut self, origin: btree::CommitOrigin) {
+        #[cfg(feature = "std")]
+        {
+            self.origin = origin;
+        }
+        #[cfg(not(feature = "std"))]
+        let _ = origin;
+    }
+
+    fn mark_derived_table(&mut self, table: &str) {
+        #[cfg(feature = "std")]
+        {
+            self.derived_tables.insert(table.to_string());
+        }
+        #[cfg(not(feature = "std"))]
+        let _ = table;
+    }
+
+    fn set_key_invalidation(
+        &mut self,
+        table: &str,
+        physical_key: &[u8],
+        logical_key: Option<Vec<u8>>,
+    ) {
+        #[cfg(feature = "std")]
+        {
+            self.key_invalidations
+                .insert((table.to_string(), physical_key.to_vec()), logical_key);
+        }
+        #[cfg(not(feature = "std"))]
+        let _ = (table, physical_key, logical_key);
+    }
+
     async fn commit(self) -> EngineResult<()> {
         self.commit_checked(|| ready(Ok(()))).await
     }
@@ -255,6 +325,12 @@ impl WriteTransaction for InMemoryKernelTransaction {
             touched_tables,
             touched_keys,
             #[cfg(feature = "std")]
+            origin,
+            #[cfg(feature = "std")]
+            derived_tables,
+            #[cfg(feature = "std")]
+            key_invalidations,
+            #[cfg(feature = "std")]
             changes,
         } = self;
         if touched_tables.is_empty() && touched_keys.is_empty() {
@@ -265,30 +341,33 @@ impl WriteTransaction for InMemoryKernelTransaction {
             return Err(EngineError::custom("Transaction conflict").into());
         }
         #[cfg(feature = "std")]
-        let invalidations = touched_tables
-            .iter()
-            .filter(|table| state.tables.get(*table) != tables.get(*table))
-            .map(|table| btree::StorageInvalidation::Table(table.clone()))
-            .chain(
-                touched_keys
-                    .iter()
-                    .filter(|(table, key)| {
-                        state.tables.get(table).and_then(|rows| rows.get(key))
-                            != tables.get(table).and_then(|rows| rows.get(key))
-                    })
-                    .map(|(table, key)| btree::StorageInvalidation::Key {
-                        table: table.clone(),
-                        key: key.clone(),
-                    }),
-            )
-            .collect::<Vec<_>>();
+        let invalidations = {
+            let raw = touched_tables
+                .iter()
+                .filter(|table| state.tables.contains_key(*table) && !tables.contains_key(*table))
+                .map(|table| btree::StorageInvalidation::Table(table.clone()))
+                .chain(
+                    touched_keys
+                        .iter()
+                        .filter(|(table, key)| {
+                            state.tables.get(table).and_then(|rows| rows.get(key))
+                                != tables.get(table).and_then(|rows| rows.get(key))
+                        })
+                        .map(|(table, key)| btree::StorageInvalidation::Key {
+                            table: table.clone(),
+                            key: key.clone(),
+                        }),
+                )
+                .collect::<Vec<_>>();
+            crate::filter_sql_invalidations(origin, raw, &derived_tables, &key_invalidations, None)
+        };
         #[cfg(not(feature = "std"))]
         let _ = (touched_tables, touched_keys);
         check().await?;
         state.tables = Arc::new(tables);
         state.revision += 1;
         #[cfg(feature = "std")]
-        changes.committed_with(invalidations);
+        changes.committed_with_origin(origin, invalidations);
         drop(state);
         Ok(())
     }

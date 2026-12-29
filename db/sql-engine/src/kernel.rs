@@ -1,8 +1,11 @@
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
+#[cfg(feature = "std")]
+use std::collections::{BTreeMap, BTreeSet};
 
 use core::{future::ready, ops::Bound};
 
+use btree::CommitOrigin;
 use futures::Stream;
 use platform::{MaybeSend, MaybeSync};
 
@@ -66,6 +69,31 @@ pub trait WriteTransaction: ReadTransaction {
         key: &[u8],
     ) -> impl Future<Output = EngineResult<Option<Vec<u8>>>> + MaybeSend;
 
+    fn set_commit_origin(&mut self, _origin: CommitOrigin) {}
+
+    fn commit_with_origin(
+        mut self,
+        origin: CommitOrigin,
+    ) -> impl Future<Output = EngineResult<()>> + MaybeSend
+    where
+        Self: Sized,
+    {
+        async move {
+            self.set_commit_origin(origin);
+            self.commit().await
+        }
+    }
+
+    fn mark_derived_table(&mut self, _table: &str) {}
+
+    fn set_key_invalidation(
+        &mut self,
+        _table: &str,
+        _physical_key: &[u8],
+        _logical_key: Option<Vec<u8>>,
+    ) {
+    }
+
     fn commit(self) -> impl Future<Output = EngineResult<()>> + MaybeSend;
 
     /// Runs a read-only check under actual writer admission before committing changes.
@@ -96,10 +124,90 @@ pub trait Kernel: MaybeSend + MaybeSync {
         None
     }
 
+    #[cfg(feature = "std")]
+    fn subscribe_local_commits(&self) -> Option<btree::ChangeSubscription> {
+        None
+    }
+
+    #[cfg(feature = "std")]
+    fn change_signal(&self) -> Option<btree::ChangeSignal> {
+        None
+    }
+
     fn read_transaction(
         &self,
     ) -> impl Future<Output = EngineResult<Self::ReadTransaction>> + MaybeSend;
     fn write_transaction(
         &self,
     ) -> impl Future<Output = EngineResult<Self::WriteTransaction>> + MaybeSend;
+}
+
+#[cfg(feature = "std")]
+#[must_use]
+pub fn filter_sql_invalidations(
+    origin: CommitOrigin,
+    raw: Vec<btree::StorageInvalidation>,
+    derived_tables: &BTreeSet<String>,
+    key_invalidations: &BTreeMap<(String, Vec<u8>), Option<Vec<u8>>>,
+    namespace_prefix: Option<&str>,
+) -> Vec<btree::StorageInvalidation> {
+    if origin == CommitOrigin::LocalMetadata {
+        return Vec::new();
+    }
+    let mut filtered = Vec::new();
+    for invalidation in raw {
+        match invalidation {
+            btree::StorageInvalidation::All => {
+                filtered.push(btree::StorageInvalidation::All);
+            }
+            btree::StorageInvalidation::Table(table) => {
+                let logical_table = namespace_prefix
+                    .and_then(|prefix| table.strip_prefix(prefix))
+                    .unwrap_or(&table);
+                if crate::is_local_metadata_storage(logical_table)
+                    || derived_tables.contains(logical_table)
+                {
+                    continue;
+                }
+                filtered.push(btree::StorageInvalidation::Table(logical_table.to_owned()));
+            }
+            btree::StorageInvalidation::Key { table, key } => {
+                let logical_table = namespace_prefix
+                    .and_then(|prefix| table.strip_prefix(prefix))
+                    .unwrap_or(&table);
+                if crate::is_local_metadata_storage(logical_table)
+                    || derived_tables.contains(logical_table)
+                {
+                    continue;
+                }
+                let mapped = key_invalidations.get(&(logical_table.to_owned(), key.clone()));
+                match mapped {
+                    Some(None) => {}
+                    Some(Some(logical_key)) => {
+                        if crate::catalog_table_for_storage(logical_table).is_some() {
+                            filtered
+                                .push(btree::StorageInvalidation::Table(logical_table.to_owned()));
+                        } else {
+                            filtered.push(btree::StorageInvalidation::Key {
+                                table: logical_table.to_owned(),
+                                key: logical_key.clone(),
+                            });
+                        }
+                    }
+                    None => {
+                        if crate::catalog_table_for_storage(logical_table).is_some() {
+                            filtered
+                                .push(btree::StorageInvalidation::Table(logical_table.to_owned()));
+                        } else {
+                            filtered.push(btree::StorageInvalidation::Key {
+                                table: logical_table.to_owned(),
+                                key,
+                            });
+                        }
+                    }
+                }
+            }
+        }
+    }
+    filtered
 }

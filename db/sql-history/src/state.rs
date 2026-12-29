@@ -228,16 +228,16 @@ mod tests {
             _table: &str,
             _row: Uuid,
             _value: &[u8],
-        ) -> impl Future<Output = EngineResult<Option<Row>>> {
-            ready(Ok(None))
+        ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>)>> {
+            ready(Ok((None, None)))
         }
         fn delete_row<T: WriteTransaction>(
             &self,
             _tx: &mut T,
             _table: &str,
             _row: &Uuid,
-        ) -> impl Future<Output = EngineResult<Option<Row>>> {
-            ready(Ok(None))
+        ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>)>> {
+            ready(Ok((None, None)))
         }
         fn row_is_deleted<T: ReadTransaction>(
             &self,
@@ -280,8 +280,8 @@ mod tests {
             _table: &str,
             _row: Uuid,
             _state: &[u8],
-        ) -> impl Future<Output = EngineResult<Option<Row>>> {
-            ready(Ok(None))
+        ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>)>> {
+            ready(Ok((None, None)))
         }
         fn export_metadata<T: ReadTransaction>(
             &self,
@@ -326,7 +326,7 @@ mod tests {
             _row: Uuid,
             _id: &engine::DocumentChangeId,
             _payload: &[u8],
-        ) -> impl Future<Output = EngineResult<()>> {
+        ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>)>> {
             ready(Err(EngineError::Unsupported("unused")))
         }
     }

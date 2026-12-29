@@ -732,6 +732,7 @@ where
         .await?;
     }
     let storage = index_storage(name);
+    transaction.mark_derived_table(storage);
     catalog_delete(
         transaction,
         codec,
@@ -813,6 +814,7 @@ where
     }
     let table_id = lookup_table_id(transaction, codec, &table).await?;
     let storage = index_storage(&schema.name);
+    transaction.mark_derived_table(storage);
     codec.ensure_table(transaction, storage).await?;
     catalog_put(
         transaction,

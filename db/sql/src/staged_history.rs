@@ -5,8 +5,8 @@ use std::{
 };
 
 use engine::{
-    Engine, EngineError, InMemoryKernel, MutationSummary, RowCodec, RowReconciler, TableStateView,
-    Uuid, catalog_table_for_storage,
+    Engine, EngineError, InMemoryKernel, MutationSummary, RowCodec, RowMutation, RowReconciler,
+    TableStateView, Uuid, catalog_table_for_storage,
 };
 use engine_automerge::AutomergeRowCodec;
 use history::{
@@ -67,11 +67,12 @@ impl StagedHistory {
         conflict_stage(|| history::apply_sync_state_batch_for(&engine, self.0))
             .await
             .map_err(from_engine)?;
+        let changes = engine.change_signal();
         Ok(Database {
             backend: DatabaseBackend::InMemory(engine),
             #[cfg(feature = "redb")]
             change_epoch: uuid::Uuid::nil(),
-            changes: None,
+            changes,
         })
     }
 }
@@ -584,13 +585,19 @@ async fn suppress_migrations(stage: &Stage, redundant: Vec<Uuid>) -> Result<(), 
     conflict_stage(|| {
         stage.mutate_tables(&tables, |codec, tx| {
             Box::pin(async move {
+                let mut mutations = MutationSummary::default();
                 for row in redundant {
-                    if codec.delete_row(tx, MIGRATIONS, &row).await?.is_none() {
+                    let (old, new) = codec.delete_row(tx, MIGRATIONS, &row).await?;
+                    if old.is_none() {
                         return Err(INCOMPATIBLE_MIGRATIONS);
                     }
+                    mutations.record_row(RowMutation {
+                        table: MIGRATIONS.into(),
+                        row,
+                        old,
+                        new,
+                    });
                 }
-                let mut mutations = MutationSummary::default();
-                mutations.record_table(MIGRATIONS);
                 Ok(((), mutations))
             })
         })

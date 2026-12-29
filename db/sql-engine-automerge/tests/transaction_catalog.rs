@@ -58,7 +58,7 @@ impl RowCodec for CountingCodec {
         encode_row<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
         conflict_values<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> Vec<(usize, Vec<Value>)>;
         encode_resolution<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
-        delete_row<WriteTransaction>(transaction: &mut T, table: &str, row: &Uuid) -> Option<Row>;
+        delete_row<WriteTransaction>(transaction: &mut T, table: &str, row: &Uuid) -> (Option<Row>, Option<Row>);
         row_is_deleted<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> bool;
         row_has_dropped_definition<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> bool;
         table_definition_was_dropped<ReadTransaction>(transaction: &T, row: &Uuid) -> bool;
@@ -112,7 +112,7 @@ impl RowCodec for CountingCodec {
         table: &str,
         row: Uuid,
         value: &[u8],
-    ) -> EngineResult<Option<Row>> {
+    ) -> EngineResult<(Option<Row>, Option<Row>)> {
         let result = self.inner.merge_row(transaction, table, row, value).await?;
         if table == "items" && self.reads.pause_merge.swap(false, Ordering::Relaxed) {
             pending::<()>().await;

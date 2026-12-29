@@ -1,3 +1,5 @@
+use core::ops::Bound;
+
 #[cfg(not(feature = "std"))]
 use alloc::{string::ToString, vec::Vec};
 
@@ -48,6 +50,18 @@ pub trait RowTable: ReadTransaction {
         }
     }
 
+    fn scan_prefix_entries<'a>(
+        &'a self,
+        table: &'a str,
+        prefix: &[Value],
+    ) -> impl Stream<Item = EngineResult<(Row, Row)>> + MaybeSend + 'a {
+        self.scan_bytes_range(table, prefix_range(encode_prefix(prefix)))
+            .map(|entry| {
+                let (key, value) = entry?;
+                Ok((decode_key(&key)?, decode_value(&value)?))
+            })
+    }
+
     fn put_entry(
         &mut self,
         table: &str,
@@ -87,11 +101,29 @@ fn decode_value(bytes: &[u8]) -> EngineResult<Row> {
     postcard::from_bytes(bytes).map_err(EngineError::custom)
 }
 
-fn encode_key(row: &Row) -> Vec<u8> {
+#[must_use]
+pub fn encode_prefix(values: &[Value]) -> Vec<u8> {
     let mut bytes = Vec::new();
-    for value in &row.values {
+    for value in values {
         encode_value_order(value, &mut bytes);
     }
+    bytes
+}
+
+#[must_use]
+pub fn prefix_range(prefix: Vec<u8>) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+    let mut end = prefix.clone();
+    while let Some(last) = end.pop() {
+        if last < u8::MAX {
+            end.push(last + 1);
+            return (Bound::Included(prefix), Bound::Excluded(end));
+        }
+    }
+    (Bound::Included(prefix), Bound::Unbounded)
+}
+
+fn encode_key(row: &Row) -> Vec<u8> {
+    let mut bytes = encode_prefix(&row.values);
     bytes.extend_from_slice(&[0, 0]);
     bytes.extend(encode_value(row));
     bytes
@@ -174,9 +206,12 @@ fn decode_key(bytes: &[u8]) -> EngineResult<Row> {
 
 #[cfg(test)]
 mod tests {
+    use core::ops::Bound;
+
+    use uuid::Uuid;
     use value::{Row, Value};
 
-    use super::{decode_key, decode_value, encode_key, encode_value};
+    use super::{decode_key, decode_value, encode_key, encode_prefix, encode_value, prefix_range};
 
     #[test]
     fn key_order_and_round_trip() {
@@ -203,5 +238,68 @@ mod tests {
         assert_eq!(decode_value(&encode_value(&row)).unwrap(), row);
         decode_value(&[255]).unwrap_err();
         decode_key(&[0]).unwrap_err();
+    }
+
+    fn in_bounds(key: &[u8], bounds: &(Bound<Vec<u8>>, Bound<Vec<u8>>)) -> bool {
+        let lower_ok = match &bounds.0 {
+            Bound::Included(start) => key >= start.as_slice(),
+            Bound::Excluded(start) => key > start.as_slice(),
+            Bound::Unbounded => true,
+        };
+        let upper_ok = match &bounds.1 {
+            Bound::Included(end) => key <= end.as_slice(),
+            Bound::Excluded(end) => key < end.as_slice(),
+            Bound::Unbounded => true,
+        };
+        lower_ok && upper_ok
+    }
+
+    #[test]
+    fn prefix_range_matches_prefix_keys_and_orders_uuid_suffixes() {
+        let u1 = Uuid::parse_str("018f0f8e-7b6d-7c4a-8f12-000000000001").expect("u1");
+        let u2 = Uuid::parse_str("018f0f8e-7b6d-7c4a-8f12-000000000002").expect("u2");
+        let prefix = encode_prefix(&[Value::from("alpha"), Value::Integer(7)]);
+        let range = prefix_range(prefix);
+
+        let k1 = encode_key(&Row::new(vec![
+            Value::from("alpha"),
+            Value::Integer(7),
+            Value::Uuid(u1),
+        ]));
+        let k2 = encode_key(&Row::new(vec![
+            Value::from("alpha"),
+            Value::Integer(7),
+            Value::Uuid(u2),
+        ]));
+        let other_int = encode_key(&Row::new(vec![
+            Value::from("alpha"),
+            Value::Integer(8),
+            Value::Uuid(u1),
+        ]));
+        let other_text = encode_key(&Row::new(vec![
+            Value::from("alpha!"),
+            Value::Integer(7),
+            Value::Uuid(u1),
+        ]));
+        assert!(in_bounds(&k1, &range));
+        assert!(in_bounds(&k2, &range));
+        assert!(k1 < k2);
+        assert!(!in_bounds(&other_int, &range));
+        assert!(!in_bounds(&other_text, &range));
+
+        let carry = prefix_range(vec![1, 0xff, 0xff]);
+        assert_eq!(
+            carry,
+            (
+                Bound::Included(vec![1, 0xff, 0xff]),
+                Bound::Excluded(vec![2])
+            )
+        );
+
+        let all_max = prefix_range(vec![0xff, 0xff]);
+        assert_eq!(
+            all_max,
+            (Bound::Included(vec![0xff, 0xff]), Bound::Unbounded)
+        );
     }
 }

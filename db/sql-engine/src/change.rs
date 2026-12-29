@@ -110,10 +110,11 @@ pub async fn materialize_change<T: WriteTransaction, R: RowCodec>(
         return Ok(true);
     }
     if let Some(value) = &change.value {
-        let old = codec.get_row(transaction, table, row).await?;
-        let Some(value) = codec.merge_row(transaction, table, *row, value).await? else {
+        let (old, new) = codec.merge_row(transaction, table, *row, value).await?;
+        if old.is_none() && new.is_none() {
             return Ok(true);
-        };
+        }
+        let missing_new = new.is_none();
         if !catalog && active_user_row(transaction, codec, table, row).await? {
             update_row(
                 transaction,
@@ -121,25 +122,25 @@ pub async fn materialize_change<T: WriteTransaction, R: RowCodec>(
                 table,
                 *row,
                 old.as_ref(),
-                Some(&value),
+                new.as_ref(),
                 enforce_unique,
             )
             .await?;
         }
-    } else {
-        let old = codec.remove_row(transaction, table, row).await?;
-        if !catalog && active_user_row(transaction, codec, table, row).await? {
-            update_row(
-                transaction,
-                codec,
-                table,
-                *row,
-                old.as_ref(),
-                None,
-                enforce_unique,
-            )
-            .await?;
-        }
+        return Ok(missing_new);
+    }
+    let old = codec.remove_row(transaction, table, row).await?;
+    if !catalog && active_user_row(transaction, codec, table, row).await? {
+        update_row(
+            transaction,
+            codec,
+            table,
+            *row,
+            old.as_ref(),
+            None,
+            enforce_unique,
+        )
+        .await?;
     }
     Ok(false)
 }

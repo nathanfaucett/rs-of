@@ -118,6 +118,7 @@ export function open(name, kind) {
       meta.put(format, "format");
       meta.put(kind, "kind");
       meta.put("0", "revision");
+      meta.put("0", "logical_revision");
     };
     request.onsuccess = () => {
       db = request.result;
@@ -264,6 +265,32 @@ export function inspectRevision(db, inspect) {
   });
 }
 
+/** Inspect the logical commit revision while the readonly transaction excludes writers. */
+export function inspectLogicalRevision(db, inspect) {
+  return new Promise((resolve, reject) => {
+    ensureOpen(db);
+    const tx = db.transaction("meta", "readonly");
+    const meta = tx.objectStore("meta");
+    const [marker, revision, kind] = metadata(meta);
+    const logical = meta.get("logical_revision");
+    observe(tx, resolve, reject, () => undefined);
+    logical.onsuccess = () => {
+      try {
+        valid(marker.result, revision.result, kind.result, connections.get(db).kind);
+        const value = logical.result === undefined ? "0" : logical.result;
+        if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value))
+          throw failure("Unsupported IndexedDB metadata format");
+        if (BigInt(value) > 18446744073709551615n) throw failure("IndexedDB revision out of range");
+        inspect(value);
+      } catch (error) {
+        reject(error);
+      }
+    };
+  }).catch((error) => {
+    throw storageError(error, "inspect logical revision");
+  });
+}
+
 function wakeSqlReaders(db) {
   if (connections.get(db).kind !== "sql") return;
   // Delivery is advisory. A channel failure must not change the commit outcome.
@@ -313,16 +340,17 @@ function sameRecordValue(existing, desired) {
  * @param {TableChange[]} tables Table-name additions (true) and removals (false).
  * @param {RecordChange[]} records Byte upserts or deletions (null value).
  * @param {boolean} emitTableInvalidations Whether net table changes are returned.
+ * @param {boolean} [emitLogical=true] Whether logical invalidations, logical_revision, and reader wakeups run.
  * @returns {Promise<[string[], [string, Uint8Array][]]>} Net changed table names and record keys
  * after transaction completion. Rejects with 'ofdb-revision-conflict' on mismatch, or a
  * normalized storage error on failure; an aborted transaction commits none of its changes.
  */
-export function commit(db, expected, tables, records, emitTableInvalidations) {
+export function commit(db, expected, tables, records, emitTableInvalidations, emitLogical = true) {
   return new Promise((resolve, reject) => {
     ensureOpen(db);
     const tx = db.transaction(stores, "readwrite");
     let commitFailure;
-    let mutated = false;
+    let logicalMutated = false;
     const changedTables = [];
     const changedRecords = [];
     observe(
@@ -330,7 +358,7 @@ export function commit(db, expected, tables, records, emitTableInvalidations) {
       resolve,
       (error) => reject(commitFailure || error),
       () => {
-        if (mutated) wakeSqlReaders(db);
+        if (logicalMutated) wakeSqlReaders(db);
         return [changedTables, changedRecords];
       }
     );
@@ -338,9 +366,10 @@ export function commit(db, expected, tables, records, emitTableInvalidations) {
     const names = tx.objectStore("tables");
     const bytes = tx.objectStore("records");
     const [marker, revision, kind] = metadata(meta);
+    const logical = meta.get("logical_revision");
     const tableReads = tables.map(([name]) => names.get(name));
     const recordReads = records.map(([table, key]) => bytes.get([table, key]));
-    const reads = [marker, kind, revision, ...tableReads, ...recordReads];
+    const reads = [marker, kind, revision, logical, ...tableReads, ...recordReads];
     let pending = reads.length;
     const onRead = () => {
       if (--pending !== 0) return;
@@ -353,26 +382,26 @@ export function commit(db, expected, tables, records, emitTableInvalidations) {
         }
         const recordWrites = [];
         for (let i = 0; i < records.length; i++) {
-          const [table, key, value] = records[i];
+          const [table, key, value, isLogical = true] = records[i];
           if (!sameRecordValue(recordReads[i].result, value)) {
             recordWrites.push([table, key, value]);
-            changedRecords.push([table, key]);
+            if (emitLogical && isLogical) changedRecords.push([table, key]);
           }
         }
         const tableWrites = [];
         if (emitTableInvalidations || recordWrites.length > 0) {
           for (let i = 0; i < tables.length; i++) {
-            const [name, present] = tables[i];
+            const [name, present, isLogical = true] = tables[i];
             if ((tableReads[i].result === true) !== present) {
               tableWrites.push([name, present]);
-              if (emitTableInvalidations) changedTables.push(name);
+              if (emitLogical && emitTableInvalidations && isLogical && !present)
+                changedTables.push(name);
             }
           }
         }
         if (tableWrites.length === 0 && recordWrites.length === 0) return;
         if (BigInt(expected) === 18446744073709551615n)
           throw failure("IndexedDB revision exhausted");
-        mutated = true;
         for (const [name, present] of tableWrites) {
           if (present) names.put(true, name);
           else names.delete(name);
@@ -383,6 +412,17 @@ export function commit(db, expected, tables, records, emitTableInvalidations) {
           else bytes.put(value, id);
         }
         meta.put((BigInt(expected) + 1n).toString(), "revision");
+        if (emitLogical && (changedTables.length > 0 || changedRecords.length > 0)) {
+          const currentLogical = logical.result === undefined ? "0" : logical.result;
+          if (
+            typeof currentLogical !== "string" ||
+            !/^(0|[1-9][0-9]*)$/.test(currentLogical) ||
+            BigInt(currentLogical) >= 18446744073709551615n
+          )
+            throw failure("IndexedDB revision out of range");
+          meta.put((BigInt(currentLogical) + 1n).toString(), "logical_revision");
+          logicalMutated = true;
+        }
       } catch (error) {
         commitFailure = error;
         tx.abort();

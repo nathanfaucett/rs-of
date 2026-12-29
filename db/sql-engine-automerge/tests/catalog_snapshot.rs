@@ -862,7 +862,7 @@ fn native_change_keeps_the_generated_snapshot_identity() {
         reader
             .mutate_transaction("items", key, |codec, tx, _| {
                 Box::pin(async move {
-                    let row = codec.merge_state(tx, "items", key, &snapshot).await?;
+                    let (_, row) = codec.merge_state(tx, "items", key, &snapshot).await?;
                     Ok(((), row))
                 })
             })

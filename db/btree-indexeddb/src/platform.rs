@@ -14,6 +14,11 @@ extern "C" {
         database: &JsValue,
         inspect: &js_sys::Function,
     ) -> Result<Promise, JsValue>;
+    #[wasm_bindgen(catch, js_name = inspectLogicalRevision)]
+    pub fn inspect_logical_revision(
+        database: &JsValue,
+        inspect: &js_sys::Function,
+    ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(catch, js_name = rangePage)]
     pub fn range_page(
         database: &JsValue,
@@ -31,5 +36,6 @@ extern "C" {
         tables: &JsValue,
         records: &JsValue,
         emit_table_invalidations: bool,
+        emit_logical: bool,
     ) -> Result<Promise, JsValue>;
 }

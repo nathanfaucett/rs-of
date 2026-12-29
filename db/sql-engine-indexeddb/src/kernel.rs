@@ -1,11 +1,17 @@
 use core::future::ready;
-use std::ops::Bound;
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    ops::Bound,
+};
 
-use btree::{BTreeError, ChangeSubscription};
+use btree::{BTreeError, ChangeSignal, ChangeSubscription, CommitOrigin};
 use btree_indexeddb::{
     Database, ReadTransaction as RawReadTransaction, WriteTransaction as RawWrite,
 };
-use engine::{EngineError, EngineResult, Kernel, ReadTransaction, WriteTransaction};
+use engine::{
+    EngineError, EngineResult, Kernel, ReadTransaction, WriteTransaction, filter_sql_invalidations,
+    is_local_metadata_storage,
+};
 use futures::{Stream, StreamExt};
 
 #[derive(Clone, Debug)]
@@ -33,6 +39,19 @@ impl IndexedDbKernel {
             .await
             .map_err(EngineError::custom)
     }
+
+    /// Calls `inspect` under the IndexedDB logical commit revision read fence.
+    /// # Errors
+    /// Returns an error if the logical revision read fails.
+    pub async fn inspect_logical_revision<T: 'static>(
+        &self,
+        inspect: impl FnOnce(u64) -> T + 'static,
+    ) -> EngineResult<T> {
+        self.database
+            .inspect_logical_revision(inspect)
+            .await
+            .map_err(EngineError::custom)
+    }
 }
 
 #[derive(Debug)]
@@ -43,6 +62,9 @@ pub struct IndexedDbReadTransaction {
 #[derive(Debug)]
 pub struct IndexedDbTransaction {
     staged: RawWrite,
+    origin: CommitOrigin,
+    derived_tables: BTreeSet<String>,
+    key_invalidations: BTreeMap<(String, Vec<u8>), Option<Vec<u8>>>,
 }
 
 impl Kernel for IndexedDbKernel {
@@ -51,6 +73,14 @@ impl Kernel for IndexedDbKernel {
 
     fn subscribe_changes(&self) -> Option<ChangeSubscription> {
         Some(self.database.subscribe_changes())
+    }
+
+    fn subscribe_local_commits(&self) -> Option<ChangeSubscription> {
+        Some(self.database.subscribe_local_commits())
+    }
+
+    fn change_signal(&self) -> Option<ChangeSignal> {
+        Some(self.database.change_signal())
     }
 
     fn read_transaction(&self) -> impl Future<Output = EngineResult<Self::ReadTransaction>> {
@@ -62,7 +92,12 @@ impl Kernel for IndexedDbKernel {
     async fn write_transaction(&self) -> EngineResult<Self::WriteTransaction> {
         RawWrite::begin(self.database.clone())
             .await
-            .map(|staged| IndexedDbTransaction { staged })
+            .map(|staged| IndexedDbTransaction {
+                staged,
+                origin: CommitOrigin::LocalClient,
+                derived_tables: BTreeSet::new(),
+                key_invalidations: BTreeMap::new(),
+            })
             .map_err(storage_error)
     }
 }
@@ -134,8 +169,51 @@ impl WriteTransaction for IndexedDbTransaction {
         self.staged.remove(table, key).await.map_err(storage_error)
     }
 
+    fn set_commit_origin(&mut self, origin: CommitOrigin) {
+        self.origin = origin;
+    }
+
+    fn mark_derived_table(&mut self, table: &str) {
+        self.derived_tables.insert(table.to_owned());
+    }
+
+    fn set_key_invalidation(
+        &mut self,
+        table: &str,
+        physical_key: &[u8],
+        logical_key: Option<Vec<u8>>,
+    ) {
+        self.key_invalidations
+            .insert((table.to_owned(), physical_key.to_vec()), logical_key);
+    }
+
     async fn commit(self) -> EngineResult<()> {
-        self.staged.commit().await.map_err(storage_error)
+        let Self {
+            staged,
+            origin,
+            derived_tables,
+            key_invalidations,
+        } = self;
+        let derived_for_map = derived_tables.clone();
+        let keys_for_map = key_invalidations.clone();
+        staged
+            .commit_with_origin(
+                origin,
+                |table| !is_local_metadata_storage(table) && !derived_tables.contains(table),
+                |table, key| {
+                    !is_local_metadata_storage(table)
+                        && !derived_tables.contains(table)
+                        && !matches!(
+                            key_invalidations.get(&(table.to_owned(), key.to_vec())),
+                            Some(None)
+                        )
+                },
+                move |raw| {
+                    filter_sql_invalidations(origin, raw, &derived_for_map, &keys_for_map, None)
+                },
+            )
+            .await
+            .map_err(storage_error)
     }
 
     async fn commit_checked<Q, U, E>(self, check: Q) -> Result<(), E>

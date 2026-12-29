@@ -8,6 +8,8 @@ use core::fmt;
 use futures::{future::join_all, stream::FuturesUnordered};
 use tokio::sync::watch;
 
+use crate::CommitOrigin;
+
 const HISTORY_COMMITS: usize = 128;
 const BATCH_KEYS: usize = 128;
 const BATCH_BYTES: usize = 16 * 1024;
@@ -57,7 +59,27 @@ impl StorageKey {
 struct History {
     revision: u64,
     batches: VecDeque<(u64, Vec<StorageInvalidation>)>,
+    local_client_revision: u64,
+    local_batches: VecDeque<(u64, Vec<StorageInvalidation>)>,
     closed: bool,
+}
+
+impl History {
+    const fn current_revision(&self, local_only: bool) -> u64 {
+        if local_only {
+            self.local_client_revision
+        } else {
+            self.revision
+        }
+    }
+
+    const fn batches(&self, local_only: bool) -> &VecDeque<(u64, Vec<StorageInvalidation>)> {
+        if local_only {
+            &self.local_batches
+        } else {
+            &self.batches
+        }
+    }
 }
 
 /// Backend-owned notification of successfully committed storage mutations.
@@ -81,18 +103,47 @@ impl Default for ChangeSignal {
 }
 
 impl ChangeSignal {
-    /// Returns the current in-memory commit revision without reading history.
+    /// Returns the current in-memory logical commit revision without reading history.
     #[must_use]
     pub fn revision(&self) -> u64 {
+        self.logical_revision()
+    }
+
+    /// Returns the current in-memory logical commit revision (`LocalClient` and `RemoteSync`).
+    #[must_use]
+    pub fn logical_revision(&self) -> u64 {
         self.history.borrow().revision
+    }
+
+    /// Returns the current in-memory local-client commit revision (`LocalClient` only).
+    #[must_use]
+    pub fn local_client_revision(&self) -> u64 {
+        self.history.borrow().local_client_revision
     }
 
     #[must_use]
     pub fn subscribe(&self) -> ChangeSubscription {
+        let last_notified = self.history.borrow().revision;
         ChangeSubscription {
             sources: vec![Source {
                 history: self.history.subscribe(),
                 cursor: None,
+                local_only: false,
+                last_notified,
+            }],
+            identity: Arc::new(()),
+        }
+    }
+
+    #[must_use]
+    pub fn subscribe_local_commits(&self) -> ChangeSubscription {
+        let last_notified = self.history.borrow().local_client_revision;
+        ChangeSubscription {
+            sources: vec![Source {
+                history: self.history.subscribe(),
+                cursor: None,
+                local_only: true,
+                last_notified,
             }],
             identity: Arc::new(()),
         }
@@ -108,43 +159,80 @@ impl ChangeSignal {
         self.committed_with([StorageInvalidation::All]);
     }
 
-    /// Retains at most 128 commits, each at most 128 keys / 16 KiB of identity bytes.
+    /// Retains at most 128 commits, each at most 128 unique keys / 16 KiB of identity bytes.
     /// Oversized commits and lagging consumers select broad reconciliation instead.
     ///
     /// # Panics
     ///
     /// Panics if the committed revision counter is exhausted.
     pub fn committed_with(&self, invalidations: impl IntoIterator<Item = StorageInvalidation>) {
-        let mut batch = Vec::new();
-        let mut bytes = 0;
+        self.committed_with_origin(CommitOrigin::LocalClient, invalidations);
+    }
+
+    /// Records a committed batch tagged by origin.
+    /// `LocalMetadata` commits are ignored and never advance revisions or wake subscribers.
+    /// `RemoteSync` commits advance `logical_revision` only.
+    /// `LocalClient` commits advance both `logical_revision` and `local_client_revision`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a committed revision counter is exhausted.
+    pub fn committed_with_origin(
+        &self,
+        origin: CommitOrigin,
+        invalidations: impl IntoIterator<Item = StorageInvalidation>,
+    ) {
+        if origin == CommitOrigin::LocalMetadata {
+            return;
+        }
+        let mut unique = BTreeSet::new();
+        let mut bytes = 0usize;
+        let mut all = false;
         for invalidation in invalidations {
-            bytes += match &invalidation {
+            if invalidation == StorageInvalidation::All {
+                all = true;
+                break;
+            }
+            let item_bytes = match &invalidation {
                 StorageInvalidation::All => 0,
                 StorageInvalidation::Table(table) => table.len(),
                 StorageInvalidation::Key { table, key } => table.len() + key.len(),
             };
-            if invalidation == StorageInvalidation::All
-                || batch.len() == BATCH_KEYS
-                || bytes > BATCH_BYTES
-            {
-                batch = vec![StorageInvalidation::All];
-                break;
+            if unique.insert(invalidation) {
+                bytes += item_bytes;
+                if unique.len() > BATCH_KEYS || bytes > BATCH_BYTES {
+                    all = true;
+                    break;
+                }
             }
-            batch.push(invalidation);
         }
-        if batch.is_empty() {
+        let batch = if all {
+            vec![StorageInvalidation::All]
+        } else if unique.is_empty() {
             return;
-        }
-        batch.sort_unstable();
-        batch.dedup();
+        } else {
+            unique.into_iter().collect()
+        };
         self.history.send_modify(|history| {
             history.revision = history
                 .revision
                 .checked_add(1)
                 .expect("committed revision exhausted");
-            history.batches.push_back((history.revision, batch));
+            history.batches.push_back((history.revision, batch.clone()));
             if history.batches.len() > HISTORY_COMMITS {
                 history.batches.pop_front();
+            }
+            if origin == CommitOrigin::LocalClient {
+                history.local_client_revision = history
+                    .local_client_revision
+                    .checked_add(1)
+                    .expect("local client revision exhausted");
+                history
+                    .local_batches
+                    .push_back((history.local_client_revision, batch));
+                if history.local_batches.len() > HISTORY_COMMITS {
+                    history.local_batches.pop_front();
+                }
             }
         });
     }
@@ -166,6 +254,27 @@ impl ChangeSignal {
 struct Source {
     history: watch::Receiver<History>,
     cursor: Option<u64>,
+    local_only: bool,
+    last_notified: u64,
+}
+
+async fn wait_source(source: &mut Source) -> bool {
+    loop {
+        let (closed, revision) = {
+            let history = source.history.borrow_and_update();
+            (history.closed, history.current_revision(source.local_only))
+        };
+        if closed {
+            return false;
+        }
+        if revision > source.last_notified {
+            source.last_notified = revision;
+            return true;
+        }
+        if source.history.changed().await.is_err() {
+            return false;
+        }
+    }
 }
 
 /// Selected invalidation and its opaque completion watermark. Drop on failure/cancellation;
@@ -206,6 +315,8 @@ impl Clone for ChangeSubscription {
                 .map(|source| Source {
                     history: source.history.clone(),
                     cursor: None,
+                    local_only: source.local_only,
+                    last_notified: 0,
                 })
                 .collect(),
             identity: Arc::new(()),
@@ -230,9 +341,7 @@ impl ChangeSubscription {
             .sources
             .iter_mut()
             .filter(|source| !source.history.borrow().closed)
-            .map(|source| async move {
-                source.history.changed().await.is_ok() && !source.history.borrow().closed
-            })
+            .map(wait_source)
             .collect::<FuturesUnordered<_>>();
         while let Some(changed) = futures::StreamExt::next(&mut waiting).await {
             if changed {
@@ -245,7 +354,8 @@ impl ChangeSubscription {
     #[doc(hidden)]
     pub fn consume(&mut self) {
         for source in &mut self.sources {
-            source.history.borrow_and_update();
+            let history = source.history.borrow_and_update();
+            source.last_notified = history.current_revision(source.local_only);
         }
     }
 
@@ -257,17 +367,20 @@ impl ChangeSubscription {
         let mut revisions = Vec::new();
         for (source_index, source) in self.sources.iter_mut().enumerate() {
             let history = source.history.borrow_and_update();
-            if let Some(current) = history.batches.back().map(|(revision, _)| *revision) {
+            let current_rev = history.current_revision(source.local_only);
+            source.last_notified = current_rev;
+            let batches = history.batches(source.local_only);
+            if let Some(current) = batches.back().map(|(revision, _)| *revision) {
                 revision = revision.max(current);
                 revisions.push((source_index, current));
                 match source.cursor {
                     None => all = true,
                     Some(cursor) => {
-                        let oldest = history.batches.front().map(|(revision, _)| *revision);
+                        let oldest = batches.front().map(|(revision, _)| *revision);
                         if oldest.is_some_and(|oldest| cursor < oldest.saturating_sub(1)) {
                             all = true;
                         } else {
-                            for (commit, batch) in &history.batches {
+                            for (commit, batch) in batches {
                                 if *commit > cursor {
                                     for invalidation in batch {
                                         if invalidation == &StorageInvalidation::All {
@@ -282,7 +395,7 @@ impl ChangeSubscription {
                     }
                 }
             } else {
-                revisions.push((source_index, history.revision));
+                revisions.push((source_index, current_rev));
                 if source.cursor.is_none() {
                     all = true;
                 }

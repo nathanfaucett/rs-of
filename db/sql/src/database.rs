@@ -128,7 +128,7 @@ pub enum EmbeddedTransaction {
         >,
     ),
     #[cfg(feature = "in-memory")]
-    InMemory(EngineTransaction<InMemoryKernel, AutomergeRowCodec>),
+    InMemory(Box<EngineTransaction<InMemoryKernel, AutomergeRowCodec>>),
 }
 
 impl EmbeddedTransaction {
@@ -426,6 +426,56 @@ impl Database {
             .map(|signal| signal.subscribe().into())
     }
 
+    /// Subscribes only to non-empty local-client commits (excluding `RemoteSync` and `LocalMetadata`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this database has no committed-change subscription.
+    #[cfg(feature = "sync")]
+    pub fn subscribe_local_commits(&self) -> io::Result<sync::ChangeSubscription> {
+        self.changes
+            .clone()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "committed changes require a persistent database",
+                )
+            })
+            .map(|signal| signal.subscribe_local_commits().into())
+    }
+
+    /// Translates captured `ChangeWork` into a `SyncSelection`.
+    ///
+    /// Empty work after an established cursor returns an empty `SyncSelection::Selected`.
+    /// Ring gaps, new subscriptions, and catalog DDL return `SyncSelection::All`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database catalog cannot be read.
+    #[cfg(feature = "validated-history")]
+    pub async fn committed_invalidations(
+        &self,
+        work: &sync::ChangeWork,
+    ) -> SqlResult<history::SyncSelection> {
+        let invalidations = database_call!(self, |engine| {
+            Box::pin(engine_automerge::committed_invalidations(engine, work)).await
+        })?;
+        let mut tables = Vec::new();
+        let mut rows = Vec::new();
+        for invalidation in invalidations {
+            match invalidation {
+                engine_automerge::SqlInvalidation::All => {
+                    return Ok(history::SyncSelection::All);
+                }
+                engine_automerge::SqlInvalidation::Table(table) => tables.push(table),
+                engine_automerge::SqlInvalidation::Row { table, row } => {
+                    rows.push(history::SyncKey::Row { table, row });
+                }
+            }
+        }
+        Ok(history::SyncSelection::Selected { tables, rows })
+    }
+
     /// Observe durable IndexedDB mutations from this WASM runtime, including tombstones.
     /// The subscription keeps no database connection open and carries no SQL payloads.
     #[must_use]
@@ -463,6 +513,31 @@ impl Database {
         }
     }
 
+    /// Calls `inspect` synchronously while the IndexedDB logical commit revision is fixed.
+    /// # Errors
+    /// Returns an error for another backend or on a failed revision read.
+    #[cfg(all(
+        feature = "wasm",
+        feature = "indexeddb",
+        target_arch = "wasm32",
+        target_os = "unknown"
+    ))]
+    pub async fn inspect_logical_commit_revision<T: 'static>(
+        &self,
+        inspect: impl FnOnce(u64) -> T + 'static,
+    ) -> SqlResult<T> {
+        match &self.backend {
+            DatabaseBackend::IndexedDb(engine) => engine
+                .kernel()
+                .inspect_logical_revision(inspect)
+                .await
+                .map_err(from_engine),
+            _ => Err(from_engine(engine::EngineError::Unsupported(
+                "Logical commit revision requires IndexedDB",
+            ))),
+        }
+    }
+
     /// Opens origin-scoped browser persistence. Never falls back to memory.
     /// Transactions materialize the whole database; stale writes fail without retry.
     #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
@@ -470,13 +545,13 @@ impl Database {
         let kernel = IndexedDbKernel::open(name).await.map_err(from_engine)?;
         let engine = Engine::new(kernel, AutomergeRowCodec::new());
         #[cfg(feature = "sync")]
-        let changes = engine.change_signal().clone();
+        let changes = engine.change_signal();
         Ok(Self {
             backend: DatabaseBackend::IndexedDb(engine),
             #[cfg(feature = "redb")]
             change_epoch: uuid::Uuid::new_v4(),
             #[cfg(feature = "sync")]
-            changes: Some(changes),
+            changes,
         })
     }
 
@@ -523,14 +598,14 @@ impl Database {
         .map_err(native_error)?;
         #[cfg(feature = "sync")]
         let changes = resource
-            .inspect(|engine| engine.change_signal().clone())
+            .inspect(engine::Engine::change_signal)
             .map_err(native_error)?;
         Ok(Self {
             backend: DatabaseBackend::File(resource),
             #[cfg(feature = "redb")]
             change_epoch: uuid::Uuid::new_v4(),
             #[cfg(feature = "sync")]
-            changes: Some(changes),
+            changes,
         })
     }
 
@@ -590,14 +665,14 @@ impl Database {
         .map_err(native_error)?;
         #[cfg(feature = "sync")]
         let changes = resource
-            .inspect(|engine| engine.change_signal().clone())
+            .inspect(engine::Engine::change_signal)
             .map_err(native_error)?;
         Ok(Self {
             backend: DatabaseBackend::File(resource),
             #[cfg(feature = "redb")]
             change_epoch: uuid::Uuid::new_v4(),
             #[cfg(feature = "sync")]
-            changes: Some(changes),
+            changes,
         })
     }
 
@@ -606,12 +681,14 @@ impl Database {
     pub fn in_memory() -> Self {
         let kernel = InMemoryKernel::new();
         let engine = Engine::new(kernel, AutomergeRowCodec::new());
+        #[cfg(feature = "sync")]
+        let changes = engine.change_signal();
         Self {
             backend: DatabaseBackend::InMemory(engine),
             #[cfg(feature = "redb")]
             change_epoch: uuid::Uuid::new_v4(),
             #[cfg(feature = "sync")]
-            changes: None,
+            changes,
         }
     }
 
@@ -635,7 +712,7 @@ impl Database {
             DatabaseBackend::InMemory(engine) => engine
                 .transaction()
                 .await
-                .map(EmbeddedTransaction::InMemory)
+                .map(|tx| EmbeddedTransaction::InMemory(Box::new(tx)))
                 .map_err(from_engine),
         }
     }

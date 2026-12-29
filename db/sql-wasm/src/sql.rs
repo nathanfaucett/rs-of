@@ -60,11 +60,11 @@ impl SqlDatabase {
         }
     }
 
-    /// Read the persisted IndexedDB revision without loading rows or history.
+    /// Read the persisted IndexedDB logical revision without loading rows or history.
     #[cfg(all(feature = "sync", target_arch = "wasm32"))]
     pub async fn commit_revision(&self) -> Result<u64, JsValue> {
         self.database
-            .inspect_commit_revision(core::convert::identity)
+            .inspect_logical_commit_revision(core::convert::identity)
             .await
             .map_err(facade_error)
     }

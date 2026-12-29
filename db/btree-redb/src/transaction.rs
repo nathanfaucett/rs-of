@@ -12,7 +12,10 @@ use async_stream::stream;
 use futures::{Stream, StreamExt, pin_mut, stream};
 use redb::{Database, ReadTransaction, ReadableTable, Table, TableDefinition, WriteTransaction};
 
-use btree::{BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeSignal};
+use btree::{
+    BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeSignal, CommitOrigin,
+    StorageInvalidation,
+};
 
 use crate::{
     changes::Mutations,
@@ -466,6 +469,21 @@ impl NativeWriteTransaction {
         Q: FnOnce() -> U,
         U: Future<Output = Result<(), E>>,
     {
+        self.commit_checked_with_origin(CommitOrigin::LocalClient, |raw| raw, check)
+            .await
+    }
+
+    pub async fn commit_checked_with_origin<F, Q, U, E>(
+        self,
+        origin: CommitOrigin,
+        map_invalidations: F,
+        check: Q,
+    ) -> BTreeResult<Result<(), E>>
+    where
+        F: FnOnce(Vec<StorageInvalidation>) -> Vec<StorageInvalidation>,
+        Q: FnOnce() -> U,
+        U: Future<Output = Result<(), E>>,
+    {
         let shared_admission = match &self.backend {
             WriteBackend::Shared(transaction) => transaction.writer_admission().await,
             WriteBackend::Native { .. } => None,
@@ -488,8 +506,8 @@ impl NativeWriteTransaction {
             }
             WriteBackend::Shared(_) => {}
         }
-        let invalidations = self.mutations.invalidations();
-        self.changes.committed_with(invalidations);
+        let invalidations = map_invalidations(self.mutations.invalidations());
+        self.changes.committed_with_origin(origin, invalidations);
         drop(shared_admission);
         Ok(Ok(()))
     }

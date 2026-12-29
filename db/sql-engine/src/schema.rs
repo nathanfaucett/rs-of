@@ -30,11 +30,16 @@ pub const ENGINE_PUBLISH_RECEIPTS_STORAGE: &str = "ofdb:local:publish-receipts";
 pub const ENGINE_INITIAL_RESTORE_STORAGE: &str = "ofdb:local:initial-restore";
 
 #[must_use]
-pub fn is_reserved_storage(name: &str) -> bool {
+pub fn is_local_metadata_storage(name: &str) -> bool {
     matches!(
         name,
         ENGINE_INITIAL_RESTORE_STORAGE | ENGINE_PUBLISH_RECEIPTS_STORAGE
-    ) || catalog_table_for_storage(name).is_some()
+    )
+}
+
+#[must_use]
+pub fn is_reserved_storage(name: &str) -> bool {
+    is_local_metadata_storage(name) || catalog_table_for_storage(name).is_some()
 }
 
 /// Validates RFC `UUIDv7` Logical Row identities.
@@ -539,6 +544,7 @@ pub async fn drop_inactive_index_storage<T: WriteTransaction, R: RowCodec>(
 ) -> EngineResult<()> {
     if active_index(transaction, codec, name).await?.is_none() {
         let storage = index_storage(name);
+        transaction.mark_derived_table(storage);
         transaction.ensure_table(storage).await?;
         transaction.drop_table(storage).await?;
     }

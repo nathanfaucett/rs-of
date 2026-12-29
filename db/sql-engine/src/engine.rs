@@ -15,9 +15,6 @@ use std::sync::Arc;
 
 use platform::{MaybeSend, MaybeSync};
 
-#[cfg(feature = "std")]
-use btree::ChangeSignal;
-
 use thiserror::Error;
 
 use query::{QueryParams, QueryResult, Statement, TranslateError, Translator};
@@ -35,6 +32,8 @@ use crate::{
     kernel::{Kernel, ReadTransaction, WriteTransaction},
     schema::{CatalogSnapshot, index_schema, observe_schema},
 };
+#[cfg(feature = "std")]
+use crate::{index::update_row, schema::active_user_row};
 
 #[derive(Error, Debug)]
 pub enum EngineError {
@@ -96,8 +95,6 @@ pub struct Engine<K, R> {
     pub(crate) kernel: Arc<K>,
     pub(crate) reconciler: Arc<R>,
     pub(crate) timestamp_provider: TimestampProvider,
-    #[cfg(feature = "std")]
-    pub(crate) change_signal: ChangeSignal,
 }
 
 impl<K, R> Clone for Engine<K, R> {
@@ -106,8 +103,6 @@ impl<K, R> Clone for Engine<K, R> {
             kernel: Arc::clone(&self.kernel),
             reconciler: Arc::clone(&self.reconciler),
             timestamp_provider: self.timestamp_provider,
-            #[cfg(feature = "std")]
-            change_signal: self.change_signal.clone(),
         }
     }
 }
@@ -119,8 +114,6 @@ impl<K, R> From<(K, R)> for Engine<K, R> {
             kernel: Arc::new(kernel),
             reconciler: Arc::new(reconciler),
             timestamp_provider: default_timestamp_provider,
-            #[cfg(feature = "std")]
-            change_signal: ChangeSignal::default(),
         }
     }
 }
@@ -146,8 +139,6 @@ impl<K, R> Engine<K, R> {
             kernel: Arc::new(kernel),
             reconciler: Arc::new(reconciler),
             timestamp_provider,
-            #[cfg(feature = "std")]
-            change_signal: ChangeSignal::default(),
         }
     }
 }
@@ -352,8 +343,14 @@ where
 
     #[cfg(feature = "std")]
     #[must_use]
-    pub const fn change_signal(&self) -> &btree::ChangeSignal {
-        &self.change_signal
+    pub fn subscribe_local_commits(&self) -> Option<btree::ChangeSubscription> {
+        self.kernel.subscribe_local_commits()
+    }
+
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn change_signal(&self) -> Option<btree::ChangeSignal> {
+        self.kernel.change_signal()
     }
 
     /// Starts an engine write transaction.
@@ -548,12 +545,34 @@ where
     {
         crate::validate_row_id(table, &row)?;
         let mut transaction = self.kernel.write_transaction().await?;
-        let result = self
-            .reconciler
-            .apply_change(&mut transaction, table, row, change_id, payload)
-            .await;
+        let result = async {
+            let (old, new) = self
+                .reconciler
+                .apply_change(&mut transaction, table, row, change_id, payload)
+                .await?;
+            if crate::catalog_table_for_storage(table).is_none()
+                && active_user_row(&transaction, self.reconciler.as_ref(), table, &row).await?
+            {
+                update_row(
+                    &mut transaction,
+                    self.reconciler.as_ref(),
+                    table,
+                    row,
+                    old.as_ref(),
+                    new.as_ref(),
+                    false,
+                )
+                .await?;
+            }
+            Ok(())
+        }
+        .await;
         match result {
-            Ok(()) => transaction.commit().await,
+            Ok(()) => {
+                transaction
+                    .commit_with_origin(crate::CommitOrigin::RemoteSync)
+                    .await
+            }
             Err(e) => {
                 transaction.rollback().await?;
                 Err(e)

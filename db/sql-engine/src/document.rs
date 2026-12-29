@@ -195,7 +195,7 @@ pub trait RowReconciler: RowCodec {
         table: &str,
         row: Uuid,
         state: &[u8],
-    ) -> impl Future<Output = EngineResult<Option<Row>>> + MaybeSend;
+    ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>)>> + MaybeSend;
     fn export_metadata<T: ReadTransaction>(
         &self,
         transaction: &T,
@@ -290,7 +290,7 @@ pub trait RowReconciler: RowCodec {
         row: Uuid,
         id: &DocumentChangeId,
         payload: &[u8],
-    ) -> impl Future<Output = EngineResult<()>> + MaybeSend;
+    ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>)>> + MaybeSend;
     /// Applies several changes for one row against a single loaded document when supported.
     fn apply_changes<T: WriteTransaction>(
         &self,
@@ -298,13 +298,20 @@ pub trait RowReconciler: RowCodec {
         table: &str,
         row: Uuid,
         changes: &[(DocumentChangeId, &[u8])],
-    ) -> impl Future<Output = EngineResult<()>> + MaybeSend {
+    ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>)>> + MaybeSend {
         async move {
-            for (id, payload) in changes {
-                self.apply_change(transaction, table, row, id, payload)
+            let mut first_old = None;
+            let mut last_new = None;
+            for (index, (id, payload)) in changes.iter().enumerate() {
+                let (old, new) = self
+                    .apply_change(transaction, table, row, id, payload)
                     .await?;
+                if index == 0 {
+                    first_old = old;
+                }
+                last_new = new;
             }
-            Ok(())
+            Ok((first_old, last_new))
         }
     }
 }

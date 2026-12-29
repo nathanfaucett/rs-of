@@ -377,6 +377,7 @@ impl AutomergeRowCodec {
         T: WriteTransaction,
     {
         let key = DocumentChangeKey::new_summary(id.clone()).encode_ordered();
+        transaction.set_key_invalidation(table, &key, Some(id.clone()));
         transaction.put_bytes(table, key, summary.to_bytes()?).await
     }
 
@@ -503,6 +504,7 @@ impl AutomergeRowCodec {
             let size = snapshot.len() as u64;
             let key = DocumentChangeKey::new_snapshot(id.clone(), hash_heads(document.get_heads()))
                 .encode_ordered();
+            transaction.set_key_invalidation(table, &key, None);
             transaction.put_bytes(table, key, snapshot).await?;
             (1u32, size)
         } else {
@@ -510,8 +512,10 @@ impl AutomergeRowCodec {
             let next_count = loaded_count.saturating_add(1);
             let next_bytes = loaded_bytes.saturating_add(delta.len() as u64);
             if self.should_compact_chunks(next_count, next_bytes) {
-                let mut store =
-                    AutomergeChangeStore::new(BytesTableTransaction::new(transaction, table));
+                let mut store = AutomergeChangeStore::new(BytesTableTransaction::non_logical(
+                    transaction,
+                    table,
+                ));
                 let saved_bytes = run_compaction(&mut store, id, document)
                     .await
                     .map_err(EngineError::custom)?;
@@ -523,9 +527,9 @@ impl AutomergeRowCodec {
                 if existed {
                     (loaded_count, loaded_bytes)
                 } else {
-                    transaction
-                        .put_bytes(table, chunk_key.encode_ordered(), delta)
-                        .await?;
+                    let encoded = chunk_key.encode_ordered();
+                    transaction.set_key_invalidation(table, &encoded, None);
+                    transaction.put_bytes(table, encoded, delta).await?;
                     (next_count, next_bytes)
                 }
             }
@@ -549,9 +553,9 @@ impl AutomergeRowCodec {
     {
         for key in chunk_keys {
             if !key.r#type().is_summary() {
-                transaction
-                    .remove_bytes(table, &key.encode_ordered())
-                    .await?;
+                let encoded = key.encode_ordered();
+                transaction.set_key_invalidation(table, &encoded, None);
+                transaction.remove_bytes(table, &encoded).await?;
             }
         }
         Ok(())
@@ -1462,7 +1466,8 @@ impl AutomergeRowCodec {
         let Some(mut document) = loaded.doc else {
             return Ok(false);
         };
-        let mut store = AutomergeChangeStore::new(BytesTableTransaction::new(transaction, table));
+        let mut store =
+            AutomergeChangeStore::new(BytesTableTransaction::non_logical(transaction, table));
         run_compaction(&mut store, &id, &mut document)
             .await
             .map_err(EngineError::custom)?;
@@ -1551,6 +1556,43 @@ impl RowCodec for AutomergeRowCodec {
             .document_columns(transaction, table, row, &document)
             .await?;
         Self::decode_row(&document, &columns).map(Some)
+    }
+
+    async fn get_row_state<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: &Uuid,
+    ) -> EngineResult<Option<(Row, bool)>> {
+        let id = Self::document_id(row);
+        let loaded = Self::load_row_state(transaction, table, &id, true).await?;
+        let deleted = loaded.summary.as_ref().is_some_and(|s| s.metadata.deleted);
+        if deleted {
+            if let Some(tombstone) = loaded.summary.and_then(|s| s.metadata.tombstone) {
+                let columns = self.columns(transaction, table, 0, None).await?;
+                return Ok(Some((
+                    Self::decode_row_from_tombstone(&tombstone, &columns),
+                    true,
+                )));
+            }
+            if !loaded.chunk_keys.is_empty() {
+                let full = Self::load_row_state(transaction, table, &id, false).await?;
+                if let Some(document) = full.doc {
+                    let columns = self
+                        .document_columns(transaction, table, row, &document)
+                        .await?;
+                    return Ok(Some((Self::decode_row(&document, &columns)?, true)));
+                }
+            }
+            return Ok(None);
+        }
+        let Some(document) = loaded.doc else {
+            return Ok(None);
+        };
+        let columns = self
+            .document_columns(transaction, table, row, &document)
+            .await?;
+        Ok(Some((Self::decode_row(&document, &columns)?, false)))
     }
 
     fn scan_rows<'a, T: ReadTransaction>(
@@ -1829,7 +1871,7 @@ impl RowCodec for AutomergeRowCodec {
         table: &str,
         row: Uuid,
         value: &[u8],
-    ) -> EngineResult<Option<Row>> {
+    ) -> EngineResult<(Option<Row>, Option<Row>)> {
         let id = Self::document_id(&row);
         let loaded = Self::load_row_state(transaction, table, &id, true).await?;
         let metadata = loaded
@@ -1837,9 +1879,17 @@ impl RowCodec for AutomergeRowCodec {
             .as_ref()
             .map_or_else(RowMetadata::default, |summary| summary.metadata.clone());
         if metadata.deleted {
-            return Ok(None);
+            return Ok((None, None));
         }
         let (column_count, incremental) = Self::decode_incremental(value)?;
+        let columns = self.columns(transaction, table, column_count, None).await?;
+        let old = match loaded.doc.as_ref() {
+            Some(document) => {
+                let old_columns = Self::document_columns_for(document, &columns)?;
+                Some(Self::decode_row(document, &old_columns)?)
+            }
+            None => None,
+        };
         let was_existing = loaded.doc.is_some();
         let previous_heads = loaded
             .doc
@@ -1877,15 +1927,11 @@ impl RowCodec for AutomergeRowCodec {
             };
             self.delete_row_with_loaded(transaction, table, &id, stale_loaded, None)
                 .await?;
-            return Ok(None);
+            return Ok((old, None));
         }
-        let columns = self.columns(transaction, table, column_count, None).await?;
         let decoded = Self::decode_row(&document, &columns)?;
         if was_existing && document.get_heads() == previous_heads {
-            if incremental.is_empty() {
-                return Ok(Some(decoded));
-            }
-            return Ok(Some(decoded));
+            return Ok((old, Some(decoded)));
         }
         self.write_document_and_summary(
             transaction,
@@ -1899,7 +1945,7 @@ impl RowCodec for AutomergeRowCodec {
             loaded.chunk_bytes,
         )
         .await?;
-        Ok(Some(decoded))
+        Ok((old, Some(decoded)))
     }
 
     async fn delete_row<T: WriteTransaction>(
@@ -1907,11 +1953,12 @@ impl RowCodec for AutomergeRowCodec {
         transaction: &mut T,
         table: &str,
         row: &Uuid,
-    ) -> EngineResult<Option<Row>> {
+    ) -> EngineResult<(Option<Row>, Option<Row>)> {
         let id = Self::document_id(row);
         let loaded = Self::load_row_state(transaction, table, &id, true).await?;
         self.delete_row_with_loaded(transaction, table, &id, loaded, None)
             .await
+            .map(|old| (old, None))
     }
 
     async fn row_is_deleted<T: ReadTransaction>(
@@ -2081,7 +2128,9 @@ impl RowCodec for AutomergeRowCodec {
         table: &str,
         row: &Uuid,
     ) -> EngineResult<Option<Row>> {
-        self.delete_row(transaction, table, row).await
+        self.delete_row(transaction, table, row)
+            .await
+            .map(|(old, _)| old)
     }
 }
 
@@ -2468,7 +2517,7 @@ impl RowReconciler for AutomergeRowCodec {
         table: &str,
         row: Uuid,
         state: &[u8],
-    ) -> EngineResult<Option<Row>> {
+    ) -> EngineResult<(Option<Row>, Option<Row>)> {
         let mut incoming = AutoCommit::load(state).map_err(EngineError::custom)?;
         if !incoming.get_missing_deps(&[]).is_empty() {
             return Err(EngineError::SyncDependencyUnavailable);
@@ -2496,8 +2545,16 @@ impl RowReconciler for AutomergeRowCodec {
                 delta_bytes: 0,
             };
             Self::write_summary(transaction, table, &id, &summary).await?;
-            return Ok(None);
+            return Ok((None, None));
         }
+        let columns = self.columns(transaction, table, 0, None).await?;
+        let old = match loaded.doc.as_ref() {
+            Some(existing) => {
+                let old_columns = Self::document_columns_for(existing, &columns)?;
+                Some(Self::decode_row(existing, &old_columns)?)
+            }
+            None => None,
+        };
         let (mut document, previous_heads) = if let Some(mut existing) = loaded.doc {
             let heads = existing.get_heads();
             let previous = Some(hash_heads(heads.iter().copied()));
@@ -2527,17 +2584,16 @@ impl RowReconciler for AutomergeRowCodec {
             };
             self.delete_row_with_loaded(transaction, table, &id, stale_loaded, None)
                 .await?;
-            return Ok(None);
+            return Ok((old, None));
         }
-        let columns = self
-            .document_columns(transaction, table, &row, &document)
-            .await?;
-        let value = Self::decode_row(&document, &columns)?;
+        let new_columns = Self::document_columns_for(&document, &columns)?;
+        let value = Self::decode_row(&document, &new_columns)?;
         let heads_hash = hash_heads(document.get_heads());
         if previous_heads == Some(heads_hash) && loaded.summary.is_some() {
-            return Ok(Some(value));
+            return Ok((old, Some(value)));
         }
-        let mut store = AutomergeChangeStore::new(BytesTableTransaction::new(transaction, table));
+        let mut store =
+            AutomergeChangeStore::new(BytesTableTransaction::non_logical(transaction, table));
         let saved_bytes = run_compaction(&mut store, &id, &mut document)
             .await
             .map_err(EngineError::custom)?;
@@ -2551,7 +2607,7 @@ impl RowReconciler for AutomergeRowCodec {
             delta_bytes: saved_bytes as u64,
         };
         Self::write_summary(transaction, table, &id, &summary).await?;
-        Ok(Some(value))
+        Ok((old, Some(value)))
     }
 
     async fn export_metadata<T: ReadTransaction>(
@@ -2811,7 +2867,7 @@ impl RowReconciler for AutomergeRowCodec {
         row: Uuid,
         id: &DocumentChangeId,
         payload: &[u8],
-    ) -> EngineResult<()> {
+    ) -> EngineResult<(Option<Row>, Option<Row>)> {
         self.apply_changes(transaction, table, row, &[(id.clone(), payload)])
             .await
     }
@@ -2826,9 +2882,9 @@ impl RowReconciler for AutomergeRowCodec {
         table: &str,
         row: Uuid,
         changes: &[(DocumentChangeId, &[u8])],
-    ) -> EngineResult<()> {
+    ) -> EngineResult<(Option<Row>, Option<Row>)> {
         if changes.is_empty() {
-            return Ok(());
+            return Ok((None, None));
         }
         let mut all_changes = Vec::new();
         for (id, payload) in changes {
@@ -2851,11 +2907,14 @@ impl RowReconciler for AutomergeRowCodec {
             .as_ref()
             .map_or_else(RowMetadata::default, |summary| summary.metadata.clone());
         if metadata.deleted {
-            return Ok(());
+            return Ok((None, None));
         }
         let Some(mut document) = loaded.doc else {
             return Err(EngineError::SyncDependencyUnavailable);
         };
+        let columns = self.columns(transaction, table, 0, None).await?;
+        let old_columns = Self::document_columns_for(&document, &columns)?;
+        let old = Self::decode_row(&document, &old_columns)?;
         let previous_heads = document.get_heads();
         document
             .apply_changes(all_changes)
@@ -2864,12 +2923,10 @@ impl RowReconciler for AutomergeRowCodec {
             return Err(EngineError::SyncDependencyUnavailable);
         }
         if document.get_heads() == previous_heads {
-            return Ok(());
+            return Ok((Some(old.clone()), Some(old)));
         }
-        let columns = self
-            .document_columns(transaction, table, &row, &document)
-            .await?;
-        Self::decode_row(&document, &columns)?;
+        let new_columns = Self::document_columns_for(&document, &columns)?;
+        let new = Self::decode_row(&document, &new_columns)?;
         if self
             .document_is_stale(transaction, table, &document)
             .await?
@@ -2883,7 +2940,7 @@ impl RowReconciler for AutomergeRowCodec {
             };
             self.delete_row_with_loaded(transaction, table, &document_id, stale_loaded, None)
                 .await?;
-            return Ok(());
+            return Ok((Some(old), None));
         }
         self.write_document_and_summary(
             transaction,
@@ -2896,7 +2953,8 @@ impl RowReconciler for AutomergeRowCodec {
             loaded.chunk_count,
             loaded.chunk_bytes,
         )
-        .await
+        .await?;
+        Ok((Some(old), Some(new)))
     }
 }
 

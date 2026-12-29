@@ -140,6 +140,14 @@ impl Transaction {
     }
 
     pub(crate) fn append_changes(self, records: &Array) {
+        self.append_changes_filtered(records, |_, _| true);
+    }
+
+    pub(crate) fn append_changes_filtered(
+        self,
+        records: &Array,
+        mut is_logical: impl FnMut(&str, &[u8]) -> bool,
+    ) {
         for (key, change) in self.changes {
             if change
                 .known_original
@@ -148,12 +156,14 @@ impl Transaction {
             {
                 continue;
             }
+            let logical = is_logical(&self.tree.table, &key);
             let record = Array::new();
             record.push(&self.tree.table.as_str().into());
             record.push(&Uint8Array::from(key.as_slice()));
             record.push(&change.value.map_or(JsValue::NULL, |bytes| {
                 Uint8Array::from(bytes.as_slice()).into()
             }));
+            record.push(&JsValue::from_bool(logical));
             records.push(&record);
         }
     }

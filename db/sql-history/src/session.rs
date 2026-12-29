@@ -16,8 +16,9 @@ use platform::{MaybeSend, MaybeSync};
 use engine::{
     DocumentSummary, ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE,
     ENGINE_INITIAL_RESTORE_STORAGE, ENGINE_PUBLISH_RECEIPTS_STORAGE, ENGINE_TABLE_FIELDS_STORAGE,
-    ENGINE_TABLES_STORAGE, Engine, EngineError, Kernel, MutationSummary, ReadTransaction, Uuid,
-    WriteTransaction, active_table_names, catalog_table_for_storage, validate_row_id,
+    ENGINE_TABLES_STORAGE, Engine, EngineError, Kernel, MutationSummary, ReadTransaction,
+    RowMutation, Uuid, WriteTransaction, active_table_names, catalog_table_for_storage,
+    validate_row_id,
 };
 use futures::{FutureExt, StreamExt, pin_mut};
 use postcard::experimental::serialized_size;
@@ -1224,6 +1225,7 @@ where
                 &[],
                 move |_, transaction| {
                     Box::pin(async move {
+                        transaction.set_commit_origin(engine::CommitOrigin::LocalMetadata);
                         let current = transaction
                             .get_bytes(ENGINE_INITIAL_RESTORE_STORAGE, &[])
                             .await?;
@@ -1430,6 +1432,7 @@ where
             &[],
             move |_, transaction| {
                 Box::pin(async move {
+                    transaction.set_commit_origin(engine::CommitOrigin::LocalMetadata);
                     let key = publication.operation.as_bytes();
                     let (published, bytes) = match transaction
                         .get_bytes(ENGINE_PUBLISH_RECEIPTS_STORAGE, key)
@@ -1553,6 +1556,7 @@ where
             &tables,
             move |codec, transaction| {
                 Box::pin(async move {
+                    transaction.set_commit_origin(engine::CommitOrigin::RemoteSync);
                     let mut mutations = MutationSummary::default();
                     match &publication {
                         Publication::Initial(_) => {
@@ -1633,8 +1637,12 @@ where
                         for unit in &units {
                             let SyncKey::Row { table, .. } = &unit.key;
                             if catalog_order(table) == order {
-                                merge_snapshot(codec, transaction, unit).await?;
-                                mutations.record_table(table);
+                                let mutation = merge_snapshot(codec, transaction, unit).await?;
+                                if order < 4 {
+                                    mutations.record_table(table);
+                                } else {
+                                    mutations.record_row(mutation);
+                                }
                             }
                         }
                         if order == 3 {
@@ -2103,8 +2111,9 @@ where
                             });
                         }
                         for index in snapshot_indices {
-                            merge_snapshot(codec, transaction, &snapshots[index]).await?;
-                            mutations.record_table(&table);
+                            let mutation =
+                                merge_snapshot(codec, transaction, &snapshots[index]).await?;
+                            mutations.record_row(mutation);
                         }
                         let mut grouped = BTreeMap::<Uuid, Vec<&SyncIncrementalChange>>::new();
                         for index in change_indices {
@@ -2112,8 +2121,10 @@ where
                             grouped.entry(change.row).or_default().push(change);
                         }
                         for (row, row_changes) in grouped {
-                            merge_changes(codec, transaction, &table, row, &row_changes).await?;
-                            mutations.record_table(&table);
+                            let mutation =
+                                merge_changes(codec, transaction, &table, row, &row_changes)
+                                    .await?;
+                            mutations.record_row(mutation);
                         }
                     }
                     let view = read_candidate_view(
@@ -2164,19 +2175,23 @@ async fn merge_snapshot<T, R>(
     codec: &R,
     transaction: &mut T,
     unit: &SyncStateUnit,
-) -> Result<(), EngineError>
+) -> Result<RowMutation, EngineError>
 where
     T: WriteTransaction,
     R: SyncRowCodec,
 {
     let SyncKey::Row { table, row } = &unit.key;
-    if !unit.metadata.is_empty() {
+    let pre_old = if unit.metadata.is_empty() {
+        None
+    } else {
+        let old = codec.get_row(transaction, table, row).await?;
         codec
             .merge_metadata(transaction, table, *row, &unit.metadata)
             .await?;
-    }
-    let new = if unit.state.is_empty() {
-        None
+        old
+    };
+    let (state_old, new) = if unit.state.is_empty() {
+        (None, None)
     } else {
         codec
             .merge_state(transaction, table, *row, &unit.state)
@@ -2187,7 +2202,12 @@ where
             "MaybeSync state for {table} row {row} produced no row"
         )));
     }
-    Ok(())
+    Ok(RowMutation {
+        table: table.clone(),
+        row: *row,
+        old: pre_old.or(state_old),
+        new,
+    })
 }
 
 async fn merge_changes<T, R>(
@@ -2196,7 +2216,7 @@ async fn merge_changes<T, R>(
     table: &str,
     row: Uuid,
     changes: &[&SyncIncrementalChange],
-) -> Result<(), EngineError>
+) -> Result<RowMutation, EngineError>
 where
     T: WriteTransaction,
     R: SyncRowCodec,
@@ -2205,7 +2225,13 @@ where
         .iter()
         .map(|change| (change.id.clone(), change.payload.as_slice()))
         .collect();
-    codec.apply_changes(transaction, table, row, &batch).await
+    let (old, new) = codec.apply_changes(transaction, table, row, &batch).await?;
+    Ok(RowMutation {
+        table: String::from(table),
+        row,
+        old,
+        new,
+    })
 }
 
 #[allow(

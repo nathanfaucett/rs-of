@@ -30,6 +30,19 @@ pub trait RowCodec: MaybeSend + MaybeSync {
         table: &str,
         row: &Uuid,
     ) -> impl Future<Output = EngineResult<Option<Row>>> + MaybeSend;
+    fn get_row_state<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: &Uuid,
+    ) -> impl Future<Output = EngineResult<Option<(Row, bool)>>> + MaybeSend {
+        async move {
+            Ok(self
+                .get_row(transaction, table, row)
+                .await?
+                .map(|value| (value, false)))
+        }
+    }
     fn scan_rows<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
@@ -111,7 +124,7 @@ pub trait RowCodec: MaybeSend + MaybeSync {
         table: &str,
         row: Uuid,
         value: &[u8],
-    ) -> impl Future<Output = EngineResult<Option<Row>>> + MaybeSend;
+    ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>)>> + MaybeSend;
     /// Mutates one row from a single load and returns `(old_row, new_row, encoded_delta)`.
     fn mutate_row<T: WriteTransaction>(
         &self,
@@ -123,7 +136,6 @@ pub trait RowCodec: MaybeSend + MaybeSync {
         allow_conflicts: bool,
     ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>, Vec<u8>)>> + MaybeSend {
         async move {
-            let old = self.get_row(transaction, table, &row).await?;
             let encoded = if allow_conflicts {
                 self.encode_resolution(transaction, table, &row, value, changed_columns)
                     .await?
@@ -131,7 +143,7 @@ pub trait RowCodec: MaybeSend + MaybeSync {
                 self.encode_row(transaction, table, &row, value, changed_columns)
                     .await?
             };
-            let new = self.merge_row(transaction, table, row, &encoded).await?;
+            let (old, new) = self.merge_row(transaction, table, row, &encoded).await?;
             Ok((old, new, encoded))
         }
     }
@@ -140,7 +152,7 @@ pub trait RowCodec: MaybeSend + MaybeSync {
         transaction: &mut T,
         table: &str,
         row: &Uuid,
-    ) -> impl Future<Output = EngineResult<Option<Row>>> + MaybeSend;
+    ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>)>> + MaybeSend;
     fn row_is_deleted<T: ReadTransaction>(
         &self,
         transaction: &T,

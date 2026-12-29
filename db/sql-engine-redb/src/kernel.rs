@@ -1,16 +1,19 @@
 use std::{
+    collections::{BTreeMap, BTreeSet},
     future::ready,
     ops::Bound,
     sync::{Arc, Mutex},
 };
 
 use async_stream::stream;
-use btree::{BTreeRead, BTreeTransaction};
+use btree::{BTreeRead, BTreeTransaction, CommitOrigin};
 use btree_redb::{
     Bytes, RedbDatabase, RedbDatabaseReadTransaction, RedbDatabaseTransaction,
     internal::SharedNamespace,
 };
-use engine::{EngineError, EngineResult, Kernel, ReadTransaction, WriteTransaction};
+use engine::{
+    EngineError, EngineResult, Kernel, ReadTransaction, WriteTransaction, filter_sql_invalidations,
+};
 
 use futures::Stream;
 
@@ -24,6 +27,11 @@ impl RedbKernel {
     #[must_use]
     pub fn change_revision(&self) -> u64 {
         self.database.change_revision()
+    }
+
+    #[must_use]
+    pub fn local_client_revision(&self) -> u64 {
+        self.database.local_client_revision()
     }
 
     #[must_use]
@@ -99,6 +107,9 @@ pub struct RedbKernelTransaction {
     pub(crate) database: RedbDatabaseTransaction,
     namespace: Option<SharedNamespace>,
     decoded_budget: Option<Mutex<(usize, usize)>>,
+    origin: CommitOrigin,
+    derived_tables: BTreeSet<String>,
+    key_invalidations: BTreeMap<(String, Vec<u8>), Option<Vec<u8>>>,
 }
 
 impl Kernel for RedbKernel {
@@ -107,6 +118,14 @@ impl Kernel for RedbKernel {
 
     fn subscribe_changes(&self) -> Option<btree::ChangeSubscription> {
         Some(self.database.subscribe_changes())
+    }
+
+    fn subscribe_local_commits(&self) -> Option<btree::ChangeSubscription> {
+        Some(self.database.subscribe_local_commits())
+    }
+
+    fn change_signal(&self) -> Option<btree::ChangeSignal> {
+        Some(self.database.change_signal())
     }
 
     fn read_transaction(&self) -> impl Future<Output = EngineResult<Self::ReadTransaction>> + Send {
@@ -130,6 +149,9 @@ impl Kernel for RedbKernel {
                 database,
                 namespace: self.namespace.clone(),
                 decoded_budget: None,
+                origin: CommitOrigin::LocalClient,
+                derived_tables: BTreeSet::new(),
+                key_invalidations: BTreeMap::new(),
             })
             .map_err(EngineError::custom)
     }
@@ -295,8 +317,27 @@ impl WriteTransaction for RedbKernelTransaction {
             .map_err(EngineError::custom)
     }
 
+    fn set_commit_origin(&mut self, origin: CommitOrigin) {
+        self.origin = origin;
+    }
+
+    fn mark_derived_table(&mut self, table: &str) {
+        self.derived_tables.insert(table.to_owned());
+    }
+
+    fn set_key_invalidation(
+        &mut self,
+        table: &str,
+        physical_key: &[u8],
+        logical_key: Option<Vec<u8>>,
+    ) {
+        self.key_invalidations
+            .insert((table.to_owned(), physical_key.to_vec()), logical_key);
+    }
+
     async fn commit(self) -> EngineResult<()> {
-        self.database.commit().await.map_err(EngineError::custom)
+        self.commit_checked(|| ready(Ok::<(), EngineError>(())))
+            .await
     }
 
     async fn commit_checked<Q, U, E>(self, check: Q) -> Result<(), E>
@@ -305,8 +346,29 @@ impl WriteTransaction for RedbKernelTransaction {
         U: Future<Output = Result<(), E>> + Send,
         E: From<EngineError> + Send,
     {
-        self.database
-            .commit_checked(check)
+        let Self {
+            database,
+            namespace,
+            origin,
+            derived_tables,
+            key_invalidations,
+            ..
+        } = self;
+        let namespace_prefix = namespace.as_ref().map(|ns| ns.table("sql:"));
+        database
+            .commit_checked_with_origin(
+                origin,
+                move |raw| {
+                    filter_sql_invalidations(
+                        origin,
+                        raw,
+                        &derived_tables,
+                        &key_invalidations,
+                        namespace_prefix.as_deref(),
+                    )
+                },
+                check,
+            )
             .await
             .map_err(EngineError::custom)?
     }
