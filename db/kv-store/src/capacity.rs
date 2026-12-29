@@ -10,8 +10,10 @@ pub const MAX_CHANGE_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum uncompressed native history bytes for one Generation.
 pub const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
 
-const MAX_HISTORY_OPS: usize = 131_072;
-const MAX_HISTORY_CHANGES: usize = 16_384;
+/// Maximum native operations retained for one Generation.
+pub const MAX_HISTORY_OPS: usize = 131_072;
+/// Maximum native changes retained for one Generation.
+pub const MAX_HISTORY_CHANGES: usize = 16_384;
 const TOMBSTONE_ROOM: usize = 1024;
 
 pub const fn validate_key(key: &str) -> BTreeResult<()> {
@@ -57,8 +59,18 @@ impl HistorySize {
             .flat_map(u32::to_le_bytes)
     }
 
-    pub fn with_changes(mut self, changes: &[Change], tombstone: bool) -> BTreeResult<Self> {
-        let history_limit = MAX_HISTORY_BYTES - if tombstone { 0 } else { TOMBSTONE_ROOM };
+    pub fn with_changes(
+        mut self,
+        changes: &[Change],
+        heads: usize,
+        tombstone: bool,
+    ) -> BTreeResult<Self> {
+        let tombstone_room = if tombstone {
+            0
+        } else {
+            TOMBSTONE_ROOM + heads * 32
+        };
+        let history_limit = MAX_HISTORY_BYTES.saturating_sub(tombstone_room);
         let operation_limit = MAX_HISTORY_OPS - usize::from(!tombstone);
         let change_limit = MAX_HISTORY_CHANGES - usize::from(!tombstone);
 

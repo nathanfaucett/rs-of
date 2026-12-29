@@ -1,7 +1,9 @@
 mod capacity;
 mod document_id;
 
-pub use capacity::{MAX_CHANGE_BYTES, MAX_HISTORY_BYTES, MAX_KEY_BYTES};
+pub use capacity::{
+    MAX_CHANGE_BYTES, MAX_HISTORY_BYTES, MAX_HISTORY_CHANGES, MAX_HISTORY_OPS, MAX_KEY_BYTES,
+};
 mod history;
 
 pub use history::{

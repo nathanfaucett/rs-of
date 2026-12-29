@@ -691,7 +691,9 @@ where
                 return Ok(());
             }
             let changes = document.get_changes(&summary.heads);
-            let size = summary.size.with_changes(&changes, tombstone)?;
+            let size = summary
+                .size
+                .with_changes(&changes, heads.len(), tombstone)?;
             let delta = changes
                 .iter()
                 .flat_map(|change| change.raw_bytes().iter().copied())
@@ -707,8 +709,11 @@ where
             }
             size
         } else {
-            let size =
-                HistorySize::default().with_changes(&document.get_changes(&[]), tombstone)?;
+            let size = HistorySize::default().with_changes(
+                &document.get_changes(&[]),
+                heads.len(),
+                tombstone,
+            )?;
             if let Some(current) = current {
                 self.remove_generation(&current.id).await?;
             }

@@ -1,4 +1,5 @@
-use kv_store::{MAX_CHANGE_BYTES, MAX_HISTORY_BYTES};
+use automerge::Change;
+use kv_store::{MAX_CHANGE_BYTES, MAX_HISTORY_BYTES, MAX_HISTORY_CHANGES, MAX_HISTORY_OPS};
 
 use super::Error;
 
@@ -23,6 +24,8 @@ pub fn validate<E>(mut bytes: &[u8], single: bool) -> Result<(), Error<E>> {
     if bytes.is_empty() {
         return Err(Error::InvalidFrame);
     }
+    let mut operations = 0usize;
+    let mut changes = 0usize;
     while !bytes.is_empty() {
         if !bytes.starts_with(&AUTOMERGE_MAGIC) || bytes.get(8) != Some(&CHANGE) {
             return Err(Error::InvalidFrame);
@@ -30,7 +33,8 @@ pub fn validate<E>(mut bytes: &[u8], single: bool) -> Result<(), Error<E>> {
         let (len, body) = postcard::take_from_bytes::<usize>(&bytes[CHANGE_HEADER..])
             .map_err(|_error| Error::InvalidFrame)?;
         let rest = body.get(len..).ok_or(Error::InvalidFrame)?;
-        if bytes.len() - rest.len() > MAX_CHANGE_BYTES {
+        let size = bytes.len() - rest.len();
+        if size > MAX_CHANGE_BYTES {
             return Err(Error::Capacity {
                 item: "change bytes",
                 max: MAX_CHANGE_BYTES,
@@ -38,6 +42,24 @@ pub fn validate<E>(mut bytes: &[u8], single: bool) -> Result<(), Error<E>> {
         }
         if single && !rest.is_empty() {
             return Err(Error::InvalidFrame);
+        }
+        // Parse the individual change before reconstructing any document. A compact
+        // change can describe many operations even without a compressed chunk.
+        let change = Change::from_bytes(bytes[..size].to_vec())
+            .map_err(|error| Error::Validation(error.to_string()))?;
+        operations = operations.saturating_add(change.len());
+        changes += 1;
+        if operations > MAX_HISTORY_OPS {
+            return Err(Error::Capacity {
+                item: "Generation operations",
+                max: MAX_HISTORY_OPS,
+            });
+        }
+        if changes > MAX_HISTORY_CHANGES {
+            return Err(Error::Capacity {
+                item: "Generation changes",
+                max: MAX_HISTORY_CHANGES,
+            });
         }
         bytes = rest;
     }
