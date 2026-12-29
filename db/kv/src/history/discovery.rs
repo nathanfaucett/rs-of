@@ -158,7 +158,7 @@ fn key_page<'a, E>(
                 max: MAX_KEY_BYTES,
             });
         }
-        bytes += size_of::<KvManifest>() + key.len() * 2 + 18;
+        bytes += selection_cost(key);
         if bytes > max / 4 {
             if selected.is_empty() {
                 return Err(Error::Capacity {
@@ -173,6 +173,10 @@ fn key_page<'a, E>(
     Ok(selected)
 }
 
+const fn selection_cost(key: &str) -> usize {
+    size_of::<KvManifest>() + key.len() * 2 + 18
+}
+
 fn validate_keys<E>(
     keys: &Vec<String>,
     after: Option<&str>,
@@ -180,6 +184,7 @@ fn validate_keys<E>(
     max: usize,
 ) -> Result<(), Error<E>> {
     if keys.len() > limit
+        || keys.iter().map(|key| selection_cost(key)).sum::<usize>() > max / 4
         || allocated(keys, String::capacity) > max
         || keys.iter().any(|key| key.len() > MAX_KEY_BYTES)
         || keys.windows(2).any(|pair| pair[0] >= pair[1])

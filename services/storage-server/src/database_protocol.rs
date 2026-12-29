@@ -600,13 +600,16 @@ fn sql_sync_error(error: ofdb_sql::history::SyncError<io::Error>) -> io::Error {
     }
 }
 fn kv_sync_error(error: ofdb_kv::history::Error<io::Error>) -> io::Error {
-    match error {
-        ofdb_kv::history::Error::PreApply(reason) => {
-            io::Error::new(io::ErrorKind::PermissionDenied, reason)
-        }
-        ofdb_kv::history::Error::Transport(error) => error,
-        error => io::Error::other(error.to_string()),
-    }
+    use ofdb_kv::history::{Error, Rejection};
+
+    let kind = match error {
+        Error::Transport(error) | Error::BatchRejected(error) => return error,
+        Error::PreApply(_) | Error::Rejected(Rejection::Access) => io::ErrorKind::PermissionDenied,
+        Error::Interrupted | Error::Rejected(Rejection::Interrupted) => io::ErrorKind::Interrupted,
+        Error::Storage(_) | Error::Rejected(Rejection::Storage) => io::ErrorKind::Other,
+        _ => io::ErrorKind::InvalidData,
+    };
+    io::Error::new(kind, error.to_string())
 }
 async fn read_frame(recv: &mut iroh::endpoint::RecvStream, max: usize) -> io::Result<Vec<u8>> {
     let mut length = [0; 4];

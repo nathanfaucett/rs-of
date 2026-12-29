@@ -1194,7 +1194,10 @@ async fn rejects_retirement_history_with_hidden_invalid_operations() {
         .await
         .expect("full");
     source.retire_file(PATH).await.expect("valid marker");
-    let config = SyncConfig { max_frame_bytes: 64, ..TEST_CONFIG };
+    let config = SyncConfig {
+        max_frame_bytes: 64,
+        ..TEST_CONFIG
+    };
     exchange_with_limit(&source, &delta, allow_all(), config)
         .await
         .expect("initial marker");

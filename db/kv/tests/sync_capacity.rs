@@ -166,7 +166,7 @@ async fn bounded_frames_restore_large_documents_and_tombstones_across_pages() {
         .expect("supported value");
     let error = left
         .client()
-        .set("large", Value::Blob(vec![0; 2 * 1024 * 1024]), None)
+        .set("large", Value::Text("x".repeat(2 * 1024 * 1024)), None)
         .await
         .expect_err("a native change must fit the declared capacity");
     assert!(matches!(

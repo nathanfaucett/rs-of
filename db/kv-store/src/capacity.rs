@@ -1,6 +1,8 @@
 use automerge::Change;
 use btree::{BTreeError, BTreeResult};
 
+use value::Value;
+
 /// Maximum UTF-8 bytes in one logical key.
 pub const MAX_KEY_BYTES: usize = 16 * 1024;
 /// Maximum uncompressed bytes in one native Automerge change.
@@ -14,6 +16,14 @@ const TOMBSTONE_ROOM: usize = 1024;
 
 pub const fn validate_key(key: &str) -> BTreeResult<()> {
     limit("key bytes", key.len(), MAX_KEY_BYTES)
+}
+
+pub const fn validate_value(value: &Value) -> BTreeResult<()> {
+    match value {
+        Value::Text(text) => limit("change bytes", text.len(), MAX_CHANGE_BYTES),
+        Value::Blob(bytes) => limit("Generation operations", bytes.len(), MAX_HISTORY_OPS - 1),
+        _ => Ok(()),
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

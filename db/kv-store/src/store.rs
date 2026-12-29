@@ -16,7 +16,9 @@ use value::Value;
 
 use crate::{
     ChangeApply, ChangeSummary, KvHistory, KvHistoryInventory, KvReadSnapshot, NativeChange,
-    capacity::{HistorySize, MAX_CHANGE_BYTES, MAX_HISTORY_BYTES, limit, validate_key},
+    capacity::{
+        HistorySize, MAX_CHANGE_BYTES, MAX_HISTORY_BYTES, limit, validate_key, validate_value,
+    },
     decode_document_id, encode_document_id,
     read_snapshot::{
         StoredSummary, native_change, snapshot_parts, summary_document_id, summary_key,
@@ -303,6 +305,7 @@ where
         expires_at: Option<i64>,
     ) -> BTreeResult<()> {
         validate_key(key)?;
+        validate_value(&value)?;
         let read = self.read();
         let current = read.summary(key).await?;
         let previous = if let Some(summary) = &current {
@@ -499,8 +502,8 @@ where
             .iter()
             .map(|claimed| {
                 limit("change bytes", claimed.payload.len(), MAX_CHANGE_BYTES)?;
-                let change =
-                    Change::from_bytes(claimed.payload.clone()).map_err(BTreeError::custom)?;
+                let change = Change::from_bytes(claimed.payload.clone())
+                    .map_err(|_error| BTreeError::InvalidDocument)?;
                 if change.hash().0 != claimed.hash
                     || !change
                         .deps()

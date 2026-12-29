@@ -49,9 +49,18 @@ impl<T: SyncTransport> Exchange<'_, T> {
             match *tag {
                 WHOLE if staged.is_empty() => return self.decode_budgeted(part, wire),
                 MORE | LAST if *tag == MORE || !staged.is_empty() => {
+                    if *tag == MORE && frame.len() != self.config.max_frame_bytes {
+                        return Err(Error::InvalidFrame);
+                    }
                     let next = staged.len().saturating_add(part.len());
                     // Leave room for the decoded message alongside the contiguous staging buffer.
                     self.charge(wire.saturating_add(next))?;
+                    if next > staged.capacity() {
+                        let capacity = next
+                            .max(staged.capacity().saturating_mul(2))
+                            .min(self.config.max_session_bytes / 2);
+                        staged.reserve_exact(capacity - staged.len());
+                    }
                     staged.extend_from_slice(part);
                     if *tag == LAST {
                         return self.decode_budgeted(&staged, wire.max(staged.capacity()));
@@ -112,6 +121,7 @@ pub const fn rejection<E>(error: &Error<E>) -> Option<Rejection> {
     let reason = match error {
         Error::Transport(_) | Error::Rejected(_) => return None,
         Error::PreApply(_) => Rejection::Access,
+        Error::Interrupted => Rejection::Interrupted,
         Error::Capacity { .. } | Error::SessionTooLarge { .. } => Rejection::Capacity,
         Error::Codec(_) | Error::InvalidFrame | Error::UnexpectedMessage | Error::FrameTooLarge => {
             Rejection::Protocol

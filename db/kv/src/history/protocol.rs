@@ -147,6 +147,8 @@ pub enum Error<E> {
     PreApply(String),
     BatchRejected(E),
     Transport(E),
+    /// The local read or transaction changed during reconciliation. Retry on a fresh transport.
+    Interrupted,
     Codec(String),
     InvalidFrame,
     FrameTooLarge,
@@ -168,6 +170,7 @@ pub enum Error<E> {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Rejection {
     Access,
+    Interrupted,
     Capacity,
     Protocol,
     Validation,
@@ -179,6 +182,7 @@ impl<E: Display> Display for Error<E> {
         match self {
             Self::PreApply(s) => write!(f, "pre-apply check failed: {s}"),
             Self::BatchRejected(e) => write!(f, "batch rejected: {e}"),
+            Self::Interrupted => f.write_str("sync interrupted by concurrent storage work"),
             Self::Transport(e) => write!(f, "transport error: {e}"),
             Self::Codec(s) => write!(f, "codec error: {s}"),
             Self::InvalidFrame => write!(f, "invalid frame"),

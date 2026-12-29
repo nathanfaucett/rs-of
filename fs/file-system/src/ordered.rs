@@ -390,6 +390,7 @@ where
             SyncError::PreApply(_) => Error::PermissionDenied,
             SyncError::Capacity { item, max } => Error::SyncCapacity { item, max },
             SyncError::Rejected(Rejection::Access) => Error::PermissionDenied,
+            SyncError::Interrupted | SyncError::Rejected(Rejection::Interrupted) => Error::Offline,
             SyncError::Rejected(Rejection::Capacity) => Error::SyncFrameTooLarge,
             SyncError::Rejected(Rejection::Validation) => Error::SyncValidation(error.to_string()),
             SyncError::Rejected(Rejection::Storage) => Error::Metadata(error.to_string()),

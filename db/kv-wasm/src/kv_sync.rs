@@ -92,6 +92,7 @@ pub async fn exchange_history(
                 | SyncError::Rejected(Rejection::Capacity) => "limit-exceeded",
                 SyncError::Validation(_) | SyncError::Rejected(Rejection::Validation) => "validation",
                 SyncError::Rejected(Rejection::Access) => "rejected",
+                SyncError::Interrupted | SyncError::Rejected(Rejection::Interrupted) => "transport",
                 SyncError::Rejected(Rejection::Protocol) => "protocol",
                 SyncError::Rejected(Rejection::Storage) => "storage",
                 SyncError::Storage(_) => "storage",

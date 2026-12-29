@@ -496,6 +496,7 @@ fn protocol_id<E>(id: &[u8]) -> Result<(String, uuid::Uuid), Error<E>> {
 pub fn storage_error<T>(error: BTreeError) -> Error<T> {
     match error {
         BTreeError::Capacity { item, max } => Error::Capacity { item, max },
+        BTreeError::Conflict => Error::Interrupted,
         other => Error::Storage(other.to_string()),
     }
 }

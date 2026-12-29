@@ -182,20 +182,24 @@ where
     L: FnMut() -> V,
     V: Future<Output = Result<G, T::Error>>,
 {
+    // The fixed bootstrap limit admits the compact offer on both peers before negotiation.
+    const BOOTSTRAP_BYTES: usize = 32;
+    let limits = exchange.config;
+    if limits.max_frame_bytes < BOOTSTRAP_BYTES {
+        return Err(Error::FrameTooLarge);
+    }
+    exchange.config.max_frame_bytes = BOOTSTRAP_BYTES;
     let all = invalidations.contains(&KvInvalidation::All);
-    let selection = Message::Selection {
-        all,
-        limits: exchange.config,
-    };
+    let selection = Message::Selection { all, limits };
     let Message::Selection {
         all: remote_all,
-        limits,
+        limits: remote_limits,
     } = exchange_pair(exchange, role, &selection).await?
     else {
         return Err(Error::UnexpectedMessage);
     };
-    exchange.config = exchange.config.shared(limits);
-    if exchange.config.max_frame_bytes < 4 {
+    exchange.config = limits.shared(remote_limits);
+    if exchange.config.max_frame_bytes < BOOTSTRAP_BYTES {
         return Err(Error::FrameTooLarge);
     }
     if exchange.config.max_inventory_entries == 0 || exchange.config.max_snapshots_per_batch == 0 {

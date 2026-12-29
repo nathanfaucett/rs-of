@@ -169,7 +169,7 @@ test("restores a snapshot larger than one frame through IndexedDB", async ({ pag
     const { Database } = (await import(entry)) as typeof import("../src/index.js");
     const source = await Database.open("large-source");
     const target = await Database.open("large-target");
-    const value = "v".repeat(1_200_000);
+    const value = "!" + "v".repeat(1_200_000);
     await source.client().set("snapshot", value);
     const { port1, port2 } = new MessageChannel();
     const frameLengths: number[] = [];
