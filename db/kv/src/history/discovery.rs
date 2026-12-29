@@ -46,43 +46,12 @@ impl<'a> Discovery<'a> {
         let limit = limits.max_inventory_entries;
         let selection = match &self.selection {
             Some(selected) => {
-                let start = self
-                    .after
-                    .as_deref()
-                    .map_or(Bound::Unbounded, Bound::Excluded);
-                let (local, local_more) = key_page(
-                    selected.range::<str, _>((start, Bound::Unbounded)).copied(),
-                    limit,
-                    page_bytes,
-                )?;
-                let Message::Keys {
-                    keys: remote,
-                    more: remote_more,
-                } = exchange_pair(
-                    exchange,
-                    role,
-                    &Message::Keys {
-                        keys: local.clone(),
-                        more: local_more,
-                    },
-                )
-                .await?
-                else {
-                    return Err(Error::UnexpectedMessage);
-                };
-                validate_keys(&remote, self.after.as_deref(), limit, page_bytes)?;
-                let Some(end) =
-                    page_end((local.last(), local_more), (remote.last(), remote_more))?.cloned()
+                let Some((keys, end)) =
+                    selected_range(exchange, role, selected, self.after.as_deref(), page_bytes)
+                        .await?
                 else {
                     return Ok(None);
                 };
-                let keys = local
-                    .into_iter()
-                    .chain(remote)
-                    .filter(|key| key <= &end)
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect::<Vec<_>>();
                 self.after = Some(end);
                 Some(keys)
             }
@@ -168,6 +137,50 @@ impl<'a> Discovery<'a> {
         }
         Ok(Some(KeyRange { local, remote }))
     }
+}
+
+async fn selected_range<T: SyncTransport>(
+    exchange: &mut Exchange<'_, T>,
+    role: SyncRole,
+    selected: &BTreeSet<&str>,
+    after: Option<&str>,
+    page_bytes: usize,
+) -> Result<Option<(Vec<String>, String)>, Error<T::Error>> {
+    let limit = exchange.config.max_inventory_entries;
+    let start = after.map_or(Bound::Unbounded, Bound::Excluded);
+    let (local, local_more) = key_page(
+        selected.range::<str, _>((start, Bound::Unbounded)).copied(),
+        limit,
+        page_bytes,
+    )?;
+    let Message::Keys {
+        keys: remote,
+        more: remote_more,
+    } = exchange_pair(
+        exchange,
+        role,
+        &Message::Keys {
+            keys: local.clone(),
+            more: local_more,
+        },
+    )
+    .await?
+    else {
+        return Err(Error::UnexpectedMessage);
+    };
+    validate_keys(&remote, after, limit, page_bytes)?;
+    let Some(end) = page_end((local.last(), local_more), (remote.last(), remote_more))?.cloned()
+    else {
+        return Ok(None);
+    };
+    let keys = local
+        .into_iter()
+        .chain(remote)
+        .filter(|key| key <= &end)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect::<Vec<_>>();
+    Ok(Some((keys, end)))
 }
 
 fn page_end<'a, E>(
