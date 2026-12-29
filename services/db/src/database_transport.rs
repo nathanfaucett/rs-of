@@ -10,12 +10,23 @@ const MAX_FRAME_BYTES: usize = 1024 * 1024;
 pub struct DatabaseTransport {
     send: SendStream,
     recv: RecvStream,
+    max_frame_bytes: usize,
 }
 
 impl DatabaseTransport {
     #[must_use]
     pub const fn new(send: SendStream, recv: RecvStream) -> Self {
-        Self { send, recv }
+        Self {
+            send,
+            recv,
+            max_frame_bytes: MAX_FRAME_BYTES,
+        }
+    }
+
+    #[must_use]
+    pub const fn with_frame_limit(mut self, max_frame_bytes: usize) -> Self {
+        self.max_frame_bytes = max_frame_bytes;
+        self
     }
 }
 
@@ -29,7 +40,7 @@ impl SyncTransport for DatabaseTransport {
             .await
             .map_err(io::Error::other)?;
         let length = u32::from_be_bytes(prefix) as usize;
-        if length > MAX_FRAME_BYTES {
+        if length > self.max_frame_bytes {
             return Err(io::Error::new(
                 ErrorKind::InvalidData,
                 "database sync frame too large",
@@ -44,7 +55,7 @@ impl SyncTransport for DatabaseTransport {
     }
 
     async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
-        if frame.len() > MAX_FRAME_BYTES {
+        if frame.len() > self.max_frame_bytes {
             return Err(io::Error::new(
                 ErrorKind::InvalidInput,
                 "database sync frame too large",

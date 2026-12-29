@@ -118,7 +118,7 @@ test("cancellation prevents transport use and oversized frames are rejected", as
     const { Database, Error: KvError } = (await import(entry)) as typeof import("../src/index.js");
     const database = await Database.open("checked");
     let calls = 0;
-    let frame: unknown = new Uint8Array(8 * 1024 * 1024 + 1);
+    let frame: unknown = new Uint8Array(1024 * 1024 + 1);
     const transport = {
       async send() {
         calls++;

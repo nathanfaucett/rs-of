@@ -1,6 +1,6 @@
 use super::{
     Config, Error, KvSnapshot, Message, SyncRole, SyncTransport, decode_frame, encode_frame,
-    protocol::VERSION, synchronize,
+    synchronize,
 };
 use kv_store::KvStore;
 
@@ -92,36 +92,45 @@ mod tests {
                 .unwrap();
             let snapshot = KvSnapshot { key, payload };
             tx.commit().await.unwrap();
+            let mut raw = automerge::AutoCommit::load(&snapshot.payload).expect("snapshot");
+            let snapshot = KvSnapshot {
+                payload: raw.save_after(&[]),
+                ..snapshot
+            };
             let mut invalid = snapshot.clone();
+            invalid.key.id = kv_store::encode_document_id(
+                "invalid",
+                decode_document_id(&snapshot.key.id).expect("document ID").1,
+            );
             invalid.payload = vec![0xff];
 
             let (peer_sender, peer_receiver) = mpsc::unbounded();
             let (out_sender, mut out_receiver) = mpsc::unbounded();
             peer_sender
                 .unbounded_send(
-                    encode_frame(&Message::Hello { version: VERSION }, Config::default()).unwrap(),
+                    encode_frame(
+                        &Message::Selection {
+                            all: true,
+                            limits: Config::default(),
+                        },
+                        Config::default(),
+                    )
+                    .unwrap(),
                 )
                 .unwrap();
-            let message = Message::Selection(None);
-            peer_sender
-                .unbounded_send(encode_frame(&message, Config::default()).expect("handshake"))
-                .expect("queue");
-            for message in [
-                Message::Manifest(vec![super::super::KvManifest {
+            let message = Message::Manifest(vec![
+                super::super::KvManifest {
+                    id: invalid.key.id.clone(),
+                    head_digest: [0; 32],
+                },
+                super::super::KvManifest {
                     id: snapshot.key.id.clone(),
                     head_digest: [0; 32],
-                }]),
-                Message::End,
-                Message::Inventory(vec![super::super::KvInventory {
-                    id: snapshot.key.id.clone(),
-                    hashes: vec![],
-                }]),
-                Message::End,
-            ] {
-                peer_sender
-                    .unbounded_send(encode_frame(&message, Config::default()).expect("handshake"))
-                    .expect("queue");
-            }
+                },
+            ]);
+            peer_sender
+                .unbounded_send(encode_frame(&message, Config::default()).expect("manifest"))
+                .expect("queue");
             peer_sender
                 .unbounded_send(
                     encode_frame(
@@ -143,10 +152,13 @@ mod tests {
                 Config::default(),
             ))
             .await;
-            assert!(matches!(result, Err(Error::Storage(_))));
+            assert!(matches!(result, Err(Error::InvalidFrame)));
             assert_eq!(
                 decode_frame::<()>(&out_receiver.next().await.unwrap(), Config::default()).unwrap(),
-                Message::Hello { version: VERSION }
+                Message::Selection {
+                    all: true,
+                    limits: Config::default()
+                }
             );
             let tx = destination.transaction().await.unwrap();
             assert_eq!(Box::pin(tx.get("valid", i64::MIN)).await.unwrap(), None);
@@ -358,8 +370,14 @@ mod tests {
 
             let (input_sender, input_receiver) = mpsc::unbounded();
             let (out_sender, _out_receiver) = mpsc::unbounded();
-            let hello =
-                encode_frame(&Message::Hello { version: VERSION }, Config::default()).unwrap();
+            let hello = encode_frame(
+                &Message::Selection {
+                    all: true,
+                    limits: Config::default(),
+                },
+                Config::default(),
+            )
+            .unwrap();
             input_sender.unbounded_send(hello.clone()).unwrap();
             input_sender.unbounded_send(hello).unwrap();
             let mut duplicate_control = Channel {
@@ -380,7 +398,10 @@ mod tests {
             let (input_sender, input_receiver) = mpsc::unbounded();
             let (out_sender, _out_receiver) = mpsc::unbounded();
             for message in [
-                Message::Hello { version: VERSION },
+                Message::Selection {
+                    all: true,
+                    limits: Config::default(),
+                },
                 Message::End,
                 Message::End,
             ] {
@@ -503,5 +524,209 @@ mod tests {
             a.unwrap();
             b.unwrap();
         });
+    }
+}
+
+#[cfg(test)]
+mod continuations {
+    use std::{io, time::Duration};
+
+    use tokio::{sync::mpsc, time::timeout};
+    use uuid::Uuid;
+
+    use crate::{
+        Database, KvInvalidation, SyncError, Value,
+        history::{Config, Message, SyncRole, SyncTransport, decode_frame},
+    };
+
+    struct Link {
+        send: mpsc::Sender<Vec<u8>>,
+        receive: mpsc::Receiver<Vec<u8>>,
+        ceiling: usize,
+        fragments: usize,
+        replace_after_manifest: Option<Database>,
+    }
+
+    impl SyncTransport for Link {
+        type Error = io::Error;
+
+        async fn receive(&mut self) -> io::Result<Vec<u8>> {
+            self.receive
+                .recv()
+                .await
+                .ok_or(io::ErrorKind::UnexpectedEof.into())
+        }
+
+        async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
+            assert!(frame.len() <= self.ceiling);
+            if frame.first() == Some(&super::super::protocol::MORE) {
+                self.fragments += 1;
+            }
+            let manifest = matches!(
+                decode_frame::<io::Error>(&frame, Config::default()),
+                Ok(Message::Manifest(ref items)) if !items.is_empty()
+            );
+            if manifest && let Some(database) = self.replace_after_manifest.take() {
+                let client = database.client();
+                client.delete("key").await.expect("delete during export");
+                client
+                    .set("key", "replacement", None)
+                    .await
+                    .expect("recreate");
+            }
+            self.send
+                .send(frame)
+                .await
+                .map_err(|_error| io::ErrorKind::BrokenPipe.into())
+        }
+    }
+
+    async fn exchange(
+        left: &Database,
+        right: &Database,
+        left_work: &[KvInvalidation],
+        right_work: &[KvInvalidation],
+        ceiling: usize,
+        replace: Option<Database>,
+    ) -> Result<usize, SyncError<io::Error>> {
+        let (a, c) = mpsc::channel(1);
+        let (b, d) = mpsc::channel(1);
+        let (result, other) = timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    let mut link = Link {
+                        send: a,
+                        receive: d,
+                        ceiling,
+                        fragments: 0,
+                        replace_after_manifest: replace,
+                    };
+                    Box::pin(left.exchange_history_selected(
+                        &mut link,
+                        SyncRole::Initiator,
+                        Config {
+                            max_frame_bytes: ceiling,
+                            ..Config::default()
+                        },
+                        left_work,
+                        || async { Ok(()) },
+                    ))
+                    .await
+                    .map(|()| link.fragments)
+                },
+                async {
+                    let mut link = Link {
+                        send: b,
+                        receive: c,
+                        ceiling,
+                        fragments: 0,
+                        replace_after_manifest: None,
+                    };
+                    Box::pin(right.exchange_history_selected(
+                        &mut link,
+                        SyncRole::Responder,
+                        Config {
+                            max_frame_bytes: ceiling,
+                            ..Config::default()
+                        },
+                        right_work,
+                        || async { Ok(()) },
+                    ))
+                    .await
+                }
+            )
+        })
+        .await
+        .expect("bounded exchange completes");
+        other?;
+        result
+    }
+
+    fn generation(key: String) -> KvInvalidation {
+        KvInvalidation::Generation {
+            key,
+            generation: Uuid::nil(),
+        }
+    }
+
+    #[tokio::test]
+    async fn adjacent_frame_limits_deliver_edits_and_large_selected_lists() {
+        for ceiling in [511, 512, 513, 4_121, 4_122, 4_123] {
+            let source = Database::in_memory();
+            let replica = Database::in_memory();
+            let client = source.client();
+            client.set("key", true, None).await.expect("one edit");
+            exchange(
+                &source,
+                &replica,
+                &[KvInvalidation::All],
+                &[],
+                ceiling,
+                None,
+            )
+            .await
+            .expect("single edit fits");
+
+            for index in 0..130 {
+                client
+                    .set("key", i64::from(index), None)
+                    .await
+                    .expect("offline edit");
+            }
+            let work = (0..128)
+                .map(|index| generation(format!("record-{index:03}-selected")))
+                .chain([generation("key".into())])
+                .collect::<Vec<_>>();
+            let fragments = exchange(&source, &replica, &work, &[], ceiling, None)
+                .await
+                .expect("missed history crosses frame boundaries");
+            assert!(fragments > 0, "history exceeded the frame limit");
+            assert_eq!(
+                replica.client().get("key").await.expect("final value"),
+                Some(Value::Integer(129))
+            );
+            let restored = Database::in_memory();
+            let fragments = exchange(&source, &restored, &work, &[], ceiling, None)
+                .await
+                .expect("a full snapshot crosses the same frame boundaries");
+            assert!(fragments > 0);
+            assert_eq!(
+                source.export_snapshots().await.expect("source"),
+                restored.export_snapshots().await.expect("restored")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn recreation_after_discovery_exports_the_new_generation() {
+        let source = Database::in_memory();
+        let replica = Database::in_memory();
+        source
+            .client()
+            .set("key", "initial", None)
+            .await
+            .expect("seed key");
+        exchange(&source, &replica, &[KvInvalidation::All], &[], 512, None)
+            .await
+            .expect("initial exchange");
+        source
+            .client()
+            .set("key", "pending edit", None)
+            .await
+            .expect("edit key");
+        exchange(
+            &source,
+            &replica,
+            &[KvInvalidation::All],
+            &[],
+            512,
+            Some(source.clone_shared()),
+        )
+        .await
+        .expect("export captured the new generation");
+        assert_eq!(
+            replica.client().get("key").await.expect("new generation"),
+            Some(Value::Text("replacement".into()))
+        );
     }
 }

@@ -4,6 +4,7 @@ import type { SyncRole, SyncTransport } from "@ofsdk/file-system";
 const CHUNK = 16_384 - 4;
 const MAX_FRAME = 1_048_576;
 const MAX_QUEUE = 2 * MAX_FRAME;
+const SEND_LOW = MAX_FRAME / 2;
 export interface PeerConnection extends SyncTransport {
   readonly role: SyncRole;
   readonly closed: AbortSignal;
@@ -21,7 +22,29 @@ export function frameConnection(
     partial: Uint8Array | undefined;
   let waiting: ((frame: Uint8Array) => void) | undefined,
     rejectRead: ((error: Error) => void) | undefined;
+  let sending = false;
   const fail = () => new Error("Peer transport closed");
+  channel.bufferedAmountLowThreshold = SEND_LOW;
+  function waitForSendCapacity() {
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        channel.removeEventListener("bufferedamountlow", ready);
+        closed.removeEventListener("abort", abort);
+      };
+      const ready = () => {
+        cleanup();
+        resolve();
+      };
+      const abort = () => {
+        cleanup();
+        reject(fail());
+      };
+      channel.addEventListener("bufferedamountlow", ready);
+      closed.addEventListener("abort", abort, { once: true });
+      if (closed.aborted) abort();
+      else if (channel.bufferedAmount <= SEND_LOW) ready();
+    });
+  }
   closed.addEventListener(
     "abort",
     () => {
@@ -69,16 +92,17 @@ export function frameConnection(
     close,
     async send(frame) {
       const length = frame.byteLength;
-      if (
-        closed.aborted ||
-        !(frame instanceof Uint8Array) ||
-        length > MAX_FRAME ||
-        channel.bufferedAmount + length + 4 * Math.max(1, Math.ceil(length / CHUNK)) > MAX_QUEUE
-      ) {
+      if (!(frame instanceof Uint8Array) || length > MAX_FRAME) {
+        throw new Error("Invalid peer frame size");
+      }
+      if (closed.aborted || sending) {
         close();
         throw fail();
       }
+      sending = true;
       try {
+        if (channel.bufferedAmount > SEND_LOW) await waitForSendCapacity();
+        if (closed.aborted) throw fail();
         let i = 0;
         do {
           const part = frame.subarray(i, i + CHUNK);
@@ -91,6 +115,8 @@ export function frameConnection(
       } catch {
         close();
         throw fail();
+      } finally {
+        sending = false;
       }
     },
     async receive() {

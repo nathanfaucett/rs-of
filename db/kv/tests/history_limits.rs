@@ -34,7 +34,14 @@ impl SyncTransport for Peer {
 )]
 async fn rejects_trailing_data_in_a_peer_frame() {
     let config = SyncConfig::default();
-    let mut hello = encode_frame(&Message::Hello { version: 5 }, config).expect("encode hello");
+    let mut hello = encode_frame(
+        &Message::Selection {
+            all: true,
+            limits: config,
+        },
+        config,
+    )
+    .expect("encode hello");
     hello.push(0);
     let result = Database::in_memory()
         .exchange_history(
@@ -54,37 +61,22 @@ async fn rejects_trailing_data_in_a_peer_frame() {
 )]
 async fn applies_frame_and_item_limits_before_publication() {
     let database = Database::in_memory();
-    for (config, frame) in [
-        (
-            SyncConfig {
-                max_frame_bytes: 1,
-                ..SyncConfig::default()
-            },
-            vec![0, 5],
-        ),
-        (
-            SyncConfig {
-                max_inventory_entries: 1,
-                ..SyncConfig::default()
-            },
-            vec![1, 1, 2, 1, b'a', 1, b'b'],
-        ),
-    ] {
-        let frames = if config.max_frame_bytes == 1 {
-            VecDeque::from([frame])
-        } else {
-            VecDeque::from([vec![0, 5], frame])
-        };
-        let result = database
-            .exchange_history(&mut Peer(frames), SyncRole::Responder, config, || async {
-                Ok(())
-            })
-            .await;
-        assert!(
-            matches!(result, Err(SyncError::FrameTooLarge)),
-            "{result:?}"
-        );
-    }
+    let config = SyncConfig {
+        max_frame_bytes: 32,
+        ..SyncConfig::default()
+    };
+    let result = database
+        .exchange_history(
+            &mut Peer([vec![0; 33]].into()),
+            SyncRole::Responder,
+            config,
+            || async { Ok(()) },
+        )
+        .await;
+    assert!(
+        matches!(result, Err(SyncError::FrameTooLarge)),
+        "{result:?}"
+    );
     let scanned = database.client().scan_all().await.expect("read database");
     assert_eq!(scanned, Vec::new());
 }
@@ -95,25 +87,30 @@ async fn applies_frame_and_item_limits_before_publication() {
     reason = "the public history exchange future is large"
 )]
 async fn charges_each_frame_and_decoded_selection_to_the_session() {
-    for (max_session_bytes, selection) in [(2, None), (16, Some(vec!["a".into()]))] {
-        let config = SyncConfig {
-            max_session_bytes,
-            ..SyncConfig::default()
-        };
-        let frames = [Message::Hello { version: 5 }, Message::Selection(selection)]
-            .into_iter()
-            .map(|message| encode_frame(&message, config).expect("encode frame"))
-            .collect();
-        let result = Database::in_memory()
-            .exchange_history(&mut Peer(frames), SyncRole::Responder, config, || async {
-                Ok(())
-            })
-            .await;
-        assert!(
-            matches!(result, Err(SyncError::SessionTooLarge { .. })),
-            "{result:?}"
-        );
-    }
+    let config = SyncConfig {
+        max_session_bytes: 2,
+        ..SyncConfig::default()
+    };
+    let frame = encode_frame(
+        &Message::Selection {
+            all: true,
+            limits: config,
+        },
+        config,
+    )
+    .expect("encode selection");
+    let result = Database::in_memory()
+        .exchange_history(
+            &mut Peer([frame].into()),
+            SyncRole::Responder,
+            config,
+            || async { Ok(()) },
+        )
+        .await;
+    assert!(
+        matches!(result, Err(SyncError::SessionTooLarge { .. })),
+        "{result:?}"
+    );
 }
 
 #[cfg(feature = "redb")]
@@ -190,7 +187,7 @@ async fn interrupted_batch_stays_committed_after_reopen_and_retry() {
                             config,
                             || {
                                 admission_count += 1;
-                                let admit = !interrupt || admission_count == 1;
+                                let admit = !interrupt || admission_count <= 2;
                                 async move {
                                     if admit {
                                         Ok(())

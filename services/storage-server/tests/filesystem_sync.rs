@@ -16,9 +16,9 @@ use axum::{
     http::{Request, StatusCode},
 };
 use file_system::{
-    Error, FILESYSTEM_SYNC_PROTOCOL_VERSION, FileResponse, FileSystem, FileSystemId,
-    OperationControl, OrderedFrames, Residency, exchange_ordered_metadata,
-    exchange_ordered_metadata_selected, fetch_ordered_file, serve_ordered_file,
+    Error, FileResponse, FileSystem, FileSystemId, OperationControl, OrderedFrames, Residency,
+    exchange_ordered_metadata, exchange_ordered_metadata_selected, fetch_ordered_file,
+    serve_ordered_file,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use iroh::{EndpointId, SecretKey};
@@ -35,6 +35,7 @@ use of_model::{
     id::Id,
     idp::contract::introspection_response::IntrospectionResponse,
 };
+use ofdb_kv::history::{Message as KvMessage, encode_frame};
 use ofdb_kv::{SyncConfig, SyncRole};
 use serde_json::Value;
 use storage_server::{IdpClient, IdpIntrospectionError, RouterState, resource_router};
@@ -604,7 +605,15 @@ async fn websocket_metadata_deadline_closes_a_stalled_exchange() {
         "{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata"
     ))
     .await;
-    let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 5];
+    let config = ofdb_kv::SyncConfig::default();
+    let hello = encode_frame(
+        &KvMessage::Selection {
+            all: true,
+            limits: config,
+        },
+        config,
+    )
+    .expect("encode selection");
     client.send(hello.to_vec()).await.expect("send hello");
     assert_eq!(
         client.receive(hello.len()).await.expect("server hello"),
@@ -633,8 +642,16 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
         "{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata"
     ))
     .await;
-    // A filesystem frame wrapping a KV v5 Hello, followed by a broad Selection.
-    let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 5];
+    // Revoke the member after scope selection and before discovery.
+    let config = ofdb_kv::SyncConfig::default();
+    let hello = encode_frame(
+        &KvMessage::Selection {
+            all: true,
+            limits: config,
+        },
+        config,
+    )
+    .expect("encode selection");
     client.send(hello.to_vec()).await.expect("send hello");
     assert_eq!(
         client.receive(hello.len()).await.expect("server hello"),
@@ -642,7 +659,7 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
     );
     fixture.owner_allowed.store(false, Ordering::SeqCst);
     client
-        .send(vec![FILESYSTEM_SYNC_PROTOCOL_VERSION, 1, 0])
+        .send(encode_frame(&KvMessage::Manifest(Vec::new()), config).expect("encode manifest"))
         .await
         .expect("send after revocation");
     let message = timeout(Duration::from_secs(5), client.next_message())

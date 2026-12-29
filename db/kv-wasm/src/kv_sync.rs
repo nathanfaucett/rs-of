@@ -1,7 +1,7 @@
 use core::{future::ready, time::Duration};
 
 use futures_util::{FutureExt, StreamExt};
-use ofdb_kv::{Database, SyncConfig, SyncError, SyncRole, SyncTransport};
+use ofdb_kv::{Database, SyncConfig, SyncError, SyncRole, SyncTransport, history::Rejection};
 use ofdb_sync::{ChangeEvent, ChangeSubscription};
 use wasm_bindgen::prelude::*;
 
@@ -82,12 +82,18 @@ pub async fn exchange_history(
         .map_err(|error| {
             let kind = match &error {
                 SyncError::PreApply(_) => "rejected",
-                SyncError::Transport(error) => error.kind,
+                SyncError::Transport(error) | SyncError::BatchRejected(error) => error.kind,
                 SyncError::Codec(_) | SyncError::InvalidFrame | SyncError::UnexpectedMessage => {
                     "protocol"
                 }
-                SyncError::FrameTooLarge | SyncError::SessionTooLarge { .. } => "limit-exceeded",
-                SyncError::UnsupportedVersion(_) => "unsupported",
+                SyncError::FrameTooLarge
+                | SyncError::Capacity { .. }
+                | SyncError::SessionTooLarge { .. }
+                | SyncError::Rejected(Rejection::Capacity) => "limit-exceeded",
+                SyncError::Validation(_) | SyncError::Rejected(Rejection::Validation) => "validation",
+                SyncError::Rejected(Rejection::Access) => "rejected",
+                SyncError::Rejected(Rejection::Protocol) => "protocol",
+                SyncError::Rejected(Rejection::Storage) => "storage",
                 SyncError::Storage(_) => "storage",
             };
             crate::error::js_error(kind, &error.to_string())

@@ -50,6 +50,7 @@ use crate::{
 
 type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
 const MAX_HANDSHAKE_BYTES: usize = 4096;
+const KV_STREAM_FRAME_BYTES: usize = ofdb_kv::MAX_SYNC_FRAME_BYTES - size_of::<u32>();
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -361,8 +362,12 @@ impl DatabaseProtocolHandler {
             let connection = connection.clone();
             Box::pin(async move { handler.authorize(&resource, &connection).await })
         });
+        let mut database_transport = DatabaseTransport::new(send, recv);
+        if kind == DatabaseKind::Kv {
+            database_transport = database_transport.with_frame_limit(KV_STREAM_FRAME_BYTES);
+        }
         let mut transport = AuthorizedTransport {
-            transport: DatabaseTransport::new(send, recv),
+            transport: database_transport,
             authorize: authorize.clone(),
         };
         match kind {
@@ -461,7 +466,10 @@ impl DatabaseProtocolHandler {
                         transport: &mut transport,
                     },
                     role,
-                    crate::sync_limits::kv_sync_config(),
+                    ofdb_kv::SyncConfig {
+                        max_frame_bytes: KV_STREAM_FRAME_BYTES,
+                        ..crate::sync_limits::kv_sync_config()
+                    },
                     &invalidations,
                     || check_apply(authorize.clone(), self.cancellation_token.clone()),
                 )

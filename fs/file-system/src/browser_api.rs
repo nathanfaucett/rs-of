@@ -23,7 +23,8 @@ impl From<Error> for JsValue {
             Error::InvalidPath
             | Error::InvalidResourceId
             | Error::InvalidChunkSize
-            | Error::InvalidScanCursor => "validation",
+            | Error::InvalidScanCursor
+            | Error::SyncValidation(_) => "validation",
             Error::NotFound
             | Error::NotDirectory
             | Error::IsDirectory
@@ -33,11 +34,12 @@ impl From<Error> for JsValue {
             | Error::StaleRevision
             | Error::PermissionDenied
             | Error::Cancelled => "rejected",
-            Error::PassthroughWrite | Error::UnsupportedSyncProtocolVersion(_) => "unsupported",
+            Error::PassthroughWrite => "unsupported",
             Error::InvalidReadLength
             | Error::InvalidScanLimit
             | Error::SyncSessionTooLarge { .. }
             | Error::SyncFrameTooLarge
+            | Error::SyncCapacity { .. }
             | Error::ContentTooLarge => "limit-exceeded",
             Error::Offline | Error::NoPeers | Error::NoReachableProvider => "connect",
             Error::InvalidSyncFrame(_) => "protocol",

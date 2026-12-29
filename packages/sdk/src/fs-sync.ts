@@ -12,7 +12,6 @@ export interface FileSystemSyncScope {
   readonly protocol: string;
   readonly kind: string;
   readonly store: string;
-  readonly version: number;
 }
 
 /**
@@ -90,7 +89,6 @@ export interface WatchFileSystemSyncOptions {
 }
 
 const METADATA_PROTOCOL = "of/filesystem/metadata";
-const METADATA_SCOPE_VERSION = 4;
 const DONE = Uint8Array.of(0);
 const READY = Uint8Array.of(1);
 const PATH = 2;
@@ -203,7 +201,6 @@ export function watchFileSystemSync(
     protocol: METADATA_PROTOCOL,
     kind: SCOPE_KIND,
     store,
-    version: METADATA_SCOPE_VERSION,
   };
   const events = ["online", "focus", "pageshow"];
   const document = globalThis.document;
@@ -329,7 +326,11 @@ export function watchFileSystemSync(
                 ? cause
                 : new Error("File System synchronization failed", { cause }),
           });
-          if (!active() || retries >= ROUND_RETRIES) continue;
+          const terminal =
+            cause instanceof Error &&
+            "kind" in cause &&
+            ["limit-exceeded", "protocol", "validation", "rejected"].includes(String(cause.kind));
+          if (terminal || !active() || retries >= ROUND_RETRIES) continue;
           retries += 1;
           await new Promise<void>((done) => {
             const timer = setTimeout(done, ROUND_DELAY_MS);

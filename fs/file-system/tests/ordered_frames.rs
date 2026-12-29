@@ -15,7 +15,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use ofdb_kv::{
     Database, SyncConfig, SyncRole, Value,
-    history::{Message, decode_frame},
+    history::{Message, decode_frame, encode_frame},
 };
 use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
 use tokio::{
@@ -144,7 +144,7 @@ async fn metadata_manifest_count(
         .await
         .iter()
         .filter_map(|frame| {
-            match decode_frame::<Error>(&frame[1..], config).expect("decode metadata frame") {
+            match decode_frame::<Error>(frame, config).expect("decode metadata frame") {
                 Message::Manifest(entries) => Some(entries.len()),
                 _ => None,
             }
@@ -462,14 +462,16 @@ async fn denied_publication_does_not_retain_transferred_content() {
 }
 
 #[tokio::test]
-async fn rejects_v1_metadata_gossip() {
+async fn rejects_malformed_metadata_frame() {
     let root = env::temp_dir().join(format!("offs-ordered-{}", Uuid::now_v7()));
     let target = FileSystem::open(&root, CLEAN.to_owned())
         .await
         .expect("target opens");
     let (legacy, current) = MemoryFrames::pair();
-    // Version 1, SnapshotDelta, zero snapshots.
-    legacy.send(vec![1, 1, 0]).await.expect("send legacy frame");
+    legacy
+        .send(vec![0xff, 1, 0])
+        .await
+        .expect("send malformed frame");
     let result = Box::pin(exchange_ordered_metadata(
         &target,
         SOURCE.to_owned(),
@@ -480,7 +482,7 @@ async fn rejects_v1_metadata_gossip() {
     ))
     .await;
     assert!(
-        matches!(result, Err(Error::UnsupportedSyncProtocolVersion(1))),
+        matches!(result, Err(Error::InvalidSyncFrame(_))),
         "{result:?}"
     );
     drop(target);
@@ -498,31 +500,27 @@ async fn metadata_exchange_charges_frames_to_the_same_session() {
         max_session_bytes: 2,
         ..SyncConfig::default()
     };
-    let version = file_system::FILESYSTEM_SYNC_PROTOCOL_VERSION;
-    let ((), result) = Box::pin(timeout(Duration::from_secs(10), async {
-        tokio::join!(
-            async {
-                peer.send(vec![version, 0, 5]).await.expect("send hello");
-                assert_eq!(
-                    peer.receive(3).await.expect("receive hello"),
-                    [version, 0, 5]
-                );
-                peer.send(vec![version, 1, 0])
-                    .await
-                    .expect("send selection");
+    peer.send(
+        encode_frame(
+            &Message::Selection {
+                all: true,
+                limits: config,
             },
-            exchange_ordered_metadata(
-                &target,
-                SOURCE.to_owned(),
-                frames,
-                allow_all(),
-                SyncRole::Responder,
-                config
-            )
+            config,
         )
-    }))
+        .expect("encode selection"),
+    )
     .await
-    .expect("exchange completes");
+    .expect("send selection");
+    let result = Box::pin(exchange_ordered_metadata(
+        &target,
+        SOURCE.to_owned(),
+        frames,
+        allow_all(),
+        SyncRole::Responder,
+        config,
+    ))
+    .await;
     assert!(
         matches!(result, Err(Error::SyncSessionTooLarge { max: 2, .. })),
         "{result:?}"
@@ -574,13 +572,8 @@ async fn exchange_bounded(
     for transcript in [left_sent, right_sent] {
         for frame in transcript.lock().await.iter() {
             assert!(frame.len() <= TEST_CONFIG.max_frame_bytes);
-            let count = match decode_frame::<Error>(&frame[1..], TEST_CONFIG)
-                .expect("canonical KV frame")
+            let count = match decode_frame::<Error>(frame, TEST_CONFIG).expect("canonical KV frame")
             {
-                Message::Inventory(items) => {
-                    assert!(items.len() <= TEST_CONFIG.max_snapshots_per_batch);
-                    continue;
-                }
                 Message::Changes(items) => items.len(),
                 Message::Snapshots(items) => items.len(),
                 _ => continue,

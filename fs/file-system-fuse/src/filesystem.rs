@@ -835,13 +835,13 @@ fn errno(error: Error) -> Errno {
             libc::EINVAL
         }
         Error::Io(error) => return Errno::from(error),
-        Error::ContentTooLarge => libc::EFBIG,
+        Error::ContentTooLarge | Error::SyncCapacity { .. } => libc::EFBIG,
         Error::ContentUnavailable
         | Error::ContentIntegrity
         | Error::Offline
         | Error::NoPeers
         | Error::NoReachableProvider
-        | Error::UnsupportedSyncProtocolVersion(_)
+        | Error::SyncValidation(_)
         | Error::SyncSessionTooLarge { .. }
         | Error::SyncFrameTooLarge
         | Error::InvalidSyncFrame(_)

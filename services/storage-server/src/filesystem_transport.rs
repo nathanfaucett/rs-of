@@ -38,7 +38,8 @@ use crate::sync_limits::SESSION_TIMEOUT;
 pub const FILESYSTEM_STREAM_KIND: u8 = 2;
 
 const IROH_FILE_PROTOCOL_VERSION: u8 = 5;
-const METADATA_ENVELOPE_BYTES: usize = 4;
+// Postcard variant and byte length, plus the Iroh stream length prefix.
+const METADATA_ENVELOPE_BYTES: usize = 4 + size_of::<u32>();
 
 const MAX_PENDING_RESPONSES: usize = 1;
 

@@ -2,15 +2,18 @@ use core::{
     convert::Infallible,
     fmt::{self, Display},
 };
+
 use kv_store::DocumentChangeKey;
 use serde::{Deserialize, Serialize};
+
+/// Maximum owner frame size. Adapters with envelopes deduct those bytes.
+pub const MAX_SYNC_FRAME_BYTES: usize = 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KvSnapshot {
     pub key: DocumentChangeKey,
     pub payload: Vec<u8>,
 }
-pub const VERSION: u8 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KvManifest {
@@ -19,10 +22,9 @@ pub struct KvManifest {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct KvInventory {
-    /// Consecutive records for one ID are fragments of its inventory.
+pub struct KvHeads {
     pub id: Vec<u8>,
-    pub hashes: Vec<[u8; 32]>,
+    pub heads: Vec<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -38,18 +40,36 @@ pub struct KvChanges {
     pub changes: Vec<KvChange>,
 }
 
+/// In-memory resume state. Keep one instance per authorized peer, Resource, and Replica lifetime.
+#[derive(Debug, Default)]
+pub struct Continuation {
+    pub point: Option<ResumePoint>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResumePoint {
+    pub through: String,
+    pub digest: [u8; 32],
+}
+
 pub trait SyncTransport {
     type Error;
+
+    /// Supplies optional state for reconnecting to this exact authorized broad exchange.
+    fn continuation(&mut self) -> Option<&mut Continuation> {
+        None
+    }
 
     fn receive(
         &mut self,
     ) -> impl Future<Output = Result<Vec<u8>, Self::Error>> + platform::MaybeSend;
-    /// Checks owner-specific constraints after protocol bounds have been enforced.
+
+    /// Checks a complete reconstructed Changes or Snapshots batch before publication.
     ///
     /// # Errors
     ///
-    /// Returns the owner's validation error if the message is not allowed.
-    fn validate_message(&self, _message: &Message) -> Result<(), Self::Error> {
+    /// Returns the owner's validation error if the batch is not allowed.
+    fn validate_batch(&self, _batch: &Message) -> Result<(), Self::Error> {
         Ok(())
     }
 
@@ -65,7 +85,7 @@ pub enum SyncRole {
     Responder,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[allow(
     clippy::struct_field_names,
     reason = "the public protocol configuration uses consistent max-prefixed names"
@@ -73,30 +93,59 @@ pub enum SyncRole {
 pub struct Config {
     pub max_frame_bytes: usize,
     pub max_snapshots_per_batch: usize,
-    /// Cumulative received wire bytes and decoded protocol allocations.
+    /// Maximum wire and working bytes for one pending message or data batch.
     pub max_session_bytes: usize,
-    /// Maximum cumulative encoded bytes in one received directional inventory.
+    /// Maximum decoded discovery bytes per key range.
     pub max_inventory_bytes: usize,
-    /// Maximum distinct documents retained per directional comparison.
+    /// Maximum number of discovery entries per page.
     pub max_inventory_entries: usize,
 }
 
 impl Default for Config {
     fn default() -> Self {
         Self {
-            max_frame_bytes: 8 * 1024 * 1024,
+            max_frame_bytes: MAX_SYNC_FRAME_BYTES,
             max_snapshots_per_batch: 128,
-            max_session_bytes: 256 * 1024 * 1024,
-            max_inventory_bytes: 64 * 1024 * 1024,
-            max_inventory_entries: 65_536,
+            max_session_bytes: 64 * 1024 * 1024,
+            max_inventory_bytes: 1024 * 1024,
+            max_inventory_entries: 256,
+        }
+    }
+}
+
+impl Config {
+    pub fn shared(self, peer: Self) -> Self {
+        let defaults = Self::default();
+        Self {
+            max_frame_bytes: self
+                .max_frame_bytes
+                .min(peer.max_frame_bytes)
+                .min(MAX_SYNC_FRAME_BYTES),
+            max_snapshots_per_batch: self
+                .max_snapshots_per_batch
+                .min(peer.max_snapshots_per_batch)
+                .min(defaults.max_snapshots_per_batch),
+            max_session_bytes: self
+                .max_session_bytes
+                .min(peer.max_session_bytes)
+                .min(defaults.max_session_bytes),
+            max_inventory_bytes: self
+                .max_inventory_bytes
+                .min(peer.max_inventory_bytes)
+                .min(defaults.max_inventory_bytes),
+            max_inventory_entries: self
+                .max_inventory_entries
+                .min(peer.max_inventory_entries)
+                .min(defaults.max_inventory_entries),
         }
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Error<E> {
-    /// Caller authorization/cancellation check failed before the batch began.
+    /// Caller authorization or cancellation check failed.
     PreApply(String),
+    BatchRejected(E),
     Transport(E),
     Codec(String),
     InvalidFrame,
@@ -105,183 +154,119 @@ pub enum Error<E> {
         size: usize,
         max: usize,
     },
-    UnsupportedVersion(u8),
+    Capacity {
+        item: &'static str,
+        max: usize,
+    },
+    Validation(String),
+    /// The peer rejected the exchange before confirming a batch.
+    Rejected(Rejection),
     UnexpectedMessage,
     Storage(String),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Rejection {
+    Access,
+    Capacity,
+    Protocol,
+    Validation,
+    Storage,
 }
 
 impl<E: Display> Display for Error<E> {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         match self {
             Self::PreApply(s) => write!(f, "pre-apply check failed: {s}"),
+            Self::BatchRejected(e) => write!(f, "batch rejected: {e}"),
             Self::Transport(e) => write!(f, "transport error: {e}"),
             Self::Codec(s) => write!(f, "codec error: {s}"),
             Self::InvalidFrame => write!(f, "invalid frame"),
             Self::FrameTooLarge => write!(f, "frame too large"),
             Self::SessionTooLarge { size, max } => {
-                write!(f, "sync session size {size} exceeds {max} bytes")
+                write!(f, "sync staging size {size} exceeds {max} bytes")
             }
-            Self::UnsupportedVersion(v) => write!(f, "unsupported version: {v}"),
+            Self::Capacity { item, max } => write!(f, "sync {item} exceeds {max}"),
+            Self::Validation(s) => write!(f, "validation failed: {s}"),
+            Self::Rejected(reason) => write!(f, "peer rejected sync: {reason:?}"),
             Self::UnexpectedMessage => write!(f, "unexpected message"),
             Self::Storage(s) => write!(f, "storage error: {s}"),
         }
     }
 }
 
+/// A complete protocol message, possibly carried by several ordered frames.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Message {
-    Hello {
-        version: u8,
+    Selection {
+        all: bool,
+        limits: Config,
     },
-
-    /// None is broad comparison; Some selects the union of both peers' logical keys.
-    Selection(Option<Vec<String>>),
+    Continue {
+        enabled: bool,
+        point: Option<ResumePoint>,
+    },
+    RangeReceipt([u8; 32]),
+    Keys(Vec<String>),
     Manifest(Vec<KvManifest>),
-    Inventory(Vec<KvInventory>),
+    Heads(Vec<KvHeads>),
     Changes(Vec<KvChanges>),
     Snapshots(Vec<KvSnapshot>),
+    Staged,
     Applied,
     Recover,
     End,
     Finished,
-    Abort,
+    Abort(Rejection),
 }
 
-/// Encodes one bounded protocol frame.
+pub const WHOLE: u8 = 0;
+pub const MORE: u8 = 1;
+pub const LAST: u8 = 2;
+
+/// Encodes a message that fits on one frame.
 ///
 /// # Errors
 ///
 /// Returns an error for codec failure or an oversized frame.
 pub fn encode_frame(message: &Message, config: Config) -> Result<Vec<u8>, Error<Infallible>> {
-    let bytes = postcard::to_allocvec(message).map_err(|error| Error::Codec(error.to_string()))?;
-    if bytes.len() > config.max_frame_bytes {
+    let body = encode_message(message)?;
+    if body.len() >= config.max_frame_bytes.min(MAX_SYNC_FRAME_BYTES) {
         return Err(Error::FrameTooLarge);
     }
-    Ok(bytes)
+    let mut frame = Vec::with_capacity(body.len() + 1);
+    frame.push(WHOLE);
+    frame.extend_from_slice(&body);
+    Ok(frame)
 }
 
-/// Decodes and validates one protocol frame.
+/// Decodes a frame that contains a whole message.
 ///
 /// # Errors
 ///
-/// Returns an error for an oversized or malformed frame.
-#[allow(
-    clippy::map_err_ignore,
-    reason = "all postcard and document-ID decoding failures map to InvalidFrame"
-)]
+/// Returns an error for oversized, incomplete, or malformed frames.
 pub fn decode_frame<E>(bytes: &[u8], config: Config) -> Result<Message, Error<E>> {
-    if bytes.len() > config.max_frame_bytes {
+    if bytes.len() > config.max_frame_bytes.min(MAX_SYNC_FRAME_BYTES) {
         return Err(Error::FrameTooLarge);
     }
+    match bytes.split_first() {
+        Some((&WHOLE, body)) => decode_message(body),
+        _ => Err(Error::InvalidFrame),
+    }
+}
+
+pub fn encode_message<E>(message: &Message) -> Result<Vec<u8>, Error<E>> {
+    postcard::to_allocvec(message).map_err(|error| Error::Codec(error.to_string()))
+}
+
+#[allow(
+    clippy::map_err_ignore,
+    reason = "malformed encodings have one protocol error"
+)]
+pub fn decode_message<E>(bytes: &[u8]) -> Result<Message, Error<E>> {
     let (message, rest) = postcard::take_from_bytes(bytes).map_err(|_| Error::InvalidFrame)?;
     if !rest.is_empty() {
         return Err(Error::InvalidFrame);
     }
-    if let Message::Snapshots(snapshots) = &message {
-        if snapshots.len() > config.max_snapshots_per_batch {
-            return Err(Error::FrameTooLarge);
-        }
-        for snapshot in snapshots {
-            kv_store::decode_document_id(&snapshot.key.id).map_err(|_| Error::InvalidFrame)?;
-        }
-    }
-    match &message {
-        Message::Selection(Some(keys)) if keys.len() > config.max_inventory_entries => {
-            return Err(Error::FrameTooLarge);
-        }
-        Message::Inventory(items) => {
-            if items.len() > config.max_snapshots_per_batch {
-                return Err(Error::FrameTooLarge);
-            }
-            for item in items {
-                kv_store::decode_document_id(&item.id).map_err(|_| Error::InvalidFrame)?;
-            }
-        }
-        Message::Manifest(items) => {
-            if items.len() > config.max_snapshots_per_batch {
-                return Err(Error::FrameTooLarge);
-            }
-            for item in items {
-                kv_store::decode_document_id(&item.id).map_err(|_| Error::InvalidFrame)?;
-            }
-        }
-        Message::Changes(items) => {
-            if items.len() > config.max_snapshots_per_batch {
-                return Err(Error::FrameTooLarge);
-            }
-            for item in items {
-                kv_store::decode_document_id(&item.id).map_err(|_| Error::InvalidFrame)?;
-            }
-        }
-        _ => {}
-    }
-    if let Message::Hello { version } = message {
-        if version != VERSION {
-            return Err(Error::UnsupportedVersion(version));
-        }
-        return Ok(Message::Hello { version });
-    }
     Ok(message)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn message_round_trip_and_frame_limit() {
-        let config = Config::default();
-        let frame = encode_frame(&Message::Hello { version: VERSION }, config).unwrap();
-        assert_eq!(
-            decode_frame::<()>(frame.as_slice(), config),
-            Ok(Message::Hello { version: VERSION })
-        );
-        assert_eq!(
-            decode_frame::<()>(
-                &frame,
-                Config {
-                    max_frame_bytes: 1,
-                    ..config
-                }
-            ),
-            Err(Error::FrameTooLarge)
-        );
-    }
-
-    #[test]
-    fn snapshot_wire_type_round_trips_and_requires_valid_document_ids() {
-        let id = kv_store::encode_document_id(
-            "wire-key",
-            uuid::Uuid::from_u128((1 << 80) | (7 << 76) | (2 << 62)),
-        );
-        let snapshot = KvSnapshot {
-            key: DocumentChangeKey::new_snapshot(id, [7; 32]),
-            payload: vec![1, 2, 3],
-        };
-        let message = Message::Snapshots(vec![snapshot]);
-        let frame = encode_frame(&message, Config::default()).unwrap();
-        assert_eq!(decode_frame::<()>(&frame, Config::default()), Ok(message));
-
-        let invalid = Message::Snapshots(vec![KvSnapshot {
-            key: DocumentChangeKey::new_snapshot(vec![0], [7; 32]),
-            payload: vec![],
-        }]);
-        let frame = postcard::to_allocvec(&invalid).unwrap();
-        assert_eq!(
-            decode_frame::<()>(&frame, Config::default()),
-            Err(Error::InvalidFrame)
-        );
-    }
-
-    #[test]
-    fn rejects_unknown_protocol_version() {
-        let frame = postcard::to_allocvec(&Message::Hello {
-            version: VERSION + 1,
-        })
-        .unwrap();
-        assert_eq!(
-            decode_frame::<()>(&frame, Config::default()),
-            Err(Error::UnsupportedVersion(VERSION + 1))
-        );
-    }
 }

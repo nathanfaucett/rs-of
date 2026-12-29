@@ -920,8 +920,9 @@ async fn shutdown_during_live_multichunk_file_read_closes_stream() {
 
 #[tokio::test]
 async fn filesystem_iroh_round_deadline_closes_stalled_streams() {
-    use file_system::{Error, FILESYSTEM_SYNC_PROTOCOL_VERSION, OrderedFrames};
+    use file_system::{Error, OrderedFrames};
     use iroh::endpoint::QuicTransportConfig;
+    use ofdb_kv::history::{Message as KvMessage, encode_frame};
     use tokio::time::{advance, pause, resume, timeout};
 
     const ALPN: &[u8] = b"filesystem-round-deadline";
@@ -985,7 +986,18 @@ async fn filesystem_iroh_round_deadline_closes_stalled_streams() {
             .expect("open replica");
         let observed = active.clone();
         let session = tokio::spawn(async move { active.run_sync(&fs, allow_all()).await });
-        let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 5];
+        let config = ofdb_kv::SyncConfig {
+            max_frame_bytes: ofdb_kv::MAX_SYNC_FRAME_BYTES - super::METADATA_ENVELOPE_BYTES,
+            ..ofdb_kv::SyncConfig::default()
+        };
+        let hello = encode_frame(
+            &KvMessage::Selection {
+                all: true,
+                limits: config,
+            },
+            config,
+        )
+        .expect("encode selection");
 
         if !initiator {
             tokio::task::yield_now().await;

@@ -17,7 +17,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc};
 
 use ofdb_kv::{
-    KvInvalidation, SyncConfig, SyncError, SyncRole, SyncTransport, Value, history::Message,
+    KvInvalidation, MAX_SYNC_FRAME_BYTES, SyncConfig, SyncError, SyncRole, SyncTransport, Value,
+    history::{Message, Rejection},
 };
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 
@@ -205,8 +206,7 @@ const fn check_frame_size(frame: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-pub const FILESYSTEM_SYNC_PROTOCOL_VERSION: u8 = 4;
-pub const MAX_FILESYSTEM_SYNC_FRAME_SIZE: usize = 1024 * 1024;
+pub const MAX_FILESYSTEM_SYNC_FRAME_SIZE: usize = MAX_SYNC_FRAME_BYTES;
 
 struct MetadataFrames<'a, PeerId, F> {
     config: SyncConfig,
@@ -229,39 +229,27 @@ where
                 self.control
                     .admit(self.peer.clone(), RemoteOperation::ExportSnapshots)
                     .await?;
-                let mut envelope = Vec::with_capacity(frame.len() + 1);
-                envelope.push(FILESYSTEM_SYNC_PROTOCOL_VERSION);
-                envelope.extend(frame);
-                CheckedFrames(self.frames.clone()).send(envelope).await
+                CheckedFrames(self.frames.clone()).send(frame).await
             }))
             .await??
     }
 
     async fn receive(&mut self) -> Result<Vec<u8>, Error> {
-        let frame =
-            self.owner
-                .wait(self.control.wait(
-                    CheckedFrames(self.frames.clone()).receive(self.config.max_frame_bytes + 1),
-                ))
-                .await???;
-        let mut frame = frame;
-        match frame.first() {
-            Some(&FILESYSTEM_SYNC_PROTOCOL_VERSION) => {
-                frame.remove(0);
-                Ok(frame)
-            }
-            Some(&version) => Err(Error::UnsupportedSyncProtocolVersion(version)),
-            None => Err(invalid_frame()),
-        }
+        self.owner
+            .wait(
+                self.control
+                    .wait(CheckedFrames(self.frames.clone()).receive(self.config.max_frame_bytes)),
+            )
+            .await??
     }
 
-    fn validate_message(&self, message: &Message) -> Result<(), Error> {
+    fn validate_batch(&self, message: &Message) -> Result<(), Error> {
         validate_retirement_history(message)
     }
 }
 
 /// Exchanges metadata through the checked KV history protocol on a dedicated connection.
-/// The frame limit includes the filesystem version byte. Discard the connection on failure.
+/// Discard the connection on failure.
 ///
 /// # Errors
 ///
@@ -303,10 +291,7 @@ where
     F: OrderedFrames,
 {
     frames.check()?;
-    config.max_frame_bytes = config
-        .max_frame_bytes
-        .min(MAX_FILESYSTEM_SYNC_FRAME_SIZE)
-        .saturating_sub(1);
+    config.max_frame_bytes = config.max_frame_bytes.min(MAX_FILESYSTEM_SYNC_FRAME_SIZE);
     let access = fs.owner.wait(control.wait(fs.access())).await???;
     let (checkpoint, invalidations) = if let Some(changes) = changes {
         let (work, invalidations) = changes.begin_metadata(fs, access.database())?;
@@ -398,11 +383,17 @@ where
         )
         .await
         .map_err(|error| match error {
-            SyncError::Transport(error) => error,
+            SyncError::Transport(error) | SyncError::BatchRejected(error) => error,
             SyncError::FrameTooLarge => Error::SyncFrameTooLarge,
             SyncError::SessionTooLarge { size, max } => Error::SyncSessionTooLarge { size, max },
             SyncError::PreApply(_) if control.is_cancelled() => Error::Cancelled,
             SyncError::PreApply(_) => Error::PermissionDenied,
+            SyncError::Capacity { item, max } => Error::SyncCapacity { item, max },
+            SyncError::Rejected(Rejection::Access) => Error::PermissionDenied,
+            SyncError::Rejected(Rejection::Capacity) => Error::SyncFrameTooLarge,
+            SyncError::Rejected(Rejection::Validation) => Error::SyncValidation(error.to_string()),
+            SyncError::Rejected(Rejection::Storage) => Error::Metadata(error.to_string()),
+            SyncError::Validation(reason) => Error::SyncValidation(reason),
             SyncError::Storage(reason) => Error::Metadata(reason),
             _ => Error::InvalidSyncFrame(error.to_string()),
         })?;
