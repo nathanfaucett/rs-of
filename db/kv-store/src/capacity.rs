@@ -2,7 +2,7 @@ use automerge::Change;
 use btree::{BTreeError, BTreeResult};
 
 /// Maximum UTF-8 bytes in one logical key.
-pub const MAX_KEY_BYTES: usize = 4096;
+pub const MAX_KEY_BYTES: usize = 16 * 1024;
 /// Maximum uncompressed bytes in one native Automerge change.
 pub const MAX_CHANGE_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum uncompressed native history bytes for one Generation.

@@ -6,9 +6,9 @@
 use core::slice::from_ref;
 
 use automerge::{AutoCommit, ROOT, ReadDoc};
-use btree::InMemoryBTree;
+use btree::{BTreeError, InMemoryBTree};
 use futures::executor::block_on;
-use ofdb_kv_store::{ChangeApply, KvStore, decode_document_id};
+use ofdb_kv_store::{ChangeApply, KvStore, MAX_KEY_BYTES, decode_document_id};
 use uuid::{Timestamp, Variant, Version};
 use value::Value;
 
@@ -177,6 +177,41 @@ fn snapshots_exchange_with_only_current_value_fields() {
         );
         assert_eq!(
             target.read_key("key", 10).await.expect("read at expiry"),
+            None
+        );
+    });
+}
+
+#[test]
+fn key_limit_counts_utf8_bytes_without_staging_an_oversized_write() {
+    block_on(async {
+        let store = KvStore::new(InMemoryBTree::new(), frozen_timestamp);
+        let boundary = "é".repeat(MAX_KEY_BYTES / "é".len());
+        let oversized = format!("{boundary}a");
+        let mut tx = store.transaction().await.expect("start transaction");
+        tx.set(&boundary, Value::Integer(1), None)
+            .await
+            .expect("write key at the byte limit");
+        assert!(matches!(
+            tx.set(&oversized, Value::Integer(2), None).await,
+            Err(BTreeError::Capacity {
+                item: "key bytes",
+                max: MAX_KEY_BYTES
+            })
+        ));
+        tx.commit().await.expect("commit the valid write");
+        assert_eq!(
+            store
+                .read_key(&boundary, 0)
+                .await
+                .expect("read admitted key"),
+            Some(Value::Integer(1))
+        );
+        assert_eq!(
+            store
+                .read_key(&oversized, 0)
+                .await
+                .expect("read absent key"),
             None
         );
     });
