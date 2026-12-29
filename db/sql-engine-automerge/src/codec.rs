@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 
 use engine::{
     BytesTable, BytesTableTransaction, DocumentChangeId, DocumentDigest, DocumentSummary,
-    ENGINE_TABLE_FIELDS_STORAGE, EngineError, EngineResult, InspectedHistory, KernelTransaction,
-    RowCatalog, RowCodec, RowReconciler, RowStateView, TableStateView, Uuid,
+    ENGINE_TABLE_FIELDS_STORAGE, EngineError, EngineResult, InspectedHistory, ReadTransaction,
+    RowCatalog, RowCodec, RowReconciler, RowStateView, TableStateView, Uuid, WriteTransaction,
     catalog_table_for_storage,
 };
 use futures::{Stream, StreamExt, future::Either, pin_mut, stream as futures_stream};
@@ -96,7 +96,7 @@ impl AutomergeRowCodec {
         table: &'a str,
     ) -> impl Stream<Item = EngineResult<(Uuid, Row, bool)>> + MaybeSend + 'a
     where
-        T: KernelTransaction,
+        T: ReadTransaction,
     {
         stream! {
             let entries = transaction.scan_bytes(table);
@@ -192,7 +192,7 @@ impl AutomergeRowCodec {
         catalog: Option<RowCatalog<'a>>,
     ) -> impl Future<Output = EngineResult<Vec<Column>>> + MaybeSend + 'a
     where
-        T: KernelTransaction,
+        T: ReadTransaction,
     {
         Box::pin(async move {
             if let Some(catalog_table) = catalog_table_for_storage(table) {
@@ -286,7 +286,7 @@ impl AutomergeRowCodec {
         id: &'a DocumentId,
     ) -> impl Future<Output = EngineResult<Option<AutoCommit>>> + MaybeSend + 'a
     where
-        T: KernelTransaction,
+        T: ReadTransaction,
     {
         Box::pin(async move {
             let changes = AutomergeChangeStore::new(BytesTable::new(transaction, table));
@@ -315,7 +315,7 @@ impl AutomergeRowCodec {
         table: &str,
     ) -> AutomergeBTreeTransaction<AutomergeChangeStore<BytesTableTransaction<'a, T>>>
     where
-        T: KernelTransaction + MaybeSend,
+        T: WriteTransaction + MaybeSend,
     {
         AutomergeBTreeTransaction::new(
             AutomergeChangeStore::new(BytesTableTransaction::new(transaction, table)),
@@ -325,7 +325,7 @@ impl AutomergeRowCodec {
 
     async fn row_metadata<T>(transaction: &T, table: &str, row: &Uuid) -> EngineResult<RowMetadata>
     where
-        T: KernelTransaction,
+        T: ReadTransaction,
     {
         let changes = AutomergeChangeStore::new(BytesTable::new(transaction, table));
         let Some(bytes) = changes
@@ -345,7 +345,7 @@ impl AutomergeRowCodec {
 
     async fn metadata_deleted<T>(transaction: &T, table: &str, row: &Uuid) -> EngineResult<bool>
     where
-        T: KernelTransaction,
+        T: ReadTransaction,
     {
         Ok(Self::row_metadata(transaction, table, row).await?.deleted)
     }
@@ -355,7 +355,7 @@ impl AutomergeRowCodec {
         document: &AutoCommit,
     ) -> EngineResult<bool>
     where
-        T: KernelTransaction,
+        T: ReadTransaction,
     {
         for schema_id in Self::document_schema_ids(document)? {
             if !Self::row_metadata(transaction, engine::ENGINE_TABLES_STORAGE, &schema_id)
@@ -376,7 +376,7 @@ impl AutomergeRowCodec {
         document: &AutoCommit,
     ) -> EngineResult<bool>
     where
-        T: KernelTransaction,
+        T: ReadTransaction,
     {
         if catalog_table_for_storage(table).is_some() {
             return Ok(false);
@@ -531,7 +531,7 @@ impl AutomergeRowCodec {
     /// # Errors
     ///
     /// Returns an error if the live row or its complete history is unavailable, or encoding fails.
-    pub async fn resolve_history_group<T: KernelTransaction + MaybeSend>(
+    pub async fn resolve_history_group<T: ReadTransaction + MaybeSend>(
         &self,
         tx: &T,
         table: &str,
@@ -779,7 +779,7 @@ impl AutomergeRowCodec {
         document: &AutoCommit,
     ) -> EngineResult<Vec<Column>>
     where
-        T: KernelTransaction,
+        T: ReadTransaction,
     {
         let columns = self.columns(transaction, table, 0, None).await?;
         if columns.is_empty() {
@@ -817,7 +817,7 @@ impl AutomergeRowCodec {
         table: &str,
     ) -> EngineResult<Option<Uuid>>
     where
-        T: KernelTransaction,
+        T: ReadTransaction,
     {
         let tables = self.catalog_states(transaction, engine::ENGINE_TABLES_STORAGE);
         pin_mut!(tables);
@@ -860,7 +860,7 @@ impl AutomergeRowCodec {
         value: &Row,
     ) -> EngineResult<()>
     where
-        T: KernelTransaction + MaybeSend,
+        T: WriteTransaction + MaybeSend,
     {
         let schema_id = if catalog_table_for_storage(table).is_none() {
             self.table_definition_id(transaction, table).await?
@@ -916,19 +916,29 @@ impl AutomergeRowCodec {
     }
 }
 
-impl<T> RowCodec<T> for AutomergeRowCodec
-where
-    T: KernelTransaction + MaybeSend,
-{
-    async fn ensure_table(&self, transaction: &mut T, table: &str) -> EngineResult<()> {
+impl RowCodec for AutomergeRowCodec {
+    async fn ensure_table<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+    ) -> EngineResult<()> {
         transaction.ensure_table(table).await
     }
 
-    async fn drop_table(&self, transaction: &mut T, table: &str) -> EngineResult<()> {
+    async fn drop_table<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+    ) -> EngineResult<()> {
         transaction.drop_table(table).await
     }
 
-    async fn get_row(&self, transaction: &T, table: &str, row: &Uuid) -> EngineResult<Option<Row>> {
+    async fn get_row<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: &Uuid,
+    ) -> EngineResult<Option<Row>> {
         if Self::metadata_deleted(transaction, table, row).await? {
             return Ok(None);
         }
@@ -944,7 +954,7 @@ where
         Self::decode_row(&document, &columns).map(Some)
     }
 
-    fn scan_rows<'a>(
+    fn scan_rows<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
@@ -981,7 +991,7 @@ where
         }
     }
 
-    fn scan_row_states<'a>(
+    fn scan_row_states<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
@@ -1021,7 +1031,7 @@ where
         }
     }
 
-    async fn encode_row(
+    async fn encode_row<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1056,7 +1066,7 @@ where
             .collect())
     }
 
-    async fn conflicted_columns(
+    async fn conflicted_columns<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1076,7 +1086,7 @@ where
         Self::conflicted_columns(&document, &columns)
     }
 
-    async fn conflict_values(
+    async fn conflict_values<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1107,7 +1117,7 @@ where
         Self::document_conflict_values(&document, &columns)
     }
 
-    async fn encode_resolution(
+    async fn encode_resolution<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1129,7 +1139,7 @@ where
         Self::encode_incremental(columns.len(), &document.save_after(&previous_heads))
     }
 
-    async fn merge_row(
+    async fn merge_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
@@ -1209,7 +1219,7 @@ where
         Ok(Some(row))
     }
 
-    async fn delete_row(
+    async fn delete_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
@@ -1229,11 +1239,16 @@ where
         Ok(value)
     }
 
-    async fn row_is_deleted(&self, transaction: &T, table: &str, row: &Uuid) -> EngineResult<bool> {
+    async fn row_is_deleted<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: &Uuid,
+    ) -> EngineResult<bool> {
         Self::metadata_deleted(transaction, table, row).await
     }
 
-    async fn row_has_dropped_definition(
+    async fn row_has_dropped_definition<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1246,7 +1261,7 @@ where
         Self::document_has_dropped_definition(transaction, &document).await
     }
 
-    async fn table_definition_was_dropped(
+    async fn table_definition_was_dropped<T: ReadTransaction>(
         &self,
         transaction: &T,
         row: &Uuid,
@@ -1259,7 +1274,7 @@ where
         )
     }
 
-    async fn drop_table_definition(
+    async fn drop_table_definition<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         row: &Uuid,
@@ -1280,7 +1295,11 @@ where
             .await
     }
 
-    async fn table_drop_events(&self, transaction: &T, table: &str) -> EngineResult<Vec<Uuid>> {
+    async fn table_drop_events<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+    ) -> EngineResult<Vec<Uuid>> {
         let rows = self.catalog_states(transaction, engine::ENGINE_TABLES_STORAGE);
         pin_mut!(rows);
         let mut events = Vec::new();
@@ -1299,7 +1318,7 @@ where
         Ok(events)
     }
 
-    async fn set_observed_table_drops(
+    async fn set_observed_table_drops<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         row: &Uuid,
@@ -1319,7 +1338,11 @@ where
             .await
     }
 
-    async fn observed_table_drops(&self, transaction: &T, row: &Uuid) -> EngineResult<Vec<Uuid>> {
+    async fn observed_table_drops<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        row: &Uuid,
+    ) -> EngineResult<Vec<Uuid>> {
         Ok(
             Self::row_metadata(transaction, engine::ENGINE_TABLES_STORAGE, row)
                 .await?
@@ -1327,7 +1350,7 @@ where
         )
     }
 
-    async fn put_row(
+    async fn put_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
@@ -1346,7 +1369,7 @@ where
             .await
     }
 
-    async fn remove_row(
+    async fn remove_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
@@ -1356,11 +1379,8 @@ where
     }
 }
 
-impl<T> RowReconciler<T> for AutomergeRowCodec
-where
-    T: KernelTransaction + MaybeSend,
-{
-    async fn observe_table_state(
+impl RowReconciler for AutomergeRowCodec {
+    async fn observe_table_state<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1407,7 +1427,7 @@ where
         clippy::too_many_lines,
         reason = "history validation and materialization share one read pass"
     )]
-    async fn inspect_history(
+    async fn inspect_history<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1558,7 +1578,7 @@ where
         Ok((value, schema_ids, observations))
     }
 
-    fn row_ids<'a>(
+    fn row_ids<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
@@ -1580,7 +1600,7 @@ where
         }
     }
 
-    async fn export_state(
+    async fn export_state<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1611,7 +1631,7 @@ where
         Ok(DocumentDigest::from_parts(&heads, metadata))
     }
 
-    async fn merge_state(
+    async fn merge_state<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
@@ -1677,7 +1697,7 @@ where
         Ok((!deleted && !stale_definition).then_some(value))
     }
 
-    async fn export_metadata(
+    async fn export_metadata<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1690,7 +1710,7 @@ where
             .unwrap_or_default())
     }
 
-    async fn merge_metadata(
+    async fn merge_metadata<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
@@ -1736,7 +1756,7 @@ where
             .await
     }
 
-    async fn history_summary(
+    async fn history_summary<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1772,7 +1792,7 @@ where
         }))
     }
 
-    async fn change_inventory(
+    async fn change_inventory<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1798,7 +1818,7 @@ where
         clippy::map_err_ignore,
         reason = "a change ID with the wrong length has one stable error"
     )]
-    async fn export_change(
+    async fn export_change<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1823,7 +1843,7 @@ where
         Ok(Some(change.raw_bytes().to_vec()))
     }
 
-    async fn export_changes(
+    async fn export_changes<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -1859,7 +1879,7 @@ where
         clippy::unused_async_trait_impl,
         reason = "the trait contract requires an async snapshot check"
     )]
-    async fn snapshot_extends(
+    async fn snapshot_extends<T: ReadTransaction>(
         &self,
         _transaction: &T,
         _table: &str,
@@ -1921,7 +1941,7 @@ where
         clippy::map_err_ignore,
         reason = "a change ID with the wrong length has one stable error"
     )]
-    async fn apply_change(
+    async fn apply_change<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,

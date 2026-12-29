@@ -8,38 +8,35 @@ use futures::{Stream, StreamExt, pin_mut};
 pub use uuid::Uuid;
 use value::Row;
 
-use crate::{EngineResult, KernelTransaction};
+use crate::{EngineResult, ReadTransaction, WriteTransaction};
 
 /// Complete live raw table/field catalogs from the same transaction operation as the scan.
 pub type RowCatalog<'a> = (&'a [(Uuid, Row)], &'a [Row]);
 
-pub trait RowCodec<T>: MaybeSend + MaybeSync
-where
-    T: KernelTransaction,
-{
-    fn ensure_table(
+pub trait RowCodec: MaybeSend + MaybeSync {
+    fn ensure_table<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
     ) -> impl Future<Output = EngineResult<()>> + MaybeSend;
-    fn drop_table(
+    fn drop_table<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
     ) -> impl Future<Output = EngineResult<()>> + MaybeSend;
-    fn get_row(
+    fn get_row<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
         row: &Uuid,
     ) -> impl Future<Output = EngineResult<Option<Row>>> + MaybeSend;
-    fn scan_rows<'a>(
+    fn scan_rows<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
         catalog: Option<RowCatalog<'a>>,
     ) -> impl Stream<Item = EngineResult<(Uuid, Row)>> + MaybeSend + 'a;
-    fn scan_row_states<'a>(
+    fn scan_row_states<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
@@ -54,20 +51,20 @@ where
         }
     }
 
-    fn put_row(
+    fn put_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
         row: Uuid,
         value: Row,
     ) -> impl Future<Output = EngineResult<()>> + MaybeSend;
-    fn remove_row(
+    fn remove_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
         row: &Uuid,
     ) -> impl Future<Output = EngineResult<Option<Row>>> + MaybeSend;
-    fn encode_row(
+    fn encode_row<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -86,7 +83,7 @@ where
         Ok(Vec::from([value.to_vec()]))
     }
     /// User-table catalogs contain every live table and field row from this operation's snapshot.
-    fn conflicted_columns(
+    fn conflicted_columns<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -94,13 +91,13 @@ where
         table_rows: &[(Uuid, Row)],
         table_fields: &[Row],
     ) -> impl Future<Output = EngineResult<Vec<usize>>> + MaybeSend;
-    fn conflict_values(
+    fn conflict_values<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
         row: &Uuid,
     ) -> impl Future<Output = EngineResult<Vec<(usize, Vec<value::Value>)>>> + MaybeSend;
-    fn encode_resolution(
+    fn encode_resolution<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -108,26 +105,26 @@ where
         value: &Row,
         changed_columns: &[usize],
     ) -> impl Future<Output = EngineResult<Vec<u8>>> + MaybeSend;
-    fn merge_row(
+    fn merge_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
         row: Uuid,
         value: &[u8],
     ) -> impl Future<Output = EngineResult<Option<Row>>> + MaybeSend;
-    fn delete_row(
+    fn delete_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
         row: &Uuid,
     ) -> impl Future<Output = EngineResult<Option<Row>>> + MaybeSend;
-    fn row_is_deleted(
+    fn row_is_deleted<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
         row: &Uuid,
     ) -> impl Future<Output = EngineResult<bool>> + MaybeSend;
-    fn row_has_dropped_definition(
+    fn row_has_dropped_definition<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -136,7 +133,7 @@ where
         let _ = (transaction, table, row);
         async { Ok(false) }
     }
-    fn table_definition_was_dropped(
+    fn table_definition_was_dropped<T: ReadTransaction>(
         &self,
         transaction: &T,
         row: &Uuid,
@@ -144,7 +141,7 @@ where
         let _ = (transaction, row);
         async { Ok(false) }
     }
-    fn drop_table_definition(
+    fn drop_table_definition<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         row: &Uuid,
@@ -157,7 +154,7 @@ where
             ))
         }
     }
-    fn table_drop_events(
+    fn table_drop_events<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -165,7 +162,7 @@ where
         let _ = (transaction, table);
         async { Ok(Vec::new()) }
     }
-    fn set_observed_table_drops(
+    fn set_observed_table_drops<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         row: &Uuid,
@@ -174,7 +171,7 @@ where
         let _ = (transaction, row, events);
         async { Ok(()) }
     }
-    fn observed_table_drops(
+    fn observed_table_drops<T: ReadTransaction>(
         &self,
         transaction: &T,
         row: &Uuid,

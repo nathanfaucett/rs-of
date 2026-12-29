@@ -1,5 +1,5 @@
 use btree_automerge::DocumentChangeKey;
-use engine::{InMemoryKernel, Kernel, KernelTransaction, RowCodec};
+use engine::{InMemoryKernel, Kernel, ReadTransaction, RowCodec, WriteTransaction};
 use engine_automerge::{AutomergeRowCodec, RowMetadata};
 use futures::{StreamExt, TryStreamExt, executor::block_on, pin_mut};
 use uuid::Uuid;
@@ -14,7 +14,10 @@ fn warmed_catalog_rejects_changed_bytes_even_under_the_same_storage_key() {
     block_on(async {
         let kernel = InMemoryKernel::new();
         let codec = AutomergeRowCodec::new();
-        let mut transaction = kernel.transaction().await.expect("catalog transaction");
+        let mut transaction = kernel
+            .write_transaction()
+            .await
+            .expect("catalog transaction");
         let id = Uuid::now_v7();
         codec
             .ensure_table(&mut transaction, "tables")
@@ -63,7 +66,10 @@ fn warmed_catalog_observes_metadata_changes_and_rejects_malformed_metadata() {
     block_on(async {
         let kernel = InMemoryKernel::new();
         let codec = AutomergeRowCodec::new();
-        let mut transaction = kernel.transaction().await.expect("catalog transaction");
+        let mut transaction = kernel
+            .write_transaction()
+            .await
+            .expect("catalog transaction");
         let id = Uuid::now_v7();
         codec
             .ensure_table(&mut transaction, "tables")

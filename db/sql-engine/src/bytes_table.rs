@@ -14,7 +14,7 @@ use async_stream::stream;
 use btree::{BTreeError, BTreeRead, BTreeResult, BTreeTransaction};
 use futures::{Stream, StreamExt, pin_mut};
 
-use crate::KernelTransaction;
+use crate::{ReadTransaction, WriteTransaction};
 
 pub struct BytesTable<'a, T> {
     transaction: &'a T,
@@ -73,8 +73,8 @@ where
 }
 
 macro_rules! read {
-    ($type:ty) => {
-        impl<T: KernelTransaction + MaybeSend + MaybeSync> BTreeRead<Vec<u8>, Vec<u8>> for $type {
+    ($type:ty, $bound:path) => {
+        impl<T: $bound + MaybeSend + MaybeSync> BTreeRead<Vec<u8>, Vec<u8>> for $type {
             fn get(
                 &self,
                 key: &Vec<u8>,
@@ -108,10 +108,10 @@ macro_rules! read {
     };
 }
 
-read!(BytesTable<'_, T>);
-read!(BytesTableTransaction<'_, T>);
+read!(BytesTable<'_, T>, ReadTransaction);
+read!(BytesTableTransaction<'_, T>, WriteTransaction);
 
-impl<T: KernelTransaction + MaybeSend + MaybeSync> BTreeTransaction<Vec<u8>, Vec<u8>>
+impl<T: WriteTransaction + MaybeSend + MaybeSync> BTreeTransaction<Vec<u8>, Vec<u8>>
     for BytesTableTransaction<'_, T>
 {
     async fn insert(&mut self, key: Vec<u8>, value: Vec<u8>) -> BTreeResult<()> {

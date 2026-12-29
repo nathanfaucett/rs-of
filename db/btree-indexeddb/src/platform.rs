@@ -9,8 +9,6 @@ extern "C" {
     pub fn close(database: &JsValue);
     #[wasm_bindgen(catch, js_name = ensureOpen)]
     pub fn ensure_open(database: &JsValue) -> Result<(), JsValue>;
-    #[wasm_bindgen(catch, js_name = hasTable)]
-    pub fn has_table(database: &JsValue, name: &str, revision: &str) -> Result<Promise, JsValue>;
     #[wasm_bindgen(catch, js_name = inspectRevision)]
     pub fn inspect_revision(
         database: &JsValue,
@@ -32,5 +30,6 @@ extern "C" {
         revision: &str,
         tables: &JsValue,
         records: &JsValue,
+        emit_table_invalidations: bool,
     ) -> Result<Promise, JsValue>;
 }

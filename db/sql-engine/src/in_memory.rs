@@ -21,7 +21,7 @@ use futures::{Stream, stream};
 
 use crate::{
     EngineError, EngineResult,
-    kernel::{Kernel, KernelTransaction},
+    kernel::{Kernel, ReadTransaction, WriteTransaction},
 };
 
 type Tables = BTreeMap<String, BTreeMap<Vec<u8>, Vec<u8>>>;
@@ -29,7 +29,7 @@ type Tables = BTreeMap<String, BTreeMap<Vec<u8>, Vec<u8>>>;
 #[derive(Debug)]
 struct State {
     revision: u64,
-    tables: Tables,
+    tables: Arc<Tables>,
 }
 
 #[derive(Clone, Debug)]
@@ -51,7 +51,7 @@ impl InMemoryKernel {
         Self {
             state: Arc::new(RwLock::new(State {
                 revision: 0,
-                tables: Tables::new(),
+                tables: Arc::new(Tables::new()),
             })),
             #[cfg(feature = "std")]
             changes: btree::ChangeSignal::default(),
@@ -66,6 +66,11 @@ impl Default for InMemoryKernel {
 }
 
 #[derive(Debug)]
+pub struct InMemoryKernelReadTransaction {
+    tables: Arc<Tables>,
+}
+
+#[derive(Debug)]
 pub struct InMemoryKernelTransaction {
     state: Arc<RwLock<State>>,
     revision: u64,
@@ -77,19 +82,27 @@ pub struct InMemoryKernelTransaction {
 }
 
 impl Kernel for InMemoryKernel {
-    type Transaction = InMemoryKernelTransaction;
+    type ReadTransaction = InMemoryKernelReadTransaction;
+    type WriteTransaction = InMemoryKernelTransaction;
 
     #[cfg(feature = "std")]
     fn subscribe_changes(&self) -> Option<btree::ChangeSubscription> {
         Some(Self::subscribe_changes(self))
     }
 
-    async fn transaction(&self) -> EngineResult<Self::Transaction> {
+    async fn read_transaction(&self) -> EngineResult<Self::ReadTransaction> {
+        let state = self.state.read().await;
+        Ok(InMemoryKernelReadTransaction {
+            tables: Arc::clone(&state.tables),
+        })
+    }
+
+    async fn write_transaction(&self) -> EngineResult<Self::WriteTransaction> {
         let state = self.state.read().await;
         Ok(InMemoryKernelTransaction {
             state: Arc::clone(&self.state),
             revision: state.revision,
-            tables: state.tables.clone(),
+            tables: (*state.tables).clone(),
             touched_tables: BTreeSet::new(),
             touched_keys: BTreeSet::new(),
             #[cfg(feature = "std")]
@@ -98,42 +111,16 @@ impl Kernel for InMemoryKernel {
     }
 }
 
-impl InMemoryKernelTransaction {
-    fn table_mut(&mut self, table: &str) -> EngineResult<&mut BTreeMap<Vec<u8>, Vec<u8>>> {
-        self.tables
-            .get_mut(table)
-            .ok_or_else(|| EngineError::custom("Table not found"))
-    }
-
-    fn scan(&self, table: &str) -> Vec<EngineResult<(Vec<u8>, Vec<u8>)>> {
-        self.tables
-            .get(table)
-            .into_iter()
-            .flatten()
-            .map(|(key, value)| Ok((key.clone(), value.clone())))
-            .collect()
-    }
+fn scan_tables(tables: &Tables, table: &str) -> Vec<EngineResult<(Vec<u8>, Vec<u8>)>> {
+    tables
+        .get(table)
+        .into_iter()
+        .flatten()
+        .map(|(key, value)| Ok((key.clone(), value.clone())))
+        .collect()
 }
 
-impl KernelTransaction for InMemoryKernelTransaction {
-    fn ensure_table(&mut self, table: &str) -> impl Future<Output = EngineResult<()>> + MaybeSend {
-        if !self.tables.contains_key(table) {
-            self.touched_tables.insert(table.to_string());
-        }
-        self.tables.entry(table.to_string()).or_default();
-        ready(Ok(()))
-    }
-
-    fn drop_table(&mut self, table: &str) -> impl Future<Output = EngineResult<()>> + MaybeSend {
-        self.touched_tables.insert(table.to_string());
-        ready(
-            self.tables
-                .remove(table)
-                .map(|_| ())
-                .ok_or_else(|| EngineError::custom("Table not found")),
-        )
-    }
-
+impl ReadTransaction for InMemoryKernelReadTransaction {
     fn get_bytes(
         &self,
         table: &str,
@@ -150,7 +137,7 @@ impl KernelTransaction for InMemoryKernelTransaction {
         &'a self,
         table: &'a str,
     ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + MaybeSend + 'a {
-        stream::iter(self.scan(table))
+        stream::iter(scan_tables(&self.tables, table))
     }
 
     fn scan_bytes_range<'a>(
@@ -165,6 +152,69 @@ impl KernelTransaction for InMemoryKernelTransaction {
                 }
             }
         }
+    }
+}
+
+impl InMemoryKernelTransaction {
+    fn table_mut(&mut self, table: &str) -> EngineResult<&mut BTreeMap<Vec<u8>, Vec<u8>>> {
+        self.tables
+            .get_mut(table)
+            .ok_or_else(|| EngineError::custom("Table not found"))
+    }
+}
+
+impl ReadTransaction for InMemoryKernelTransaction {
+    fn get_bytes(
+        &self,
+        table: &str,
+        key: &[u8],
+    ) -> impl Future<Output = EngineResult<Option<Vec<u8>>>> + MaybeSend {
+        ready(Ok(self
+            .tables
+            .get(table)
+            .and_then(|rows| rows.get(key))
+            .cloned()))
+    }
+
+    fn scan_bytes<'a>(
+        &'a self,
+        table: &'a str,
+    ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + MaybeSend + 'a {
+        stream::iter(scan_tables(&self.tables, table))
+    }
+
+    fn scan_bytes_range<'a>(
+        &'a self,
+        table: &'a str,
+        range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + MaybeSend + 'a {
+        async_stream::stream! {
+            if let Some(rows) = self.tables.get(table) {
+                for (key, value) in rows.range(range) {
+                    yield Ok((key.clone(), value.clone()));
+                }
+            }
+        }
+    }
+}
+
+impl WriteTransaction for InMemoryKernelTransaction {
+    fn ensure_table(&mut self, table: &str) -> impl Future<Output = EngineResult<()>> + MaybeSend {
+        if !self.tables.contains_key(table) {
+            self.touched_tables.insert(table.to_string());
+        }
+        self.tables.entry(table.to_string()).or_default();
+        ready(Ok(()))
+    }
+
+    fn drop_table(&mut self, table: &str) -> impl Future<Output = EngineResult<()>> + MaybeSend {
+        self.touched_tables.insert(table.to_string());
+        ready(
+            self.tables
+                .remove(table)
+                .map(|_| ())
+                .ok_or_else(|| EngineError::custom("Table not found")),
+        )
     }
 
     fn put_bytes(
@@ -235,7 +285,7 @@ impl KernelTransaction for InMemoryKernelTransaction {
         #[cfg(not(feature = "std"))]
         let _ = (touched_tables, touched_keys);
         check().await?;
-        state.tables = tables;
+        state.tables = Arc::new(tables);
         state.revision += 1;
         #[cfg(feature = "std")]
         changes.committed_with(invalidations);
@@ -255,13 +305,48 @@ mod tests {
     use futures::{StreamExt, executor::block_on};
 
     use super::InMemoryKernel;
-    use crate::{Kernel, KernelTransaction};
+    use crate::{Kernel, ReadTransaction, WriteTransaction};
+
+    #[test]
+    fn read_transaction_is_isolated_and_does_not_block_concurrent_writer() {
+        block_on(async {
+            let kernel = InMemoryKernel::new();
+            let mut seed = kernel.write_transaction().await.expect("seed");
+            seed.ensure_table("items").await.expect("ensure");
+            seed.put_bytes("items", b"k1".to_vec(), b"v1".to_vec())
+                .await
+                .expect("put");
+            seed.commit().await.expect("commit");
+
+            let reader = kernel.read_transaction().await.expect("read snapshot");
+            let mut writer = kernel.write_transaction().await.expect("writer");
+            writer
+                .put_bytes("items", b"k1".to_vec(), b"v2".to_vec())
+                .await
+                .expect("overwrite");
+            writer.commit().await.expect("commit while reader open");
+
+            assert_eq!(
+                reader.get_bytes("items", b"k1").await.expect("read v1"),
+                Some(b"v1".to_vec())
+            );
+            assert_eq!(
+                reader.get_bytes("missing", b"k1").await.expect("missing"),
+                None
+            );
+            let fresh = kernel.read_transaction().await.expect("fresh");
+            assert_eq!(
+                fresh.get_bytes("items", b"k1").await.expect("read v2"),
+                Some(b"v2".to_vec())
+            );
+        });
+    }
 
     #[test]
     fn missing_table_reads_are_empty_and_do_not_stage_creation() {
         block_on(async {
             let kernel = InMemoryKernel::new();
-            let reader = kernel.transaction().await.expect("read snapshot");
+            let reader = kernel.read_transaction().await.expect("read snapshot");
             assert_eq!(
                 reader
                     .get_bytes("missing", b"key")
@@ -289,13 +374,15 @@ mod tests {
                     .await
                     .is_empty()
             );
-            let mut writer = kernel.transaction().await.expect("independent writer");
+            let mut writer = kernel
+                .write_transaction()
+                .await
+                .expect("independent writer");
             writer
                 .ensure_table("empty")
                 .await
                 .expect("intentional empty table");
             writer.commit().await.expect("commit DDL");
-            reader.commit().await.expect("stale read-only commit");
         });
     }
 
@@ -307,22 +394,30 @@ mod tests {
             let second = "second";
             let key = b"key";
 
-            let mut transaction = kernel.transaction().await.unwrap();
-            transaction.ensure_table(first).await.unwrap();
-            transaction.ensure_table(second).await.unwrap();
+            let mut transaction = kernel.write_transaction().await.expect("write transaction");
+            transaction.ensure_table(first).await.expect("ensure first");
+            transaction
+                .ensure_table(second)
+                .await
+                .expect("ensure second");
             transaction
                 .put_bytes(first, key.to_vec(), b"first".to_vec())
                 .await
-                .unwrap();
-            transaction.commit().await.unwrap();
+                .expect("put first");
+            transaction.commit().await.expect("commit first");
 
-            let transaction = kernel.transaction().await.unwrap();
+            let transaction = kernel.read_transaction().await.expect("read transaction");
             assert_eq!(
-                transaction.get_bytes(first, key).await.unwrap(),
+                transaction.get_bytes(first, key).await.expect("get first"),
                 Some(b"first".to_vec())
             );
-            assert_eq!(transaction.get_bytes(second, key).await.unwrap(), None);
-            transaction.rollback().await.unwrap();
+            assert_eq!(
+                transaction
+                    .get_bytes(second, key)
+                    .await
+                    .expect("get second"),
+                None
+            );
         });
     }
 
@@ -330,13 +425,16 @@ mod tests {
     fn byte_range_scan_returns_only_ordered_matching_keys() {
         block_on(async {
             let kernel = InMemoryKernel::new();
-            let mut transaction = kernel.transaction().await.unwrap();
-            transaction.ensure_table("range").await.unwrap();
+            let mut transaction = kernel.write_transaction().await.expect("write transaction");
+            transaction
+                .ensure_table("range")
+                .await
+                .expect("ensure range");
             for key in [b"a".as_slice(), b"b", b"c", b"d"] {
                 transaction
                     .put_bytes("range", key.to_vec(), key.to_vec())
                     .await
-                    .unwrap();
+                    .expect("put range entry");
             }
             let rows = transaction
                 .scan_bytes_range(
@@ -346,7 +444,7 @@ mod tests {
                         Bound::Excluded(b"d".to_vec()),
                     ),
                 )
-                .map(|row| row.unwrap().0)
+                .map(|row| row.expect("range entry").0)
                 .collect::<Vec<_>>()
                 .await;
             assert_eq!(rows, [b"b".to_vec(), b"c".to_vec()]);

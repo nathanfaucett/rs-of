@@ -5,7 +5,8 @@ use std::sync::{
 
 use engine::{
     ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE, ENGINE_TABLE_FIELDS_STORAGE, Engine,
-    EngineError, EngineResult, InMemoryKernel, Kernel, KernelTransaction, RowCatalog, RowCodec,
+    EngineError, EngineResult, InMemoryKernel, Kernel, ReadTransaction, RowCatalog, RowCodec,
+    WriteTransaction,
 };
 use engine_automerge::AutomergeRowCodec;
 use futures::{Stream, StreamExt, executor::block_on, pin_mut};
@@ -27,35 +28,40 @@ struct CountingCodec {
 }
 
 macro_rules! delegate {
-    ($($name:ident($($argument:ident: $argument_type:ty),*) -> $output:ty;)*) => {$ (
-        async fn $name(&self, $($argument: $argument_type),*) -> EngineResult<$output> {
+    ($($name:ident<$bound:ident>($($argument:ident: $argument_type:ty),*) -> $output:ty;)*) => {$(
+        async fn $name<T: $bound>(&self, $($argument: $argument_type),*) -> EngineResult<$output> {
             self.inner.$name($($argument),*).await
         }
     )*};
 }
 
-impl<T: KernelTransaction> RowCodec<T> for CountingCodec {
+impl RowCodec for CountingCodec {
     delegate! {
-        ensure_table(transaction: &mut T, table: &str) -> ();
-        drop_table(transaction: &mut T, table: &str) -> ();
-        put_row(transaction: &mut T, table: &str, row: Uuid, value: Row) -> ();
-        remove_row(transaction: &mut T, table: &str, row: &Uuid) -> Option<Row>;
-        encode_row(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
-        conflicted_columns(transaction: &T, table: &str, row: &Uuid, tables: &[(Uuid, Row)], fields: &[Row]) -> Vec<usize>;
-        conflict_values(transaction: &T, table: &str, row: &Uuid) -> Vec<(usize, Vec<Value>)>;
-        encode_resolution(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
-        merge_row(transaction: &mut T, table: &str, row: Uuid, value: &[u8]) -> Option<Row>;
-        delete_row(transaction: &mut T, table: &str, row: &Uuid) -> Option<Row>;
-        row_is_deleted(transaction: &T, table: &str, row: &Uuid) -> bool;
-        row_has_dropped_definition(transaction: &T, table: &str, row: &Uuid) -> bool;
-        table_definition_was_dropped(transaction: &T, row: &Uuid) -> bool;
-        drop_table_definition(transaction: &mut T, row: &Uuid, event: Uuid) -> ();
-        table_drop_events(transaction: &T, table: &str) -> Vec<Uuid>;
-        set_observed_table_drops(transaction: &mut T, row: &Uuid, events: Vec<Uuid>) -> ();
-        observed_table_drops(transaction: &T, row: &Uuid) -> Vec<Uuid>;
+        ensure_table<WriteTransaction>(transaction: &mut T, table: &str) -> ();
+        drop_table<WriteTransaction>(transaction: &mut T, table: &str) -> ();
+        put_row<WriteTransaction>(transaction: &mut T, table: &str, row: Uuid, value: Row) -> ();
+        remove_row<WriteTransaction>(transaction: &mut T, table: &str, row: &Uuid) -> Option<Row>;
+        encode_row<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
+        conflicted_columns<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, tables: &[(Uuid, Row)], fields: &[Row]) -> Vec<usize>;
+        conflict_values<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> Vec<(usize, Vec<Value>)>;
+        encode_resolution<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
+        merge_row<WriteTransaction>(transaction: &mut T, table: &str, row: Uuid, value: &[u8]) -> Option<Row>;
+        delete_row<WriteTransaction>(transaction: &mut T, table: &str, row: &Uuid) -> Option<Row>;
+        row_is_deleted<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> bool;
+        row_has_dropped_definition<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> bool;
+        table_definition_was_dropped<ReadTransaction>(transaction: &T, row: &Uuid) -> bool;
+        drop_table_definition<WriteTransaction>(transaction: &mut T, row: &Uuid, event: Uuid) -> ();
+        table_drop_events<ReadTransaction>(transaction: &T, table: &str) -> Vec<Uuid>;
+        set_observed_table_drops<WriteTransaction>(transaction: &mut T, row: &Uuid, events: Vec<Uuid>) -> ();
+        observed_table_drops<ReadTransaction>(transaction: &T, row: &Uuid) -> Vec<Uuid>;
     }
 
-    async fn get_row(&self, transaction: &T, table: &str, row: &Uuid) -> EngineResult<Option<Row>> {
+    async fn get_row<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: &Uuid,
+    ) -> EngineResult<Option<Row>> {
         let value = self.inner.get_row(transaction, table, row).await?;
         if table == ENGINE_TABLE_FIELDS_STORAGE {
             self.reads.points.fetch_add(1, Ordering::Relaxed);
@@ -66,7 +72,7 @@ impl<T: KernelTransaction> RowCodec<T> for CountingCodec {
         Ok(value)
     }
 
-    fn scan_rows<'a>(
+    fn scan_rows<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
@@ -75,7 +81,7 @@ impl<T: KernelTransaction> RowCodec<T> for CountingCodec {
         self.inner.scan_rows(transaction, table, catalog)
     }
 
-    fn scan_row_states<'a>(
+    fn scan_row_states<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
@@ -281,7 +287,10 @@ fn index_updates_validate_a_competing_winner_in_its_own_table() {
     block_on(async {
         let (database, kernel, _) = fixture().await;
         let codec = AutomergeRowCodec::new();
-        let mut transaction = kernel.transaction().await.expect("competing index fixture");
+        let mut transaction = kernel
+            .write_transaction()
+            .await
+            .expect("competing index fixture");
         let (column_id, table_id) = {
             let fields = codec.scan_row_states(&transaction, ENGINE_TABLE_FIELDS_STORAGE);
             pin_mut!(fields);
@@ -375,7 +384,7 @@ fn index_schema_rechecks_exact_field_identity_and_complete_current_catalog() {
                 .await
                 .expect("valid earlier snapshot");
             let codec = AutomergeRowCodec::new();
-            let mut transaction = kernel.transaction().await.expect("catalog mutation");
+            let mut transaction = kernel.write_transaction().await.expect("catalog mutation");
             let (field_id, mut field) = {
                 let rows = codec.scan_row_states(&transaction, ENGINE_TABLE_FIELDS_STORAGE);
                 pin_mut!(rows);

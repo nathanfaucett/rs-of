@@ -229,7 +229,7 @@ upgrades. Replication and sync policy are outside this operation.
 
 ## History synchronization and commit subscriptions
 
-With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscription>` for supported SQL backends. Use `events()` to observe committed changes, `merge()` to combine SQL and KV notifications, and `closed()` to observe backend closure. No synchronization runner or task starts automatically. Callers schedule history sessions and provide authorized transport, peer selection, and remote wakeups.
+With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscription>` for supported SQL backends. Use `changed()` to wait for wakeups, `pending()` and `acknowledge()` to track revision-backed invalidations, `merge()` to combine SQL and KV notifications, and `closed()` to observe backend closure. No synchronization runner or task starts automatically. Callers schedule history sessions and provide authorized transport, peer selection, and remote wakeups.
 
 ### History sessions
 
@@ -249,7 +249,8 @@ database.history_session().exchange(
     SyncRole::Initiator,
     || async { Ok(()) }, // use real caller admission/cancellation
 ).await?;
-let events = peer_changes.events();
+let work = peer_changes.pending();
+peer_changes.acknowledge(&work);
 ```
 
 Selection is not authorization. Restricted history, value, and candidate policies use the table-scoped validated APIs. The engine owns `RowReconciler` history/state capabilities; SQL sync owns protocol units and orchestration. Sessions are not globally frozen or atomic. SQL frames and apply batches are limited to 1 MiB; `max_session_bytes` defaults to 64 MiB, and transports must bound reads before buffering.
@@ -319,7 +320,7 @@ atomicity, history checks and derived-index maintenance.
 and incoming replication. Issued persistence completion publishes independently
 of the caller future, including query deadline expiry or session cancellation.
 Failed, rolled-back, read-only, and net byte no-op commits remain silent. Keep one
-independent subscription per peer and use `events()` to observe committed changes.
+independent subscription per peer and use `changed()`, `pending()`, and `acknowledge()` to observe committed changes.
 
 Notifications reach handles for the same store in one WASM runtime. Supply
 remote wakeups or periodically request All for changes outside that runtime.

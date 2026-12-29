@@ -36,8 +36,8 @@ pub use schema::{
 pub use uuid::Uuid;
 
 #[cfg(feature = "in-memory")]
-pub use in_memory::{InMemoryKernel, InMemoryKernelTransaction};
-pub use kernel::{Kernel, KernelTransaction};
+pub use in_memory::{InMemoryKernel, InMemoryKernelReadTransaction, InMemoryKernelTransaction};
+pub use kernel::{Kernel, ReadTransaction, WriteTransaction};
 
 pub use row_table::RowTable;
 pub use state_transfer::{MutationSummary, RowMutation};

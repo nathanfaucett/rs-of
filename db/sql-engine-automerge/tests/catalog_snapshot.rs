@@ -1,7 +1,7 @@
 use automerge::{ActorId, AutoCommit, ROOT, ReadDoc, ScalarValue, transaction::Transactable};
 use btree::BTreeTransaction;
 use btree_automerge::{AutomergeBTreeTransaction, AutomergeChangeStore, ThresholdPolicy};
-use engine::{InMemoryKernel, Kernel, KernelTransaction, RowCodec, RowReconciler};
+use engine::{InMemoryKernel, Kernel, RowCodec, RowReconciler, WriteTransaction};
 use engine_automerge::AutomergeRowCodec;
 use futures::{StreamExt, executor::block_on, pin_mut};
 use uuid::Uuid;
@@ -51,7 +51,7 @@ fn table_state_observation_preserves_defaults_tombstones_conflicts_and_freshness
         let codec = AutomergeRowCodec::new();
         let competitor = AutomergeRowCodec::new();
         let mut transaction = kernel
-            .transaction()
+            .write_transaction()
             .await
             .expect("concurrent row transaction");
         for key in [first, second] {
@@ -187,7 +187,7 @@ fn table_state_observation_rejects_malformed_losing_values_even_on_tombstones() 
                     .expect("generated key");
                 let codec = AutomergeRowCodec::new();
                 let mut transaction = kernel
-                    .transaction()
+                    .write_transaction()
                     .await
                     .expect("malformed conflict transaction");
                 let state = codec
@@ -262,7 +262,10 @@ fn catalog_snapshot_preserves_largest_identity_defaults_and_stored_fallback() {
         let kernel = InMemoryKernel::new();
         let codec = AutomergeRowCodec::new();
         let competitor = AutomergeRowCodec::new();
-        let mut transaction = kernel.transaction().await.expect("snapshot transaction");
+        let mut transaction = kernel
+            .write_transaction()
+            .await
+            .expect("snapshot transaction");
         for table in [
             engine::ENGINE_TABLES_STORAGE,
             engine::ENGINE_TABLE_FIELDS_STORAGE,
@@ -429,7 +432,7 @@ fn catalog_snapshot_rejects_malformed_unrelated_table_before_invalid_key() {
         let kernel = InMemoryKernel::new();
         let codec = AutomergeRowCodec::new();
         let mut transaction = kernel
-            .transaction()
+            .write_transaction()
             .await
             .expect("catalog fixture transaction");
         for table in [
@@ -647,7 +650,10 @@ fn catalog_snapshot_read_batches_reject_current_malformed_unrelated_fields() {
             .await
             .expect("valid earlier read-only batch");
         let codec = AutomergeRowCodec::new();
-        let mut transaction = kernel.transaction().await.expect("corrupt field fixture");
+        let mut transaction = kernel
+            .write_transaction()
+            .await
+            .expect("corrupt field fixture");
         codec
             .put_row(
                 &mut transaction,
@@ -683,7 +689,7 @@ fn catalog_snapshot_select_decodes_malformed_nonmatching_rows() {
         let database = engine::Engine::new(kernel.clone(), AutomergeRowCodec::new());
         database.translate_and_execute("CREATE TABLE items (id UUID PRIMARY KEY, value TEXT); INSERT INTO items (value) VALUES ('good')", &sql_translator::SqlTranslator).await.expect("valid target row and catalog");
         let mut transaction = kernel
-            .transaction()
+            .write_transaction()
             .await
             .expect("corrupt-row fixture transaction");
         let mut malformed = AutoCommit::new();

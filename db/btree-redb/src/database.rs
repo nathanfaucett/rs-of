@@ -1,14 +1,14 @@
 use std::sync::Arc;
 
 use async_lock::Mutex;
-use redb::Database;
+use redb::{Database, ReadableDatabase};
 
 use btree::{BTreeError, BTreeResult, ChangeSignal, ChangeSubscription};
 
 use crate::{
-    RedbBTreeScopedTransaction,
+    RedbBTreeScopedReadTransaction, RedbBTreeScopedTransaction,
     redb::{RedbKey, RedbValue},
-    transaction::NativeWriteTransaction,
+    transaction::{NativeReadTransaction, NativeWriteTransaction},
 };
 
 #[derive(Clone, Debug)]
@@ -51,6 +51,17 @@ impl RedbDatabase {
         self.changes.subscribe()
     }
 
+    /// Opens a read-only snapshot without acquiring writer admission.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Redb cannot begin a read transaction.
+    pub fn read_transaction(&self) -> BTreeResult<RedbDatabaseReadTransaction> {
+        Ok(RedbDatabaseReadTransaction {
+            inner: NativeReadTransaction::new(self.inner.begin_read().map_err(BTreeError::custom)?),
+        })
+    }
+
     /// Starts a native write transaction.
     ///
     /// # Errors
@@ -67,13 +78,35 @@ impl RedbDatabase {
             });
         }
         let admission = self.admission.lock_arc().await;
+        let inner = self.inner.begin_write().map_err(BTreeError::custom)?;
+        let snapshot = self.inner.begin_read().map_err(BTreeError::custom)?;
         Ok(RedbDatabaseTransaction {
-            inner: NativeWriteTransaction::new(
-                self.inner.begin_write().map_err(BTreeError::custom)?,
-                admission,
-                self.changes.clone(),
-            ),
+            inner: NativeWriteTransaction::new(inner, snapshot, admission, self.changes.clone()),
         })
+    }
+}
+
+#[derive(Debug)]
+pub struct RedbDatabaseReadTransaction {
+    inner: NativeReadTransaction,
+}
+
+impl RedbDatabaseReadTransaction {
+    /// Sets one cumulative native read budget; repeated configuration is rejected.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read budget has already been configured.
+    pub const fn set_read_limits(&mut self, entries: usize, bytes: usize) -> BTreeResult<()> {
+        self.inner.read_budget.set(entries, bytes)
+    }
+
+    pub fn read_limit_exceeded(&self) -> bool {
+        self.inner.read_budget.exhausted()
+    }
+
+    pub fn table<K, V>(&self, name: impl Into<String>) -> RedbBTreeScopedReadTransaction<'_, K, V> {
+        RedbBTreeScopedReadTransaction::new(&self.inner, name)
     }
 }
 

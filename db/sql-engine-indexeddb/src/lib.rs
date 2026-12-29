@@ -4,4 +4,4 @@
 mod kernel;
 
 #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
-pub use kernel::{IndexedDbKernel, IndexedDbTransaction};
+pub use kernel::{IndexedDbKernel, IndexedDbReadTransaction, IndexedDbTransaction};

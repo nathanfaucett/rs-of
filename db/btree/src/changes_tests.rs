@@ -105,3 +105,50 @@ async fn clone_requires_all_and_pending_poll_keeps_waker() {
     }]);
     assert!(clone.changed().await);
 }
+
+#[tokio::test]
+async fn pending_and_acknowledge_preserve_selective_invalidations_across_ring_wraparound_and_recover_after_overflow()
+ {
+    let signal = ChangeSignal::default();
+    let mut changes = signal.subscribe();
+    let initial = changes.pending();
+    assert_eq!(initial.invalidations(), &[StorageInvalidation::All]);
+    assert!(changes.acknowledge(&initial));
+
+    for batch in 0u16..6 {
+        let mut expected = Vec::with_capacity(50);
+        for offset in 0u16..50 {
+            let key = (batch * 50 + offset).to_be_bytes().to_vec();
+            let invalidation = StorageInvalidation::Key {
+                table: "items".into(),
+                key,
+            };
+            signal.committed_with([invalidation.clone()]);
+            expected.push(invalidation);
+        }
+        assert!(changes.changed().await);
+        let work = changes.pending();
+        assert_eq!(work.invalidations(), expected.as_slice());
+        assert!(changes.acknowledge(&work));
+    }
+
+    for i in 0u16..130 {
+        signal.committed_with([StorageInvalidation::Key {
+            table: "items".into(),
+            key: i.to_be_bytes().to_vec(),
+        }]);
+    }
+    let overflow = changes.pending();
+    assert_eq!(overflow.invalidations(), &[StorageInvalidation::All]);
+    assert!(changes.acknowledge(&overflow));
+
+    let recovered_key = StorageInvalidation::Key {
+        table: "items".into(),
+        key: 999u16.to_be_bytes().to_vec(),
+    };
+    signal.committed_with([recovered_key.clone()]);
+    assert!(changes.changed().await);
+    let recovered = changes.pending();
+    assert_eq!(recovered.invalidations(), &[recovered_key]);
+    assert!(changes.acknowledge(&recovered));
+}

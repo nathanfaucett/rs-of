@@ -8,9 +8,9 @@ use futures::{Stream, StreamExt, pin_mut};
 
 use value::{Row, Value};
 
-use crate::{EngineError, EngineResult, KernelTransaction};
+use crate::{EngineError, EngineResult, ReadTransaction, WriteTransaction};
 
-pub trait RowTable: KernelTransaction {
+pub trait RowTable: ReadTransaction {
     fn get_entry(
         &self,
         table: &str,
@@ -53,7 +53,10 @@ pub trait RowTable: KernelTransaction {
         table: &str,
         key: Row,
         value: Row,
-    ) -> impl Future<Output = EngineResult<()>> + MaybeSend {
+    ) -> impl Future<Output = EngineResult<()>> + MaybeSend
+    where
+        Self: WriteTransaction,
+    {
         self.put_bytes(table, encode_key(&key), encode_value(&value))
     }
 
@@ -61,7 +64,10 @@ pub trait RowTable: KernelTransaction {
         &mut self,
         table: &str,
         key: &Row,
-    ) -> impl Future<Output = EngineResult<Option<Row>>> + MaybeSend {
+    ) -> impl Future<Output = EngineResult<Option<Row>>> + MaybeSend
+    where
+        Self: WriteTransaction,
+    {
         async move {
             self.remove_bytes(table, &encode_key(key))
                 .await?
@@ -71,7 +77,7 @@ pub trait RowTable: KernelTransaction {
     }
 }
 
-impl<T: KernelTransaction + ?Sized> RowTable for T {}
+impl<T: ReadTransaction + ?Sized> RowTable for T {}
 
 fn encode_value(row: &Row) -> Vec<u8> {
     postcard::to_allocvec(row).expect("Row serialization failed")

@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use value::{Row, Value, ValueType};
 
-use crate::{EngineResult, KernelTransaction, RowCodec, Uuid};
+use crate::{EngineResult, ReadTransaction, RowCodec, Uuid, WriteTransaction};
 
 /// Opaque native history identity, independent of physical storage-record labels.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
@@ -57,16 +57,13 @@ pub struct RowStateView {
 pub type InspectedHistory = (Row, Vec<Uuid>, Vec<(String, Value)>);
 
 /// Transaction-bound row state, history and validation capabilities; no peer or protocol state.
-pub trait RowReconciler<T>: RowCodec<T>
-where
-    T: KernelTransaction,
-{
+pub trait RowReconciler: RowCodec {
     /// Observe every row, including tombstones and all losing conflict values,
     /// using the actual decoder column order/defaults from this immutable transaction.
     /// Conflict names refer to that same layout. Reject if it cannot be established,
     /// even for an empty table; stored positional fallback is not authoritative.
     /// Codecs without complete observations must reject instead of omitting evidence.
-    fn observe_table_state(
+    fn observe_table_state<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -83,7 +80,7 @@ where
     /// Returns the merged row, schema references, and every historical column value
     /// (including layout defaults, overwritten/deleted and losing-conflict values).
     /// Codecs without complete-history validation must reject scoped sessions.
-    fn inspect_history(
+    fn inspect_history<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -102,7 +99,7 @@ where
 
     /// Summarizes history and metadata from this transaction, bounded by the returned
     /// metadata and inventory size. Native implementations avoid snapshot serialization.
-    fn history_summary(
+    fn history_summary<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -134,12 +131,12 @@ where
         }
     }
 
-    fn row_ids<'a>(
+    fn row_ids<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
     ) -> impl futures::Stream<Item = EngineResult<Uuid>> + MaybeSend + 'a;
-    fn export_state(
+    fn export_state<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -154,20 +151,20 @@ where
     fn manifest_digest(&self, state: &[u8], metadata: &[u8]) -> EngineResult<DocumentDigest> {
         Ok(DocumentDigest::from_parts(state, metadata))
     }
-    fn merge_state(
+    fn merge_state<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
         row: Uuid,
         state: &[u8],
     ) -> impl Future<Output = EngineResult<Option<Row>>> + MaybeSend;
-    fn export_metadata(
+    fn export_metadata<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
         row: Uuid,
     ) -> impl Future<Output = EngineResult<Vec<u8>>> + MaybeSend;
-    fn merge_metadata(
+    fn merge_metadata<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
@@ -177,7 +174,7 @@ where
     /// Returns all known change IDs in dependency order, including snapshot-contained
     /// history, not just separately exportable deltas. Snapshot-only IDs may require
     /// full-state fallback from `Self::export_change`.
-    fn change_inventory(
+    fn change_inventory<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -186,7 +183,7 @@ where
     ) -> impl Future<Output = EngineResult<Vec<DocumentChangeId>>> + MaybeSend;
     /// Exports one native change by its actual identity, including snapshot-contained history.
     /// Returns `None` when unavailable; the caller may recover with full state.
-    fn export_change(
+    fn export_change<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -197,7 +194,7 @@ where
     /// Exports several changes for one row from one reconstructed document.
     /// Results preserve the requested ID order. `None` means at least one change
     /// is unavailable and the caller must use a snapshot.
-    fn export_changes(
+    fn export_changes<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -223,7 +220,7 @@ where
     }
     /// Reports whether `candidate_state` and metadata include all history in the
     /// current row. `None` requests the caller to verify by re-export after merge.
-    fn snapshot_extends(
+    fn snapshot_extends<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -248,7 +245,7 @@ where
     /// Native payloads may contain several changes. Known history is an idempotent no-op;
     /// unresolved dependencies return `EngineError::SyncDependencyUnavailable`.
     /// Engine-managed rows must be applied through the engine's validated mutation scope.
-    fn apply_change(
+    fn apply_change<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,

@@ -3,13 +3,14 @@ use std::{
     future::ready,
     marker::PhantomData,
     ops::{Bound, RangeBounds},
+    pin::Pin,
     sync::Arc,
 };
 
 use async_lock::{Mutex, MutexGuardArc};
 use async_stream::stream;
-use futures::Stream;
-use redb::{Database, ReadableTable, Table, TableDefinition, TableHandle, WriteTransaction};
+use futures::{Stream, StreamExt, pin_mut, stream};
+use redb::{Database, ReadTransaction, ReadableTable, Table, TableDefinition, WriteTransaction};
 
 use btree::{BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeSignal};
 
@@ -22,7 +23,188 @@ use crate::{
     value::Value,
 };
 
-type BorrowedTable<'a, K, V> = Table<'a, Borrowed<Key<K>>, Borrowed<Value<V>>>;
+type BorrowedTableDefinition<'a, K, V> = TableDefinition<'a, Borrowed<Key<K>>, Borrowed<Value<V>>>;
+type RangeStream<'a, K, V> = Pin<Box<dyn Stream<Item = BTreeResult<(K, V)>> + Send + 'a>>;
+
+#[derive(Debug)]
+pub struct NativeReadTransaction {
+    snapshot: ReadTransaction,
+    pub read_budget: ReadBudget,
+}
+
+fn encode_bounds<K: RedbKey, R: RangeBounds<K>>(range: R) -> (Bound<Vec<u8>>, Bound<Vec<u8>>) {
+    let encode = |bound: Bound<&K>| match bound {
+        Bound::Included(key) => Bound::Included(K::as_bytes(key).as_ref().to_vec()),
+        Bound::Excluded(key) => Bound::Excluded(K::as_bytes(key).as_ref().to_vec()),
+        Bound::Unbounded => Bound::Unbounded,
+    };
+    (encode(range.start_bound()), encode(range.end_bound()))
+}
+
+impl NativeReadTransaction {
+    pub const fn new(snapshot: ReadTransaction) -> Self {
+        Self {
+            snapshot,
+            read_budget: ReadBudget::new(),
+        }
+    }
+
+    #[inline(never)]
+    fn read_value<K: RedbKey, V: RedbValue>(&self, name: &str, key: &K) -> BTreeResult<Option<V>> {
+        read_snapshot_value::<K, V>(&self.snapshot, name, key, &self.read_budget)
+    }
+
+    fn read_range<'a, K: RedbKey, V: RedbValue>(
+        &'a self,
+        name: &'a str,
+        bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    ) -> RangeStream<'a, K, V> {
+        Box::pin(read_snapshot_range::<K, V>(
+            &self.snapshot,
+            name,
+            bounds,
+            &self.read_budget,
+        ))
+    }
+}
+
+fn read_snapshot_value<K: RedbKey, V: RedbValue>(
+    snapshot: &ReadTransaction,
+    name: &str,
+    key: &K,
+    budget: &ReadBudget,
+) -> BTreeResult<Option<V>> {
+    let table = match snapshot.open_table(BorrowedTableDefinition::<K, V>::new(name)) {
+        Ok(table) => table,
+        Err(redb::TableError::TableDoesNotExist(_)) => return Ok(None),
+        Err(error) => return Err(BTreeError::custom(error)),
+    };
+    let key_bytes = K::as_bytes(key);
+    table
+        .get(key_bytes.as_ref())
+        .map_err(BTreeError::custom)?
+        .map(|value| {
+            let bytes = value.value();
+            budget.charge(key_bytes.as_ref().len().saturating_add(bytes.len()))?;
+            Ok(V::from_bytes(bytes))
+        })
+        .transpose()
+}
+
+fn read_snapshot_range<'a, K: RedbKey, V: RedbValue>(
+    snapshot: &'a ReadTransaction,
+    name: &'a str,
+    bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    budget: &'a ReadBudget,
+) -> impl Stream<Item = BTreeResult<(K, V)>> + Send + use<'a, K, V> {
+    let (start, end) = bounds;
+    stream! {
+        let table = match snapshot.open_table(BorrowedTableDefinition::<K, V>::new(name)) {
+            Ok(table) => table,
+            Err(redb::TableError::TableDoesNotExist(_)) => return,
+            Err(error) => {
+                yield Err(BTreeError::custom(error));
+                return;
+            }
+        };
+        let rows = match table.range::<&[u8]>((
+            start.as_ref().map(Vec::as_slice),
+            end.as_ref().map(Vec::as_slice),
+        )) {
+            Ok(rows) => rows,
+            Err(error) => {
+                yield Err(BTreeError::custom(error));
+                return;
+            }
+        };
+        drop(table);
+        for result in rows {
+            let (key, value) = match result {
+                Ok(entry) => entry,
+                Err(error) => {
+                    yield Err(BTreeError::custom(error));
+                    return;
+                }
+            };
+            let key_bytes = key.value();
+            let value_bytes = value.value();
+            if let Err(error) = budget.charge(key_bytes.len().saturating_add(value_bytes.len())) {
+                yield Err(error);
+                return;
+            }
+            yield Ok((K::from_bytes(key_bytes), V::from_bytes(value_bytes)));
+        }
+    }
+}
+
+fn read_dirty_range<'a, K: RedbKey, V: RedbValue>(
+    inner: &'a WriteTransaction,
+    name: &'a str,
+    bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    budget: &'a ReadBudget,
+) -> impl Stream<Item = BTreeResult<(K, V)>> + Send + use<'a, K, V> {
+    let (mut cursor_start, end) = bounds;
+    stream! {
+        let mut chunk_limit = 1usize;
+        loop {
+            let mut chunk = Vec::with_capacity(chunk_limit);
+            let mut last_key = None;
+            {
+                let table = match inner.open_table(BorrowedTableDefinition::<K, V>::new(name)) {
+                    Ok(table) => table,
+                    Err(error) => {
+                        yield Err(BTreeError::custom(error));
+                        return;
+                    }
+                };
+                let mut rows = match table.range::<&[u8]>((
+                    cursor_start.as_ref().map(Vec::as_slice),
+                    end.as_ref().map(Vec::as_slice),
+                )) {
+                    Ok(rows) => rows,
+                    Err(error) => {
+                        yield Err(BTreeError::custom(error));
+                        return;
+                    }
+                };
+                while chunk.len() < chunk_limit {
+                    let Some(result) = rows.next() else {
+                        break;
+                    };
+                    let (key, value) = match result {
+                        Ok(entry) => entry,
+                        Err(error) => {
+                            yield Err(BTreeError::custom(error));
+                            return;
+                        }
+                    };
+                    let key_bytes = key.value();
+                    let value_bytes = value.value();
+                    if let Err(error) = budget.charge(key_bytes.len().saturating_add(value_bytes.len())) {
+                        yield Err(error);
+                        return;
+                    }
+                    last_key = Some(key_bytes.to_vec());
+                    chunk.push((K::from_bytes(key_bytes), V::from_bytes(value_bytes)));
+                }
+            }
+            let full = chunk.len() == chunk_limit;
+            for entry in chunk {
+                yield Ok(entry);
+            }
+            if !full {
+                break;
+            }
+            cursor_start = Bound::Excluded(last_key.expect("full chunk recorded last key"));
+            if !budget.is_configured() {
+                chunk_limit = match chunk_limit {
+                    1 => 16,
+                    _ => 64,
+                };
+            }
+        }
+    }
+}
 
 trait WriteTransactionHandle {
     fn native(&self) -> &NativeWriteTransaction;
@@ -41,6 +223,7 @@ pub struct NativeWriteTransaction {
 enum WriteBackend {
     Native {
         inner: Box<WriteTransaction>,
+        snapshot: ReadTransaction,
         _admission: MutexGuardArc<()>,
     },
     Shared(SharedWriteTransaction),
@@ -79,14 +262,34 @@ impl NativeWriteTransaction {
     }
 
     pub fn drop_table<K: RedbKey, V: RedbValue>(&self, name: &str) -> BTreeResult<bool> {
-        let existed = match &self.backend {
+        let (existed_before, existed) = match &self.backend {
             WriteBackend::Shared(transaction) => transaction.drop_table::<K, V>(name)?,
-            WriteBackend::Native { inner, .. } => inner
-                .delete_table(table_definition::<K, V>(name))
-                .map_err(BTreeError::custom)?,
+            WriteBackend::Native {
+                inner, snapshot, ..
+            } => {
+                let existed_before = match self.mutations.table_exists(name) {
+                    Some(exists) => exists,
+                    None => Self::snapshot_has_table::<K, V>(snapshot, name)?,
+                };
+                let existed = inner
+                    .delete_table(table_definition::<K, V>(name))
+                    .map_err(BTreeError::custom)?;
+                (existed_before, existed)
+            }
         };
-        self.record_table(name, existed, false);
+        self.record_table(name, existed_before, false);
         Ok(existed)
+    }
+
+    fn snapshot_has_table<K: RedbKey, V: RedbValue>(
+        snapshot: &ReadTransaction,
+        name: &str,
+    ) -> BTreeResult<bool> {
+        match snapshot.open_table(BorrowedTableDefinition::<K, V>::new(name)) {
+            Ok(_) => Ok(true),
+            Err(redb::TableError::TableDoesNotExist(_)) => Ok(false),
+            Err(error) => Err(BTreeError::custom(error)),
+        }
     }
 
     fn native_inner(&self) -> &WriteTransaction {
@@ -146,12 +349,14 @@ impl NativeWriteTransaction {
 
     pub fn new(
         inner: WriteTransaction,
+        snapshot: ReadTransaction,
         admission: MutexGuardArc<()>,
         changes: ChangeSignal,
     ) -> Self {
         Self {
             backend: WriteBackend::Native {
                 inner: Box::new(inner),
+                snapshot,
                 _admission: admission,
             },
             mutations: Mutations::default(),
@@ -166,11 +371,14 @@ impl NativeWriteTransaction {
     ) -> BTreeResult<Table<'_, Key<K>, Value<V>>> {
         let exists = match self.mutations.table_exists(name) {
             Some(exists) => exists,
-            None => self
-                .native_inner()
-                .list_tables()
-                .map_err(BTreeError::custom)?
-                .any(|table| table.name() == name),
+            None => match &self.backend {
+                WriteBackend::Native { snapshot, .. } => {
+                    Self::snapshot_has_table::<K, V>(snapshot, name)?
+                }
+                WriteBackend::Shared(_) => {
+                    unreachable!("shared writes use their transaction overlay")
+                }
+            },
         };
         let table = self
             .native_inner()
@@ -180,79 +388,64 @@ impl NativeWriteTransaction {
         Ok(table)
     }
 
-    fn open_existing_table<K: RedbKey, V: RedbValue>(
-        &self,
-        name: &str,
-    ) -> BTreeResult<Option<BorrowedTable<'_, K, V>>> {
-        if !self
-            .native_inner()
-            .list_tables()
-            .map_err(BTreeError::custom)?
-            .any(|table| table.name() == name)
-        {
-            return Ok(None);
-        }
-        self.native_inner()
-            .open_table(TableDefinition::<Borrowed<Key<K>>, Borrowed<Value<V>>>::new(name))
-            .map(Some)
-            .map_err(BTreeError::custom)
-    }
-
     #[inline(never)]
     fn read_value<K: RedbKey, V: RedbValue>(&self, name: &str, key: &K) -> BTreeResult<Option<V>> {
-        if let WriteBackend::Shared(transaction) = &self.backend {
-            return transaction.get::<K, V>(name, key, &self.read_budget);
+        match &self.backend {
+            WriteBackend::Shared(transaction) => {
+                transaction.get::<K, V>(name, key, &self.read_budget)
+            }
+            WriteBackend::Native {
+                inner, snapshot, ..
+            } => match self.mutations.table_exists(name) {
+                Some(false) => Ok(None),
+                None => read_snapshot_value::<K, V>(snapshot, name, key, &self.read_budget),
+                Some(true) => {
+                    let table = inner
+                        .open_table(BorrowedTableDefinition::<K, V>::new(name))
+                        .map_err(BTreeError::custom)?;
+                    let key_bytes = K::as_bytes(key);
+                    table
+                        .get(key_bytes.as_ref())
+                        .map_err(BTreeError::custom)?
+                        .map(|value| {
+                            let bytes = value.value();
+                            self.read_budget
+                                .charge(key_bytes.as_ref().len().saturating_add(bytes.len()))?;
+                            Ok(V::from_bytes(bytes))
+                        })
+                        .transpose()
+                }
+            },
         }
-        let Some(table) = self.open_existing_table::<K, V>(name)? else {
-            return Ok(None);
-        };
-        let key_bytes = K::as_bytes(key);
-        table
-            .get(key_bytes.as_ref())
-            .map_err(BTreeError::custom)?
-            .map(|value| {
-                let bytes = value.value();
-                self.read_budget
-                    .charge(key_bytes.as_ref().len().saturating_add(bytes.len()))?;
-                Ok(V::from_bytes(bytes))
-            })
-            .transpose()
     }
 
-    #[inline(never)]
-    fn read_range<K: RedbKey, V: RedbValue, R: RangeBounds<K>>(
-        &self,
-        name: &str,
-        range: R,
-    ) -> BTreeResult<Vec<(K, V)>> {
-        if let WriteBackend::Shared(transaction) = &self.backend {
-            return transaction.range::<K, V, R>(name, range, &self.read_budget);
+    fn read_range<'a, K: RedbKey, V: RedbValue>(
+        &'a self,
+        name: &'a str,
+        bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    ) -> RangeStream<'a, K, V> {
+        match &self.backend {
+            WriteBackend::Shared(transaction) => {
+                Box::pin(transaction.range::<K, V>(name, bounds, &self.read_budget))
+            }
+            WriteBackend::Native {
+                inner, snapshot, ..
+            } => match self.mutations.table_exists(name) {
+                Some(false) => Box::pin(stream::empty()),
+                None => Box::pin(read_snapshot_range::<K, V>(
+                    snapshot,
+                    name,
+                    bounds,
+                    &self.read_budget,
+                )),
+                Some(true) => Box::pin(read_dirty_range::<K, V>(
+                    inner,
+                    name,
+                    bounds,
+                    &self.read_budget,
+                )),
+            },
         }
-        let Some(table) = self.open_existing_table::<K, V>(name)? else {
-            return Ok(Vec::new());
-        };
-        let bound = |bound| match bound {
-            Bound::Included(key) => Bound::Included(K::as_bytes(key).as_ref().to_vec()),
-            Bound::Excluded(key) => Bound::Excluded(K::as_bytes(key).as_ref().to_vec()),
-            Bound::Unbounded => Bound::Unbounded,
-        };
-        let bounds = (bound(range.start_bound()), bound(range.end_bound()));
-        let results = table
-            .range::<&[u8]>((
-                bounds.0.as_ref().map(Vec::as_slice),
-                bounds.1.as_ref().map(Vec::as_slice),
-            ))
-            .map_err(BTreeError::custom)?;
-        let mut entries = Vec::new();
-        for result in results {
-            let (key, value) = result.map_err(BTreeError::custom)?;
-            let key = key.value();
-            let value = value.value();
-            self.read_budget
-                .charge(key.len().saturating_add(value.len()))?;
-            entries.push((K::from_bytes(key), V::from_bytes(value)));
-        }
-        Ok(entries)
     }
 
     pub fn record(&self, table: &str, key: Vec<u8>, old: Option<Vec<u8>>, new: Option<Vec<u8>>) {
@@ -273,13 +466,15 @@ impl NativeWriteTransaction {
         Q: FnOnce() -> U,
         U: Future<Output = Result<(), E>>,
     {
-        let _invalidations = self.mutations.invalidations();
         let shared_admission = match &self.backend {
             WriteBackend::Shared(transaction) => transaction.writer_admission().await,
             WriteBackend::Native { .. } => None,
         };
         match self.backend {
-            WriteBackend::Native { inner, .. } => {
+            WriteBackend::Native {
+                inner, snapshot, ..
+            } => {
+                drop(snapshot);
                 if let Err(error) = check().await {
                     inner.abort().map_err(BTreeError::custom)?;
                     return Ok(Err(error));
@@ -328,6 +523,41 @@ impl WriteTransactionHandle for &NativeWriteTransaction {
     }
     fn rollback(self) -> BTreeResult<()> {
         Ok(())
+    }
+}
+
+#[derive(Debug)]
+pub struct RedbBTreeScopedReadTransaction<'a, K, V> {
+    tx: &'a NativeReadTransaction,
+    name: String,
+    _phantom_marker: PhantomData<fn(K, V)>,
+}
+
+impl<'a, K, V> RedbBTreeScopedReadTransaction<'a, K, V> {
+    pub fn new(tx: &'a NativeReadTransaction, name: impl Into<String>) -> Self {
+        Self {
+            tx,
+            name: name.into(),
+            _phantom_marker: PhantomData,
+        }
+    }
+}
+
+impl<K, V> BTreeRead<K, V> for RedbBTreeScopedReadTransaction<'_, K, V>
+where
+    K: RedbKey,
+    V: RedbValue,
+{
+    fn get(&self, key: &K) -> impl Future<Output = BTreeResult<Option<V>>> {
+        ready(self.tx.read_value::<K, V>(&self.name, key))
+    }
+
+    fn range<R>(&self, range: R) -> impl Stream<Item = BTreeResult<(K, V)>> + Send
+    where
+        R: RangeBounds<K> + Send,
+    {
+        self.tx
+            .read_range::<K, V>(&self.name, encode_bounds::<K, R>(range))
     }
 }
 
@@ -383,10 +613,9 @@ where
     where
         R: RangeBounds<K> + Send,
     {
-        stream! {
-            let entries = self.tx.native().read_range::<K, V, R>(&self.name, range)?;
-            for entry in entries { yield Ok(entry); }
-        }
+        self.tx
+            .native()
+            .read_range::<K, V>(&self.name, encode_bounds::<K, R>(range))
     }
 }
 
@@ -435,14 +664,18 @@ where
     where
         R: RangeBounds<K> + Send,
     {
+        let bounds = encode_bounds::<K, R>(range);
         stream! {
             let mut keys = Vec::new();
-            for (key, value) in self.tx.native().read_range::<K,V,R>(&self.name, range)? {
+            let entries = self.tx.native().read_range::<K, V>(&self.name, bounds);
+            pin_mut!(entries);
+            while let Some(entry) = entries.next().await {
+                let (key, value) = entry?;
                 keys.push((key.clone(), V::as_bytes(&value).as_ref().to_vec()));
                 yield Ok((key, value));
             }
             for (key, old) in keys {
-                self.tx.native().write_known::<K,V>(&self.name, &key, Some(old), None)?;
+                self.tx.native().write_known::<K, V>(&self.name, &key, Some(old), None)?;
             }
         }
     }

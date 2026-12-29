@@ -1,13 +1,11 @@
 use std::{
     collections::{BTreeSet, VecDeque},
-    pin::Pin,
     sync::Arc,
-    task::{Context, Poll},
 };
 
 use core::fmt;
 
-use futures::{Stream, future::join_all, stream::FuturesUnordered};
+use futures::{future::join_all, stream::FuturesUnordered};
 use tokio::sync::watch;
 
 const HISTORY_COMMITS: usize = 128;
@@ -95,7 +93,6 @@ impl ChangeSignal {
             sources: vec![Source {
                 history: self.history.subscribe(),
                 cursor: None,
-                event_cursor: 0,
             }],
             identity: Arc::new(()),
         }
@@ -169,7 +166,6 @@ impl ChangeSignal {
 struct Source {
     history: watch::Receiver<History>,
     cursor: Option<u64>,
-    event_cursor: usize,
 }
 
 /// Selected invalidation and its opaque completion watermark. Drop on failure/cancellation;
@@ -210,7 +206,6 @@ impl Clone for ChangeSubscription {
                 .map(|source| Source {
                     history: source.history.clone(),
                     cursor: None,
-                    event_cursor: source.event_cursor,
                 })
                 .collect(),
             identity: Arc::new(()),
@@ -226,13 +221,6 @@ impl ChangeSubscription {
         self.sources.extend(other.sources);
         self.identity = Arc::new(());
         self
-    }
-
-    pub const fn events(&mut self) -> EventStream<'_> {
-        EventStream {
-            sources: &mut self.sources,
-            delivered: false,
-        }
     }
 
     /// Waits for a coalesced commit wakeup, without consuming change payloads.
@@ -258,8 +246,6 @@ impl ChangeSubscription {
     pub fn consume(&mut self) {
         for source in &mut self.sources {
             source.history.borrow_and_update();
-            let len = source.history.borrow().batches.len();
-            source.event_cursor = len;
         }
     }
 
@@ -351,53 +337,5 @@ impl ChangeSubscription {
                 }),
         )
         .await;
-    }
-}
-
-#[derive(Debug)]
-pub struct EventStream<'a> {
-    sources: &'a mut Vec<Source>,
-    delivered: bool,
-}
-
-impl Stream for EventStream<'_> {
-    type Item = ChangeEvent;
-
-    fn poll_next(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
-        let this = self.get_mut();
-        for source in &mut *this.sources {
-            let history = source.history.borrow_and_update();
-            if source.event_cursor < history.batches.len() {
-                let (_, batch) = &history.batches[source.event_cursor];
-                source.event_cursor += 1;
-                if let Some(invalidation) = batch.first() {
-                    let (table, key) = match invalidation {
-                        StorageInvalidation::All => (String::new(), Vec::new()),
-                        StorageInvalidation::Table(table) => (table.clone(), Vec::new()),
-                        StorageInvalidation::Key { table, key } => (table.clone(), key.clone()),
-                    };
-                    this.delivered = true;
-                    drop(history);
-                    return Poll::Ready(Some(ChangeEvent {
-                        key: StorageKey { table, key },
-                        blob: Vec::new(),
-                        generation: 0,
-                    }));
-                }
-            }
-            drop(history);
-        }
-        if this.delivered {
-            return Poll::Ready(None);
-        }
-        let mut waiting = this
-            .sources
-            .iter_mut()
-            .map(|source| source.history.changed())
-            .collect::<FuturesUnordered<_>>();
-        match Pin::new(&mut waiting).poll_next(cx) {
-            Poll::Ready(Some(Err(_)) | None) => Poll::Ready(None),
-            Poll::Ready(Some(Ok(()))) | Poll::Pending => Poll::Pending,
-        }
     }
 }

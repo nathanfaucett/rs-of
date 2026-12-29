@@ -1,4 +1,4 @@
-use engine::{Engine, EngineError, InMemoryKernel, Kernel, KernelTransaction, RowCodec};
+use engine::{Engine, EngineError, InMemoryKernel, Kernel, RowCodec, WriteTransaction};
 use engine_automerge::AutomergeRowCodec;
 use futures::executor::block_on;
 use uuid::Uuid;
@@ -40,7 +40,10 @@ fn row_conflicts_batch_validates_catalog_before_schema_dependent_keys() {
             Err(EngineError::InvalidQuery("Primary key must be a UUID"))
         ));
         let codec = AutomergeRowCodec::new();
-        let mut transaction = kernel.transaction().await.expect("malformed field fixture");
+        let mut transaction = kernel
+            .write_transaction()
+            .await
+            .expect("malformed field fixture");
         codec
             .put_row(
                 &mut transaction,
@@ -71,7 +74,10 @@ fn row_conflicts_batch_validates_catalog_before_schema_dependent_keys() {
             .expect_err("schema validation precedes schema-dependent key validation");
         assert_eq!(batch.to_string(), single.to_string());
 
-        let mut transaction = kernel.transaction().await.expect("malformed table fixture");
+        let mut transaction = kernel
+            .write_transaction()
+            .await
+            .expect("malformed table fixture");
         codec
             .put_row(
                 &mut transaction,

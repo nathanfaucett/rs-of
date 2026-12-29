@@ -61,7 +61,7 @@ impl<'a> TableScope<'a> {
     ) -> EngineResult<Self>
     where
         K: Kernel,
-        R: SyncRowCodec<K::Transaction>,
+        R: SyncRowCodec,
     {
         let mut scope = Self {
             validate_value,
@@ -228,7 +228,7 @@ impl<'a> TableScope<'a> {
     ) -> EngineResult<()>
     where
         K: Kernel,
-        R: SyncRowCodec<K::Transaction>,
+        R: SyncRowCodec,
     {
         let SyncKey::Row { table, row } = &unit.key;
         if !self.permits_address(table) {
@@ -301,7 +301,7 @@ impl<'a> TableScope<'a> {
     pub async fn unchanged<K, R>(&self, engine: &Engine<K, R>) -> EngineResult<()>
     where
         K: Kernel,
-        R: SyncRowCodec<K::Transaction>,
+        R: SyncRowCodec,
     {
         let names = self.columns.keys().map(String::as_str).collect::<Vec<_>>();
         let index_names = self.indices.keys().map(String::as_str).collect::<Vec<_>>();

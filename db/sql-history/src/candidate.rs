@@ -1,6 +1,6 @@
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
 
-use engine::{EngineError, EngineResult, KernelTransaction};
+use engine::{EngineError, EngineResult, ReadTransaction};
 use value::Row;
 
 use crate::{SyncKey, SyncRowCodec};
@@ -40,8 +40,8 @@ pub async fn read_candidate_view<T, R>(
     tables: Option<Vec<(String, Vec<String>)>>,
 ) -> EngineResult<Option<SyncCandidateView>>
 where
-    T: KernelTransaction,
-    R: SyncRowCodec<T>,
+    T: ReadTransaction,
+    R: SyncRowCodec,
 {
     let Some(tables) = tables else {
         return Ok(None);

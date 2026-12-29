@@ -16,8 +16,8 @@ use platform::{MaybeSend, MaybeSync};
 use engine::{
     DocumentSummary, ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE,
     ENGINE_INITIAL_RESTORE_STORAGE, ENGINE_PUBLISH_RECEIPTS_STORAGE, ENGINE_TABLE_FIELDS_STORAGE,
-    ENGINE_TABLES_STORAGE, Engine, EngineError, Kernel, KernelTransaction, MutationSummary, Uuid,
-    active_table_names, catalog_table_for_storage, validate_row_id,
+    ENGINE_TABLES_STORAGE, Engine, EngineError, Kernel, MutationSummary, ReadTransaction, Uuid,
+    WriteTransaction, active_table_names, catalog_table_for_storage, validate_row_id,
 };
 use futures::{FutureExt, StreamExt, pin_mut};
 use postcard::experimental::serialized_size;
@@ -140,7 +140,7 @@ pub async fn synchronize<K, R, T>(
 ) -> Result<SyncResult, SyncError<T::Error>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
 {
@@ -163,7 +163,7 @@ pub async fn synchronize_with_stage_factory<K, R, T, F>(
 ) -> Result<SyncResult, SyncError<T::Error>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
     F: SyncStageFactory,
@@ -192,7 +192,7 @@ where
     Q: FnMut() -> U + MaybeSend,
     U: Future<Output = Result<(), String>> + MaybeSend,
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
     F: SyncStageFactory,
@@ -230,7 +230,7 @@ pub async fn synchronize_pull_with_stage_factory<K, R, T, F>(
 ) -> Result<SyncResult, SyncError<T::Error>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
     F: SyncStageFactory,
@@ -369,7 +369,7 @@ where
     Q: FnMut() -> U + MaybeSend,
     U: Future<Output = Result<(), String>> + MaybeSend,
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
     F: SyncStageFactory,
@@ -444,7 +444,7 @@ where
     Q: FnMut() -> U + MaybeSend,
     U: Future<Output = Result<(), String>> + MaybeSend,
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
     F: SyncStageFactory,
@@ -487,7 +487,7 @@ where
     Q: FnMut() -> U + MaybeSend,
     U: Future<Output = Result<(), String>> + MaybeSend,
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
     F: SyncStageFactory,
@@ -544,7 +544,7 @@ where
     Q: FnMut() -> U + MaybeSend,
     U: Future<Output = Result<(), String>> + MaybeSend,
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
     F: SyncStageFactory,
@@ -586,7 +586,7 @@ where
     Q: FnMut() -> U + MaybeSend,
     U: Future<Output = Result<(), String>> + MaybeSend,
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
     F: SyncStageFactory,
@@ -668,7 +668,7 @@ where
     Q: FnMut() -> U + MaybeSend,
     U: Future<Output = Result<(), String>> + MaybeSend,
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
     F: SyncStageFactory,
@@ -926,7 +926,7 @@ async fn discover<K, R>(
 ) -> Result<Vec<(SyncKey, DocumentSummary)>, EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     let mut selection = selection.unwrap_or(SyncSelection::All);
     if let SyncSelection::Selected { tables, rows } = &selection {
@@ -1025,7 +1025,7 @@ where
 pub async fn sync_manifest_for<K, R>(engine: &Engine<K, R>) -> Result<SyncManifest, EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     sync_manifest_limited(engine, usize::MAX, None).await
 }
@@ -1037,7 +1037,7 @@ async fn sync_manifest_limited<K, R>(
 ) -> Result<SyncManifest, EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     Ok(SyncManifest::new(
         discover(engine, max_bytes, scope, None)
@@ -1056,7 +1056,7 @@ where
 pub async fn catalog_history_is_empty_for<K, R>(engine: &Engine<K, R>) -> Result<bool, EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     engine
         .read_transaction(|codec, transaction| {
@@ -1067,8 +1067,8 @@ where
 
 async fn catalog_history_is_empty<T, R>(codec: &R, transaction: &T) -> Result<bool, EngineError>
 where
-    T: KernelTransaction,
-    R: SyncRowCodec<T>,
+    T: ReadTransaction,
+    R: SyncRowCodec,
 {
     // User row history cannot be created without a catalog definition. Drops retain that history.
     for table in [
@@ -1101,9 +1101,9 @@ pub async fn publish_initial_history_for<K, R, S, C, Q, U, E>(
 ) -> Result<(), SyncError<E>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     S: Kernel,
-    C: SyncRowCodec<S::Transaction>,
+    C: SyncRowCodec,
     Q: FnOnce() -> U + MaybeSend,
     U: Future<Output = Result<(), String>> + MaybeSend,
     E: MaybeSend,
@@ -1130,7 +1130,7 @@ pub async fn initial_restore_tag_for<K, R>(
 ) -> Result<Option<Vec<u8>>, EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     engine
         .read_transaction(|_, transaction| {
@@ -1150,7 +1150,7 @@ pub async fn replace_initial_restore_tag_for<K, R>(
 ) -> Result<bool, EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     replace_initial_restore_tag_checked_for(engine, expected, tag, || Ok(())).await
 }
@@ -1171,7 +1171,7 @@ pub async fn replace_initial_restore_tag_checked_for<K, R, Q>(
 ) -> Result<bool, EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     Q: Fn() -> Result<(), String> + MaybeSend,
 {
     let mut retries = 7;
@@ -1234,9 +1234,9 @@ pub async fn restore_initial_history_for<K, R, S, C, Q, E>(
 ) -> Result<(), SyncError<E>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     S: Kernel,
-    C: SyncRowCodec<S::Transaction>,
+    C: SyncRowCodec,
     Q: FnOnce() -> Result<(), String> + MaybeSend,
     E: MaybeSend,
 {
@@ -1270,9 +1270,9 @@ pub async fn publish_local_history_for<K, R, S, C, Q>(
 ) -> Result<(), SyncError<Infallible>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     S: Kernel,
-    C: SyncRowCodec<S::Transaction>,
+    C: SyncRowCodec,
     Q: FnOnce() -> Result<(), String> + MaybeSend,
 {
     sync_stage(|| {
@@ -1348,7 +1348,7 @@ pub async fn check_history_publication_for<K, R, E>(
 ) -> Result<bool, SyncError<E>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     let receipt = engine
         .read_transaction(|_, transaction| {
@@ -1379,7 +1379,7 @@ pub async fn resolve_history_publication_for<K, R, Q, U, E>(
 ) -> Result<bool, SyncError<E>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     Q: FnOnce() -> U + MaybeSend,
     U: Future<Output = Result<(), String>> + MaybeSend,
     E: MaybeSend,
@@ -1440,9 +1440,9 @@ pub async fn compare_publish_history_for<K, R, S, C, Q, U, E>(
 ) -> Result<(), SyncError<E>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     S: Kernel,
-    C: SyncRowCodec<S::Transaction>,
+    C: SyncRowCodec,
     Q: FnOnce() -> U + MaybeSend,
     U: Future<Output = Result<(), String>> + MaybeSend,
     E: MaybeSend,
@@ -1474,10 +1474,10 @@ async fn publish_initial_history_with<K, R, S, C, Q, U, E>(
 ) -> Result<(), SyncError<E>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     S: Kernel,
-    C: SyncRowCodec<S::Transaction>,
-    Q: FnOnce(K::Transaction) -> U + MaybeSend,
+    C: SyncRowCodec,
+    Q: FnOnce(K::WriteTransaction) -> U + MaybeSend,
     U: Future<Output = Result<(), SyncError<E>>> + MaybeSend,
     E: MaybeSend,
 {
@@ -1668,7 +1668,7 @@ pub async fn export_sync_state_for<K, R>(
 ) -> Result<Vec<SyncStateUnit>, EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     export_sync_state_bounded_for(engine, usize::MAX).await
 }
@@ -1684,7 +1684,7 @@ pub async fn export_sync_state_bounded_for<K, R>(
 ) -> Result<Vec<SyncStateUnit>, EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     export_sync_state_limited(engine, max_bytes, None).await
 }
@@ -1696,7 +1696,7 @@ async fn export_sync_state_limited<K, R>(
 ) -> Result<Vec<SyncStateUnit>, EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     let scope_for_rows = scope.map(|s| (s.names.clone(), s.keys.clone()));
     let candidate_tables = scope.and_then(TableScope::candidate_tables);
@@ -1746,8 +1746,8 @@ async fn export_transaction_history<T, R>(
     scope: Option<&ExportScope>,
 ) -> Result<Vec<SyncStateUnit>, EngineError>
 where
-    T: KernelTransaction,
-    R: SyncRowCodec<T>,
+    T: ReadTransaction,
+    R: SyncRowCodec,
 {
     let mut tables = [
         ENGINE_TABLES_STORAGE,
@@ -1828,7 +1828,7 @@ pub async fn apply_sync_state_for<K, R>(
 ) -> Result<(), EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     apply_sync_state_batch_for(engine, alloc::vec![unit]).await
 }
@@ -1846,7 +1846,7 @@ pub async fn apply_sync_state_batch_for<K, R>(
 ) -> Result<(), EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     apply_received_batch(
         engine,
@@ -1876,7 +1876,7 @@ async fn apply_received_batch<K, R>(
 ) -> Result<(), ApplyError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     validate_state_batch(&snapshots)?;
     validate_change_batch(&changes)?;
@@ -2023,7 +2023,7 @@ async fn apply_data_row_batch<K, R>(
 ) -> Result<(), ApplyError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     let mut tables = BTreeSet::new();
     for (table, _, _) in &rows {
@@ -2108,8 +2108,8 @@ async fn merge_snapshot<T, R>(
     unit: &SyncStateUnit,
 ) -> Result<(), EngineError>
 where
-    T: KernelTransaction,
-    R: SyncRowCodec<T>,
+    T: WriteTransaction,
+    R: SyncRowCodec,
 {
     let SyncKey::Row { table, row } = &unit.key;
     if !unit.metadata.is_empty() {
@@ -2138,8 +2138,8 @@ async fn merge_change<T, R>(
     change: &SyncIncrementalChange,
 ) -> Result<(), EngineError>
 where
-    T: KernelTransaction,
-    R: SyncRowCodec<T>,
+    T: WriteTransaction,
+    R: SyncRowCodec,
 {
     codec
         .apply_change(
@@ -2165,8 +2165,8 @@ async fn validate_catalog<T, R>(
     manifest: Option<&SyncManifest>,
 ) -> Result<(), EngineError>
 where
-    T: KernelTransaction,
-    R: SyncRowCodec<T>,
+    T: ReadTransaction,
+    R: SyncRowCodec,
 {
     if snapshots.is_empty() && changes.is_empty() && manifest.is_none() {
         return Ok(());
@@ -2399,8 +2399,8 @@ async fn catalog_has_active_row<T, R>(
     target: &Uuid,
 ) -> Result<bool, EngineError>
 where
-    T: KernelTransaction,
-    R: SyncRowCodec<T>,
+    T: ReadTransaction,
+    R: SyncRowCodec,
 {
     Ok(codec.get_row(transaction, table, target).await?.is_some())
 }
@@ -2516,7 +2516,7 @@ pub async fn apply_incremental_changes_for<K, R>(
 ) -> Result<(), EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     apply_received_batch(
         engine,
@@ -2693,7 +2693,7 @@ async fn build_outbound<K, R>(
 ) -> Result<Outbound, EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     let mut used_bytes = 0_usize;
     let mut outbound = Outbound::default();
@@ -2953,7 +2953,7 @@ async fn recovery_snapshots<K, R>(
 ) -> Result<Vec<SyncStateUnit>, EngineError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     if requests.is_empty() {
         return Ok(Vec::new());
@@ -3059,7 +3059,7 @@ async fn receive_recovery<K, R, T, F>(
 ) -> Result<(usize, usize), SyncError<T::Error>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
     F: SyncStageFactory,
@@ -3164,7 +3164,7 @@ async fn apply_catalog_stages<K, R, S>(
 ) -> Result<(), ApplyError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     S: SyncStage + 'static,
 {
     let tables = [
@@ -3262,7 +3262,7 @@ async fn apply_staged_data<K, R, S>(
 ) -> Result<StagedDataApply, ApplyError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     S: SyncStage,
 {
     let mut applied = StagedDataApply {
@@ -3397,7 +3397,7 @@ async fn apply_staged_snapshot_batch<K, R>(
 ) -> Result<StagedDataApply, ApplyError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     let count = units.len();
     let units = Arc::new(units);
@@ -3465,7 +3465,7 @@ async fn apply_staged_change_batch<K, R>(
 ) -> Result<StagedDataApply, ApplyError>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
 {
     let count = changes.len();
     let changes = Arc::new(changes);
@@ -3550,7 +3550,7 @@ async fn receive_outbound<K, R, T, F>(
 ) -> Result<Received, SyncError<T::Error>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
     F: SyncStageFactory,
@@ -4215,7 +4215,7 @@ mod tests {
         SyncRowInventory, SyncSnapshotRequest, SyncStateUnit, SyncTransport,
     };
     use engine::{
-        DocumentSummary, Engine, EngineResult, InMemoryKernel, Kernel, KernelTransaction, RowCodec,
+        DocumentSummary, Engine, EngineResult, InMemoryKernel, Kernel, RowCodec, WriteTransaction,
     };
 
     #[derive(Default)]
@@ -4284,11 +4284,16 @@ mod tests {
     }
 
     impl Kernel for CountingKernel {
-        type Transaction = <InMemoryKernel as Kernel>::Transaction;
+        type ReadTransaction = <InMemoryKernel as Kernel>::ReadTransaction;
+        type WriteTransaction = <InMemoryKernel as Kernel>::WriteTransaction;
 
-        async fn transaction(&self) -> EngineResult<Self::Transaction> {
+        async fn read_transaction(&self) -> EngineResult<Self::ReadTransaction> {
             self.reads.fetch_add(1, Ordering::Relaxed);
-            self.inner.transaction().await
+            self.inner.read_transaction().await
+        }
+
+        async fn write_transaction(&self) -> EngineResult<Self::WriteTransaction> {
+            self.inner.write_transaction().await
         }
     }
 
@@ -4499,7 +4504,11 @@ mod tests {
                 inner: InMemoryKernel::new(),
                 reads: Arc::new(AtomicUsize::new(0)),
             };
-            let mut tx = kernel.inner.transaction().await.expect("seed transaction");
+            let mut tx = kernel
+                .inner
+                .write_transaction()
+                .await
+                .expect("seed transaction");
             tx.ensure_table("__test_changes")
                 .await
                 .expect("history table");
@@ -4552,7 +4561,11 @@ mod tests {
                 inner: InMemoryKernel::new(),
                 reads: Arc::new(AtomicUsize::new(0)),
             };
-            let mut tx = kernel.inner.transaction().await.expect("seed transaction");
+            let mut tx = kernel
+                .inner
+                .write_transaction()
+                .await
+                .expect("seed transaction");
             tx.ensure_table("__test_changes")
                 .await
                 .expect("history table");
@@ -4604,7 +4617,11 @@ mod tests {
             let SyncKey::Row { table, row } = key.clone();
             let state =
                 postcard::to_allocvec(&value::Row::from(["current"])).expect("encode row state");
-            let mut tx = kernel.inner.transaction().await.expect("seed transaction");
+            let mut tx = kernel
+                .inner
+                .write_transaction()
+                .await
+                .expect("seed transaction");
             tx.ensure_table(&table).await.expect("row table");
             tx.put_bytes(&table, row.as_bytes().to_vec(), state.clone())
                 .await
@@ -4680,7 +4697,11 @@ mod tests {
             let (key, summary) = history(vec![SyncChangeId(vec![9]), SyncChangeId(vec![2])]);
             let SyncKey::Row { table, row } = key.clone();
             let state = vec![42];
-            let mut tx = kernel.inner.transaction().await.expect("seed transaction");
+            let mut tx = kernel
+                .inner
+                .write_transaction()
+                .await
+                .expect("seed transaction");
             tx.ensure_table("__test_changes")
                 .await
                 .expect("history table");

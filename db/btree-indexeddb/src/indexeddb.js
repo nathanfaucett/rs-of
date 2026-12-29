@@ -244,27 +244,6 @@ function valid(marker, revision, kind, expectedKind) {
   if (BigInt(revision) > 18446744073709551615n) throw failure("IndexedDB revision out of range");
 }
 
-/** Checks logical table presence at the caller's revision. */
-export function hasTable(db, name, expected) {
-  return new Promise((resolve, reject) => {
-    ensureOpen(db);
-    const tx = db.transaction(["meta", "tables"], "readonly");
-    const [marker, revision, kind] = metadata(tx.objectStore("meta"));
-    const present = tx.objectStore("tables").get(name);
-    observe(tx, resolve, reject, () => {
-      try {
-        valid(marker.result, revision.result, kind.result, connections.get(db).kind);
-        if (revision.result !== expected) throw "ofdb-revision-conflict";
-        return present.result === true;
-      } catch (error) {
-        reject(error);
-      }
-    });
-  }).catch((error) => {
-    throw storageError(error, "read table name");
-  });
-}
-
 /** Inspect the commit revision while the readonly transaction excludes writers. */
 export function inspectRevision(db, inspect) {
   return new Promise((resolve, reject) => {
@@ -300,36 +279,71 @@ function wakeSqlReaders(db) {
   }
 }
 
+function asBytes(value) {
+  if (value instanceof Uint8Array) return value;
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  return null;
+}
+
+function sameRecordValue(existing, desired) {
+  if (desired === null) return existing === undefined;
+  const current = asBytes(existing);
+  const next = asBytes(desired);
+  if (current === null || next === null || current.byteLength !== next.byteLength) {
+    return false;
+  }
+  for (let i = 0; i < current.byteLength; i++) {
+    if (current[i] !== next[i]) return false;
+  }
+  return true;
+}
+
 /**
- * Atomically applies Rust's staged delta if the stored revision matches expected,
- * then increments the revision. Metadata-dependent writes are queued synchronously
- * inside the last metadata request's active success event, never after an await.
+ * Atomically checks net changes and applies Rust's staged delta if the stored revision
+ * matches expected, incrementing the revision only when a table or record actually changes.
+ * Reads are queued together in the single readwrite transaction; dependent writes are
+ * queued synchronously in the final read's success event, never after an await.
  * Table removal only deletes the name: Rust must supply deletions for its records.
  * Once invoked, ignoring the Promise does not cancel the transaction.
  * @param {IDBDatabase} db Open, registered connection.
  * @param {string} expected Base revision as a canonical decimal u64 string.
  * @param {TableChange[]} tables Table-name additions (true) and removals (false).
  * @param {RecordChange[]} records Byte upserts or deletions (null value).
- * @returns {Promise<void>} Resolves only after transaction completion. Rejects with
- * 'ofdb-revision-conflict' on mismatch, or a normalized storage error on failure;
- * an aborted transaction commits none of its changes.
+ * @param {boolean} emitTableInvalidations Whether net table changes are returned.
+ * @returns {Promise<[string[], [string, Uint8Array][]]>} Net changed table names and record keys
+ * after transaction completion. Rejects with 'ofdb-revision-conflict' on mismatch, or a
+ * normalized storage error on failure; an aborted transaction commits none of its changes.
  */
-export function commit(db, expected, tables, records) {
+export function commit(db, expected, tables, records, emitTableInvalidations) {
   return new Promise((resolve, reject) => {
     ensureOpen(db);
     const tx = db.transaction(stores, "readwrite");
     let commitFailure;
+    let mutated = false;
+    const changedTables = [];
+    const changedRecords = [];
     observe(
       tx,
       resolve,
       (error) => reject(commitFailure || error),
-      () => wakeSqlReaders(db)
+      () => {
+        if (mutated) wakeSqlReaders(db);
+        return [changedTables, changedRecords];
+      }
     );
     const meta = tx.objectStore("meta");
+    const names = tx.objectStore("tables");
+    const bytes = tx.objectStore("records");
     const [marker, revision, kind] = metadata(meta);
-    // Metadata requests are queued together. Dependents are queued synchronously
-    // in the final request's active success event, never after an await.
-    revision.onsuccess = () => {
+    const tableReads = tables.map(([name]) => names.get(name));
+    const recordReads = records.map(([table, key]) => bytes.get([table, key]));
+    const reads = [marker, kind, revision, ...tableReads, ...recordReads];
+    let pending = reads.length;
+    const onRead = () => {
+      if (--pending !== 0) return;
       try {
         valid(marker.result, revision.result, kind.result, connections.get(db).kind);
         if (revision.result !== expected) {
@@ -337,15 +351,33 @@ export function commit(db, expected, tables, records) {
           tx.abort();
           return;
         }
+        const recordWrites = [];
+        for (let i = 0; i < records.length; i++) {
+          const [table, key, value] = records[i];
+          if (!sameRecordValue(recordReads[i].result, value)) {
+            recordWrites.push([table, key, value]);
+            changedRecords.push([table, key]);
+          }
+        }
+        const tableWrites = [];
+        if (emitTableInvalidations || recordWrites.length > 0) {
+          for (let i = 0; i < tables.length; i++) {
+            const [name, present] = tables[i];
+            if ((tableReads[i].result === true) !== present) {
+              tableWrites.push([name, present]);
+              if (emitTableInvalidations) changedTables.push(name);
+            }
+          }
+        }
+        if (tableWrites.length === 0 && recordWrites.length === 0) return;
         if (BigInt(expected) === 18446744073709551615n)
           throw failure("IndexedDB revision exhausted");
-        const names = tx.objectStore("tables");
-        for (const [name, present] of tables) {
+        mutated = true;
+        for (const [name, present] of tableWrites) {
           if (present) names.put(true, name);
           else names.delete(name);
         }
-        const bytes = tx.objectStore("records");
-        for (const [table, key, value] of records) {
+        for (const [table, key, value] of recordWrites) {
           const id = [table, key];
           if (value === null) bytes.delete(id);
           else bytes.put(value, id);
@@ -356,6 +388,7 @@ export function commit(db, expected, tables, records) {
         tx.abort();
       }
     };
+    for (const request of reads) request.onsuccess = onRead;
   }).catch((error) => {
     throw storageError(error, "commit");
   });

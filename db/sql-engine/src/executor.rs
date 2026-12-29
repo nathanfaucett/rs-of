@@ -41,7 +41,7 @@ use crate::{
     codec::RowCodec,
     engine::{Engine, TimestampProvider},
     index::{indexes_for_table, lookup as index_lookup, rebuild_table},
-    kernel::{Kernel, KernelTransaction},
+    kernel::{Kernel, ReadTransaction, WriteTransaction},
     schema::{
         CatalogSnapshot, ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE,
         ENGINE_TABLE_FIELDS_STORAGE, ENGINE_TABLES_STORAGE, IndexRow, TableFieldRow, TableRow,
@@ -65,17 +65,36 @@ pub async fn execute_statement<K, R>(
 ) -> EngineResult<Vec<QueryResult>>
 where
     K: Kernel,
-    R: RowCodec<K::Transaction> + MaybeSend + MaybeSync,
+    R: RowCodec + MaybeSend + MaybeSync,
 {
-    let read_only = is_read_only(&statements);
+    if is_read_only(&statements) {
+        let transaction = engine.kernel.read_transaction().await?;
+        let mut catalog = None;
+        let mut results = Vec::with_capacity(statements.len());
+        for statement in statements {
+            let query::Statement::Query(Query::Select(select)) = statement else {
+                unreachable!("is_read_only matched non-SELECT statement");
+            };
+            let result = execution_stage(|| {
+                select_rows(
+                    &transaction,
+                    engine.reconciler.as_ref(),
+                    select,
+                    &mut catalog,
+                )
+            })
+            .await;
+            if transaction.read_limit_exceeded() {
+                return Err(EngineError::LimitExceeded);
+            }
+            results.push(result?);
+        }
+        return Ok(results);
+    }
     let mut transaction = engine.transaction().await?;
     match transaction.execute(statements).await {
         Ok(results) => {
-            if read_only {
-                transaction.rollback().await?;
-            } else {
-                transaction.commit().await?;
-            }
+            transaction.commit().await?;
             Ok(results)
         }
         Err(error) => {
@@ -87,14 +106,14 @@ where
 
 pub async fn execute_in_transaction<K, R>(
     engine: &Engine<K, R>,
-    transaction: &mut K::Transaction,
+    transaction: &mut K::WriteTransaction,
     statements: Vec<query::Statement>,
     changes: &mut Vec<Change>,
     catalog: &mut Option<CatalogSnapshot>,
 ) -> EngineResult<Vec<QueryResult>>
 where
     K: Kernel,
-    R: RowCodec<K::Transaction> + MaybeSend + MaybeSync,
+    R: RowCodec + MaybeSend + MaybeSync,
 {
     let read_only = is_read_only(&statements);
     if !read_only {
@@ -143,8 +162,8 @@ async fn execute_query<T, R>(
     catalog: &mut Option<CatalogSnapshot>,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     let target = match &query {
         Query::Insert(insert) => Some(&insert.table),
@@ -195,8 +214,8 @@ async fn execute_ddl<T, R>(
     ddl: DataDefinition,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     match &ddl {
         DataDefinition::CreateTable { .. }
@@ -230,8 +249,8 @@ async fn execute_table_ddl<T, R>(
     ddl: DataDefinition,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     let name = match &ddl {
         DataDefinition::CreateTable { schema, .. }
@@ -341,8 +360,8 @@ async fn execute_index_ddl<T, R>(
     ddl: DataDefinition,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     match ddl {
         DataDefinition::CreateIndex {
@@ -415,8 +434,8 @@ async fn create_unresolved_index<T, R>(
     if_not_exists: bool,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     if index_schema(transaction, codec, &index_name, None)
         .await?
@@ -455,8 +474,8 @@ async fn unresolved_index_columns<T, R>(
     names: &[String],
 ) -> EngineResult<Vec<u32>>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: ReadTransaction,
+    R: RowCodec,
 {
     let schema = table_schema(transaction, codec, table_name).await?;
     names
@@ -482,8 +501,8 @@ async fn alter_table<T, R>(
     if_exists: bool,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     let table = match lookup_table_name(transaction, codec, &table_name).await {
         Ok(table) => table,
@@ -538,8 +557,8 @@ async fn drop_table_contents<T, R>(
     table_id: Uuid,
 ) -> EngineResult<()>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     let rows = {
         let rows = codec.scan_rows(transaction, table, None);
@@ -667,8 +686,8 @@ async fn drop_index<T, R>(
     if_exists: bool,
 ) -> EngineResult<()>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     let Some((id, index)) = index_schema(transaction, codec, name, None).await? else {
         return if if_exists {
@@ -733,8 +752,8 @@ async fn create_index<T, R>(
     schema: schema::IndexSchema,
 ) -> EngineResult<()>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     let table_schema = table_schema(transaction, codec, &schema.table_name).await?;
     if index_schema(transaction, codec, &schema.name, None)
@@ -841,8 +860,8 @@ async fn create_table<T, R>(
     mut indexes: Vec<IndexSchema>,
 ) -> EngineResult<()>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     table_schema
         .validate_primary_key()
@@ -929,7 +948,7 @@ where
     clippy::map_err_ignore,
     reason = "column position overflow has one stable error"
 )]
-async fn add_column<T: KernelTransaction, R: RowCodec<T>>(
+async fn add_column<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
     timestamp_provider: TimestampProvider,
@@ -962,7 +981,7 @@ async fn add_column<T: KernelTransaction, R: RowCodec<T>>(
     .await
 }
 
-async fn catalog_put<T: KernelTransaction, R: RowCodec<T>>(
+async fn catalog_put<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
     changes: &mut Vec<Change>,
@@ -989,7 +1008,7 @@ async fn catalog_put<T: KernelTransaction, R: RowCodec<T>>(
     .await
 }
 
-async fn catalog_delete<T: KernelTransaction, R: RowCodec<T>>(
+async fn catalog_delete<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
     changes: &mut Vec<Change>,
@@ -1016,8 +1035,8 @@ async fn insert_row<T, R>(
     insert: QueryInsert,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     let schema = table_schema(transaction, reconciler, &insert.table).await?;
     let row = materialize_insert(&schema, insert.row, timestamp_provider)?;
@@ -1043,8 +1062,8 @@ async fn insert_materialized_row<T, R>(
     returning: Option<Vec<String>>,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     validate_row(schema, &row_value)?;
     transaction.check_read_row(&row_value)?;
@@ -1127,8 +1146,8 @@ async fn row_is_deleted<T, R>(
     row: Uuid,
 ) -> EngineResult<bool>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: ReadTransaction,
+    R: RowCodec,
 {
     reconciler.row_is_deleted(transaction, table, &row).await
 }
@@ -1145,8 +1164,8 @@ async fn insert_values<T, R>(
     insert: QueryInsertValues,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     let mut insert = insert;
     if let Some((_, assignments)) = &mut insert.on_conflict_do_update {
@@ -1350,8 +1369,8 @@ async fn update_rows<T, R>(
     update: QueryUpdate,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     if !update.from.joins.is_empty() {
         return Err(EngineError::Unsupported("UPDATE JOIN"));
@@ -1452,8 +1471,8 @@ async fn delete_rows<T, R>(
     delete: QueryDelete,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     if !delete.from.joins.is_empty() {
         return Err(EngineError::Unsupported("DELETE JOIN"));
@@ -1516,8 +1535,8 @@ pub async fn row_conflicts<T, R>(
     catalog: &mut Option<CatalogSnapshot>,
 ) -> EngineResult<Vec<String>>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: ReadTransaction,
+    R: RowCodec,
 {
     Ok(
         row_conflicts_batch(transaction, reconciler, table_name, from_ref(key), catalog)
@@ -1535,8 +1554,8 @@ pub async fn row_conflicts_batch<T, R>(
     catalog: &mut Option<CatalogSnapshot>,
 ) -> EngineResult<Vec<Vec<String>>>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: ReadTransaction,
+    R: RowCodec,
 {
     if keys.is_empty() {
         return Ok(Vec::new());
@@ -1583,8 +1602,8 @@ pub async fn row_conflict_values<T, R>(
     key: &Row,
 ) -> EngineResult<Vec<(String, Vec<Value>)>>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: ReadTransaction,
+    R: RowCodec,
 {
     let table = lookup_table_name(transaction, reconciler, table_name).await?;
     let schema = table_schema(transaction, reconciler, table_name).await?;
@@ -1615,8 +1634,8 @@ pub async fn resolve_row<T, R>(
     values: Vec<(String, Value)>,
 ) -> EngineResult<()>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: WriteTransaction,
+    R: RowCodec,
 {
     if values.is_empty() {
         return Err(EngineError::InvalidQuery(
@@ -1686,8 +1705,8 @@ async fn matching_rows<T, R>(
     predicate: Option<&QueryExpr>,
 ) -> EngineResult<Vec<(Uuid, Row)>>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: ReadTransaction,
+    R: RowCodec,
 {
     let table = lookup_table_name(transaction, reconciler, table_name).await?;
     let stream = reconciler.scan_rows(transaction, &table, None);
@@ -1777,8 +1796,8 @@ async fn select_rows<T, R>(
     catalog: &mut Option<CatalogSnapshot>,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: ReadTransaction,
+    R: RowCodec,
 {
     let mut select = select;
     for join in &mut select.from.joins {
@@ -2147,8 +2166,8 @@ async fn select_join_rows<T, R>(
     select: QuerySelect,
 ) -> EngineResult<QueryResult>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: ReadTransaction,
+    R: RowCodec,
 {
     if select.from.joins.len() != 1 || !select.aggregates.is_empty() || select.distinct {
         return Err(EngineError::Unsupported("complex SELECT JOIN"));
@@ -2340,8 +2359,8 @@ async fn resolve_assignment_value<T, R>(
     value: &mut QueryExprValue,
 ) -> EngineResult<()>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: ReadTransaction,
+    R: RowCodec,
 {
     let QueryExprValue::ScalarSubquery(select) = &*value else {
         return Ok(());
@@ -2362,8 +2381,8 @@ async fn scalar_subquery_value<T, R>(
     select: Box<QuerySelect>,
 ) -> EngineResult<Value>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: ReadTransaction,
+    R: RowCodec,
 {
     let result = Box::pin(select_rows(transaction, reconciler, *select, &mut None)).await?;
     if result.columns.len() != 1 {
@@ -2402,8 +2421,8 @@ async fn resolve_subqueries<T, R>(
     expr: QueryExpr,
 ) -> EngineResult<QueryExpr>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: ReadTransaction,
+    R: RowCodec,
 {
     Ok(match expr {
         QueryExpr::Value(QueryExprValue::ScalarSubquery(select)) => {
@@ -2505,8 +2524,8 @@ async fn in_subquery_values<T, R>(
     select: &QuerySelect,
 ) -> EngineResult<Vec<Value>>
 where
-    T: KernelTransaction,
-    R: RowCodec<T>,
+    T: ReadTransaction,
+    R: RowCodec,
 {
     if !select.from.joins.is_empty()
         || select.projection.len() != 1
@@ -2682,7 +2701,7 @@ fn compare_expr(
     ))
 }
 
-pub async fn table_schema<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn table_schema<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     reconciler: &R,
     name: &str,
@@ -2790,7 +2809,7 @@ pub fn validate_row(schema: &TableSchema, row: &Row) -> EngineResult<()> {
     Ok(())
 }
 
-async fn key_row_id<T: KernelTransaction, R: RowCodec<T>>(
+async fn key_row_id<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     schema: &TableSchema,

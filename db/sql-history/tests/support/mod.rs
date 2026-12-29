@@ -4,8 +4,8 @@ use alloc::{boxed::Box, vec::Vec};
 use core::future::ready;
 
 use engine::{
-    DocumentChangeId as SyncChangeId, EngineError, EngineResult, KernelTransaction, RowCodec,
-    RowReconciler as SyncRowCodec, Uuid,
+    DocumentChangeId as SyncChangeId, EngineError, EngineResult, ReadTransaction, RowCodec,
+    RowReconciler as SyncRowCodec, Uuid, WriteTransaction,
 };
 use futures::{
     StreamExt,
@@ -19,16 +19,29 @@ fn decode(bytes: &[u8]) -> EngineResult<Row> {
     postcard::from_bytes(bytes).map_err(EngineError::custom)
 }
 
-impl<T: KernelTransaction> RowCodec<T> for TestCodec {
-    async fn ensure_table(&self, transaction: &mut T, table: &str) -> EngineResult<()> {
+impl RowCodec for TestCodec {
+    async fn ensure_table<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+    ) -> EngineResult<()> {
         transaction.ensure_table(table).await
     }
 
-    async fn drop_table(&self, transaction: &mut T, table: &str) -> EngineResult<()> {
+    async fn drop_table<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+    ) -> EngineResult<()> {
         transaction.drop_table(table).await
     }
 
-    async fn get_row(&self, transaction: &T, table: &str, row: &Uuid) -> EngineResult<Option<Row>> {
+    async fn get_row<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+        row: &Uuid,
+    ) -> EngineResult<Option<Row>> {
         transaction
             .get_bytes(table, row.as_bytes())
             .await?
@@ -36,7 +49,7 @@ impl<T: KernelTransaction> RowCodec<T> for TestCodec {
             .transpose()
     }
 
-    fn scan_rows<'a>(
+    fn scan_rows<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
@@ -51,7 +64,7 @@ impl<T: KernelTransaction> RowCodec<T> for TestCodec {
         })
     }
 
-    async fn put_row(
+    async fn put_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
@@ -67,7 +80,7 @@ impl<T: KernelTransaction> RowCodec<T> for TestCodec {
             .await
     }
 
-    async fn remove_row(
+    async fn remove_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
@@ -80,7 +93,7 @@ impl<T: KernelTransaction> RowCodec<T> for TestCodec {
             .transpose()
     }
 
-    fn encode_row(
+    fn encode_row<T: ReadTransaction>(
         &self,
         _transaction: &T,
         _table: &str,
@@ -91,7 +104,7 @@ impl<T: KernelTransaction> RowCodec<T> for TestCodec {
         ready(postcard::to_allocvec(value).map_err(EngineError::custom))
     }
 
-    fn conflicted_columns(
+    fn conflicted_columns<T: ReadTransaction>(
         &self,
         _transaction: &T,
         _table: &str,
@@ -102,7 +115,7 @@ impl<T: KernelTransaction> RowCodec<T> for TestCodec {
         ready(Ok(Vec::new()))
     }
 
-    fn conflict_values(
+    fn conflict_values<T: ReadTransaction>(
         &self,
         _transaction: &T,
         _table: &str,
@@ -111,7 +124,7 @@ impl<T: KernelTransaction> RowCodec<T> for TestCodec {
         ready(Ok(Vec::new()))
     }
 
-    async fn encode_resolution(
+    async fn encode_resolution<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -123,7 +136,7 @@ impl<T: KernelTransaction> RowCodec<T> for TestCodec {
             .await
     }
 
-    async fn merge_row(
+    async fn merge_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
@@ -136,7 +149,7 @@ impl<T: KernelTransaction> RowCodec<T> for TestCodec {
         Ok(Some(decoded))
     }
 
-    async fn delete_row(
+    async fn delete_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
@@ -145,7 +158,7 @@ impl<T: KernelTransaction> RowCodec<T> for TestCodec {
         self.remove_row(transaction, table, row).await
     }
 
-    fn row_is_deleted(
+    fn row_is_deleted<T: ReadTransaction>(
         &self,
         _transaction: &T,
         _table: &str,
@@ -155,8 +168,8 @@ impl<T: KernelTransaction> RowCodec<T> for TestCodec {
     }
 }
 
-impl<T: KernelTransaction> SyncRowCodec<T> for TestCodec {
-    fn row_ids<'a>(
+impl SyncRowCodec for TestCodec {
+    fn row_ids<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
@@ -174,7 +187,7 @@ impl<T: KernelTransaction> SyncRowCodec<T> for TestCodec {
         })
     }
 
-    async fn export_state(
+    async fn export_state<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
@@ -188,7 +201,7 @@ impl<T: KernelTransaction> SyncRowCodec<T> for TestCodec {
         Ok(state)
     }
 
-    async fn merge_state(
+    async fn merge_state<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
@@ -198,7 +211,7 @@ impl<T: KernelTransaction> SyncRowCodec<T> for TestCodec {
         self.merge_row(transaction, table, row, state).await
     }
 
-    fn export_metadata(
+    fn export_metadata<T: ReadTransaction>(
         &self,
         _transaction: &T,
         _table: &str,
@@ -207,7 +220,7 @@ impl<T: KernelTransaction> SyncRowCodec<T> for TestCodec {
         ready(Ok(Vec::new()))
     }
 
-    fn merge_metadata(
+    fn merge_metadata<T: WriteTransaction>(
         &self,
         _transaction: &mut T,
         _table: &str,
@@ -217,7 +230,7 @@ impl<T: KernelTransaction> SyncRowCodec<T> for TestCodec {
         ready(Ok(()))
     }
 
-    fn change_inventory(
+    fn change_inventory<T: ReadTransaction>(
         &self,
         _transaction: &T,
         _table: &str,
@@ -227,7 +240,7 @@ impl<T: KernelTransaction> SyncRowCodec<T> for TestCodec {
         ready(Ok(Vec::new()))
     }
 
-    async fn export_change(
+    async fn export_change<T: ReadTransaction>(
         &self,
         transaction: &T,
         _table: &str,
@@ -245,7 +258,7 @@ impl<T: KernelTransaction> SyncRowCodec<T> for TestCodec {
         Ok(payload)
     }
 
-    fn apply_change(
+    fn apply_change<T: WriteTransaction>(
         &self,
         _transaction: &mut T,
         _table: &str,

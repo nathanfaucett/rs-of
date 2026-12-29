@@ -133,7 +133,7 @@ async fn restore<K, R, T, Q>(
 ) -> Result<(), SyncError<T::Error>>
 where
     K: Kernel,
-    R: SyncRowCodec<K::Transaction>,
+    R: SyncRowCodec,
     T: SyncTransport + MaybeSend,
     T::Error: Display + MaybeSend,
     Q: FnOnce() -> Result<(), String> + MaybeSend,

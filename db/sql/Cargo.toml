@@ -49,6 +49,7 @@ redb = [
 ]
 indexeddb = [
     "dep:platform",
+    "dep:btree",
     "dep:engine",
     "dep:engine-indexeddb",
     "dep:engine-automerge",

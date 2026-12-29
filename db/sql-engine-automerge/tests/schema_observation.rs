@@ -1,4 +1,4 @@
-use engine::{Engine, InMemoryKernel, Kernel, KernelTransaction, RowCodec};
+use engine::{Engine, InMemoryKernel, Kernel, RowCodec, WriteTransaction};
 use engine_automerge::AutomergeRowCodec;
 use futures::executor::block_on;
 use uuid::Uuid;
@@ -28,7 +28,7 @@ fn table_names_preserve_live_identities_order_and_fresh_transactions() {
         ]
         .map(|id| Uuid::parse_str(id).expect("catalog UUIDv7"));
         let mut transaction = kernel
-            .transaction()
+            .write_transaction()
             .await
             .expect("catalog fixture transaction");
         codec
@@ -65,7 +65,7 @@ fn table_names_preserve_live_identities_order_and_fresh_transactions() {
         );
 
         let mut transaction = kernel
-            .transaction()
+            .write_transaction()
             .await
             .expect("later catalog transaction");
         for id in [ids[0], ids[2]] {
@@ -117,7 +117,7 @@ fn table_names_reject_fresh_malformed_live_and_deleted_raw_rows() {
             let id = Uuid::parse_str("018f0f8e-7b6d-7c4a-8f12-000000000200")
                 .expect("malformed catalog row UUIDv7");
             let mut transaction = kernel
-                .transaction()
+                .write_transaction()
                 .await
                 .expect("malformed catalog transaction");
             codec
@@ -252,7 +252,7 @@ fn bulk_schema_observation_uses_largest_table_identity_and_checks_index_column_i
         let table_id =
             Uuid::parse_str("ffffffff-ffff-7fff-bfff-fffffffffff0").expect("larger UUIDv7");
         let mut transaction = kernel
-            .transaction()
+            .write_transaction()
             .await
             .expect("new definition transaction");
         codec
@@ -343,7 +343,7 @@ fn bulk_schema_observation_uses_largest_table_identity_and_checks_index_column_i
             .expect("index field reference");
         row.values[3] = Value::Uuid(Uuid::nil());
         let mut transaction = kernel
-            .transaction()
+            .write_transaction()
             .await
             .expect("inactive reference transaction");
         codec
@@ -445,7 +445,7 @@ fn bulk_schema_discovery_filters_by_winning_index_table_not_losing_definition() 
             .clone();
         winner.values[0] = Value::from("shared_name");
         let mut transaction = kernel
-            .transaction()
+            .write_transaction()
             .await
             .expect("winning definition transaction");
         AutomergeRowCodec::new()
@@ -519,7 +519,7 @@ fn bulk_schema_observation_rejects_current_malformed_unrelated_catalogs() {
                 .await
                 .expect("earlier valid observation");
             let mut transaction = kernel
-                .transaction()
+                .write_transaction()
                 .await
                 .expect("malformed fixture transaction");
             AutomergeRowCodec::new()

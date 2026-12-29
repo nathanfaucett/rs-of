@@ -407,9 +407,8 @@ impl Database {
     }
 
     /// Creates the sync-owned lifecycle for committed changes, including remote apply.
-    /// `ChangeSubscription::events` returns a stream of committed changes.
+    /// Use `ChangeSubscription::changed`, `pending`, and `acknowledge` to observe committed changes.
     /// Merge with a KV subscription to reconcile both stores in one callback.
-    /// Dropping the stream cancels its in-flight work.
     ///
     /// # Errors
     ///

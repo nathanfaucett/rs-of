@@ -3,14 +3,12 @@ use alloc::vec::Vec;
 
 use core::{future::ready, ops::Bound};
 
+use futures::Stream;
 use platform::{MaybeSend, MaybeSync};
 
-use futures::Stream;
-
-#[cfg(feature = "std")]
 use crate::EngineResult;
 
-pub trait KernelTransaction: MaybeSend + MaybeSync {
+pub trait ReadTransaction: MaybeSend + MaybeSync {
     /// Sets a cumulative budget before owned native read materialization. Unsupported backends fail closed.
     ///
     /// # Errors
@@ -33,9 +31,6 @@ pub trait KernelTransaction: MaybeSend + MaybeSync {
         false
     }
 
-    fn ensure_table(&mut self, table: &str) -> impl Future<Output = EngineResult<()>> + MaybeSend;
-    fn drop_table(&mut self, table: &str) -> impl Future<Output = EngineResult<()>> + MaybeSend;
-
     /// Reads never create storage; a missing logical table reads as empty.
     fn get_bytes(
         &self,
@@ -53,6 +48,12 @@ pub trait KernelTransaction: MaybeSend + MaybeSync {
         table: &'a str,
         range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
     ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + MaybeSend + 'a;
+}
+
+pub trait WriteTransaction: ReadTransaction {
+    fn ensure_table(&mut self, table: &str) -> impl Future<Output = EngineResult<()>> + MaybeSend;
+    fn drop_table(&mut self, table: &str) -> impl Future<Output = EngineResult<()>> + MaybeSend;
+
     fn put_bytes(
         &mut self,
         table: &str,
@@ -86,7 +87,8 @@ pub trait KernelTransaction: MaybeSend + MaybeSync {
 }
 
 pub trait Kernel: MaybeSend + MaybeSync {
-    type Transaction: KernelTransaction;
+    type ReadTransaction: ReadTransaction;
+    type WriteTransaction: WriteTransaction;
 
     /// Unsupported backends require caller-driven broad reconciliation.
     #[cfg(feature = "std")]
@@ -94,5 +96,10 @@ pub trait Kernel: MaybeSend + MaybeSync {
         None
     }
 
-    fn transaction(&self) -> impl Future<Output = EngineResult<Self::Transaction>> + MaybeSend;
+    fn read_transaction(
+        &self,
+    ) -> impl Future<Output = EngineResult<Self::ReadTransaction>> + MaybeSend;
+    fn write_transaction(
+        &self,
+    ) -> impl Future<Output = EngineResult<Self::WriteTransaction>> + MaybeSend;
 }

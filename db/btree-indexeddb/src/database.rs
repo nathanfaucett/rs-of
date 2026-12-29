@@ -12,7 +12,7 @@ use js_sys::{Array, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 
-use crate::platform;
+use crate::{ReadTransaction, platform};
 
 pub(crate) type Table = BTreeMap<Vec<u8>, Vec<u8>>;
 
@@ -71,6 +71,10 @@ impl Database {
 
     pub fn subscribe_changes(&self) -> ChangeSubscription {
         self.changes.subscribe()
+    }
+
+    pub fn read_transaction(&self) -> ReadTransaction {
+        ReadTransaction::new(self.clone())
     }
 
     /// Shares this runtime's signal for durable commits to this database.
@@ -153,31 +157,57 @@ impl Database {
         revision: u64,
         tables: Array,
         records: Array,
-        invalidations: Vec<StorageInvalidation>,
+        emit_table_invalidations: bool,
     ) -> BTreeResult<()> {
-        let promise = platform::commit(&self.handle.0, &revision.to_string(), &tables, &records)
-            .map_err(error)?;
+        let promise = platform::commit(
+            &self.handle.0,
+            &revision.to_string(),
+            &tables,
+            &records,
+            emit_table_invalidations,
+        )
+        .map_err(error)?;
         let (sender, receiver) = oneshot::channel();
         let database = self.clone();
         // An issued commit must publish its invalidations even if the caller drops it.
         spawn_local(async move {
-            let result = JsFuture::from(promise).await.map_err(error);
-            if result.is_ok() {
-                database.changes.committed_with(invalidations);
+            let result = JsFuture::from(promise)
+                .await
+                .map_err(error)
+                .and_then(|value| decode_invalidations(&value));
+            if let Ok(invalidations) = &result
+                && !invalidations.is_empty()
+            {
+                database.changes.committed_with(invalidations.clone());
             }
             let _ = sender.send(result.map(|_| ()));
         });
         receiver.await.map_err(|_| BTreeError::CommitFailed)?
     }
+}
 
-    pub(crate) async fn has_table(&self, name: &str, revision: u64) -> BTreeResult<bool> {
-        let value = JsFuture::from(
-            platform::has_table(&self.handle.0, name, &revision.to_string()).map_err(error)?,
-        )
-        .await
-        .map_err(error)?;
-        Ok(value.as_bool() == Some(true))
+fn decode_invalidations(value: &JsValue) -> BTreeResult<Vec<StorageInvalidation>> {
+    let pair = Array::from(value);
+    let changed_tables = Array::from(&pair.get(0));
+    let changed_records = Array::from(&pair.get(1));
+    let mut invalidations =
+        Vec::with_capacity((changed_tables.length() + changed_records.length()) as usize);
+    for table in changed_tables.iter() {
+        let name = table
+            .as_string()
+            .ok_or_else(|| BTreeError::custom("Invalid IndexedDB table invalidation"))?;
+        invalidations.push(StorageInvalidation::Table(name));
     }
+    for record in changed_records.iter() {
+        let entry = Array::from(&record);
+        let table = entry
+            .get(0)
+            .as_string()
+            .ok_or_else(|| BTreeError::custom("Invalid IndexedDB record table invalidation"))?;
+        let key = bytes(entry.get(1))?;
+        invalidations.push(StorageInvalidation::Key { table, key });
+    }
+    Ok(invalidations)
 }
 
 fn bytes(value: JsValue) -> BTreeResult<Vec<u8>> {

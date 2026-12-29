@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 use crate::{
-    EngineResult, KernelTransaction, RowCodec,
+    EngineResult, RowCodec, WriteTransaction,
     index::update_row,
     schema::{active_user_row, catalog_table_for_storage, columns},
 };
@@ -33,7 +33,7 @@ pub enum ChangeKey {
     Row { table: String, row: Uuid },
 }
 
-pub async fn apply_local_change<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn apply_local_change<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
     changes: &mut Vec<Change>,
@@ -44,7 +44,7 @@ pub async fn apply_local_change<T: KernelTransaction, R: RowCodec<T>>(
     Ok(())
 }
 
-pub async fn materialize_change<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn materialize_change<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
     change: &Change,

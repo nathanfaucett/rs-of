@@ -22,7 +22,7 @@ impl<K, R> fmt::Debug for EngineExecutor<K, R> {
 impl<K, R> QueryExecutor for EngineExecutor<K, R>
 where
     K: Kernel + 'static,
-    R: RowCodec<K::Transaction> + Send + Sync + 'static,
+    R: RowCodec + Send + Sync + 'static,
 {
     async fn schema(
         &self,
@@ -101,12 +101,12 @@ where
 struct EngineQueryTransaction<K, R>(EngineTransaction<K, R>)
 where
     K: Kernel,
-    R: RowCodec<K::Transaction> + Send + Sync;
+    R: RowCodec + Send + Sync;
 
 impl<K, R> QueryTransaction for EngineQueryTransaction<K, R>
 where
     K: Kernel + 'static,
-    R: RowCodec<K::Transaction> + Send + Sync + 'static,
+    R: RowCodec + Send + Sync + 'static,
 {
     fn row_conflicts<'a>(
         &'a mut self,

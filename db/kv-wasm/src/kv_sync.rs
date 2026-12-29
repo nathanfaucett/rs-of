@@ -1,8 +1,9 @@
 use core::{future::ready, time::Duration};
+use std::collections::VecDeque;
 
-use futures_util::{FutureExt, StreamExt};
+use futures_util::FutureExt;
 use ofdb_kv::{Database, SyncConfig, SyncError, SyncRole, SyncTransport};
-use ofdb_sync::{ChangeEvent, ChangeSubscription};
+use ofdb_sync::{ChangeSubscription, StorageInvalidation};
 use wasm_bindgen::prelude::*;
 
 use crate::frame::{FrameError, check_active, receive_bytes, send_bytes};
@@ -94,66 +95,72 @@ pub async fn exchange_history(
         })
 }
 
-async fn next_change(
-    subscription: &mut ChangeSubscription,
-    active: &js_sys::Function,
-) -> Option<ChangeEvent> {
-    let mut stream = subscription.events();
-    let next = stream.next();
-    futures_util::pin_mut!(next);
-    while check_active(active) {
-        match next.as_mut().now_or_never() {
-            Some(event) => return event,
-            None => platform::sleep(Duration::ZERO).await,
-        }
-    }
-    None
-}
-
 /// A wakeup identifying a key to reread after a local commit.
 #[wasm_bindgen]
 #[derive(Clone)]
 pub struct JsChangeEvent {
-    inner: ChangeEvent,
+    table: String,
+    key: Vec<u8>,
+    generation: u64,
 }
 
 #[wasm_bindgen]
 impl JsChangeEvent {
     #[wasm_bindgen(getter)]
     pub fn table(&self) -> String {
-        self.inner.key.table.clone()
+        self.table.clone()
     }
 
     #[wasm_bindgen(getter)]
     pub fn key(&self) -> Vec<u8> {
-        self.inner.key.key.clone()
+        self.key.clone()
     }
 
     #[wasm_bindgen(getter)]
     pub fn generation(&self) -> u64 {
-        self.inner.generation
-    }
-}
-
-impl From<ChangeEvent> for JsChangeEvent {
-    fn from(inner: ChangeEvent) -> Self {
-        Self { inner }
+        self.generation
     }
 }
 
 /// Committed-change observation for caller-owned synchronization.
 #[wasm_bindgen]
 pub struct KvChangeSubscription {
-    inner: ChangeSubscription,
-    cached_event: std::sync::Mutex<Option<JsChangeEvent>>,
+    inner: Option<ChangeSubscription>,
+    queued: VecDeque<JsChangeEvent>,
 }
 
 impl KvChangeSubscription {
-    pub(crate) fn new(inner: ChangeSubscription) -> Self {
+    pub(crate) fn new(mut inner: ChangeSubscription) -> Self {
+        let initial = inner.pending();
+        inner.acknowledge(&initial);
         Self {
-            inner,
-            cached_event: std::sync::Mutex::new(None),
+            inner: Some(inner),
+            queued: VecDeque::new(),
         }
+    }
+
+    fn drain_pending(&mut self) {
+        let Some(inner) = self.inner.as_mut() else {
+            return;
+        };
+        let work = inner.pending();
+        if work.invalidations().is_empty() {
+            return;
+        }
+        let generation = work.revision();
+        for invalidation in work.invalidations() {
+            let (table, key) = match invalidation {
+                StorageInvalidation::All => (String::new(), Vec::new()),
+                StorageInvalidation::Table(table) => (table.clone(), Vec::new()),
+                StorageInvalidation::Key { table, key } => (table.clone(), key.clone()),
+            };
+            self.queued.push_back(JsChangeEvent {
+                table,
+                key,
+                generation,
+            });
+        }
+        inner.acknowledge(&work);
     }
 }
 
@@ -162,48 +169,44 @@ impl KvChangeSubscription {
     /// Returns the next committed event currently available, or `null` when none is ready.
     #[wasm_bindgen(js_name = nextEvent)]
     pub async fn next_event(&mut self) -> Option<JsChangeEvent> {
-        if let Ok(mut cached) = self.cached_event.lock()
-            && let Some(event) = cached.take()
-        {
-            return Some(event);
-        }
-        let mut stream = self.inner.events();
-        let next = stream.next();
-        futures_util::pin_mut!(next);
-        next.as_mut()
-            .now_or_never()
-            .flatten()
-            .map(JsChangeEvent::from)
+        self.drain_pending();
+        self.queued.pop_front()
     }
 
-    /// Waits for a committed event and caches it for `next_event`.
+    /// Waits for a committed event and queues it for `nextEvent`.
     #[wasm_bindgen(js_name = waitForChanges)]
     pub async fn wait_for_changes(&mut self, active: js_sys::Function) -> bool {
-        if !check_active(&active) {
-            return false;
-        }
-        if self
-            .cached_event
-            .lock()
-            .is_ok_and(|cached| cached.is_some())
-        {
-            return true;
-        }
-        match next_change(&mut self.inner, &active).await {
-            Some(event) => {
-                if let Ok(mut cached) = self.cached_event.lock() {
-                    *cached = Some(JsChangeEvent::from(event));
-                }
-                true
+        while check_active(&active) {
+            self.drain_pending();
+            if !self.queued.is_empty() {
+                return true;
             }
-            None => false,
+            let Some(inner) = self.inner.as_mut() else {
+                return false;
+            };
+            let changed = inner.changed();
+            futures_util::pin_mut!(changed);
+            while check_active(&active) {
+                match changed.as_mut().now_or_never() {
+                    Some(true) => break,
+                    Some(false) => return false,
+                    None => platform::sleep(Duration::ZERO).await,
+                }
+            }
         }
+        false
     }
 
     /// Combines committed-change observation for several stores.
-    pub fn merge(&mut self, other: KvChangeSubscription) {
-        let other_inner = other.inner;
-        let self_inner = std::mem::replace(&mut self.inner, other_inner.clone());
-        self.inner = self_inner.merge(other_inner);
+    pub fn merge(&mut self, mut other: KvChangeSubscription) {
+        self.drain_pending();
+        other.drain_pending();
+        self.queued.extend(other.queued);
+        self.inner = match (self.inner.take(), other.inner.take()) {
+            (Some(left), Some(right)) => Some(left.merge(right)),
+            (Some(left), None) => Some(left),
+            (None, Some(right)) => Some(right),
+            (None, None) => None,
+        };
     }
 }

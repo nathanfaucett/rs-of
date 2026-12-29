@@ -22,17 +22,17 @@ use thiserror::Error;
 
 use query::{QueryParams, QueryResult, Statement, TranslateError, Translator};
 
+#[cfg(feature = "std")]
+use crate::{DocumentChangeId, Uuid, document::RowReconciler};
 use crate::{
-    DocumentChangeId, Uuid,
     codec::RowCodec,
-    document::RowReconciler,
     executor::{
         execute_in_transaction, execute_statement, resolve_row as resolve_conflicted_row,
         row_conflict_values as conflicted_row_values, row_conflicts as conflicted_row_columns,
         row_conflicts_batch as conflicted_rows_columns, table_schema,
     },
     index::lookup as index_lookup,
-    kernel::{Kernel, KernelTransaction},
+    kernel::{Kernel, ReadTransaction, WriteTransaction},
     schema::{CatalogSnapshot, index_schema, observe_schema},
 };
 
@@ -159,10 +159,10 @@ impl<K, R> Engine<K, R> {
 pub struct EngineTransaction<K, R>
 where
     K: Kernel,
-    R: RowCodec<K::Transaction> + MaybeSend + MaybeSync,
+    R: RowCodec + MaybeSend + MaybeSync,
 {
     engine: Engine<K, R>,
-    transaction: Option<K::Transaction>,
+    transaction: Option<K::WriteTransaction>,
     changes: Vec<crate::Change>,
     catalog: Option<CatalogSnapshot>,
     failed: bool,
@@ -171,7 +171,7 @@ where
 impl<K, R> EngineTransaction<K, R>
 where
     K: Kernel,
-    R: RowCodec<K::Transaction> + MaybeSend + MaybeSync,
+    R: RowCodec + MaybeSend + MaybeSync,
 {
     /// Configures one cumulative native read budget.
     ///
@@ -342,7 +342,7 @@ where
 impl<K, R> Engine<K, R>
 where
     K: Kernel,
-    R: RowCodec<K::Transaction> + MaybeSend + MaybeSync,
+    R: RowCodec + MaybeSend + MaybeSync,
 {
     #[cfg(feature = "std")]
     #[must_use]
@@ -356,7 +356,7 @@ where
         &self.change_signal
     }
 
-    /// Starts an engine transaction.
+    /// Starts an engine write transaction.
     ///
     /// # Errors
     ///
@@ -364,7 +364,7 @@ where
     pub async fn transaction(&self) -> EngineResult<EngineTransaction<K, R>> {
         Ok(EngineTransaction {
             engine: self.clone(),
-            transaction: Some(self.kernel.transaction().await?),
+            transaction: Some(self.kernel.write_transaction().await?),
             changes: Vec::new(),
             catalog: None,
             failed: false,
@@ -385,10 +385,8 @@ where
         tables: &[&str],
         indices: Option<&[&str]>,
     ) -> EngineResult<SchemaObservation> {
-        let transaction = self.kernel.transaction().await?;
-        let result = observe_schema(&transaction, self.reconciler.as_ref(), tables, indices).await;
-        transaction.rollback().await?;
-        result
+        let transaction = self.kernel.read_transaction().await?;
+        observe_schema(&transaction, self.reconciler.as_ref(), tables, indices).await
     }
 
     /// Reads one index definition.
@@ -397,9 +395,8 @@ where
     ///
     /// Returns an error for a missing index or storage failure.
     pub async fn index_schema(&self, name: &str) -> EngineResult<IndexSchema> {
-        let transaction = self.kernel.transaction().await?;
+        let transaction = self.kernel.read_transaction().await?;
         let schema = index_schema(&transaction, self.reconciler.as_ref(), name, None).await?;
-        transaction.rollback().await?;
         schema
             .map(|(_, schema)| schema)
             .ok_or(EngineError::InvalidQuery("Index not found"))
@@ -411,9 +408,8 @@ where
     ///
     /// Returns an error for an invalid index key or storage failure.
     pub async fn index_lookup(&self, name: &str, values: &Row) -> EngineResult<Option<Row>> {
-        let transaction = self.kernel.transaction().await?;
+        let transaction = self.kernel.read_transaction().await?;
         let row = index_lookup(&transaction, self.reconciler.as_ref(), name, values).await?;
-        transaction.rollback().await?;
         Ok(row.map(|(_, row)| row))
     }
 
@@ -423,10 +419,8 @@ where
     ///
     /// Returns an error for a missing table or storage failure.
     pub async fn table_schema(&self, name: &str) -> EngineResult<TableSchema> {
-        let transaction = self.kernel.transaction().await?;
-        let schema = table_schema(&transaction, self.reconciler.as_ref(), name).await?;
-        transaction.rollback().await?;
-        Ok(schema)
+        let transaction = self.kernel.read_transaction().await?;
+        table_schema(&transaction, self.reconciler.as_ref(), name).await
     }
 
     /// Creates a table.
@@ -550,10 +544,10 @@ where
     ) -> EngineResult<()>
     where
         K: Kernel,
-        R: RowReconciler<K::Transaction> + MaybeSend + MaybeSync,
+        R: RowReconciler + MaybeSend + MaybeSync,
     {
         crate::validate_row_id(table, &row)?;
-        let mut transaction = self.kernel.transaction().await?;
+        let mut transaction = self.kernel.write_transaction().await?;
         let result = self
             .reconciler
             .apply_change(&mut transaction, table, row, change_id, payload)
@@ -574,17 +568,15 @@ where
     ///
     /// Returns an error for storage or catalog failure.
     pub async fn row_conflicts(&self, table_name: &str, key: &Row) -> EngineResult<Vec<String>> {
-        let transaction = self.kernel.transaction().await?;
-        let result = conflicted_row_columns(
+        let transaction = self.kernel.read_transaction().await?;
+        conflicted_row_columns(
             &transaction,
             self.reconciler.as_ref(),
             table_name,
             key,
             &mut None,
         )
-        .await?;
-        transaction.rollback().await?;
-        Ok(result)
+        .await
     }
 
     /// Inspects keys in input order using one fresh snapshot.
@@ -598,17 +590,15 @@ where
         table_name: &str,
         keys: &[Row],
     ) -> EngineResult<Vec<Vec<String>>> {
-        let transaction = self.kernel.transaction().await?;
-        let result = conflicted_rows_columns(
+        let transaction = self.kernel.read_transaction().await?;
+        conflicted_rows_columns(
             &transaction,
             self.reconciler.as_ref(),
             table_name,
             keys,
             &mut None,
         )
-        .await?;
-        transaction.rollback().await?;
-        Ok(result)
+        .await
     }
 
     /// Uses user primary-key values in table-column order, as in [`Engine::row_conflicts`].
@@ -621,11 +611,8 @@ where
         table_name: &str,
         key: &Row,
     ) -> EngineResult<Vec<(String, Vec<Value>)>> {
-        let transaction = self.kernel.transaction().await?;
-        let result =
-            conflicted_row_values(&transaction, self.reconciler.as_ref(), table_name, key).await?;
-        transaction.rollback().await?;
-        Ok(result)
+        let transaction = self.kernel.read_transaction().await?;
+        conflicted_row_values(&transaction, self.reconciler.as_ref(), table_name, key).await
     }
 
     /// Resolves a row by its user primary-key values in table-column order.
@@ -639,7 +626,7 @@ where
         key: &Row,
         values: Vec<(String, Value)>,
     ) -> EngineResult<()> {
-        let mut transaction = self.kernel.transaction().await?;
+        let mut transaction = self.kernel.write_transaction().await?;
         let result = resolve_conflicted_row(
             &mut transaction,
             self.reconciler.as_ref(),

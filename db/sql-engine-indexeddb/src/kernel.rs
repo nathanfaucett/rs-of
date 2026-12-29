@@ -1,8 +1,11 @@
+use core::future::ready;
 use std::ops::Bound;
 
 use btree::{BTreeError, ChangeSubscription};
-use btree_indexeddb::{Database, WriteTransaction};
-use engine::{EngineError, EngineResult, Kernel, KernelTransaction};
+use btree_indexeddb::{
+    Database, ReadTransaction as RawReadTransaction, WriteTransaction as RawWrite,
+};
+use engine::{EngineError, EngineResult, Kernel, ReadTransaction, WriteTransaction};
 use futures::{Stream, StreamExt};
 
 #[derive(Clone, Debug)]
@@ -33,34 +36,61 @@ impl IndexedDbKernel {
 }
 
 #[derive(Debug)]
+pub struct IndexedDbReadTransaction {
+    snapshot: RawReadTransaction,
+}
+
+#[derive(Debug)]
 pub struct IndexedDbTransaction {
-    staged: WriteTransaction,
+    staged: RawWrite,
 }
 
 impl Kernel for IndexedDbKernel {
-    type Transaction = IndexedDbTransaction;
+    type ReadTransaction = IndexedDbReadTransaction;
+    type WriteTransaction = IndexedDbTransaction;
 
     fn subscribe_changes(&self) -> Option<ChangeSubscription> {
         Some(self.database.subscribe_changes())
     }
 
-    async fn transaction(&self) -> EngineResult<Self::Transaction> {
-        WriteTransaction::begin(self.database.clone())
+    fn read_transaction(&self) -> impl Future<Output = EngineResult<Self::ReadTransaction>> {
+        ready(Ok(IndexedDbReadTransaction {
+            snapshot: self.database.read_transaction(),
+        }))
+    }
+
+    async fn write_transaction(&self) -> EngineResult<Self::WriteTransaction> {
+        RawWrite::begin(self.database.clone())
             .await
             .map(|staged| IndexedDbTransaction { staged })
             .map_err(storage_error)
     }
 }
 
-impl KernelTransaction for IndexedDbTransaction {
-    async fn ensure_table(&mut self, table: &str) -> EngineResult<()> {
-        self.staged.ensure_table(table).await.map_err(storage_error)
+impl ReadTransaction for IndexedDbReadTransaction {
+    async fn get_bytes(&self, table: &str, key: &[u8]) -> EngineResult<Option<Vec<u8>>> {
+        self.snapshot.get(table, key).await.map_err(storage_error)
     }
 
-    async fn drop_table(&mut self, table: &str) -> EngineResult<()> {
-        self.staged.drop_table(table).await.map_err(storage_error)
+    fn scan_bytes<'a>(
+        &'a self,
+        table: &'a str,
+    ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + 'a {
+        self.scan_bytes_range(table, (Bound::Unbounded, Bound::Unbounded))
     }
 
+    fn scan_bytes_range<'a>(
+        &'a self,
+        table: &'a str,
+        range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+    ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + 'a {
+        self.snapshot
+            .range(table, range)
+            .map(|row| row.map_err(storage_error))
+    }
+}
+
+impl ReadTransaction for IndexedDbTransaction {
     async fn get_bytes(&self, table: &str, key: &[u8]) -> EngineResult<Option<Vec<u8>>> {
         self.staged.get(table, key).await.map_err(storage_error)
     }
@@ -80,6 +110,17 @@ impl KernelTransaction for IndexedDbTransaction {
         self.staged
             .range(table, range)
             .map(|row| row.map_err(storage_error))
+    }
+}
+
+impl WriteTransaction for IndexedDbTransaction {
+    fn ensure_table(&mut self, table: &str) -> impl Future<Output = EngineResult<()>> {
+        self.staged.ensure_table(table);
+        ready(Ok(()))
+    }
+
+    async fn drop_table(&mut self, table: &str) -> EngineResult<()> {
+        self.staged.drop_table(table).await.map_err(storage_error)
     }
 
     async fn put_bytes(&mut self, table: &str, key: Vec<u8>, value: Vec<u8>) -> EngineResult<()> {

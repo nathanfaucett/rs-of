@@ -10,12 +10,12 @@ use schema::{IndexSchema, TableSchema};
 use value::{Row, Value};
 
 use crate::{
-    EngineError, EngineResult, KernelTransaction, RowCodec, RowTable,
+    EngineError, EngineResult, ReadTransaction, RowCodec, RowTable, WriteTransaction,
     executor::{execution_stage, materialize_defaults, uuid_primary_key, validate_row},
     schema::{ENGINE_INDICES_STORAGE, index_schema, index_storage, table_schema_for},
 };
 
-pub async fn indexes_for_table<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn indexes_for_table<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     table: &str,
@@ -66,7 +66,7 @@ fn record_key(schema: &IndexSchema, row_id: uuid::Uuid, row: &Row) -> EngineResu
     Ok(Row::new(values))
 }
 
-pub async fn lookup<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn lookup<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     name: &str,
@@ -104,7 +104,7 @@ pub async fn lookup<T: KernelTransaction, R: RowCodec<T>>(
     clippy::too_many_lines,
     reason = "index rebuild validation and writes share one transaction"
 )]
-pub async fn rebuild_table<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn rebuild_table<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
     table: &str,
@@ -210,7 +210,7 @@ pub async fn rebuild_table<T: KernelTransaction, R: RowCodec<T>>(
 }
 
 // Keep nested index and schema futures out of caller poll frames.
-pub fn update_row<'a, T: KernelTransaction, R: RowCodec<T>>(
+pub fn update_row<'a, T: WriteTransaction, R: RowCodec>(
     transaction: &'a mut T,
     codec: &'a R,
     table: &'a str,
@@ -257,7 +257,7 @@ pub fn update_row<'a, T: KernelTransaction, R: RowCodec<T>>(
     })
 }
 
-async fn insert_index_row<T: KernelTransaction, R: RowCodec<T>>(
+async fn insert_index_row<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
     schema: &schema::TableSchema,
@@ -284,7 +284,7 @@ async fn insert_index_row<T: KernelTransaction, R: RowCodec<T>>(
     Ok(())
 }
 
-async fn deleted_unique_claim_exists<T: KernelTransaction, R: RowCodec<T>>(
+async fn deleted_unique_claim_exists<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     table: &str,
@@ -314,7 +314,7 @@ async fn deleted_unique_claim_exists<T: KernelTransaction, R: RowCodec<T>>(
     Ok(false)
 }
 
-async fn unique_key_exists<T: KernelTransaction>(
+async fn unique_key_exists<T: ReadTransaction>(
     transaction: &T,
     table: &str,
     key: &Row,
