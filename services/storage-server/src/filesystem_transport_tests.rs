@@ -105,7 +105,6 @@ async fn forged_acknowledgement_cannot_deliver_resource_responses() {
         super::write_frame(
             &mut send,
             &super::encode(&super::WireMessage::<iroh::EndpointId>::Hello {
-                version: super::IROH_FILE_PROTOCOL_VERSION,
                 resource: forged,
                 deleted: false,
             })
@@ -211,7 +210,6 @@ async fn delivered_read_chunk_then_channel_closure_is_not_successful_eof() {
             send_message(
                 &mut send,
                 super::WireMessage::Hello {
-                    version: super::IROH_FILE_PROTOCOL_VERSION,
                     resource,
                     deleted: false,
                 },

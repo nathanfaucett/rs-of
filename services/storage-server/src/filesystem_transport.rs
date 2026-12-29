@@ -37,7 +37,6 @@ use crate::sync_limits::SESSION_TIMEOUT;
 
 pub const FILESYSTEM_STREAM_KIND: u8 = 2;
 
-const IROH_FILE_PROTOCOL_VERSION: u8 = 5;
 // Postcard variant and byte length, plus the Iroh stream length prefix.
 const METADATA_ENVELOPE_BYTES: usize = 4 + size_of::<u32>();
 
@@ -56,7 +55,6 @@ pub struct IrohResourceDescriptor {
 #[serde(bound(serialize = "P: Serialize", deserialize = "P: Ord + Deserialize<'de>"))]
 enum WireMessage<P> {
     Hello {
-        version: u8,
         resource: IrohResourceDescriptor,
         deleted: bool,
     },
@@ -368,7 +366,6 @@ impl IrohFileTransport {
         );
         transport
             .enqueue(WireMessage::<EndpointId>::Hello {
-                version: IROH_FILE_PROTOCOL_VERSION,
                 resource,
                 deleted: false,
             })
@@ -402,15 +399,14 @@ impl IrohFileTransport {
         write_frame(
             &mut send,
             &encode(&WireMessage::<EndpointId>::Hello {
-                version: IROH_FILE_PROTOCOL_VERSION,
                 resource: resource.clone(),
                 deleted: true,
             })?,
         )
         .await?;
         if !matches!(read_message::<EndpointId>(&mut recv).await?,
-            WireMessage::Hello { version, resource: acknowledged, deleted: true }
-                if version == IROH_FILE_PROTOCOL_VERSION && acknowledged == resource)
+            WireMessage::Hello { resource: acknowledged, deleted: true }
+                if acknowledged == resource)
         {
             return Err(Error::new(
                 ErrorKind::InvalidData,
@@ -440,11 +436,7 @@ impl IrohFileTransport {
         Deleted: Future<Output = Result<(), Error>>,
     {
         let (resource, deleted) = match read_message::<EndpointId>(&mut recv).await? {
-            WireMessage::Hello {
-                version,
-                resource,
-                deleted,
-            } if version == IROH_FILE_PROTOCOL_VERSION => (resource, deleted),
+            WireMessage::Hello { resource, deleted } => (resource, deleted),
             _ => {
                 return Err(Error::new(
                     ErrorKind::InvalidData,
@@ -469,7 +461,6 @@ impl IrohFileTransport {
             write_frame(
                 &mut send,
                 &encode(&WireMessage::<EndpointId>::Hello {
-                    version: IROH_FILE_PROTOCOL_VERSION,
                     resource,
                     deleted: true,
                 })?,
@@ -495,7 +486,6 @@ impl IrohFileTransport {
         );
         transport
             .enqueue(WireMessage::<EndpointId>::Hello {
-                version: IROH_FILE_PROTOCOL_VERSION,
                 resource: resource.clone(),
                 deleted: false,
             })
@@ -839,7 +829,7 @@ async fn read_loop(
     if let Some(expected) = expect_hello
         && !matches!(
             read_message_or_shutdown::<EndpointId>(&mut recv, &mut shutdown).await,
-            Ok(WireMessage::Hello { version, resource, deleted: false }) if version == IROH_FILE_PROTOCOL_VERSION && resource == expected
+            Ok(WireMessage::Hello { resource, deleted: false }) if resource == expected
         )
     {
         close_stream(&inner);
