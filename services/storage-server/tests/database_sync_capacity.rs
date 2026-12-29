@@ -495,7 +495,7 @@ fn assert_no_stage_files(replica_dir: &Path) {
     clippy::too_many_lines,
     reason = "verifies near-bound replication, over-bound isolation, offline edits, and KV generation recovery across restart"
 )]
-async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generation() {
+async fn storage_runtime_streams_large_kv_and_isolates_over_limit_sql() {
     let root = TempRoot::new("storage-sync-capacity");
     let manager = Id::now_v7();
     let management_application = Id::now_v7();
@@ -518,7 +518,7 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
         .await
         .expect("policy one");
 
-    let (near_kv_id, over_kv_id) = {
+    let (near_kv_id, large_kv_id) = {
         fs::create_dir_all(root_one.join("replicas")).expect("create replica root one");
         fs::create_dir_all(root_two.join("replicas")).expect("create replica root two");
         let rt = DatabaseRuntime::with_shared_control(
@@ -550,22 +550,34 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
             .await
             .expect("near kv big value");
 
-        let (over_kv, over_db) = rt
-            .create_kv(&scope, Some("over-kv".into()))
-            .expect("over kv");
-        over_db
+        let (large_kv, large_db) = rt
+            .create_kv(&scope, Some("large-kv".into()))
+            .expect("large kv");
+        large_db
             .client()
             .set(
-                "oversized",
-                KvValue::Text(sized_text("over-kv", 1_600 * 1024)),
+                "large",
+                KvValue::Text(sized_text("large-kv", 1_600 * 1024)),
                 None,
             )
             .await
-            .expect("over kv value");
-        (near_kv.id, over_kv.id)
+            .expect("set a supported value larger than one frame");
+        let error = large_db
+            .client()
+            .set("large", KvValue::Text("x".repeat(2 * 1024 * 1024)), None)
+            .await
+            .expect_err("reject an oversized native change");
+        assert!(matches!(
+            error,
+            ofdb_kv::Error::Storage {
+                kind: ofdb_kv::ErrorKind::Capacity,
+                ..
+            }
+        ));
+        (near_kv.id, large_kv.id)
     };
     let near_kv_str = near_kv_id.to_string();
-    let over_kv_str = over_kv_id.to_string();
+    let large_kv_str = large_kv_id.to_string();
 
     let db_two = EmbeddedDatabase::open(root_two.join("control"))
         .await
@@ -661,7 +673,7 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
             select(&router, device_id, user, application, "sql", &near_sql_id).await;
             select(&router, device_id, user, application, "sql", &over_sql_id).await;
             select(&router, device_id, user, application, "kv", &near_kv_str).await;
-            select(&router, device_id, user, application, "kv", &over_kv_str).await;
+            select(&router, device_id, user, application, "kv", &large_kv_str).await;
         }
     }
 
@@ -782,20 +794,26 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
             "synchronized",
         )
         .await;
+        wait_for_readiness(
+            router,
+            device,
+            user,
+            application,
+            "kv",
+            &large_kv_str,
+            "synchronized",
+        )
+        .await;
     }
-    // Give background workers time to attempt the over-limit Resources; verify they stay isolated.
+    // Give the over-limit SQL exchange time to fail while KV remains ready.
     sleep(Duration::from_secs(2)).await;
     let one_sel = get_selections(&router_one, device_one, user, application).await;
     let two_sel = get_selections(&router_two, device_two, user, application).await;
     assert_eq!(readiness_for(&one_sel, "sql", &over_sql_id), Some("local"));
-    assert_eq!(readiness_for(&one_sel, "kv", &over_kv_str), Some("local"));
     assert_eq!(
         readiness_for(&two_sel, "sql", &over_sql_id),
         Some("pending")
     );
-    assert_eq!(readiness_for(&two_sel, "kv", &over_kv_str), Some("pending"));
-    assert_no_stage_files(&root_one.join("replicas"));
-    assert_no_stage_files(&root_two.join("replicas"));
 
     // Node 1 can still read and write over_sql through HTTP.
     let (status, body) = execute_sql(
@@ -809,9 +827,11 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
     assert_eq!(status, StatusCode::OK, "local read on over_sql: {body}");
     assert!(body.to_string().contains("local-ok"));
 
-    // Stop both Nodes for offline edits, tombstones, and KV generation reset.
+    // Stop both Nodes to verify the large value and test offline edits and recreation.
     rt_one.shutdown().await.expect("stop node one offline");
     rt_two.shutdown().await.expect("stop node two offline");
+    assert_no_stage_files(&root_one.join("replicas"));
+    assert_no_stage_files(&root_two.join("replicas"));
     drop(router_one);
     drop(router_two);
     endpoint_one.close().await;
@@ -853,25 +873,25 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
             .set("off-one", KvValue::Text("kv-one".into()), None)
             .await
             .expect("offline near kv set");
-        let over_kv = rt
-            .open_kv_existing(&scope, over_kv_id)
-            .expect("open over kv one")
-            .expect("over kv exists");
-        over_kv
+        let large_kv = rt
+            .open_kv_existing(&scope, large_kv_id)
+            .expect("open large kv one")
+            .expect("large kv exists");
+        large_kv
             .client()
             .set("local-kv", KvValue::Text("usable".into()), None)
             .await
-            .expect("local write on over_kv");
-        over_kv
+            .expect("local write on large_kv");
+        large_kv
             .client()
-            .delete("oversized")
+            .delete("large")
             .await
-            .expect("delete oversized kv");
-        over_kv
+            .expect("delete the large value");
+        large_kv
             .client()
-            .set("oversized", KvValue::Text("recovered".into()), None)
+            .set("large", KvValue::Text("recovered".into()), None)
             .await
-            .expect("reset oversized kv generation");
+            .expect("recreate the key in a new Generation");
     };
     {
         let rt = DatabaseRuntime::with_shared_control(
@@ -880,6 +900,19 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
             root_two.join("replicas"),
         )
         .expect("offline rt two");
+        let large_kv = rt
+            .open_kv_existing(&scope, large_kv_id)
+            .expect("open the restored large KV Resource")
+            .expect("large KV Replica exists");
+        assert_eq!(
+            large_kv
+                .client()
+                .get("large")
+                .await
+                .expect("read restored value"),
+            Some(KvValue::Text(sized_text("large-kv", 1_600 * 1024)))
+        );
+
         let sql = rt
             .open_existing(&scope, near_sql_uuid)
             .expect("open near sql two")
@@ -902,7 +935,7 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
             .expect("offline near kv set two");
     };
 
-    // Restart replication and verify near_sql, near_kv, and recovered over_kv synchronize,
+    // Restart replication and verify near_sql, near_kv, and recovered large_kv synchronize,
     // while over_sql stays local / pending and readable on Node 1.
     let endpoint_one = bind_endpoint(&lookup, key_one).await;
     let endpoint_two = bind_endpoint(&lookup, key_two).await;
@@ -963,7 +996,7 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
             user,
             application,
             "kv",
-            &over_kv_str,
+            &large_kv_str,
             "synchronized",
         )
         .await;
@@ -982,11 +1015,11 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
     let (status, body) = execute_sql(&router_one, &over_sql_id, "SELECT id FROM notes").await;
     assert_eq!(status, StatusCode::OK, "over_sql remains readable: {body}");
     assert!(body.to_string().contains("local-ok"));
-    assert_no_stage_files(&root_one.join("replicas"));
-    assert_no_stage_files(&root_two.join("replicas"));
 
     rt_one.shutdown().await.expect("final stop one");
     rt_two.shutdown().await.expect("final stop two");
+    assert_no_stage_files(&root_one.join("replicas"));
+    assert_no_stage_files(&root_two.join("replicas"));
     drop(router_one);
     drop(router_two);
     endpoint_one.close().await;
@@ -1053,20 +1086,16 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
             near_kv.client().get("off-two").await.expect("get off-two"),
             Some(KvValue::Text("kv-two".into()))
         );
-        let over_kv = rt
-            .open_kv_existing(&scope, over_kv_id)
-            .expect("open over kv")
-            .expect("over kv exists");
+        let large_kv = rt
+            .open_kv_existing(&scope, large_kv_id)
+            .expect("open large kv")
+            .expect("large kv exists");
         assert_eq!(
-            over_kv
-                .client()
-                .get("oversized")
-                .await
-                .expect("get recovered"),
+            large_kv.client().get("large").await.expect("get recovered"),
             Some(KvValue::Text("recovered".into()))
         );
         assert_eq!(
-            over_kv
+            large_kv
                 .client()
                 .get("local-kv")
                 .await
