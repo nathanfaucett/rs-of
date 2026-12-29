@@ -587,7 +587,8 @@ impl AutomergeRowCodec {
                 }
                 if key.r#type().is_summary() {
                     let summary = RowSummary::from_bytes(&data)?;
-                    skip_current = skip_deleted_docs && summary.metadata.deleted;
+                    skip_current = summary.metadata.deleted
+                        && (skip_deleted_docs || summary.metadata.tombstone.is_some());
                     current_summary = Some(summary);
                     continue;
                 }

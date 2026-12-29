@@ -646,8 +646,21 @@ fn row_summary_tracks_writes_and_scans_skip_tombstones_and_point_gets() {
         let states: Vec<_> = codec
             .scan_row_states(&rtx, "items")
             .collect::<Vec<_>>()
-            .await;
+            .await
+            .into_iter()
+            .collect::<EngineResult<Vec<_>>>()
+            .expect("scan_row_states reads tombstone summary without loading corrupt chunk");
         assert_eq!(states.len(), 2);
+        assert!(
+            states
+                .iter()
+                .any(|(id, _, deleted)| *id == live_id && !*deleted)
+        );
+        assert!(
+            states
+                .iter()
+                .any(|(id, _, deleted)| *id == dead_id && *deleted)
+        );
         assert_eq!(kernel.get_count("items"), 0);
 
         kernel.reset();
