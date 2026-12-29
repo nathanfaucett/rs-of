@@ -366,7 +366,8 @@ export function rangePage(db, table, lower, upper, lowerOpen, upperOpen, expecte
   const maxRecords = 128;
   return new Promise((resolve, reject) => {
     ensureOpen(db);
-    const maxBytes = (connections.get(db).kind === "kv" ? 16 : 64) * 1024 * 1024;
+    // Only KV enforces a written-record size contract at this storage boundary.
+    const maxBytes = connections.get(db).kind === "kv" ? 16 * 1024 * 1024 : Infinity;
     const tx = db.transaction(["meta", "records"], "readonly");
     const [marker, revision, kind] = metadata(tx.objectStore("meta"));
     const start = lower === undefined ? [table] : [table, lower];
