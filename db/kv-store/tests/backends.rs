@@ -273,3 +273,33 @@ fn current_summaries_and_a_short_page_skip_excluded_history() {
             .expect_err("the excluded history would fail to load");
     });
 }
+
+#[test]
+fn discovery_page_accounts_for_allocated_entries() {
+    use ofdb_kv_store::KvHistorySummary;
+
+    block_on(async {
+        let store = KvStore::new(btree::InMemoryBTree::new(), test_timestamp_provider);
+        let mut tx = store.transaction().await.expect("start transaction");
+        for key in ["a", "b", "c", "d", "e"] {
+            tx.set(key, Value::Integer(1), None)
+                .await
+                .expect("seed key");
+        }
+        tx.commit().await.expect("commit keys");
+
+        let read = store.read_snapshot().await.expect("open read snapshot");
+        let budget = (size_of::<KvHistorySummary>() + 19) * 5;
+        let page = read
+            .summaries(None, None, 10, budget)
+            .await
+            .expect("read summary page");
+        assert_eq!(page.len(), 5);
+        let allocated_bytes = page.capacity() * size_of::<KvHistorySummary>()
+            + page
+                .iter()
+                .map(|summary| summary.id.capacity())
+                .sum::<usize>();
+        assert!(allocated_bytes <= budget);
+    });
+}

@@ -211,17 +211,16 @@ impl<T: BTreeRead<Vec<u8>, Vec<u8>>> KvReadSnapshot<T> {
         };
         pin_mut!(rows);
         let mut page = Vec::new();
-        let mut remaining = max_bytes;
+        let mut id_bytes = 0usize;
         while page.len() < limit {
             let Some(summary) = rows.next().await else {
                 break;
             };
             let summary = summary?;
-            let bytes = summary
-                .id
-                .len()
-                .saturating_add(size_of::<KvHistorySummary>());
-            let Some(next) = remaining.checked_sub(bytes) else {
+            let next_bytes = id_bytes.saturating_add(summary.id.capacity());
+            let capacity_limit =
+                max_bytes.saturating_sub(next_bytes) / size_of::<KvHistorySummary>();
+            if page.capacity().max(page.len() + 1) > capacity_limit {
                 if page.is_empty() {
                     return Err(BTreeError::Capacity {
                         item: "KV summary bytes",
@@ -229,9 +228,18 @@ impl<T: BTreeRead<Vec<u8>, Vec<u8>>> KvReadSnapshot<T> {
                     });
                 }
                 break;
-            };
-            remaining = next;
+            }
+            if page.len() == page.capacity() {
+                let next_capacity = page
+                    .capacity()
+                    .saturating_mul(2)
+                    .max(4)
+                    .min(capacity_limit)
+                    .min(limit);
+                page.reserve_exact(next_capacity - page.len());
+            }
             page.push(summary.discovery());
+            id_bytes = next_bytes;
         }
         Ok(page)
     }
