@@ -260,6 +260,17 @@ export function watchFileSystemSync(
         checkpoint.verify = false;
       }
       return missing;
+    } catch (cause) {
+      if (
+        connection.closed.aborted &&
+        peer.peers().includes(remote) &&
+        cause instanceof Error &&
+        "kind" in cause &&
+        cause.kind === "rejected"
+      ) {
+        throw new Error("Peer transport closed", { cause });
+      }
+      throw cause;
     } finally {
       connection.close();
     }

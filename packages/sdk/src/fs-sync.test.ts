@@ -1,5 +1,5 @@
 import type { FileSystem, SyncTransport } from "@ofsdk/file-system";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type FileSystemPeer, type FileSystemSyncStatus, watchFileSystemSync } from "./fs-sync.js";
 import type { PeerConnection } from "./peer-frames.js";
 
@@ -323,6 +323,38 @@ describe("watchFileSystemSync", () => {
     await closing;
     expect(connections).toBe(1);
     expect(await fs.read("/local.txt")).toEqual(new Uint8Array([1]));
+  });
+
+  it("retries a closed transport while the peer is still approved", async () => {
+    const fs = new FakeFileSystem();
+    let connections = 0;
+    fs.exchangeMetadata = async (_peer, frames) => {
+      if (connections === 1) {
+        (frames as PeerConnection).close();
+        throw Object.assign(new Error("cannot apply"), { kind: "rejected" });
+      }
+      throw Object.assign(new Error("metadata capacity"), { kind: "limit-exceeded" });
+    };
+
+    vi.useFakeTimers();
+    const watcher = watchFileSystemSync(
+      fs as unknown as FileSystem,
+      {
+        peers: () => ["remote"],
+        async connect() {
+          connections++;
+          return loopbackPair()[0];
+        },
+      },
+      { store: "test-store", signal: new AbortController().signal, onStatus() {} }
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(4_000);
+      expect(connections).toBe(2);
+    } finally {
+      await watcher.close();
+      vi.useRealTimers();
+    }
   });
 
   it("reports pending content when no peer has it and detaches without deleting", async () => {
