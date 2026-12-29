@@ -559,6 +559,7 @@ mod continuations {
         receive: mpsc::Receiver<Vec<u8>>,
         ceiling: usize,
         fragments: usize,
+        fail_after_stage: bool,
         replace_after_manifest: Option<Database>,
     }
 
@@ -574,6 +575,9 @@ mod continuations {
 
         async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
             assert!(frame.len() <= self.ceiling);
+            if self.fail_after_stage && self.fragments > 0 {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
             if frame.first() == Some(&super::super::protocol::MORE) {
                 self.fragments += 1;
             }
@@ -614,6 +618,7 @@ mod continuations {
                         receive: d,
                         ceiling,
                         fragments: 0,
+                        fail_after_stage: false,
                         replace_after_manifest: replace,
                     };
                     Box::pin(left.exchange_history_selected(
@@ -635,6 +640,7 @@ mod continuations {
                         receive: c,
                         ceiling,
                         fragments: 0,
+                        fail_after_stage: false,
                         replace_after_manifest: None,
                     };
                     Box::pin(right.exchange_history_selected(
@@ -710,6 +716,76 @@ mod continuations {
                 restored.export_snapshots().await.expect("restored")
             );
         }
+    }
+
+    #[tokio::test]
+    async fn interruption_after_a_staged_fragment_leaves_no_visible_value() {
+        let source = Database::in_memory();
+        let replica = Database::in_memory();
+        let value = Value::Text("snapshot".repeat(256));
+        source
+            .client()
+            .set("key", value.clone(), None)
+            .await
+            .expect("seed");
+        let (a, c) = mpsc::channel(1);
+        let (b, d) = mpsc::channel(1);
+        let config = Config {
+            max_frame_bytes: 512,
+            ..Config::default()
+        };
+        let (sent, received) = timeout(Duration::from_secs(10), async {
+            tokio::join!(
+                async {
+                    let mut link = Link {
+                        send: a,
+                        receive: d,
+                        ceiling: 512,
+                        fragments: 0,
+                        fail_after_stage: true,
+                        replace_after_manifest: None,
+                    };
+                    let result = Box::pin(source.exchange_history(
+                        &mut link,
+                        SyncRole::Initiator,
+                        config,
+                        || async { Ok(()) },
+                    ))
+                    .await;
+                    assert_eq!(link.fragments, 1);
+                    result
+                },
+                async {
+                    let mut link = Link {
+                        send: b,
+                        receive: c,
+                        ceiling: 512,
+                        fragments: 0,
+                        fail_after_stage: false,
+                        replace_after_manifest: None,
+                    };
+                    Box::pin(replica.exchange_history(
+                        &mut link,
+                        SyncRole::Responder,
+                        config,
+                        || async { Ok(()) },
+                    ))
+                    .await
+                },
+            )
+        })
+        .await
+        .expect("the fresh transport closes");
+        assert!(matches!(sent, Err(SyncError::Transport(_))));
+        assert!(matches!(received, Err(SyncError::Transport(_))));
+        assert_eq!(
+            replica.client().get("key").await.expect("no partial apply"),
+            None
+        );
+        assert_eq!(
+            source.client().get("key").await.expect("source retained"),
+            Some(value)
+        );
     }
 
     #[tokio::test]
