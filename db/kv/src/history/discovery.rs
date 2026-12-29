@@ -50,18 +50,30 @@ impl<'a> Discovery<'a> {
                     .after
                     .as_deref()
                     .map_or(Bound::Unbounded, Bound::Excluded);
-                let local = key_page(
+                let (local, local_more) = key_page(
                     selected.range::<str, _>((start, Bound::Unbounded)).copied(),
                     limit,
                     page_bytes,
                 )?;
-                let Message::Keys(remote) =
-                    exchange_pair(exchange, role, &Message::Keys(local.clone())).await?
+                let Message::Keys {
+                    keys: remote,
+                    more: remote_more,
+                } = exchange_pair(
+                    exchange,
+                    role,
+                    &Message::Keys {
+                        keys: local.clone(),
+                        more: local_more,
+                    },
+                )
+                .await?
                 else {
                     return Err(Error::UnexpectedMessage);
                 };
                 validate_keys(&remote, self.after.as_deref(), limit, page_bytes)?;
-                let Some(end) = page_end(local.last(), remote.last()).cloned() else {
+                let Some(end) =
+                    page_end((local.last(), local_more), (remote.last(), remote_more))?.cloned()
+                else {
                     return Ok(None);
                 };
                 let keys = local
@@ -90,6 +102,18 @@ impl<'a> Discovery<'a> {
             )
             .await
             .map_err(storage_error)?;
+        let local_more = if selection.is_none()
+            && let Some(last) = items.last()
+        {
+            let (key, _) = decode_document_id(&last.id).map_err(storage_error)?;
+            !page
+                .summaries(None, Some(&key), 1, page_bytes.max(MAX_KEY_BYTES * 2 + 128))
+                .await
+                .map_err(storage_error)?
+                .is_empty()
+        } else {
+            false
+        };
         drop(page);
         let items = items
             .into_iter()
@@ -98,8 +122,18 @@ impl<'a> Discovery<'a> {
                 head_digest: item.head_digest,
             })
             .collect::<Vec<_>>();
-        let Message::Manifest(remote) =
-            exchange_pair(exchange, role, &Message::Manifest(items.clone())).await?
+        let Message::Manifest {
+            entries: remote,
+            more: remote_more,
+        } = exchange_pair(
+            exchange,
+            role,
+            &Message::Manifest {
+                entries: items.clone(),
+                more: local_more,
+            },
+        )
+        .await?
         else {
             return Err(Error::UnexpectedMessage);
         };
@@ -117,11 +151,14 @@ impl<'a> Discovery<'a> {
             limit,
             page_bytes,
         )?;
+        if selection.is_some() && remote_more {
+            return Err(Error::InvalidFrame);
+        }
         if selection.is_none() {
             let Some(end) = page_end(
-                local.last_key_value().map(|(key, _)| key),
-                remote.last_key_value().map(|(key, _)| key),
-            )
+                (local.last_key_value().map(|(key, _)| key), local_more),
+                (remote.last_key_value().map(|(key, _)| key), remote_more),
+            )?
             .cloned() else {
                 return Ok(None);
             };
@@ -133,21 +170,34 @@ impl<'a> Discovery<'a> {
     }
 }
 
-fn page_end<'a>(local: Option<&'a String>, remote: Option<&'a String>) -> Option<&'a String> {
-    match (local, remote) {
-        (Some(local), Some(remote)) => Some(local.min(remote)),
-        (local, remote) => local.or(remote),
+fn page_end<'a, E>(
+    (local, local_more): (Option<&'a String>, bool),
+    (remote, remote_more): (Option<&'a String>, bool),
+) -> Result<Option<&'a String>, Error<E>> {
+    if (local_more && local.is_none()) || (remote_more && remote.is_none()) {
+        return Err(Error::InvalidFrame);
     }
+    // Only an unfinished page constrains the comparison. An exhausted peer has
+    // confirmed that there are no further entries in its view of the range.
+    Ok(match (local_more, remote_more) {
+        (true, true) => local.min(remote),
+        (true, false) => local,
+        (false, true) => remote,
+        (false, false) => local.max(remote),
+    })
 }
 
 fn key_page<'a, E>(
     keys: impl Iterator<Item = &'a str>,
     limit: usize,
     max: usize,
-) -> Result<Vec<String>, Error<E>> {
+) -> Result<(Vec<String>, bool), Error<E>> {
     let mut selected = Vec::new();
     let mut bytes = 0usize;
-    for key in keys.take(limit) {
+    for key in keys {
+        if selected.len() == limit {
+            return Ok((selected, true));
+        }
         if key.len() > MAX_KEY_BYTES {
             return Err(Error::Capacity {
                 item: "key bytes",
@@ -162,11 +212,11 @@ fn key_page<'a, E>(
                     max: max / 4,
                 });
             }
-            break;
+            return Ok((selected, true));
         }
         selected.push(key.to_owned());
     }
-    Ok(selected)
+    Ok((selected, false))
 }
 
 const fn selection_cost(key: &str) -> usize {

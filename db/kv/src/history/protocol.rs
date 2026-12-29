@@ -212,8 +212,14 @@ pub enum Message {
         point: Option<ResumePoint>,
     },
     RangeReceipt([u8; 32]),
-    Keys(Vec<String>),
-    Manifest(Vec<KvManifest>),
+    Keys {
+        keys: Vec<String>,
+        more: bool,
+    },
+    Manifest {
+        entries: Vec<KvManifest>,
+        more: bool,
+    },
     Heads(Vec<KvHeads>),
     Changes(Vec<KvChanges>),
     Snapshots(Vec<KvSnapshot>),

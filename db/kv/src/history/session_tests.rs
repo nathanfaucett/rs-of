@@ -130,16 +130,19 @@ mod tests {
                     .expect("resume offer"),
                 )
                 .expect("queue resume offer");
-            let message = Message::Manifest(vec![
-                super::super::KvManifest {
-                    id: invalid.key.id.clone(),
-                    head_digest: [0; 32],
-                },
-                super::super::KvManifest {
-                    id: snapshot.key.id.clone(),
-                    head_digest: [0; 32],
-                },
-            ]);
+            let message = Message::Manifest {
+                entries: vec![
+                    super::super::KvManifest {
+                        id: invalid.key.id.clone(),
+                        head_digest: [0; 32],
+                    },
+                    super::super::KvManifest {
+                        id: snapshot.key.id.clone(),
+                        head_digest: [0; 32],
+                    },
+                ],
+                more: false,
+            };
             peer_sender
                 .unbounded_send(encode_frame(&message, Config::default()).expect("manifest"))
                 .expect("queue");
@@ -576,7 +579,7 @@ mod continuations {
             }
             let manifest = matches!(
                 decode_frame::<io::Error>(&frame, Config::default()),
-                Ok(Message::Manifest(ref items)) if !items.is_empty()
+                Ok(Message::Manifest { entries: ref items, .. }) if !items.is_empty()
             );
             if manifest && let Some(database) = self.replace_after_manifest.take() {
                 let client = database.client();

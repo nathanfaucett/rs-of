@@ -145,7 +145,7 @@ async fn metadata_manifest_count(
         .iter()
         .filter_map(|frame| {
             match decode_frame::<Error>(frame, config).expect("decode metadata frame") {
-                Message::Manifest(entries) => Some(entries.len()),
+                Message::Manifest { entries, .. } => Some(entries.len()),
                 _ => None,
             }
         })

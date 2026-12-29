@@ -613,9 +613,15 @@ async fn kv_and_filesystem_member_access() {
                 .expect("revoked session must stop");
             metadata_socket
                 .send(Message::Binary(
-                    encode_frame(&KvMessage::Manifest(Vec::new()), config)
-                        .expect("encode manifest")
-                        .into(),
+                    encode_frame(
+                        &KvMessage::Manifest {
+                            entries: Vec::new(),
+                            more: false,
+                        },
+                        config,
+                    )
+                    .expect("encode manifest")
+                    .into(),
                 ))
                 .await
                 .expect("metadata frame after revocation");

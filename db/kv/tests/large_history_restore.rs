@@ -36,7 +36,7 @@ impl SyncTransport for Link<'_> {
     async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
         assert!(frame.len() <= ofdb_kv::MAX_SYNC_FRAME_BYTES);
         match decode_frame::<io::Error>(&frame, SyncConfig::default()) {
-            Ok(Message::Manifest(items)) if self.first_manifest.is_none() => {
+            Ok(Message::Manifest { entries: items, .. }) if self.first_manifest.is_none() => {
                 if let Some(item) = items.first() {
                     // These fixtures use only ASCII keys and have no embedded NUL.
                     let (key, _) = item.id.split_at(item.id.len() - 18);

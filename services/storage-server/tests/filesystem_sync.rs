@@ -659,7 +659,16 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
     );
     fixture.owner_allowed.store(false, Ordering::SeqCst);
     client
-        .send(encode_frame(&KvMessage::Manifest(Vec::new()), config).expect("encode manifest"))
+        .send(
+            encode_frame(
+                &KvMessage::Manifest {
+                    entries: Vec::new(),
+                    more: false,
+                },
+                config,
+            )
+            .expect("encode manifest"),
+        )
         .await
         .expect("send after revocation");
     let message = timeout(Duration::from_secs(5), client.next_message())

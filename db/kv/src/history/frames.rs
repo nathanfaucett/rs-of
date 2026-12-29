@@ -150,10 +150,13 @@ pub fn allocated<T>(items: &Vec<T>, nested: impl Fn(&T) -> usize) -> usize {
     )
 }
 
-fn decoded_bytes(message: &Message) -> usize {
+pub fn decoded_bytes(message: &Message) -> usize {
     match message {
-        Message::Keys(keys) => allocated(keys, String::capacity),
-        Message::Manifest(items) => allocated(items, |item| item.id.capacity()),
+        Message::Continue {
+            point: Some(point), ..
+        } => point.through.capacity(),
+        Message::Keys { keys, .. } => allocated(keys, String::capacity),
+        Message::Manifest { entries: items, .. } => allocated(items, |item| item.id.capacity()),
         Message::Heads(items) => allocated(items, |item| {
             item.id
                 .capacity()

@@ -2,7 +2,7 @@ use core::mem::take;
 use std::collections::{BTreeMap, BTreeSet};
 
 use automerge::AutoCommit;
-use btree::{BTree, BTreeError, BTreeResult, BTreeTransaction};
+use btree::{BTree, BTreeError, BTreeTransaction};
 use kv_store::{
     ChangeApply, HistoryExport, KvStore, KvTransaction, MAX_KEY_BYTES, NativeChange,
     decode_document_id,
@@ -13,7 +13,7 @@ use super::{
     CandidateValidator, Error, KvChange, KvChanges, KvHeads, KvSnapshot, Message, SyncRole,
     SyncTransport,
     discovery::{KeyRange, exchange_pair},
-    frames::{Exchange, allocated, charge, measure},
+    frames::{Exchange, allocated, charge, decoded_bytes, measure},
     raw_history,
 };
 
@@ -429,7 +429,11 @@ async fn apply_batch<T, E>(
 where
     T: BTreeTransaction<Vec<u8>, Vec<u8>>,
 {
-    let mut value_bytes = 0usize;
+    let mut value_bytes = decoded_bytes(message);
+    for (key, (_, hashes)) in required {
+        value_bytes += key.capacity() + hashes.capacity() * size_of::<[u8; 32]>();
+    }
+    charge(max_bytes, value_bytes)?;
     let mut previous = Vec::new();
     if validate.is_some() {
         for key in keys {
@@ -440,17 +444,21 @@ where
             }
         }
     }
-    let imported: BTreeResult<bool> = async {
+    let imported: Result<bool, Error<E>> = async {
         match message {
             Message::Snapshots(items) => {
                 for item in items {
+                    charge(max_bytes, value_bytes.saturating_add(item.payload.len()))?;
                     let document = AutoCommit::load(&item.payload)
-                        .map_err(|_error| BTreeError::InvalidDocument)?;
-                    tx.import_snapshot_document(&item.key, document).await?;
+                        .map_err(|error| Error::Validation(error.to_string()))?;
+                    tx.import_snapshot_document(&item.key, document)
+                        .await
+                        .map_err(import_error)?;
                 }
             }
             Message::Changes(items) => {
                 for item in items {
+                    charge(max_bytes, value_bytes.saturating_add(measure(item)?))?;
                     let changes = item
                         .changes
                         .iter()
@@ -460,7 +468,10 @@ where
                             payload: change.payload.clone(),
                         })
                         .collect::<Vec<_>>();
-                    if tx.import_changes(&item.id, &changes).await?
+                    if tx
+                        .import_changes(&item.id, &changes)
+                        .await
+                        .map_err(import_error)?
                         == ChangeApply::MissingDependencies
                     {
                         return Ok(false);
@@ -470,14 +481,20 @@ where
             _ => unreachable!("only complete data batches reach apply"),
         }
         for (key, (generation, hashes)) in required {
-            if !tx.contains_changes(key, *generation, hashes).await? {
-                return Err(BTreeError::InvalidDocument);
+            if !tx
+                .contains_changes(key, *generation, hashes)
+                .await
+                .map_err(storage_error)?
+            {
+                return Err(Error::Validation(
+                    "recovery snapshot is missing required changes".into(),
+                ));
             }
         }
         Ok(true)
     }
     .await;
-    if !imported.map_err(import_error)? {
+    if !imported? {
         return Ok(false);
     }
     if let Some(validate) = validate {
