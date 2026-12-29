@@ -278,8 +278,8 @@ where
     K: BTreeKey + Clone + MaybeSend + MaybeSync,
     V: BTreeValue + Clone + MaybeSend + MaybeSync,
 {
-    async fn get(&self, key: &K) -> BTreeResult<Option<V>> {
-        Ok(self.patch.get(&self.base, key))
+    fn get(&self, key: &K) -> impl Future<Output = BTreeResult<Option<V>>> {
+        ready(Ok(self.patch.get(&self.base, key)))
     }
 
     fn range<R>(&self, range: R) -> impl Stream<Item = BTreeResult<(K, V)>> + MaybeSend
@@ -309,24 +309,24 @@ where
         ready(Ok(()))
     }
 
-    async fn update<F>(&mut self, key: K, update_fn: F) -> BTreeResult<Option<()>>
+    fn update<F>(&mut self, key: K, update_fn: F) -> impl Future<Output = BTreeResult<Option<()>>>
     where
-        K: Ord,
         F: FnOnce(&mut V) -> BTreeResult<()>,
     {
-        let value = self.patch.get(&self.base, &key);
-        if let Some(value) = value {
-            let mut value_clone = value;
-            update_fn(&mut value_clone)?;
-            self.patch.insert(key.clone(), value_clone);
-            Ok(Some(()))
-        } else {
-            Ok(None)
-        }
+        ready(
+            self.patch
+                .get(&self.base, &key)
+                .map(|mut value| {
+                    update_fn(&mut value)?;
+                    self.patch.insert(key, value);
+                    Ok(())
+                })
+                .transpose(),
+        )
     }
 
-    async fn remove(&mut self, key: &K) -> BTreeResult<Option<V>> {
-        Ok(self.patch.remove(&self.base, key))
+    fn remove(&mut self, key: &K) -> impl Future<Output = BTreeResult<Option<V>>> {
+        ready(Ok(self.patch.remove(&self.base, key)))
     }
 
     fn remove_range<R>(&mut self, range: R) -> impl Stream<Item = BTreeResult<(K, V)>> + MaybeSend
@@ -398,8 +398,8 @@ where
     K: BTreeKey + Clone + MaybeSend + MaybeSync,
     V: BTreeValue + Clone + MaybeSend + MaybeSync,
 {
-    async fn get(&self, key: &K) -> BTreeResult<Option<V>> {
-        Ok(self.0.get(key).cloned())
+    fn get(&self, key: &K) -> impl Future<Output = BTreeResult<Option<V>>> {
+        ready(Ok(self.0.get(key).cloned()))
     }
 
     fn range<R>(&self, range: R) -> impl Stream<Item = BTreeResult<(K, V)>> + MaybeSend

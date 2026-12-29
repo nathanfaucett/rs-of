@@ -141,8 +141,8 @@ where
 {
     type Transaction = RedbBTreeTransaction<K, V>;
 
-    async fn read_snapshot(&self) -> BTreeResult<impl BTreeRead<K, V>> {
-        self.snapshot()
+    fn read_snapshot(&self) -> impl Future<Output = BTreeResult<impl BTreeRead<K, V>>> {
+        ready(self.snapshot())
     }
 
     async fn transaction(&self) -> BTreeResult<Self::Transaction> {
