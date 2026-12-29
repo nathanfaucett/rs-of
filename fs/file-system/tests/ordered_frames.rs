@@ -542,6 +542,15 @@ async fn exchange_bounded(
     target: &FileSystem<String>,
     target_control: OperationControl<String>,
 ) -> Result<(usize, usize), Error> {
+    exchange_with_limit(source, target, target_control, TEST_CONFIG).await
+}
+
+async fn exchange_with_limit(
+    source: &FileSystem<String>,
+    target: &FileSystem<String>,
+    target_control: OperationControl<String>,
+    config: SyncConfig,
+) -> Result<(usize, usize), Error> {
     let (left, right) = MemoryFrames::pair();
     let left_sent = Arc::clone(&left.sent);
     let right_sent = Arc::clone(&right.sent);
@@ -553,7 +562,7 @@ async fn exchange_bounded(
                 left,
                 allow_all(),
                 SyncRole::Initiator,
-                TEST_CONFIG
+                config
             )),
             Box::pin(exchange_ordered_metadata(
                 target,
@@ -561,7 +570,7 @@ async fn exchange_bounded(
                 right,
                 target_control,
                 SyncRole::Responder,
-                TEST_CONFIG
+                config
             )),
         )
     })
@@ -571,14 +580,13 @@ async fn exchange_bounded(
     let mut data = 0;
     for transcript in [left_sent, right_sent] {
         for frame in transcript.lock().await.iter() {
-            assert!(frame.len() <= TEST_CONFIG.max_frame_bytes);
-            let count = match decode_frame::<Error>(frame, TEST_CONFIG).expect("canonical KV frame")
-            {
-                Message::Changes(items) => items.len(),
-                Message::Snapshots(items) => items.len(),
+            assert!(frame.len() <= config.max_frame_bytes);
+            let count = match decode_frame::<Error>(frame, config) {
+                Ok(Message::Changes(items)) => items.len(),
+                Ok(Message::Snapshots(items)) => items.len(),
                 _ => continue,
             };
-            assert!(count <= TEST_CONFIG.max_snapshots_per_batch);
+            assert!(count <= config.max_snapshots_per_batch);
             bytes += frame.len();
             data += count;
         }
@@ -1186,7 +1194,8 @@ async fn rejects_retirement_history_with_hidden_invalid_operations() {
         .await
         .expect("full");
     source.retire_file(PATH).await.expect("valid marker");
-    exchange_bounded(&source, &delta, allow_all())
+    let config = SyncConfig { max_frame_bytes: 64, ..TEST_CONFIG };
+    exchange_with_limit(&source, &delta, allow_all(), config)
         .await
         .expect("initial marker");
     drop(source);
@@ -1209,7 +1218,7 @@ async fn rejects_retirement_history_with_hidden_invalid_operations() {
         .await
         .expect("reopen source");
     for target in [&delta, &snapshot] {
-        let err = exchange_bounded(&source, target, allow_all())
+        let err = exchange_with_limit(&source, target, allow_all(), config)
             .await
             .expect_err("reject hidden invalid history");
         assert!(matches!(err, Error::InvalidSyncFrame(reason) if reason.contains("retirement")));

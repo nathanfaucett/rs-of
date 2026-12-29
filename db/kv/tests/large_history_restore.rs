@@ -2,28 +2,66 @@
 
 use core::{future::ready, time::Duration};
 use std::io;
-use std::time::Instant;
 
-use ofdb_kv::{Database, SyncConfig, SyncRole, SyncTransport};
-use tokio::sync::mpsc;
-use tokio::time::timeout;
+use ofdb_kv::{
+    Database, SyncConfig, SyncError, SyncRole, SyncTransport,
+    history::{Continuation, Message, decode_frame},
+};
+use tokio::{sync::mpsc, time::timeout};
 
-struct Link {
-    send: mpsc::Sender<Vec<u8>>,
-    receive: mpsc::Receiver<Vec<u8>>,
+#[derive(Clone, Copy, PartialEq)]
+enum Cut {
+    None,
+    BeforeApply,
+    AfterCommit,
+    BeforeRangeReceipt,
 }
 
-impl SyncTransport for Link {
+struct Link<'a> {
+    send: mpsc::Sender<Vec<u8>>,
+    receive: mpsc::Receiver<Vec<u8>>,
+    continuation: &'a mut Continuation,
+    cut: Cut,
+    sent_ranges: usize,
+    first_manifest: Option<String>,
+}
+
+impl SyncTransport for Link<'_> {
     type Error = io::Error;
 
+    fn continuation(&mut self) -> Option<&mut Continuation> {
+        Some(self.continuation)
+    }
+
     async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
-        if frame.len() > 1024 * 1024 {
-            return Err(io::ErrorKind::InvalidData.into());
+        assert!(frame.len() <= ofdb_kv::MAX_SYNC_FRAME_BYTES);
+        match decode_frame::<io::Error>(&frame, SyncConfig::default()) {
+            Ok(Message::Manifest(items)) if self.first_manifest.is_none() => {
+                if let Some(item) = items.first() {
+                    // These fixtures use only ASCII keys and have no embedded NUL.
+                    let (key, _) = item.id.split_at(item.id.len() - 18);
+                    self.first_manifest =
+                        Some(String::from_utf8(key.to_vec()).expect("fixture key"));
+                }
+            }
+            Ok(Message::Snapshots(_)) if self.cut == Cut::BeforeApply && self.sent_ranges >= 1 => {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            Ok(Message::Applied) if self.cut == Cut::AfterCommit && self.sent_ranges >= 2 => {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+            Ok(Message::RangeReceipt(_)) => {
+                if self.cut == Cut::BeforeRangeReceipt && self.sent_ranges >= 2 {
+                    return Err(io::ErrorKind::BrokenPipe.into());
+                }
+                self.sent_ranges += 1;
+            }
+            _ => {}
         }
         self.send
             .send(frame)
             .await
-            .map_err(|_| io::ErrorKind::BrokenPipe.into())
+            .map_err(|_error| io::ErrorKind::BrokenPipe.into())
     }
 
     async fn receive(&mut self) -> io::Result<Vec<u8>> {
@@ -35,8 +73,11 @@ impl SyncTransport for Link {
 }
 
 #[tokio::test]
+#[allow(
+    clippy::large_futures,
+    reason = "the public history exchange future is large"
+)]
 async fn restore_more_than_65k_keys_including_tombstones() {
-    let start = Instant::now();
     let directory = tempfile::tempdir().expect("test directory");
     let left = Database::open(directory.path().join("source.kv")).expect("open source");
     let right_path = directory.path().join("target.kv");
@@ -45,49 +86,99 @@ async fn restore_more_than_65k_keys_including_tombstones() {
     let client = left.client();
     for start_index in (0..65_540).step_by(256) {
         let mut tx = client.transaction().await.expect("write batch");
-        for i in start_index..(start_index + 256).min(65_540) {
-            let key = format!("key-{i:05}");
+        for index in start_index..(start_index + 256).min(65_540) {
+            let key = format!("key-{index:05}");
             tx.set(&key, true, None).await.expect("write key");
-            if i % 16 == 0 {
+            if index % 16 == 0 {
                 tx.delete(&key).await.expect("delete key");
             }
         }
         tx.commit().await.expect("commit batch");
     }
-    eprintln!("Seeded 65,540 keys in {:?}", start.elapsed());
-    let (left_out, right_in) = mpsc::channel(16);
-    let (right_out, left_in) = mpsc::channel(16);
-    let config = SyncConfig {
-        max_frame_bytes: 1024 * 1024,
-        ..SyncConfig::default()
-    };
-    let (left_result, right_result) = timeout(Duration::from_secs(120), async {
-        tokio::join!(
-            async {
-                let mut link = Link {
-                    send: left_out,
-                    receive: left_in,
-                };
-                left.exchange_history(&mut link, SyncRole::Initiator, config, || ready(Ok(())))
-                    .await
-            },
-            async {
-                let mut link = Link {
-                    send: right_out,
-                    receive: right_in,
-                };
-                right
-                    .exchange_history(&mut link, SyncRole::Responder, config, || ready(Ok(())))
-                    .await
-            },
-        )
-    })
-    .await
-    .expect("exchange completes");
-    assert!(
-        left_result.is_ok() && right_result.is_ok(),
-        "left: {left_result:?}, right: {right_result:?}"
-    );
+
+    let mut left_state = Continuation::default();
+    let mut right_state = Continuation::default();
+    let config = SyncConfig::default();
+    for cut in [
+        Cut::BeforeApply,
+        Cut::AfterCommit,
+        Cut::BeforeRangeReceipt,
+        Cut::None,
+    ] {
+        let (left_out, right_in) = mpsc::channel(1);
+        let (right_out, left_in) = mpsc::channel(1);
+        let previous = right_state.point.clone();
+        let (left_result, (right_result, first_manifest)) =
+            timeout(Duration::from_secs(120), async {
+                tokio::join!(
+                    async {
+                        let mut link = Link {
+                            send: left_out,
+                            receive: left_in,
+                            continuation: &mut left_state,
+                            cut: if cut == Cut::BeforeApply {
+                                cut
+                            } else {
+                                Cut::None
+                            },
+                            sent_ranges: 0,
+                            first_manifest: None,
+                        };
+                        Box::pin(left.exchange_history(
+                            &mut link,
+                            SyncRole::Initiator,
+                            config,
+                            || ready(Ok(())),
+                        ))
+                        .await
+                    },
+                    async {
+                        let mut link = Link {
+                            send: right_out,
+                            receive: right_in,
+                            continuation: &mut right_state,
+                            cut: if cut == Cut::BeforeApply {
+                                Cut::None
+                            } else {
+                                cut
+                            },
+                            sent_ranges: 0,
+                            first_manifest: None,
+                        };
+                        let result = Box::pin(right.exchange_history(
+                            &mut link,
+                            SyncRole::Responder,
+                            config,
+                            || ready(Ok(())),
+                        ))
+                        .await;
+                        (result, link.first_manifest)
+                    },
+                )
+            })
+            .await
+            .expect("exchange completes");
+        if cut == Cut::None {
+            left_result.expect("source completes");
+            right_result.expect("destination completes");
+        } else {
+            assert!(
+                matches!(left_result, Err(SyncError::Transport(_))),
+                "{left_result:?}"
+            );
+            assert!(
+                matches!(right_result, Err(SyncError::Transport(_))),
+                "{right_result:?}"
+            );
+        }
+        if let (Some(previous), Some(first)) = (previous, first_manifest) {
+            assert!(
+                first > previous.through,
+                "reconnect did not send summaries for the acknowledged prefix"
+            );
+        }
+    }
+
     drop(right);
     let right = Database::open_existing(&right_path).expect("restore survives reopen");
     let mut after: Option<String> = None;
@@ -106,5 +197,4 @@ async fn restore_more_than_65k_keys_including_tombstones() {
         tombstones += page.iter().filter(|(_, value)| value.is_none()).count();
     }
     assert_eq!((restored, tombstones), (65_540, 4_097));
-    eprintln!("Restored in {:?}", start.elapsed());
 }
