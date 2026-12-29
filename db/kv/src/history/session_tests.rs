@@ -546,12 +546,13 @@ mod tests {
 mod continuations {
     use std::{io, time::Duration};
 
+    use automerge::AutoCommit;
     use tokio::{sync::mpsc, time::timeout};
     use uuid::Uuid;
 
     use crate::{
         Database, KvInvalidation, SyncError, Value,
-        history::{Config, Message, SyncRole, SyncTransport, decode_frame},
+        history::{Config, KvHeads, Message, SyncRole, SyncTransport, decode_frame, encode_frame},
     };
 
     struct Link {
@@ -561,6 +562,8 @@ mod continuations {
         fragments: usize,
         fail_after_stage: bool,
         replace_after_manifest: Option<Database>,
+        frontier: Option<Vec<KvHeads>>,
+        requested_recovery: bool,
     }
 
     impl SyncTransport for Link {
@@ -573,7 +576,7 @@ mod continuations {
                 .ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
         }
 
-        async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
+        async fn send(&mut self, mut frame: Vec<u8>) -> io::Result<()> {
             assert!(frame.len() <= self.ceiling);
             if self.fail_after_stage && self.fragments > 0 {
                 return Err(io::ErrorKind::BrokenPipe.into());
@@ -581,9 +584,16 @@ mod continuations {
             if frame.first() == Some(&super::super::protocol::MORE) {
                 self.fragments += 1;
             }
-            let manifest = matches!(
-                decode_frame::<io::Error>(&frame, Config::default()),
-                Ok(Message::Manifest { entries: ref items, .. }) if !items.is_empty()
+            let message = decode_frame::<io::Error>(&frame, Config::default());
+            if matches!(message, Ok(Message::Heads(_)))
+                && let Some(frontier) = self.frontier.take()
+            {
+                frame = encode_frame(&Message::Heads(frontier), Config::default())
+                    .expect("test frontier fits in one frame");
+            }
+            self.requested_recovery |= matches!(message, Ok(Message::Recover));
+            let manifest = matches!(message,
+                Ok(Message::Manifest { entries, .. }) if !entries.is_empty()
             );
             if manifest && let Some(database) = self.replace_after_manifest.take() {
                 let client = database.client();
@@ -620,6 +630,8 @@ mod continuations {
                         fragments: 0,
                         fail_after_stage: false,
                         replace_after_manifest: replace,
+                        frontier: None,
+                        requested_recovery: false,
                     };
                     Box::pin(left.exchange_history_selected(
                         &mut link,
@@ -642,6 +654,8 @@ mod continuations {
                         fragments: 0,
                         fail_after_stage: false,
                         replace_after_manifest: None,
+                        frontier: None,
+                        requested_recovery: false,
                     };
                     Box::pin(right.exchange_history_selected(
                         &mut link,
@@ -744,6 +758,8 @@ mod continuations {
                         fragments: 0,
                         fail_after_stage: true,
                         replace_after_manifest: None,
+                        frontier: None,
+                        requested_recovery: false,
                     };
                     let result = Box::pin(source.exchange_history(
                         &mut link,
@@ -763,6 +779,8 @@ mod continuations {
                         fragments: 0,
                         fail_after_stage: false,
                         replace_after_manifest: None,
+                        frontier: None,
+                        requested_recovery: false,
                     };
                     Box::pin(replica.exchange_history(
                         &mut link,
@@ -785,6 +803,90 @@ mod continuations {
         assert_eq!(
             source.client().get("key").await.expect("source retained"),
             Some(value)
+        );
+    }
+
+    #[tokio::test]
+    async fn dependency_gap_recovers_the_complete_delta_batch() {
+        let source = Database::in_memory();
+        let replica = Database::in_memory();
+        let client = source.client();
+        for key in ["a", "b"] {
+            client.set(key, 1_i64, None).await.expect("seed");
+        }
+        exchange(&source, &replica, &[KvInvalidation::All], &[], 512, None)
+            .await
+            .expect("start from shared history");
+        for key in ["a", "b"] {
+            client.set(key, 2_i64, None).await.expect("missed edit");
+        }
+        let frontier = source
+            .export_snapshots()
+            .await
+            .expect("frontiers")
+            .into_iter()
+            .map(|snapshot| KvHeads {
+                id: snapshot.key.id,
+                heads: AutoCommit::load(&snapshot.payload)
+                    .expect("snapshot")
+                    .get_heads()
+                    .into_iter()
+                    .map(|hash| hash.0)
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        for key in ["a", "b"] {
+            client.set(key, 3_i64, None).await.expect("latest edit");
+        }
+        let config = Config {
+            max_frame_bytes: 512,
+            ..Config::default()
+        };
+        let (a, c) = mpsc::channel(1);
+        let (b, d) = mpsc::channel(1);
+        let mut initiator = Link {
+            send: a,
+            receive: d,
+            ceiling: 512,
+            fragments: 0,
+            fail_after_stage: false,
+            replace_after_manifest: None,
+            frontier: None,
+            requested_recovery: false,
+        };
+        let mut responder = Link {
+            send: b,
+            receive: c,
+            ceiling: 512,
+            fragments: 0,
+            fail_after_stage: false,
+            replace_after_manifest: None,
+            frontier: Some(frontier),
+            requested_recovery: false,
+        };
+        timeout(Duration::from_secs(10), async {
+            tokio::try_join!(
+                Box::pin(source.exchange_history(
+                    &mut initiator,
+                    SyncRole::Initiator,
+                    config,
+                    || async { Ok(()) }
+                )),
+                Box::pin(replica.exchange_history(
+                    &mut responder,
+                    SyncRole::Responder,
+                    config,
+                    || async { Ok(()) }
+                )),
+            )
+        })
+        .await
+        .expect("recovery completes")
+        .expect("complete delta batch recovers");
+        assert!(responder.requested_recovery);
+        assert_eq!(
+            source.export_snapshots().await.expect("source"),
+            replica.export_snapshots().await.expect("replica")
         );
     }
 
