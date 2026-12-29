@@ -566,6 +566,37 @@ where
         snapshot: (DocumentChangeKey, Vec<u8>),
     ) -> BTreeResult<()> {
         let (key, payload) = snapshot;
+        let parsed = || validate_snapshot(&key, &payload);
+        self.reconcile_snapshot(&key, parsed).await
+    }
+
+    /// Reconciles a snapshot already reconstructed from bounded wire history.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identity, history, capacity, or storage failure.
+    pub async fn import_snapshot_document(
+        &mut self,
+        key: &DocumentChangeKey,
+        mut document: AutoCommit,
+    ) -> BTreeResult<()> {
+        self.reconcile_snapshot(key, || {
+            if key.r#type != btree_automerge::DocumentType::Snapshot
+                || key.change_hash != hash_heads(document.get_heads())
+            {
+                return Err(BTreeError::InvalidDocument);
+            }
+            read_document(&document)?;
+            Ok(document)
+        })
+        .await
+    }
+
+    async fn reconcile_snapshot(
+        &mut self,
+        key: &DocumentChangeKey,
+        parse: impl FnOnce() -> BTreeResult<AutoCommit> + Send,
+    ) -> BTreeResult<()> {
         let (logical_key, _) = decode_document_id(&key.id)?;
         validate_key(&logical_key)?;
         let read = self.read();
@@ -573,7 +604,7 @@ where
         if current.as_ref().is_some_and(|summary| summary.id > key.id) {
             return Ok(());
         }
-        let mut incoming = validate_snapshot(&key, &payload)?;
+        let mut incoming = parse()?;
         if let Some(summary) = &current
             && summary.id == key.id
         {
@@ -588,11 +619,17 @@ where
             document.merge(&mut incoming).map_err(BTreeError::custom)?;
             let tombstone = read_document(&document)?.tombstone;
             return self
-                .persist(key.id, document, current, (deltas, bytes), tombstone)
+                .persist(
+                    key.id.clone(),
+                    document,
+                    current,
+                    (deltas, bytes),
+                    tombstone,
+                )
                 .await;
         }
         let tombstone = read_document(&incoming)?.tombstone;
-        self.persist(key.id, incoming, current, (0, 0), tombstone)
+        self.persist(key.id.clone(), incoming, current, (0, 0), tombstone)
             .await
     }
 

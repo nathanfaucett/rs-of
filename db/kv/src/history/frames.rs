@@ -64,11 +64,7 @@ impl<T: SyncTransport> Exchange<'_, T> {
     }
 
     pub fn charge(&self, size: usize) -> Result<(), Error<T::Error>> {
-        let max = self.config.max_session_bytes;
-        if size > max {
-            return Err(Error::SessionTooLarge { size, max });
-        }
-        Ok(())
+        charge(self.config.max_session_bytes, size)
     }
 
     fn decode_budgeted(&self, data: &[u8], wire: usize) -> Result<Message, Error<T::Error>> {
@@ -110,22 +106,27 @@ impl<T: SyncTransport> Exchange<'_, T> {
         }
         Ok(frame)
     }
+}
 
-    /// Protocol errors are terminal. The notification is best effort if the connection has failed.
-    pub async fn abort(&mut self, error: &Error<T::Error>) {
-        let reason = match error {
-            Error::Transport(_) | Error::Rejected(_) => return,
-            Error::PreApply(_) => Rejection::Access,
-            Error::Capacity { .. } | Error::SessionTooLarge { .. } => Rejection::Capacity,
-            Error::Codec(_)
-            | Error::InvalidFrame
-            | Error::UnexpectedMessage
-            | Error::FrameTooLarge => Rejection::Protocol,
-            Error::Validation(_) | Error::BatchRejected(_) => Rejection::Validation,
-            Error::Storage(_) => Rejection::Storage,
-        };
-        let _ = self.send_control(&Message::Abort(reason)).await;
+pub const fn rejection<E>(error: &Error<E>) -> Option<Rejection> {
+    let reason = match error {
+        Error::Transport(_) | Error::Rejected(_) => return None,
+        Error::PreApply(_) => Rejection::Access,
+        Error::Capacity { .. } | Error::SessionTooLarge { .. } => Rejection::Capacity,
+        Error::Codec(_) | Error::InvalidFrame | Error::UnexpectedMessage | Error::FrameTooLarge => {
+            Rejection::Protocol
+        }
+        Error::Validation(_) | Error::BatchRejected(_) => Rejection::Validation,
+        Error::Storage(_) => Rejection::Storage,
+    };
+    Some(reason)
+}
+
+pub const fn charge<E>(max: usize, size: usize) -> Result<(), Error<E>> {
+    if size > max {
+        return Err(Error::SessionTooLarge { size, max });
     }
+    Ok(())
 }
 
 pub fn measure<E>(value: &impl serde::Serialize) -> Result<usize, Error<E>> {

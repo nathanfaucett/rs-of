@@ -118,6 +118,18 @@ mod tests {
                     .unwrap(),
                 )
                 .unwrap();
+            peer_sender
+                .unbounded_send(
+                    encode_frame(
+                        &Message::Continue {
+                            enabled: false,
+                            point: None,
+                        },
+                        Config::default(),
+                    )
+                    .expect("resume offer"),
+                )
+                .expect("queue resume offer");
             let message = Message::Manifest(vec![
                 super::super::KvManifest {
                     id: invalid.key.id.clone(),

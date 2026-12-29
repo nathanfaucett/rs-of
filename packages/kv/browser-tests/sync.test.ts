@@ -162,3 +162,55 @@ test("cancellation prevents transport use and oversized frames are rejected", as
   expect(result.malformed.kind).toBe("protocol");
   expect(result.rows).toEqual([]);
 });
+
+test("restores a snapshot larger than one frame through IndexedDB", async ({ page }, testInfo) => {
+  const entry = testInfo.project.metadata.entry as string;
+  const result = await page.evaluate(async (entry) => {
+    const { Database } = (await import(entry)) as typeof import("../src/index.js");
+    const source = await Database.open("large-source");
+    const target = await Database.open("large-target");
+    const value = "v".repeat(1_200_000);
+    await source.client().set("snapshot", value);
+    const { port1, port2 } = new MessageChannel();
+    const frameLengths: number[] = [];
+    function transport(port: MessagePort): SyncTransport {
+      const queued: Uint8Array[] = [];
+      let waiting: ((frame: Uint8Array) => void) | undefined;
+      port.onmessage = ({ data }) => {
+        const resolve = waiting;
+        waiting = undefined;
+        if (resolve) resolve(data);
+        else queued.push(data);
+      };
+      return {
+        canApply: () => true,
+        async send(frame) {
+          frameLengths.push(frame.byteLength);
+          port.postMessage(frame);
+        },
+        async receive() {
+          return (
+            queued.shift() ??
+            new Promise((resolve) => {
+              waiting = resolve;
+            })
+          );
+        },
+      };
+    }
+    try {
+      await Promise.all([
+        source.synchronizeHistory(transport(port1), "initiator"),
+        target.synchronizeHistory(transport(port2), "responder"),
+      ]);
+      return {
+        matches: (await target.client().get("snapshot")) === value,
+        maxFrame: Math.max(...frameLengths),
+      };
+    } finally {
+      port1.close();
+      port2.close();
+    }
+  }, entry);
+  expect(result).toEqual({ matches: true, maxFrame: 1024 * 1024 });
+});

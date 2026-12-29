@@ -9,7 +9,7 @@ use value::Value;
 use super::{
     Config, Error, Message, SyncRole, SyncTransport,
     discovery::{Discovery, exchange_pair},
-    frames::Exchange,
+    frames::{Exchange, rejection},
     resume::Progress,
     transfer::{Apply, transfer_range},
 };
@@ -161,8 +161,8 @@ where
         },
     )
     .await;
-    if let Err(error) = &result {
-        exchange.abort(error).await;
+    if let Some(reason) = result.as_ref().err().and_then(rejection) {
+        let _ = exchange.send_control(&Message::Abort(reason)).await;
     }
     result
 }

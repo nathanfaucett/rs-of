@@ -4,65 +4,13 @@
 mod support;
 
 use core::{future::ready, time::Duration};
-use std::{collections::BTreeMap, fs, io, path::Path, sync::Arc};
+use std::{io, path::Path, sync::Arc};
 
-use ofdb_kv::{Database, JsonNumber, JsonValue, KvInvalidation, SyncConfig, SyncRole, Value};
+use ofdb_kv::{Database, KvInvalidation, SyncConfig, SyncError, SyncRole, Value};
 use tokio::time::timeout;
 use uuid::{NoContext, Timestamp, Uuid};
 
 use support::{MeasuredTransport, Metrics, ascii_payload, storage_kv_config};
-
-fn json_value(tag: &str, rev: i64, payload_len: usize) -> Value {
-    let mut map = BTreeMap::new();
-    map.insert("tag".to_owned(), JsonValue::String(tag.to_owned()));
-    map.insert("rev".to_owned(), JsonValue::Number(JsonNumber::from(rev)));
-    map.insert(
-        "body".to_owned(),
-        JsonValue::String(ascii_payload(tag, payload_len)),
-    );
-    Value::Json(JsonValue::Object(map))
-}
-
-async fn seed_kv(database: &Database) {
-    let client = database.client();
-    for index in 0..96usize {
-        let key = format!("key-{index:04}");
-        let value = if index.is_multiple_of(2) {
-            json_value(&format!("init-{index:04}"), 0, 960)
-        } else {
-            Value::Text(ascii_payload(&format!("init-{index:04}"), 1024))
-        };
-        client.set(&key, value, None).await.expect("seed key");
-    }
-    for step in 0..192usize {
-        let index = step % 96;
-        let rev = i64::try_from(step / 96 + 1).expect("rev fits i64");
-        let key = format!("key-{index:04}");
-        let value = if index.is_multiple_of(2) {
-            json_value(&format!("upd-{index:04}-r{rev}"), rev, 960)
-        } else {
-            Value::Text(ascii_payload(&format!("upd-{index:04}-r{rev}"), 1024))
-        };
-        client.set(&key, value, None).await.expect("update key");
-    }
-    for index in 0..24usize {
-        client
-            .delete(&format!("key-{index:04}"))
-            .await
-            .expect("delete key");
-    }
-    for index in 0..8usize {
-        let key = format!("key-{index:04}");
-        client
-            .set(
-                &key,
-                Value::Text(ascii_payload(&format!("recreated-{index:04}"), 1024)),
-                None,
-            )
-            .await
-            .expect("recreate deleted key");
-    }
-}
 
 async fn run_kv_exchange(
     left: &Database,

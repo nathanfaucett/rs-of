@@ -3,7 +3,7 @@ use kv_store::{KvStore, MAX_KEY_BYTES, decode_document_id};
 use sha2::{Digest, Sha256};
 
 use super::{
-    Error, Message, SyncRole, SyncTransport, discovery::exchange_pair, frames::Exchange,
+    Config, Error, Message, SyncRole, SyncTransport, discovery::exchange_pair, frames::Exchange,
     protocol::ResumePoint, transfer::storage_error,
 };
 
@@ -48,7 +48,7 @@ impl Progress {
             point: None,
         };
         if let (Some(local), Some(remote)) = (local, remote) {
-            let expected = if local.through <= remote.through {
+            let expected = if (&local.through, local.digest) <= (&remote.through, remote.digest) {
                 local
             } else {
                 remote
@@ -56,7 +56,8 @@ impl Progress {
             if expected.through.len() > MAX_KEY_BYTES {
                 return Err(Error::InvalidFrame);
             }
-            let digest = digest_range(store, exchange, None, &expected.through, [0; 32]).await?;
+            let digest =
+                digest_range(store, exchange.config, None, &expected.through, [0; 32]).await?;
             let valid = digest == expected.digest;
             let peer = exchange_pair(exchange, role, &Message::RangeReceipt(digest)).await?;
             if valid && peer == Message::RangeReceipt(digest) {
@@ -89,7 +90,7 @@ impl Progress {
         };
         let digest = digest_range(
             store,
-            exchange,
+            exchange.config,
             self.after(),
             end,
             self.point.as_ref().map_or([0; 32], |point| point.digest),
@@ -136,19 +137,17 @@ async fn offer<T: SyncTransport>(
     Ok(enabled.then_some(point))
 }
 
-async fn digest_range<B, T>(
+async fn digest_range<B, E>(
     store: &KvStore<B>,
-    exchange: &Exchange<'_, T>,
+    config: Config,
     start: Option<&str>,
     end: &str,
     mut digest: [u8; 32],
-) -> Result<[u8; 32], Error<T::Error>>
+) -> Result<[u8; 32], Error<E>>
 where
     B: BTree<Vec<u8>, Vec<u8>>,
-    T: SyncTransport,
 {
     let snapshot = store.read_snapshot().await.map_err(storage_error)?;
-    let config = exchange.config;
     let mut after = start.map(str::to_owned);
     loop {
         let page = snapshot

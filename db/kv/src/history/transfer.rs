@@ -11,7 +11,7 @@ use super::{
     CandidateValidator, Error, KvChange, KvChanges, KvHeads, KvSnapshot, Message, SyncRole,
     SyncTransport,
     discovery::{KeyRange, exchange_pair},
-    frames::{Exchange, allocated, measure},
+    frames::{Exchange, allocated, charge, measure},
     raw_history,
 };
 
@@ -344,7 +344,15 @@ where
         {
             let _guard = (apply.lock_apply)().await.map_err(Error::Transport)?;
             let mut tx = store.transaction().await.map_err(storage_error)?;
-            let result = apply_batch(&mut tx, exchange, &message, keys, &required, apply).await;
+            let result = apply_batch(
+                &mut tx,
+                exchange.config.max_session_bytes,
+                &message,
+                keys,
+                &required,
+                apply.validate,
+            )
+            .await;
             match result {
                 Ok(true) => {
                     if let Err(reason) = (apply.check)().await {
@@ -391,25 +399,24 @@ where
     }
 }
 
-async fn apply_batch<T, P, Q, L>(
+async fn apply_batch<T, E>(
     tx: &mut KvTransaction<T>,
-    exchange: &Exchange<'_, P>,
+    max_bytes: usize,
     message: &Message,
     keys: &BTreeSet<String>,
     required: &[Required],
-    apply: &Apply<'_, '_, Q, L>,
-) -> Result<bool, Error<P::Error>>
+    validate: Option<&dyn CandidateValidator<'_>>,
+) -> Result<bool, Error<E>>
 where
     T: BTreeTransaction<Vec<u8>, Vec<u8>>,
-    P: SyncTransport,
 {
     let mut value_bytes = 0usize;
     let mut previous = Vec::new();
-    if apply.validate.is_some() {
+    if validate.is_some() {
         for key in keys {
             if let Some(value) = tx.candidate(key).await.map_err(storage_error)? {
                 value_bytes += measure(&value)? + key.len() + size_of::<(String, Value)>();
-                exchange.charge(value_bytes)?;
+                charge(max_bytes, value_bytes)?;
                 previous.push((key.clone(), value));
             }
         }
@@ -418,8 +425,9 @@ where
         match message {
             Message::Snapshots(items) => {
                 for item in items {
-                    tx.import_snapshot((item.key.clone(), item.payload.clone()))
-                        .await?;
+                    let document = automerge::AutoCommit::load(&item.payload)
+                        .map_err(|_error| BTreeError::InvalidDocument)?;
+                    tx.import_snapshot_document(&item.key, document).await?;
                 }
             }
             Message::Changes(items) => {
@@ -453,12 +461,12 @@ where
     if !imported.map_err(import_error)? {
         return Ok(false);
     }
-    if let Some(validate) = apply.validate {
+    if let Some(validate) = validate {
         let mut candidates = Vec::new();
         for key in keys {
             let value = tx.candidate(key).await.map_err(storage_error)?;
             value_bytes += measure(&value)? + key.len() + size_of::<(String, Option<Value>)>();
-            exchange.charge(value_bytes)?;
+            charge(max_bytes, value_bytes)?;
             candidates.push((key.clone(), value));
         }
         validate(candidates, previous)
