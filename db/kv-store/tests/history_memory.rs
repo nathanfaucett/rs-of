@@ -22,7 +22,6 @@ fn histories_peak_rss() {
         let setup = Instant::now();
         let backend = InMemoryBTree::<Vec<u8>, Vec<u8>>::new();
         let mut document = AutoCommit::new().with_actor(automerge::ActorId::from(vec![1]));
-        document.put(ROOT, "format_version", 2_u64).expect("format");
         document
             .put(ROOT, "tombstone", false)
             .expect("live document");

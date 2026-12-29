@@ -1,4 +1,4 @@
-use core::fmt;
+use core::{fmt, time::Duration};
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::{Bound, Range},
@@ -13,7 +13,7 @@ use btree_automerge::{
     hash_heads, reconstruct_document_values,
 };
 use futures::{StreamExt, pin_mut};
-use uuid::Uuid;
+use uuid::{Timestamp, Uuid};
 
 use value::Value;
 
@@ -23,7 +23,7 @@ use crate::{
     value_document::{new_document, read_document, write_live, write_tombstone},
 };
 
-pub type TimestampProvider = fn() -> uuid::Timestamp;
+pub type TimestampProvider = fn() -> Timestamp;
 
 /// A generation change also invalidates latest-generation selection for its key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -363,8 +363,7 @@ where
         value: Value,
         expires_at: Option<i64>,
     ) -> BTreeResult<()> {
-        let latest = self.latest(key).await?;
-        let id = if let Some((id, document)) = latest {
+        let previous = if let Some((id, document)) = self.latest(key).await? {
             let state = read_document(&document)?;
             if !state.tombstone {
                 self.modified_keys.insert(id.clone());
@@ -373,25 +372,18 @@ where
                     .await?;
                 return Ok(());
             }
-            let next = Uuid::new_v7((self.timestamp_provider)());
-            validate_generation(next)?;
             let (_, previous) = decode_document_id(&id)?;
-            if next <= previous {
-                return Err(BTreeError::custom(
-                    "Generated UUIDv7 does not exceed the current generation",
-                ));
-            }
-            self.remove_key_generations(key).await?;
-            next
+            Some(previous)
         } else {
-            let next = Uuid::new_v7((self.timestamp_provider)());
-            validate_generation(next)?;
-            next
+            None
         };
-        let document_id = encode_document_id(key, id);
-        self.inner
-            .insert(document_id.clone(), new_document(value, expires_at)?)
-            .await?;
+        let generation = next_generation((self.timestamp_provider)(), previous)?;
+        let document_id = encode_document_id(key, generation);
+        let document = new_document(value, expires_at)?;
+        if previous.is_some() {
+            self.remove_key_generations(key).await?;
+        }
+        self.inner.insert(document_id.clone(), document).await?;
         self.modified_keys.insert(document_id);
         Ok(())
     }
@@ -563,9 +555,6 @@ where
             }
             None => (AutoCommit::new(), None, false),
         };
-        if replace_generation {
-            self.remove_key_generations(&key).await?;
-        }
         let mut available = document
             .get_changes(&[])
             .into_iter()
@@ -598,6 +587,9 @@ where
             return Ok(ChangeApply::MissingDependencies);
         }
         read_document(&document)?;
+        if replace_generation {
+            self.remove_key_generations(&key).await?;
+        }
         self.store_imported_document(id.to_vec(), document, previous_heads)
             .await?;
         Ok(ChangeApply::Applied)
@@ -828,11 +820,29 @@ fn visible_value(document: &AutoCommit, now: i64) -> BTreeResult<Option<Value>> 
     )
 }
 
-fn validate_generation(generation: Uuid) -> BTreeResult<()> {
-    if generation.get_version_num() != 7 {
-        return Err(BTreeError::custom("Generation UUID must use version 7"));
+fn next_generation(timestamp: Timestamp, previous: Option<Uuid>) -> BTreeResult<Uuid> {
+    let candidate = Uuid::new_v7(timestamp);
+    let Some(previous) = previous.filter(|previous| candidate <= *previous) else {
+        return Ok(candidate);
+    };
+    let (seconds, nanos) = previous
+        .get_timestamp()
+        .expect("decoded UUIDv7 generation has a timestamp")
+        .to_unix();
+    let next = Duration::new(seconds, nanos) + Duration::from_millis(1);
+    // Advance the time field and leave the entire payload random for independent peers.
+    let candidate = Uuid::new_v7(Timestamp::from_unix_time(
+        next.as_secs(),
+        next.subsec_nanos(),
+        0,
+        0,
+    ));
+    if candidate <= previous {
+        return Err(BTreeError::custom(
+            "UUIDv7 generation timestamp is exhausted",
+        ));
     }
-    Ok(())
+    Ok(candidate)
 }
 
 fn logical_prefix(key: &str) -> Vec<u8> {

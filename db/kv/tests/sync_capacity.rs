@@ -10,6 +10,7 @@ use ofdb_kv::{
     Database, JsonNumber, JsonValue, KvInvalidation, SyncConfig, SyncError, SyncRole, Value,
 };
 use tokio::time::timeout;
+use uuid::{NoContext, Timestamp, Uuid};
 
 use support::{MeasuredTransport, Metrics, ascii_payload, storage_kv_config};
 
@@ -112,6 +113,97 @@ async fn run_kv_exchange(
     .await
     .expect("KV exchange completes");
     ((l_res, l_m), (r_res, r_m))
+}
+
+#[tokio::test]
+async fn a_recreated_key_survives_reopen_sync_and_replay_after_a_future_tombstone() {
+    let source = Database::in_memory();
+    let dir = tempfile::tempdir().expect("create Replica directory");
+    let path = dir.path().join("target.redb");
+    let target = Database::open(&path).expect("open target");
+    let config = storage_kv_config();
+    let client = source.client();
+    client.set("key", 1_i64, None).await.expect("seed source");
+    let mut older = source
+        .export_snapshots()
+        .await
+        .expect("export live history");
+    client.delete("key").await.expect("delete source key");
+    let mut tombstone = source.export_snapshots().await.expect("export tombstone");
+    let (seconds, nanos) = Timestamp::now(NoContext).to_unix();
+    let future = Uuid::new_v7(Timestamp::from_unix_time(seconds + 3_600, nanos, 0, 0));
+    tombstone[0].key.id = kv_store::encode_document_id("key", future);
+    source
+        .import_snapshots(tombstone.clone())
+        .await
+        .expect("set source clock ahead");
+    older.append(&mut tombstone);
+
+    let exchange = async |target: &Database| {
+        let ((left, _), (right, _)) = run_kv_exchange(
+            &source,
+            dir.path(),
+            &[KvInvalidation::All],
+            config,
+            target,
+            dir.path(),
+            &[KvInvalidation::All],
+            config,
+        )
+        .await;
+        left.expect("exchange source history");
+        right.expect("exchange target history");
+    };
+    Box::pin(exchange(&target)).await;
+    assert_eq!(
+        target.client().get("key").await.expect("read tombstone"),
+        None
+    );
+    target
+        .client()
+        .set("key", 2_i64, None)
+        .await
+        .expect("recreate key");
+    drop(target);
+
+    let target = Database::open_existing(&path).expect("reopen target");
+    let recreated = target
+        .export_snapshots()
+        .await
+        .expect("read recreated history");
+    let (_, generation) =
+        kv_store::decode_document_id(&recreated[0].key.id).expect("decode generation");
+    assert!(generation > future);
+    assert_eq!(
+        target
+            .client()
+            .get("key")
+            .await
+            .expect("read reopened value"),
+        Some(Value::Integer(2))
+    );
+    Box::pin(exchange(&target)).await;
+    for replica in [&source, &target] {
+        replica
+            .import_snapshots(older.clone())
+            .await
+            .expect("replay older history");
+        assert_eq!(
+            replica
+                .client()
+                .get("key")
+                .await
+                .expect("read winning value"),
+            Some(Value::Integer(2))
+        );
+        assert_eq!(
+            replica
+                .export_snapshots()
+                .await
+                .expect("export winning history"),
+            recreated
+        );
+    }
 }
 
 #[tokio::test]

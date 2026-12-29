@@ -32,7 +32,7 @@ let tree = btree_redb::RedbByteBTree::new(db, "kv");
 let store = kv::KvStore::new(tree, || uuid::Timestamp::now(uuid::NoContext));
 ```
 
-`KvStore::new` requires a timestamp provider. There is no default provider, so construction without one does not compile, with or without `std`. The store uses it to create UUIDv7 generations internally; callers cannot supply IDs. Use a controlled timestamp source in tests. UUIDv7 order does not account for clock skew.
+`KvStore::new` takes a timestamp provider for UUIDv7 generation. Use a controlled source in tests. If the clock would produce an ID at or below the observed tombstone, the store uses the millisecond after that tombstone with a fresh random payload. Peers compare the full UUIDv7 to select a winner, including when they recreate a key independently.
 
 ## Snapshot exchange
 
@@ -49,7 +49,7 @@ if let Some(snapshot) = snapshot {
 }
 ```
 
-`KvSnapshot` contains an ordered `DocumentChangeKey` and a self-contained Automerge snapshot. Import validates the document ID, snapshot type, hash, payload, format version, and value schema before writing. Documents from the old bytes-only format are rejected without migration. `import_snapshot` rejects incremental physical records. Native changes use the separate validated `import_changes` API; each snapshot export contains all dependencies. Repeated imports and delayed lower generations cannot resurrect pruned data. A higher generation removes older records atomically on commit; a winning tombstone is retained. For several snapshots, import them all in **one** transaction and commit once; roll back on any error. Same-generation concurrent snapshots merge through Automerge. Tombstones win concurrent delete/update races. There is no automatic propagation: peers converge after they exchange and commit their latest snapshots. UUIDv7 order is deterministic but does not account for clock skew.
+`KvSnapshot` contains an ordered `DocumentChangeKey` and a self-contained Automerge snapshot. Import validates the document ID, snapshot type, hash, payload, and value schema before writing. Discard and recreate development stores created before the document layout change. `import_snapshot` rejects incremental physical records. Native changes use the separate validated `import_changes` API. Each snapshot export contains all dependencies. Repeated imports and delayed lower generations cannot restore pruned data. A higher generation removes older records atomically on commit and retains a winning tombstone. For several snapshots, import them all in **one** transaction and commit once. Roll back on any error. Same-generation concurrent snapshots merge through Automerge. Tombstones win concurrent delete/update races. Peers converge after they exchange and commit their latest snapshots.
 
 ## Native history and committed selection
 

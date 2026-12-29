@@ -37,33 +37,27 @@ pub fn validate_retirement_history(message: &Message) -> Result<(), Error> {
     Ok(())
 }
 
-// KV initializes the document header and the value in separate changes. Only
+// KV initializes the live marker and the value in separate changes. Only
 // these creation operations are allowed; neither can replace or remove an op.
 fn is_marker_creation(change: &Change) -> bool {
-    if change.len() != 2 || change.seq() != 1 {
+    if !matches!(change.len(), 1 | 2) || change.seq() != 1 {
         return false;
     }
     let expanded = change.decode();
-    let [first, second] = expanded.operations.as_slice() else {
-        return false;
-    };
     let root = ObjectId::Root;
-    match (change.start_op().get(), change.deps()) {
-        (1, []) => {
-            matches_op(
-                first,
-                &root,
-                "format_version",
-                &OpType::Put(ScalarValue::Uint(2)),
-            ) && matches_op(
-                second,
-                &root,
-                "tombstone",
-                &OpType::Put(ScalarValue::Boolean(false)),
-            )
-        }
-        (3, [_]) => {
-            let value_map = ObjectId::Id(OpId::new(3, change.actor_id()));
+    match (
+        change.start_op().get(),
+        change.deps(),
+        expanded.operations.as_slice(),
+    ) {
+        (1, [], [marker]) => matches_op(
+            marker,
+            &root,
+            "tombstone",
+            &OpType::Put(ScalarValue::Boolean(false)),
+        ),
+        (2, [_], [first, second]) => {
+            let value_map = ObjectId::Id(OpId::new(2, change.actor_id()));
             matches_op(first, &root, "value", &OpType::Make(ObjType::Map))
                 && matches_op(
                     second,

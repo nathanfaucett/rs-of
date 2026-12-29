@@ -743,9 +743,7 @@ async fn read_all<B: BTree<Vec<u8>, Vec<u8>>>(
 }
 
 fn uuid_timestamp() -> uuid::Timestamp {
-    Uuid::now_v7()
-        .get_timestamp()
-        .expect("UUIDv7 has a timestamp")
+    uuid::Timestamp::now(uuid::NoContext)
 }
 
 fn current_time_millis() -> i64 {

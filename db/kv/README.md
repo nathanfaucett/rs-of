@@ -32,9 +32,10 @@ cargo run -p ofdb-kv --features in-memory --example in_memory
 A standalone write commits as one local transaction. Standalone reads and scans use one read transaction each. Operations inside a client transaction share one transaction and become durable together on commit. Remote calls outside a transaction are independent; a lost write response does not prove that the operation failed. Dropping an uncommitted remote transaction rolls it back when the server observes stream closure.
 
 Deleting an existing key records a tombstone. Setting the key again starts a new
-generation, so a replica's edits to the old generation cannot replace the
-recreated value. Expired values are hidden from reads and scans. Expiry does
-not write a tombstone or schedule work.
+generation greater than the tombstone, even if the local clock is behind.
+Edits to older generations cannot replace the recreated value.
+Expired values are hidden from reads and scans. Expiry does not write a
+tombstone or schedule work.
 
 A failed commit consumes the transaction. A commit rejected as
 `ErrorKind::Conflict` publishes none of its writes. Open a fresh transaction and

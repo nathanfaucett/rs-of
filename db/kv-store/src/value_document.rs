@@ -81,9 +81,6 @@ impl Hydrate for DocumentJson {
 pub fn new_document(value: Value, expires_at: Option<i64>) -> Result<AutoCommit, BTreeError> {
     let mut document = AutoCommit::new();
     document
-        .put(ROOT, "format_version", 2_u64)
-        .map_err(BTreeError::custom)?;
-    document
         .put(ROOT, "tombstone", false)
         .map_err(BTreeError::custom)?;
     write_live(&mut document, value, expires_at)?;
@@ -95,16 +92,6 @@ pub fn new_document(value: Value, expires_at: Option<i64>) -> Result<AutoCommit,
     reason = "all hydration failures map to the stable invalid-document error"
 )]
 pub fn read_document(document: &AutoCommit) -> Result<ValueState, BTreeError> {
-    let versions = document
-        .get_all(ROOT, "format_version")
-        .map_err(BTreeError::custom)?;
-    if versions.is_empty()
-        || versions
-            .iter()
-            .any(|(value, _)| !matches!(value, AmValue::Scalar(value) if value.as_ref() == &ScalarValue::Uint(2)))
-    {
-        return Err(BTreeError::InvalidDocument);
-    }
     let markers = document
         .get_all(ROOT, "tombstone")
         .map_err(BTreeError::custom)?;
@@ -281,12 +268,15 @@ mod tests {
     }
 
     #[test]
-    fn rejects_old_format_and_invalid_metadata() {
-        let mut old = AutoCommit::new();
-        old.put(ROOT, "value", vec![1_u8]).expect("write old bytes");
-        old.put(ROOT, "tombstone", false)
-            .expect("write old metadata");
-        read_document(&old).unwrap_err();
+    fn rejects_invalid_values_and_metadata() {
+        let mut invalid_value = AutoCommit::new();
+        invalid_value
+            .put(ROOT, "value", vec![1_u8])
+            .expect("write invalid value");
+        invalid_value
+            .put(ROOT, "tombstone", false)
+            .expect("write live marker");
+        read_document(&invalid_value).unwrap_err();
         let mut invalid = new_document(Value::Null, None).expect("create document");
         invalid
             .put(ROOT, "expires_at", "invalid")

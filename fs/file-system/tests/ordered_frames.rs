@@ -1221,6 +1221,14 @@ async fn rejects_retirement_history_with_hidden_invalid_operations() {
             .expect_err("reject hidden invalid history");
         assert!(matches!(err, Error::InvalidSyncFrame(reason) if reason.contains("retirement")));
     }
+    delta
+        .set_residency("", Residency::Full)
+        .await
+        .expect("full delta target");
+    assert!(matches!(
+        delta.write(PATH, b"reuse").await,
+        Err(Error::PermissionDenied)
+    ));
     snapshot
         .set_residency("", Residency::Full)
         .await
