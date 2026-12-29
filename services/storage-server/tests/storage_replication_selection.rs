@@ -83,12 +83,10 @@ use tower::ServiceExt;
 
 const DATABASE_STREAM_KIND: u8 = 1;
 const FILESYSTEM_STREAM_KIND: u8 = 2;
-const FILESYSTEM_PROTOCOL_VERSION: u8 = 5;
 
 #[derive(Deserialize, Serialize)]
 enum FileSystemFrame {
     Hello {
-        version: u8,
         resource: FileSystemResource,
         deleted: bool,
     },
@@ -2660,7 +2658,6 @@ async fn check_native_session_residency(
     send_filesystem_frame(
         &mut send,
         &FileSystemFrame::Hello {
-            version: FILESYSTEM_PROTOCOL_VERSION,
             resource,
             deleted: false,
         },
@@ -3220,7 +3217,6 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
     send_filesystem_frame(
         &mut send,
         &FileSystemFrame::Hello {
-            version: FILESYSTEM_PROTOCOL_VERSION,
             resource: FileSystemResource {
                 owner_subject: user_one.to_string(),
                 application_id: application.to_string(),
