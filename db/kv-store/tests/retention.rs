@@ -206,6 +206,10 @@ async fn measure(label: &str, store: &KvStore<RedbByteBTree>, tree: &RedbByteBTr
 }
 
 #[test]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "commit consumes the Redb transaction"
+)]
 fn recompacting_the_same_heads_preserves_the_replacement_snapshot() {
     use btree::BTree;
 

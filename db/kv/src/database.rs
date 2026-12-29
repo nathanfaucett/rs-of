@@ -128,7 +128,7 @@ impl Database {
     /// `ChangeSubscription::events` returns a stream of committed changes.
     /// Merge with a SQL subscription to reconcile both stores in one callback.
     /// Dropping the stream cancels its in-flight work. Returns Unsupported for memory.
-    /// IndexedDB subscriptions observe durable commits in the same WASM runtime.
+    /// `IndexedDB` subscriptions observe durable commits in the same WASM runtime.
     /// A hint from another tab or worker requests a fresh, broad comparison.
     #[cfg(feature = "sync")]
     /// Subscribes to committed changes for synchronization.
@@ -149,11 +149,11 @@ impl Database {
             .map(|(_, signal)| signal.subscribe().into())
     }
 
-    /// Checks IndexedDB's durable revision before a caller captures selected work.
+    /// Checks the durable `IndexedDB` revision before a caller captures selected work.
     ///
     /// # Errors
     ///
-    /// Returns an error if the IndexedDB revision cannot be read.
+    /// Returns an error if the `IndexedDB` revision cannot be read.
     #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
     pub async fn refresh_commit_hints(&self) -> Result<(), Error> {
         if let Storage::IndexedDb(store) = &self.storage {

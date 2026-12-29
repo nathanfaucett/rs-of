@@ -91,10 +91,9 @@ async fn committed_keys_follow_named_tables_and_independent_checkpoints() {
             .set("unrelated", Value::Integer(1), None)
             .await
             .expect("other table");
-        assert!(
-            reader
-                .committed_invalidations(&caught_up.pending())
-                .is_empty()
+        assert_eq!(
+            reader.committed_invalidations(&caught_up.pending()),
+            [] as [KvInvalidation; 0]
         );
         let client = writer.client();
         client
