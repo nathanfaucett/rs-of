@@ -9,7 +9,7 @@ const CHANGE_HEADER: usize = 9;
 const AUTOMERGE_MAGIC: [u8; 4] = [0x85, 0x6f, 0x4a, 0x83];
 const CHANGE: u8 = 1;
 
-pub fn validate<E>(mut bytes: &[u8], single: bool) -> Result<(), Error<E>> {
+pub fn validate<E>(mut bytes: &[u8], single: bool) -> Result<usize, Error<E>> {
     let max = if single {
         MAX_CHANGE_BYTES
     } else {
@@ -63,5 +63,5 @@ pub fn validate<E>(mut bytes: &[u8], single: bool) -> Result<(), Error<E>> {
         }
         bytes = rest;
     }
-    Ok(())
+    Ok(operations)
 }

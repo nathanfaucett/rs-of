@@ -4,8 +4,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use automerge::AutoCommit;
 use btree::{BTree, BTreeError, BTreeTransaction};
 use kv_store::{
-    ChangeApply, HistoryExport, KvStore, KvTransaction, MAX_KEY_BYTES, NativeChange,
-    decode_document_id,
+    ChangeApply, HistoryExport, KvStore, KvTransaction, MAX_HISTORY_CHANGES, MAX_HISTORY_OPS,
+    MAX_KEY_BYTES, NativeChange, decode_document_id,
 };
 use value::Value;
 
@@ -302,8 +302,21 @@ fn batch_keys<E>(
                 if item.changes.is_empty() {
                     return Err(Error::InvalidFrame);
                 }
+                if item.changes.len() > MAX_HISTORY_CHANGES {
+                    return Err(Error::Capacity {
+                        item: "Generation changes",
+                        max: MAX_HISTORY_CHANGES,
+                    });
+                }
+                let mut operations = 0;
                 for change in &item.changes {
-                    raw_history::validate(&change.payload, true)?;
+                    operations += raw_history::validate(&change.payload, true)?;
+                    if operations > MAX_HISTORY_OPS {
+                        return Err(Error::Capacity {
+                            item: "Generation operations",
+                            max: MAX_HISTORY_OPS,
+                        });
+                    }
                 }
             }
             items.iter().map(|item| item.id.as_slice()).collect()
