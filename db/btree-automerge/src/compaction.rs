@@ -75,9 +75,11 @@ where
     let to_remove = document_keys(tx, doc_id).await?;
     let new_key =
         DocumentChangeKey::new_snapshot(doc_id.clone(), hash_heads(compacted_doc.get_heads()));
-    tx.insert(new_key, compacted_doc.save()).await?;
+    tx.insert(new_key.clone(), compacted_doc.save()).await?;
     for key in to_remove {
-        tx.remove(&key).await?;
+        if key != new_key {
+            tx.remove(&key).await?;
+        }
     }
     Ok(())
 }

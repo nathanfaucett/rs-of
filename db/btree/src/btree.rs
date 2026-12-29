@@ -125,5 +125,10 @@ where
 {
     type Transaction: BTreeTransaction<K, V>;
 
+    /// Opens a read view. Backends with native snapshots can avoid writer admission.
+    fn read_snapshot(&self) -> impl Future<Output = BTreeResult<impl BTreeRead<K, V>>> + MaybeSend {
+        self.transaction()
+    }
+
     fn transaction(&self) -> impl Future<Output = BTreeResult<Self::Transaction>> + MaybeSend;
 }

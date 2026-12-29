@@ -114,3 +114,155 @@ fn redb_public_api_persists_live_values_and_tombstones_after_reopen() {
         fs::remove_file(path).unwrap();
     });
 }
+
+#[test]
+fn redb_read_snapshot_keeps_its_view_while_another_key_commits() {
+    block_on(async {
+        let path = env::temp_dir().join(format!("kv-snapshot-{}.db", Uuid::now_v7()));
+        let db = Arc::new(Database::create(&path).expect("create Redb database"));
+        let table = "kv-data";
+        let tx = db.begin_write().expect("create table transaction");
+        tx.open_table(table_definition::<Bytes, Vec<u8>>(table))
+            .expect("open KV table");
+        tx.commit().expect("commit KV table");
+        let store = KvStore::new(RedbByteBTree::new(db, table), test_timestamp_provider);
+        let mut tx = store.transaction().await.expect("open seed transaction");
+        tx.set("a", Value::Integer(1), None)
+            .await
+            .expect("seed key");
+        tx.commit().await.expect("commit seed");
+
+        let read = store.read_snapshot().await.expect("open read snapshot");
+        let before = read
+            .summaries(None, None, 10, 4096)
+            .await
+            .expect("read seed");
+        let writer = store.clone();
+        let (done, wait) = std::sync::mpsc::channel();
+        let thread = std::thread::spawn(move || {
+            block_on(async {
+                let mut tx = writer.transaction().await.expect("open write during read");
+                tx.set("b", Value::Integer(2), None)
+                    .await
+                    .expect("write another key");
+                tx.commit().await.expect("commit during read");
+            });
+            done.send(()).expect("report writer success");
+        });
+        let committed = wait.recv_timeout(std::time::Duration::from_secs(5));
+        let paused_scan = read.scan_all(0).await;
+        let paused_summaries = read.summaries(None, None, 10, 4096).await;
+        drop(read);
+        thread.join().expect("writer joined");
+
+        committed.expect("writer can commit with the read snapshot open");
+        assert_eq!(
+            paused_scan.expect("scan same snapshot"),
+            vec![("a".into(), Value::Integer(1))]
+        );
+        assert_eq!(paused_summaries.expect("discover same snapshot"), before);
+        assert_eq!(
+            store.read_key("b", 0).await.expect("read committed key"),
+            Some(Value::Integer(2))
+        );
+        drop(store);
+        fs::remove_file(path).expect("remove test database");
+    });
+}
+
+#[test]
+fn current_summaries_and_a_short_page_skip_excluded_history() {
+    use automerge::{AutoCommit, ReadDoc};
+    use btree::{BTree, BTreeTransaction};
+    use ofdb_kv_store::{HistoryExport, KvHistorySummary};
+
+    block_on(async {
+        let tree = btree::InMemoryBTree::new();
+        let store = KvStore::new(tree.clone(), test_timestamp_provider);
+        let mut tx = store.transaction().await.expect("write transaction");
+        tx.set("a", Value::Integer(1), None)
+            .await
+            .expect("first key");
+        for value in 0..24 {
+            tx.set(
+                "z",
+                Value::Text(char::from(b'a' + value).to_string().repeat(8192)),
+                None,
+            )
+            .await
+            .expect("long history");
+        }
+        let (snapshot_key, payload) = tx
+            .export_snapshot("z")
+            .await
+            .expect("export large history")
+            .expect("large history");
+        let document = AutoCommit::load(&payload).expect("decode large history");
+        assert_eq!(document.stats().num_changes, 24);
+        let bootstrap = tx
+            .export_changes(&snapshot_key.id, &[])
+            .await
+            .expect("native changes");
+        let initial_heads = [bootstrap[0].hash];
+        tx.commit().await.expect("commit keys");
+
+        let view = store.read_snapshot().await.expect("open read snapshot");
+        let (id, heads) = view
+            .heads("z")
+            .await
+            .expect("read heads")
+            .expect("stored heads");
+        let HistoryExport::Changes { changes, .. } = view
+            .export_history("z", Some((&id, &initial_heads)))
+            .await
+            .expect("export after known frontier")
+        else {
+            panic!("expected native delta");
+        };
+        assert_eq!(changes, bootstrap[1..]);
+        drop(view);
+
+        let mut tx = tree.transaction().await.expect("open backend fixture");
+        // A read that loads excluded history receives this failure. The summary remains valid.
+        let snapshot_key = ofdb_kv_store::DocumentChangeKey::new_snapshot(
+            id.clone(),
+            btree_automerge::hash_heads(initial_heads.into_iter().map(automerge::ChangeHash)),
+        );
+        tx.insert(snapshot_key.encode_ordered(), vec![1])
+            .await
+            .expect("damage excluded history");
+        tx.commit().await.expect("commit fixture");
+
+        let view = store.read_snapshot().await.expect("open read snapshot");
+        let selected = ["a".to_owned(), "z".to_owned()];
+        let all = view
+            .summaries(None, None, 10, 4096)
+            .await
+            .expect("broad discovery");
+        assert_eq!(all.len(), 2);
+        let budget = size_of::<KvHistorySummary>() + all[0].id.len();
+        assert_eq!(
+            view.summaries(Some(&selected), None, 10, budget)
+                .await
+                .expect("bounded selected discovery"),
+            all[..1]
+        );
+        assert_eq!(
+            view.summaries(None, Some("a"), 10, budget)
+                .await
+                .expect("exclusive continuation"),
+            all[1..]
+        );
+        assert!(matches!(
+            view.export_history("z", Some((&id, &heads))).await,
+            Ok(HistoryExport::Unchanged)
+        ));
+        assert_eq!(
+            view.read_page(None, 1, 0).await.expect("one value"),
+            vec![("a".into(), Some(Value::Integer(1)))]
+        );
+        view.get("z", 0)
+            .await
+            .expect_err("the excluded history would fail to load");
+    });
+}

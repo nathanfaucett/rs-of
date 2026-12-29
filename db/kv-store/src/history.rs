@@ -33,3 +33,24 @@ pub enum ChangeApply {
     Applied,
     MissingDependencies,
 }
+
+/// Current generation and compact digest of its native heads.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct KvHistorySummary {
+    pub id: Vec<u8>,
+    pub head_digest: [u8; 32],
+}
+
+/// The data needed to advance the remote history from an observed frontier.
+#[derive(Debug)]
+pub enum HistoryExport {
+    Unchanged,
+    Changes {
+        id: Vec<u8>,
+        changes: Vec<NativeChange>,
+    },
+    Snapshot {
+        key: btree_automerge::DocumentChangeKey,
+        payload: Vec<u8>,
+    },
+}

@@ -182,10 +182,10 @@ impl Database {
 async fn export<B: BTree<Vec<u8>, Vec<u8>>>(
     store: &KvStore<B>,
 ) -> Result<Vec<KvSnapshot>, crate::Error> {
-    let tx = store.transaction().await?;
-    let result = tx.export_snapshots().await;
-    tx.rollback().await?;
-    Ok(result?
+    let read = store.read_snapshot().await?;
+    Ok(read
+        .export_snapshots()
+        .await?
         .into_iter()
         .map(|(key, payload)| KvSnapshot { key, payload })
         .collect())

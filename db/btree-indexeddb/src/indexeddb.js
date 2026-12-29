@@ -363,27 +363,60 @@ export function commit(db, expected, tables, records) {
 
 /** Read a bounded page from one logical table at a fixed commit revision. */
 export function rangePage(db, table, lower, upper, lowerOpen, upperOpen, expected) {
+  const maxRecords = 128;
   return new Promise((resolve, reject) => {
     ensureOpen(db);
+    const maxBytes = (connections.get(db).kind === "kv" ? 16 : 64) * 1024 * 1024;
     const tx = db.transaction(["meta", "records"], "readonly");
     const [marker, revision, kind] = metadata(tx.objectStore("meta"));
     const start = lower === undefined ? [table] : [table, lower];
     // Binary keys sort before arrays in IndexedDB.
     const end = upper === undefined ? [table, []] : [table, upper];
     const bounds = IDBKeyRange.bound(start, end, lowerOpen, upperOpen);
-    const records = tx.objectStore("records");
-    const keys = records.getAllKeys(bounds, 128);
-    const values = records.getAll(bounds, 128);
-    observe(tx, resolve, reject, () => {
+    const keys = [];
+    const values = [];
+    let pageBytes = 0;
+    let more = false;
+    let readFailure;
+    revision.onsuccess = () => {
       try {
         valid(marker.result, revision.result, kind.result, connections.get(db).kind);
         if (expected !== undefined && revision.result !== expected) {
           throw "ofdb-revision-conflict";
         }
-        return [revision.result, keys.result, values.result];
+        const request = tx.objectStore("records").openCursor(bounds);
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return;
+          // Check the count before materializing the next value.
+          if (keys.length === maxRecords) {
+            more = true;
+            return;
+          }
+          const key = cursor.key;
+          const value = cursor.value;
+          const bytes = key[1].byteLength + value.byteLength;
+          if (pageBytes + bytes > maxBytes) {
+            if (!keys.length) {
+              readFailure = failure("IndexedDB range record exceeds the page byte limit");
+            }
+            more = true;
+            return;
+          }
+          pageBytes += bytes;
+          keys.push(key);
+          values.push(value);
+          cursor.continue();
+        };
       } catch (error) {
-        reject(error);
+        readFailure = error;
       }
+    };
+    observe(tx, resolve, reject, () => {
+      if (readFailure) {
+        reject(readFailure);
+      }
+      return [revision.result, keys, values, more];
     });
   }).catch((error) => {
     throw storageError(error, "range");

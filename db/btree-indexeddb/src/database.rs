@@ -109,7 +109,7 @@ impl Database {
         lower: Bound<&Vec<u8>>,
         upper: Bound<&Vec<u8>>,
         revision: Option<u64>,
-    ) -> BTreeResult<(u64, Table)> {
+    ) -> BTreeResult<(u64, Table, bool)> {
         let bound = |bound: Bound<&Vec<u8>>| match bound {
             Bound::Included(key) | Bound::Excluded(key) => Uint8Array::from(key.as_slice()).into(),
             Bound::Unbounded => JsValue::UNDEFINED,
@@ -141,7 +141,7 @@ impl Database {
             .zip(values.iter())
             .map(|(key, value)| Ok((bytes(Array::from(&key).get(1))?, bytes(value)?)))
             .collect::<BTreeResult<Table>>()?;
-        Ok((revision, records))
+        Ok((revision, records, result.get(3).as_bool() == Some(true)))
     }
 
     pub(crate) fn check_open(&self) -> BTreeResult<()> {

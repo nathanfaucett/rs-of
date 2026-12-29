@@ -37,37 +37,34 @@ pub fn validate_retirement_history(message: &Message) -> Result<(), Error> {
     Ok(())
 }
 
-// KV initializes the live marker and the value in separate changes. Only
-// these creation operations are allowed; neither can replace or remove an op.
+// Only the initial marker and value operations are admissible. In particular,
+// a change cannot overwrite the marker, replace its value map, or add expiry.
 fn is_marker_creation(change: &Change) -> bool {
-    if !matches!(change.len(), 1 | 2) || change.seq() != 1 {
+    if change.len() != 3
+        || change.seq() != 1
+        || change.start_op().get() != 1
+        || !change.deps().is_empty()
+    {
         return false;
     }
     let expanded = change.decode();
+    let [marker, map, value] = expanded.operations.as_slice() else {
+        return false;
+    };
     let root = ObjectId::Root;
-    match (
-        change.start_op().get(),
-        change.deps(),
-        expanded.operations.as_slice(),
-    ) {
-        (1, [], [marker]) => matches_op(
-            marker,
-            &root,
-            "tombstone",
-            &OpType::Put(ScalarValue::Boolean(false)),
-        ),
-        (2, [_], [first, second]) => {
-            let value_map = ObjectId::Id(OpId::new(2, change.actor_id()));
-            matches_op(first, &root, "value", &OpType::Make(ObjType::Map))
-                && matches_op(
-                    second,
-                    &value_map,
-                    "Bool",
-                    &OpType::Put(ScalarValue::Boolean(true)),
-                )
-        }
-        _ => false,
-    }
+    let value_map = ObjectId::Id(OpId::new(2, change.actor_id()));
+    matches_op(
+        marker,
+        &root,
+        "tombstone",
+        &OpType::Put(ScalarValue::Boolean(false)),
+    ) && matches_op(map, &root, "value", &OpType::Make(ObjType::Map))
+        && matches_op(
+            value,
+            &value_map,
+            "Bool",
+            &OpType::Put(ScalarValue::Boolean(true)),
+        )
 }
 
 fn matches_op(op: &Op, object: &ObjectId, key: &str, action: &OpType) -> bool {
