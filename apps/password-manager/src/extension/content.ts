@@ -24,7 +24,10 @@ const menus = new Map<
     position: () => void;
   }
 >();
-const generatorOffers = new Map<HTMLInputElement, HTMLElement>();
+const generatorMenus = new Map<
+  HTMLInputElement,
+  { host: HTMLElement; close: () => void; position: () => void }
+>();
 const generatedFields = new WeakMap<
   HTMLInputElement,
   { form: HTMLFormElement; revision: number }
@@ -47,6 +50,35 @@ function button(label: string, action: () => void): HTMLButtonElement {
   element.addEventListener("click", (event) => {
     if (event.isTrusted) action();
   });
+  return element;
+}
+
+function lockIcon(): SVGElement {
+  const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("aria-hidden", "true");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  const shackle = document.createElementNS("http://www.w3.org/2000/svg", "path");
+  shackle.setAttribute("d", "M7 11V7a5 5 0 0 1 10 0v4");
+  const body = document.createElementNS("http://www.w3.org/2000/svg", "rect");
+  body.setAttribute("width", "18");
+  body.setAttribute("height", "11");
+  body.setAttribute("x", "3");
+  body.setAttribute("y", "11");
+  body.setAttribute("rx", "2");
+  svg.append(shackle, body);
+  return svg;
+}
+
+function iconButton(label: string, action: () => void): HTMLButtonElement {
+  const element = button("", action);
+  element.setAttribute("aria-label", label);
+  element.title = label;
+  element.append(lockIcon());
   return element;
 }
 
@@ -257,6 +289,7 @@ fillSheet.replaceSync(`
   button { font: inherit; cursor: pointer; }
   .toggle { display: grid; place-items: center; width: 20px; height: 20px; padding: 0;
     border: 1px solid ButtonText; border-radius: 4px; background: ButtonFace; color: ButtonText; }
+  .toggle svg { display: block; width: 14px; height: 14px; }
   .options { position: absolute; right: 0; min-width: 10rem; width: max-content;
     max-width: min(18rem, 90vw); max-height: 45vh; overflow: auto; padding: .4rem;
     border: 1px solid ButtonText; border-radius: .4rem; background: Canvas;
@@ -274,7 +307,7 @@ function mount(fields: LoginForm) {
   options.className = "options";
   options.hidden = true;
   let menuRevision = 0;
-  const toggle = button("Password Manager", () => {
+  const toggle = iconButton("Password Manager", () => {
     if (options.hidden) open();
     else close();
   });
@@ -291,9 +324,6 @@ function mount(fields: LoginForm) {
     void showMatches();
   }
   toggle.className = "toggle";
-  toggle.setAttribute("aria-label", "Password Manager");
-  toggle.title = "Password Manager";
-  toggle.textContent = "⚿";
   toggle.setAttribute("aria-expanded", "false");
   root.append(toggle, options);
   root.addEventListener("keydown", (event) => {
@@ -305,13 +335,7 @@ function mount(fields: LoginForm) {
   });
 
   function position() {
-    const { top, bottom, right } = fields.password.getBoundingClientRect();
-    const left = Math.round(right - 24);
-    const y = Math.round((top + bottom - 20) / 2);
-    options.classList.toggle("above", bottom > window.innerHeight * 0.55);
-    options.classList.toggle("from-left", left < 180);
-    if (host.style.left !== `${left}px`) host.style.left = `${left}px`;
-    if (host.style.top !== `${y}px`) host.style.top = `${y}px`;
+    positionOver(host, options, fields.password);
   }
 
   async function showMatches() {
@@ -389,14 +413,24 @@ function mount(fields: LoginForm) {
   return { fields, host, open, close, position };
 }
 
+function positionOver(host: HTMLElement, options: HTMLElement, field: HTMLInputElement): void {
+  const { top, bottom, right } = field.getBoundingClientRect();
+  const left = Math.round(right - 24);
+  const y = Math.round((top + bottom - 20) / 2);
+  options.classList.toggle("above", bottom > window.innerHeight * 0.55);
+  options.classList.toggle("from-left", left < 180);
+  if (host.style.left !== `${left}px`) host.style.left = `${left}px`;
+  if (host.style.top !== `${y}px`) host.style.top = `${y}px`;
+}
+
 function positionMenus() {
   for (const menu of menus.values()) menu.position();
+  for (const menu of generatorMenus.values()) menu.position();
 }
 
 const resizeObserver = new ResizeObserver(positionMenus);
 
 function refresh() {
-  refreshGeneratorOffers();
   const detected = new Map(detectLoginForms(document).map((fields) => [fields.form, fields]));
   for (const [form, menu] of menus) {
     const fields = detected.get(form);
@@ -411,6 +445,22 @@ function refresh() {
       menus.set(fields.form, mount(fields));
       resizeObserver.observe(fields.password);
     }
+  }
+  const generatorFields = new Map<HTMLInputElement, HTMLFormElement>();
+  for (const form of document.forms) {
+    const [field] = newPasswordFields(form);
+    if (field) generatorFields.set(field, form);
+  }
+  for (const [field, menu] of generatorMenus) {
+    if (generatorFields.has(field) && menu.host.isConnected) continue;
+    resizeObserver.unobserve(field);
+    menu.host.remove();
+    generatorMenus.delete(field);
+  }
+  for (const [field, form] of generatorFields) {
+    if (generatorMenus.has(field)) continue;
+    generatorMenus.set(field, mountGenerator(field, form));
+    resizeObserver.observe(field);
   }
   positionMenus();
 }
@@ -499,57 +549,67 @@ function generatedLogin(form: EventTarget | null): LoginForm | undefined {
   return username ? { form, username, password } : undefined;
 }
 
-function refreshGeneratorOffers() {
-  const fields = new Set<HTMLInputElement>();
-  for (const form of document.forms) {
-    const [field] = newPasswordFields(form);
-    if (field) fields.add(field);
+function mountGenerator(field: HTMLInputElement, form: HTMLFormElement) {
+  const host = document.createElement("of-password-manager-generator");
+  const root = host.attachShadow({ mode: "closed", delegatesFocus: true });
+  root.adoptedStyleSheets = [fillSheet];
+  const options = document.createElement("div");
+  options.className = "options";
+  options.hidden = true;
+  let menuRevision = 0;
+  const toggle = iconButton("Generate password", () => {
+    if (options.hidden) open();
+    else close();
+  });
+  toggle.className = "toggle";
+  toggle.setAttribute("aria-expanded", "false");
+  function close() {
+    menuRevision++;
+    options.hidden = true;
+    toggle.setAttribute("aria-expanded", "false");
+    options.replaceChildren();
   }
-  for (const [field, host] of generatorOffers) {
-    if (fields.has(field) && host.isConnected) continue;
-    host.remove();
-    generatorOffers.delete(field);
-  }
-  for (const field of fields) {
-    if (generatorOffers.has(field)) continue;
-    const form = field.form;
-    if (!form) continue;
-    const host = document.createElement("of-password-manager-generator");
-    const root = host.attachShadow({ mode: "closed", delegatesFocus: true });
-    root.adoptedStyleSheets = [sheet];
-    const box = document.createElement("section");
-    const status = document.createElement("span");
-    status.setAttribute("role", "status");
-    box.append(
-      button("Password Manager — Generate password", () => {
-        const pageUrl = location.href;
-        const revision = navigationRevision;
-        void generateForField(
-          field,
-          pageUrl,
-          () =>
-            revision === navigationRevision &&
-            host.isConnected &&
-            field.form === form &&
-            newPasswordFields(form)[0] === field
-        ).then(
-          (filled) => {
-            if (filled) generatedFields.set(field, { form, revision });
-            status.textContent = filled
-              ? "Password filled."
-              : "Password not filled. Check the field and generator length.";
-          },
-          () => {
-            status.textContent = "Password generation is not available.";
-          }
-        );
-      }),
-      status
+  function open() {
+    options.hidden = false;
+    toggle.setAttribute("aria-expanded", "true");
+    toggle.focus();
+    const pageUrl = location.href;
+    const navigation = navigationRevision;
+    const revision = ++menuRevision;
+    options.textContent = "Generating password…";
+    void generateForField(
+      field,
+      pageUrl,
+      () =>
+        revision === menuRevision &&
+        !options.hidden &&
+        field.isConnected &&
+        field.form === form &&
+        newPasswordFields(form)[0] === field
+    ).then(
+      (filled) => {
+        if (revision !== menuRevision) return;
+        if (filled) generatedFields.set(field, { form, revision: navigation });
+        options.textContent = filled
+          ? "Password filled."
+          : "Password not filled. Check the field and generator length.";
+      },
+      () => {
+        if (revision === menuRevision)
+          options.textContent = "Password generation is not available.";
+      }
     );
-    root.append(box);
-    form.after(host);
-    generatorOffers.set(field, host);
   }
+  root.append(toggle, options);
+  root.addEventListener("keydown", (event) => {
+    if (event instanceof KeyboardEvent && event.key === "Escape" && !options.hidden) {
+      event.stopPropagation();
+      close();
+      toggle.focus();
+    }
+  });
+  field.form.after(host);
+  return { host, close, position: () => positionOver(host, options, field) };
 }
 
 async function generateForField(
@@ -637,7 +697,7 @@ if (window === window.top) {
   window.addEventListener(
     "pointerdown",
     (event) => {
-      for (const menu of menus.values()) {
+      for (const menu of [...menus.values(), ...generatorMenus.values()]) {
         if (event.target !== menu.host) menu.close();
       }
     },
@@ -660,6 +720,7 @@ if (window === window.top) {
       navigationRevision++;
       closeSave();
       for (const menu of menus.values()) menu.close();
+      for (const menu of generatorMenus.values()) menu.close();
       return;
     }
     void pageAction(message).then(respond, () => respond(false));
