@@ -30,6 +30,8 @@
       "vite.config.ts",
       "!src/lib/paraglide",
       "!src-tauri/gen",
+      "!project.inlang/README.md",
+      "!project.inlang/cache",
       "!project.inlang/.meta.json"
     ]
   }
