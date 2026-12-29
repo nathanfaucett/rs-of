@@ -1,7 +1,7 @@
 use std::time::Instant;
 
 use automerge::{AutoCommit, ROOT, transaction::Transactable};
-use btree::{BTree, BTreeTransaction, InMemoryBTree};
+use btree::InMemoryBTree;
 use btree_automerge::{DocumentChangeKey, hash_heads};
 use futures::executor::block_on;
 use ofdb_kv_store::{KvStore, encode_document_id};
@@ -42,11 +42,12 @@ fn histories_peak_rss() {
         drop(document);
         let snapshot_bytes = snapshot.len();
         let generation = uuid::Uuid::from_u128((1 << 80) | (7 << 76) | (2 << 62));
-        let mut tx = backend.transaction().await.expect("seed transaction");
+        let store = KvStore::new(backend, timestamp);
+        let mut tx = store.transaction().await.expect("seed transaction");
         for n in 0..KEYS {
             let id = encode_document_id(&format!("key-{n:04}"), generation);
             let key = DocumentChangeKey::new_snapshot(id, heads);
-            tx.insert(key.encode_ordered(), snapshot.clone())
+            tx.import_snapshot((key, snapshot.clone()))
                 .await
                 .expect("seed snapshot");
         }
@@ -57,7 +58,6 @@ fn histories_peak_rss() {
             setup.elapsed().as_secs_f64()
         );
 
-        let store = KvStore::new(backend, timestamp);
         let tx = store.transaction().await.expect("history transaction");
         let started = Instant::now();
         let histories = Box::pin(tx.histories()).await.expect("histories");

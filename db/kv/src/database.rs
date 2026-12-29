@@ -222,7 +222,7 @@ impl Database {
 
     #[cfg(feature = "in-memory")]
     pub fn in_memory() -> Self {
-        let store = KvStore::new(InMemoryBTree::with_conflict_detection(), uuid_timestamp);
+        let store = KvStore::new(InMemoryBTree::new(), uuid_timestamp);
         #[cfg(feature = "sync")]
         let changes = Some(store.change_signal().clone());
         Self {
@@ -713,12 +713,11 @@ async fn read_scan<B: BTree<Vec<u8>, Vec<u8>>>(
     end: &str,
     now: i64,
 ) -> Result<Vec<(String, Value)>, Error> {
-    let transaction = store.transaction().await?;
-    let result = transaction
+    Ok(store
+        .read_snapshot()
+        .await?
         .scan(start.to_owned()..end.to_owned(), now)
-        .await?;
-    transaction.rollback().await?;
-    Ok(result)
+        .await?)
 }
 
 async fn read_prefix<B: BTree<Vec<u8>, Vec<u8>>>(
@@ -726,20 +725,18 @@ async fn read_prefix<B: BTree<Vec<u8>, Vec<u8>>>(
     prefix: &str,
     now: i64,
 ) -> Result<Vec<(String, Value)>, Error> {
-    let transaction = store.transaction().await?;
-    let result = transaction.scan_prefix(prefix, now).await?;
-    transaction.rollback().await?;
-    Ok(result)
+    Ok(store
+        .read_snapshot()
+        .await?
+        .scan_prefix(prefix, now)
+        .await?)
 }
 
 async fn read_all<B: BTree<Vec<u8>, Vec<u8>>>(
     store: &KvStore<B>,
     now: i64,
 ) -> Result<Vec<(String, Value)>, Error> {
-    let transaction = store.transaction().await?;
-    let result = transaction.scan_all(now).await?;
-    transaction.rollback().await?;
-    Ok(result)
+    Ok(store.read_snapshot().await?.scan_all(now).await?)
 }
 
 fn uuid_timestamp() -> uuid::Timestamp {

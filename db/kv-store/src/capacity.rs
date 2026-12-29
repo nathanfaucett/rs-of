@@ -1,4 +1,4 @@
-use automerge::AutoCommit;
+use automerge::Change;
 use btree::{BTreeError, BTreeResult};
 
 /// Maximum UTF-8 bytes in one logical key.
@@ -16,26 +16,70 @@ pub fn validate_key(key: &str) -> BTreeResult<()> {
     limit("key bytes", key.len(), MAX_KEY_BYTES)
 }
 
-pub fn validate_document(document: &mut AutoCommit, deleting: bool) -> BTreeResult<()> {
-    let changes = document.get_changes(&[]);
-    let history_limit = MAX_HISTORY_BYTES - if deleting { 0 } else { TOMBSTONE_ROOM };
-    let operation_limit = MAX_HISTORY_OPS - usize::from(!deleting);
-    let change_limit = MAX_HISTORY_CHANGES - usize::from(!deleting);
-    limit("Generation changes", changes.len(), change_limit)?;
-    let mut bytes = 0usize;
-    let mut ops = 0usize;
-    for change in changes {
-        let size = change.raw_bytes().len();
-        limit("change bytes", size, MAX_CHANGE_BYTES)?;
-        bytes = bytes.saturating_add(size);
-        ops = ops.saturating_add(change.len());
-        limit("Generation history bytes", bytes, history_limit)?;
-        limit("Generation operations", ops, operation_limit)?;
-    }
-    Ok(())
+#[derive(Clone, Copy, Debug, Default)]
+pub struct HistorySize {
+    bytes: u32,
+    ops: u32,
+    changes: u32,
 }
 
-const fn limit(item: &'static str, size: usize, max: usize) -> BTreeResult<()> {
+impl HistorySize {
+    pub const BYTES: usize = 12;
+
+    pub fn decode(bytes: &[u8]) -> BTreeResult<Self> {
+        let (fields, remainder) = bytes.as_chunks::<4>();
+        let [bytes, ops, changes] = fields else {
+            return Err(BTreeError::InvalidDocument);
+        };
+        if !remainder.is_empty() {
+            return Err(BTreeError::InvalidDocument);
+        }
+        Ok(Self {
+            bytes: u32::from_le_bytes(*bytes),
+            ops: u32::from_le_bytes(*ops),
+            changes: u32::from_le_bytes(*changes),
+        })
+    }
+
+    pub fn encode(self) -> impl Iterator<Item = u8> {
+        [self.bytes, self.ops, self.changes]
+            .into_iter()
+            .flat_map(u32::to_le_bytes)
+    }
+
+    pub fn with_changes(mut self, changes: &[Change], tombstone: bool) -> BTreeResult<Self> {
+        let history_limit = MAX_HISTORY_BYTES - if tombstone { 0 } else { TOMBSTONE_ROOM };
+        let operation_limit = MAX_HISTORY_OPS - usize::from(!tombstone);
+        let change_limit = MAX_HISTORY_CHANGES - usize::from(!tombstone);
+
+        self.changes = increase(
+            "Generation changes",
+            self.changes,
+            changes.len(),
+            change_limit,
+        )?;
+        for change in changes {
+            let bytes = change.raw_bytes().len();
+            limit("change bytes", bytes, MAX_CHANGE_BYTES)?;
+            self.bytes = increase("Generation history bytes", self.bytes, bytes, history_limit)?;
+            self.ops = increase(
+                "Generation operations",
+                self.ops,
+                change.len(),
+                operation_limit,
+            )?;
+        }
+        Ok(self)
+    }
+}
+
+fn increase(item: &'static str, previous: u32, additional: usize, max: usize) -> BTreeResult<u32> {
+    let total = (previous as usize).saturating_add(additional);
+    limit(item, total, max)?;
+    Ok(u32::try_from(total).expect("all history limits fit u32"))
+}
+
+pub const fn limit(item: &'static str, size: usize, max: usize) -> BTreeResult<()> {
     if size > max {
         return Err(BTreeError::Capacity { item, max });
     }

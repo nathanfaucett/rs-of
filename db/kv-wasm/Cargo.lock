@@ -603,6 +603,7 @@ dependencies = [
 name = "ofdb-kv-store"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
  "automerge",
  "autosurgeon",
  "futures",

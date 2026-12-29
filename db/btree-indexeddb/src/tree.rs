@@ -54,16 +54,15 @@ impl ByteBTree {
                 {
                     return Ok(None);
                 }
-                let (revision, page) = tree
+                let (revision, page, more) = tree
                     .database
                     .range_page(&tree.table, lower, upper, revision)
                     .await?;
                 if page.is_empty() {
                     return Ok(None);
                 }
-                // The JS reader also uses this record limit.
-                let next = if page.len() == 128 {
-                    let (last, _) = page.last_key_value().expect("full range page");
+                let next = if more {
+                    let (last, _) = page.last_key_value().expect("nonempty range page");
                     Some((range, Some(last.clone()), Some(revision)))
                 } else {
                     None
@@ -79,7 +78,7 @@ impl ByteBTree {
         key: &Vec<u8>,
         revision: Option<u64>,
     ) -> BTreeResult<Option<Vec<u8>>> {
-        let (_, page) = self
+        let (_, page, _) = self
             .database
             .range_page(
                 &self.table,
@@ -108,12 +107,41 @@ impl BTreeRead<Vec<u8>, Vec<u8>> for ByteBTree {
 impl BTree<Vec<u8>, Vec<u8>> for ByteBTree {
     type Transaction = Transaction;
 
+    async fn read_snapshot(&self) -> BTreeResult<impl BTreeRead<Vec<u8>, Vec<u8>>> {
+        let revision = self
+            .database
+            .inspect_revision(core::convert::identity)
+            .await?;
+        Ok(ReadSnapshot {
+            tree: self.clone(),
+            revision,
+        })
+    }
+
     async fn transaction(&self) -> BTreeResult<Transaction> {
         let revision = self
             .database
             .inspect_revision(core::convert::identity)
             .await?;
         Ok(Transaction::at_revision(self.clone(), revision))
+    }
+}
+
+struct ReadSnapshot {
+    tree: ByteBTree,
+    revision: u64,
+}
+
+impl BTreeRead<Vec<u8>, Vec<u8>> for ReadSnapshot {
+    async fn get(&self, key: &Vec<u8>) -> BTreeResult<Option<Vec<u8>>> {
+        self.tree.read(key, Some(self.revision)).await
+    }
+
+    fn range<R>(&self, range: R) -> impl Stream<Item = BTreeResult<(Vec<u8>, Vec<u8>)>>
+    where
+        R: RangeBounds<Vec<u8>> + Clone,
+    {
+        self.tree.pages(range, Some(self.revision))
     }
 }
 

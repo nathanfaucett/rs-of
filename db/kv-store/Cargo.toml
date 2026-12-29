@@ -24,6 +24,7 @@ value = { version = "0.1", path = "../value", package = "ofdb-value", default-fe
 ] }
 
 # External dependencies
+async-stream = { version = "0.3", default-features = false, features = [] }
 automerge = { version = "0.12", default-features = false, features = [] }
 autosurgeon = { version = "0.14", default-features = false, features = [] }
 futures = { version = "0.3", default-features = false, features = [
@@ -42,7 +43,6 @@ btree-redb = { version = "0.1", path = "../btree-redb", package = "ofdb-btree-re
 ] }
 
 # External dependencies
-async-stream = { version = "0.3", default-features = false, features = [] }
 futures = { version = "0.3", default-features = false, features = [
     "async-await",
     "executor",
