@@ -75,7 +75,9 @@ impl SyncTransport for Link<'_> {
 #[tokio::test]
 #[allow(
     clippy::large_futures,
-    reason = "the public history exchange future is large"
+    clippy::too_many_lines,
+    clippy::significant_drop_tightening,
+    reason = "one Redb workload owns the interrupted exchanges and consumes its writer on commit"
 )]
 async fn restore_more_than_65k_keys_including_tombstones() {
     let directory = tempfile::tempdir().expect("test directory");
