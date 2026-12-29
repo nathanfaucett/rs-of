@@ -176,11 +176,15 @@ async fn restore_more_than_65k_keys_including_tombstones() {
                 "{right_result:?}"
             );
         }
-        if let (Some(previous), Some(first)) = (previous, first_manifest) {
+        if let Some(previous) = previous {
             assert!(
-                first > previous.through,
+                first_manifest.expect("source announces the remaining keys") > previous.through,
                 "reconnect did not send summaries for the acknowledged prefix"
             );
+        }
+        if cut != Cut::None {
+            assert!(left_state.point.is_some());
+            assert!(right_state.point.is_some());
         }
     }
 
