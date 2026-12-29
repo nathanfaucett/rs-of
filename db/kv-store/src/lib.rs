@@ -1,4 +1,7 @@
+mod capacity;
 mod document_id;
+
+pub use capacity::{MAX_CHANGE_BYTES, MAX_HISTORY_BYTES, MAX_KEY_BYTES};
 mod history;
 
 pub use history::{ChangeApply, ChangeSummary, KvHistory, KvHistoryInventory, NativeChange};

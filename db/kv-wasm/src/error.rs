@@ -13,6 +13,7 @@ pub fn facade_error(error: ofdb_kv::Error) -> JsValue {
     let kind = match &error {
         Error::Timeout => "timeout",
         Error::Storage { kind, .. } => match kind {
+            ErrorKind::Capacity => "limit-exceeded",
             ErrorKind::InvalidDocument | ErrorKind::TypeMismatch => "validation",
             ErrorKind::Conflict => "rejected",
             ErrorKind::UnsupportedOperation => "unsupported",

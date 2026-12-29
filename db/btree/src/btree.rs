@@ -14,6 +14,9 @@ pub enum BTreeError {
     #[error("Invalid document")]
     InvalidDocument,
 
+    #[error("{item} exceeds the capacity limit of {max}")]
+    Capacity { item: &'static str, max: usize },
+
     #[error("Type mismatch")]
     TypeMismatch,
 
