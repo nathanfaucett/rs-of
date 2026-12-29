@@ -30,6 +30,7 @@ use btree::InMemoryBTree;
 use kv_store::KvStore;
 #[cfg(all(feature = "server", feature = "redb"))]
 use tokio::net::TcpListener;
+#[cfg(feature = "sync")]
 use uuid::Uuid;
 
 use value::Value;

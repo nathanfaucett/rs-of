@@ -384,14 +384,16 @@ where
         .await
         .map_err(|error| match error {
             SyncError::Transport(error) | SyncError::BatchRejected(error) => error,
-            SyncError::FrameTooLarge => Error::SyncFrameTooLarge,
+            SyncError::FrameTooLarge | SyncError::Rejected(Rejection::Capacity) => {
+                Error::SyncFrameTooLarge
+            }
             SyncError::SessionTooLarge { size, max } => Error::SyncSessionTooLarge { size, max },
             SyncError::PreApply(_) if control.is_cancelled() => Error::Cancelled,
-            SyncError::PreApply(_) => Error::PermissionDenied,
+            SyncError::PreApply(_) | SyncError::Rejected(Rejection::Access) => {
+                Error::PermissionDenied
+            }
             SyncError::Capacity { item, max } => Error::SyncCapacity { item, max },
-            SyncError::Rejected(Rejection::Access) => Error::PermissionDenied,
             SyncError::Interrupted | SyncError::Rejected(Rejection::Interrupted) => Error::Offline,
-            SyncError::Rejected(Rejection::Capacity) => Error::SyncFrameTooLarge,
             SyncError::Rejected(Rejection::Validation) => Error::SyncValidation(error.to_string()),
             SyncError::Rejected(Rejection::Storage) => Error::Metadata(error.to_string()),
             SyncError::Validation(reason) => Error::SyncValidation(reason),
