@@ -53,27 +53,21 @@ pub struct Database {
     #[cfg(feature = "sync")]
     change_epoch: Uuid,
     #[cfg(feature = "sync")]
-    changes: Option<btree::ChangeSignal>,
+    changes: Option<(String, btree::ChangeSignal)>,
 }
 
 impl Database {
-    /// Interprets work from a logical document change subscription.
+    /// Decodes physical commits for this KV table into logical keys and Generations.
     #[cfg(feature = "sync")]
     #[must_use]
     pub fn committed_invalidations(
         &self,
         work: &btree::ChangeWork,
     ) -> Vec<kv_store::KvInvalidation> {
-        match &self.storage {
-            #[cfg(feature = "redb")]
-            Storage::Redb(resource) => resource
-                .inspect(|store| store.committed_invalidations("", work))
-                .unwrap_or_else(|_| vec![kv_store::KvInvalidation::All]),
-            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            Storage::IndexedDb(store) => store.committed_invalidations("", work),
-            #[cfg(feature = "in-memory")]
-            Storage::Memory(_) => vec![kv_store::KvInvalidation::All],
-        }
+        self.changes.as_ref().map_or_else(
+            || vec![kv_store::KvInvalidation::All],
+            |(table, _)| kv_store::committed_invalidations(table, work),
+        )
     }
     /// Shared hosts permanently fence and remove only the selected namespace, never the host file.
     /// Dedicated files permanently fence issued handles and opens, drain admitted operations,
@@ -104,7 +98,7 @@ impl Database {
         };
         #[cfg(feature = "sync")]
         if result.is_ok()
-            && let Some(signal) = &self.changes
+            && let Some((_, signal)) = &self.changes
         {
             signal.close();
         }
@@ -134,8 +128,8 @@ impl Database {
     /// `ChangeSubscription::events` returns a stream of committed changes.
     /// Merge with a SQL subscription to reconcile both stores in one callback.
     /// Dropping the stream cancels its in-flight work. Returns Unsupported for memory.
-    /// `IndexedDB` subscriptions observe commits within the same Wasm runtime.
-    /// Writes from other tabs or workers require caller-owned reconciliation.
+    /// IndexedDB subscriptions observe durable commits in the same WASM runtime.
+    /// A hint from another tab or worker requests a fresh, broad comparison.
     #[cfg(feature = "sync")]
     /// Subscribes to committed changes for synchronization.
     ///
@@ -145,36 +139,34 @@ impl Database {
     #[cfg(feature = "sync")]
     pub fn sync_changes(&self) -> io::Result<sync::ChangeSubscription> {
         self.changes
-            .clone()
+            .as_ref()
             .ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::Unsupported,
                     "committed changes require a persistent database",
                 )
             })
-            .map(|signal| signal.subscribe().into())
+            .map(|(_, signal)| signal.subscribe().into())
     }
 
-    /// Observes logical document commits made through this database and its owned handles.
-    /// Browser callers must own all writes to this store.
+    /// Checks IndexedDB's durable revision before a caller captures selected work.
     ///
     /// # Errors
     ///
-    /// Returns an error when the backend cannot retain committed changes.
-    #[cfg(feature = "sync")]
-    pub fn sync_document_changes(&self) -> io::Result<sync::ChangeSubscription> {
-        #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+    /// Returns an error if the IndexedDB revision cannot be read.
+    #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+    pub async fn refresh_commit_hints(&self) -> Result<(), Error> {
         if let Storage::IndexedDb(store) = &self.storage {
-            return Ok(store.change_signal().subscribe().into());
+            store.backend().database().refresh_commit_hints().await?;
         }
-        self.sync_changes()
+        Ok(())
     }
 
     /// Returns the current committed storage revision without reading history.
     #[cfg(feature = "sync")]
     #[must_use]
     pub fn change_revision(&self) -> Option<u64> {
-        self.changes.as_ref().map(btree::ChangeSignal::revision)
+        self.changes.as_ref().map(|(_, signal)| signal.revision())
     }
 
     /// Returns an opaque process-local watermark for this KV database.
@@ -196,8 +188,8 @@ impl Database {
     }
 
     /// Opens durable browser KV storage; never falls back to memory.
-    /// Each operation materializes a whole-database snapshot. Mutating stale
-    /// transactions fail with Conflict and are not replayed. Issued commits
+    /// Operations read bounded pages at a pinned revision. Stale transactions
+    /// fail with Conflict. Issued commits
     /// remain observed after cancellation; timeout does not prove rollback.
     #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
     /// Opens durable IndexedDB storage.
@@ -209,8 +201,9 @@ impl Database {
     pub async fn open_indexeddb(name: &str) -> Result<Self, Error> {
         let database = btree_indexeddb::Database::open(name, "kv").await?;
         #[cfg(feature = "sync")]
-        let changes = Some(database.change_signal());
-        let tree = btree_indexeddb::ByteBTree::new(database, "ofdb-kv");
+        let changes = Some(("ofdb-kv".into(), database.change_signal()));
+        let tree = btree_indexeddb::ByteBTree::new(database, "ofdb-kv")
+            .with_invalidation_filter(kv_store::tracks_commit_key);
         let store = KvStore::new(tree, uuid_timestamp);
         Ok(Self {
             storage: Storage::IndexedDb(store),
@@ -224,14 +217,12 @@ impl Database {
     #[cfg(feature = "in-memory")]
     pub fn in_memory() -> Self {
         let store = KvStore::new(InMemoryBTree::new(), uuid_timestamp);
-        #[cfg(feature = "sync")]
-        let changes = Some(store.change_signal().clone());
         Self {
             storage: Storage::Memory(store),
             #[cfg(feature = "sync")]
             change_epoch: Uuid::now_v7(),
             #[cfg(feature = "sync")]
-            changes,
+            changes: None,
         }
     }
 
@@ -246,11 +237,19 @@ impl Database {
     pub fn open_shared(host: &SharedHost, name: &str) -> Result<Self, Error> {
         let namespace = internal::namespace(host, &format!("kv:{name}"))
             .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
-        let store = KvStore::new(namespace.tree("kv"), uuid_timestamp);
+        #[cfg(feature = "sync")]
+        let table = namespace.table("kv");
+        let tree = namespace
+            .tree("kv")
+            .with_invalidation_filter(kv_store::tracks_commit_key);
+        let store = KvStore::new(tree, uuid_timestamp);
         let resource = NativeResource::new_shared(namespace, store)
             .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
         #[cfg(feature = "sync")]
-        let changes = Some(resource.inspect(|store| store.change_signal().clone())?);
+        let changes = Some((
+            table,
+            resource.inspect(|store| store.backend().change_signal())?,
+        ));
         Ok(Self {
             storage: Storage::Redb(resource),
             #[cfg(feature = "sync")]
@@ -336,10 +335,11 @@ impl Database {
                     message: "unsupported metadata store schema".into(),
                 })?;
         }
-        let tree = RedbByteBTree::new(Arc::new(db), table.to_string());
-        let store = KvStore::new(tree, uuid_timestamp);
+        let tree = RedbByteBTree::new(Arc::new(db), table.to_string())
+            .with_invalidation_filter(kv_store::tracks_commit_key);
         #[cfg(feature = "sync")]
-        let changes = Some(store.change_signal().clone());
+        let changes = Some((table.to_owned(), tree.change_signal()));
+        let store = KvStore::new(tree, uuid_timestamp);
         Ok(Self {
             storage: Storage::Redb(
                 NativeResource::new(path, store)

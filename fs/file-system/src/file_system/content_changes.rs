@@ -21,7 +21,6 @@ const PAGE_SIZE: usize = 64;
 pub struct ContentChanges {
     owner: Weak<ManagedCopy>,
     subscription: ChangeSubscription,
-    metadata_dirty: bool,
 }
 
 /// Current files selected at one metadata checkpoint.
@@ -53,20 +52,13 @@ impl ContentChanges {
             return Err(Error::PermissionDenied);
         }
         let work = self.subscription.pending();
-        let invalidations = if self.metadata_dirty {
-            vec![KvInvalidation::All]
-        } else {
-            database.committed_invalidations(&work)
-        };
-        // A cancelled commit may become visible without a published invalidation.
-        self.metadata_dirty = true;
+        let invalidations = database.committed_invalidations(&work);
         Ok((work, invalidations))
     }
 
     /// Acknowledges a completed metadata exchange.
     pub fn finish_metadata(&mut self, work: &ChangeWork) {
         self.subscription.acknowledge(work);
-        self.metadata_dirty = false;
     }
 
     /// Advances progress through this checkpoint after content exchange succeeds.
@@ -113,11 +105,10 @@ where
     ///
     /// Returns an error if the Replica or committed change log is unavailable.
     pub async fn content_changes(&self) -> Result<ContentChanges, Error> {
-        let subscription = self.access().await?.database().sync_document_changes()?;
+        let subscription = self.access().await?.database().sync_changes()?;
         Ok(ContentChanges {
             owner: Arc::downgrade(&self.owner),
             subscription,
-            metadata_dirty: false,
         })
     }
 
@@ -151,6 +142,12 @@ where
         }
         let access = self.access().await?;
         let execution = self.owner.execution.lock().await;
+        #[cfg(target_arch = "wasm32")]
+        access
+            .database()
+            .refresh_commit_hints()
+            .await
+            .map_err(metadata_error)?;
         let checkpoint = changes.subscription.pending();
         let invalidations = access.database().committed_invalidations(&checkpoint);
         let full = after.is_some() || verify || invalidations.contains(&KvInvalidation::All);

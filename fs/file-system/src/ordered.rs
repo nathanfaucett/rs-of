@@ -294,6 +294,12 @@ where
     config.max_frame_bytes = config.max_frame_bytes.min(MAX_FILESYSTEM_SYNC_FRAME_SIZE);
     let access = fs.owner.wait(control.wait(fs.access())).await???;
     let (checkpoint, invalidations) = if let Some(changes) = changes {
+        #[cfg(target_arch = "wasm32")]
+        access
+            .database()
+            .refresh_commit_hints()
+            .await
+            .map_err(|error| Error::Metadata(error.to_string()))?;
         let (work, invalidations) = changes.begin_metadata(fs, access.database())?;
         (Some((changes, work)), invalidations)
     } else {

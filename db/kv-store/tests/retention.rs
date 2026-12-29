@@ -10,7 +10,7 @@ use btree::{BTreeRead, BTreeTransaction};
 use btree_automerge::{AutomergeChangeStore, DocumentChangeKey, ThresholdPolicy, run_compaction};
 use btree_redb::{Bytes, RedbByteBTree, table_definition};
 use futures::{TryStreamExt, executor::block_on};
-use ofdb_kv_store::{ChangeApply, HistoryExport, KvStore};
+use ofdb_kv_store::{ChangeApply, HistoryExport, KvStore, tracks_commit_key};
 use redb::Database;
 use uuid::Uuid;
 use value::Value;
@@ -37,7 +37,8 @@ fn local_and_replicated_edits_retain_one_snapshot_and_one_writer_actor() {
         }
         setup.commit().expect("commit setup");
         let source_tree = RedbByteBTree::new(Arc::clone(&db), "source");
-        let replica_tree = RedbByteBTree::new(Arc::clone(&db), "replica");
+        let replica_tree = RedbByteBTree::new(Arc::clone(&db), "replica")
+            .with_invalidation_filter(tracks_commit_key);
         let source = KvStore::new(source_tree.clone(), timestamp);
         let replica = KvStore::new(replica_tree.clone(), timestamp);
         let mut remote = None;
@@ -81,7 +82,7 @@ fn local_and_replicated_edits_retain_one_snapshot_and_one_writer_actor() {
                     );
                     if matches!(edit, 100 | 1000) {
                         tx.commit().await.expect("commit delta");
-                        let before = replica.change_signal().revision();
+                        let before = replica_tree.change_signal().revision();
                         let mut replay = replica.transaction().await.expect("start replay");
                         assert_eq!(
                             replay
@@ -92,7 +93,7 @@ fn local_and_replicated_edits_retain_one_snapshot_and_one_writer_actor() {
                         );
                         replay.commit().await.expect("commit replay");
                         assert_eq!(
-                            replica.change_signal().revision(),
+                            replica_tree.change_signal().revision(),
                             before,
                             "known replay cannot invalidate"
                         );
@@ -206,10 +207,18 @@ async fn measure(label: &str, store: &KvStore<RedbByteBTree>, tree: &RedbByteBTr
 
 #[test]
 fn recompacting_the_same_heads_preserves_the_replacement_snapshot() {
-    use btree::{BTree, InMemoryBTree};
+    use btree::BTree;
 
     block_on(async {
-        let tree = InMemoryBTree::<Vec<u8>, Vec<u8>>::new();
+        let root = tempfile::tempdir().expect("store root");
+        let db =
+            Arc::new(Database::create(root.path().join("compaction.redb")).expect("create Redb"));
+        let setup = db.begin_write().expect("open setup transaction");
+        setup
+            .open_table(table_definition::<Bytes, Vec<u8>>("kv"))
+            .expect("create table");
+        setup.commit().expect("commit setup");
+        let tree = RedbByteBTree::new(db, "kv").with_invalidation_filter(tracks_commit_key);
         let store = KvStore::new(tree.clone(), timestamp);
         let mut tx = store.transaction().await.expect("open seed transaction");
         tx.set("key", Value::Integer(1), None)
@@ -225,10 +234,28 @@ fn recompacting_the_same_heads_preserves_the_replacement_snapshot() {
         let mut physical =
             AutomergeChangeStore::new(tree.transaction().await.expect("open physical transaction"));
         let mut doc = AutoCommit::load(&snapshot).expect("load exported snapshot");
+        let delta = doc.get_changes(&[])[0].raw_bytes().to_vec();
+        let before = tree.change_signal().revision();
+        for index in 0..=128_u8 {
+            let history_key = DocumentChangeKey::new_incremental(key.id.clone(), [index; 32]);
+            physical
+                .insert(history_key, delta.clone())
+                .await
+                .expect("add redundant delta");
+        }
+        physical.commit().await.expect("commit redundant deltas");
+        assert_eq!(tree.change_signal().revision(), before);
+
+        let mut physical = AutomergeChangeStore::new(
+            tree.transaction()
+                .await
+                .expect("open compaction transaction"),
+        );
         run_compaction(&mut physical, &key.id, &mut doc)
             .await
             .expect("compact existing snapshot");
         physical.commit().await.expect("commit compaction");
+        assert_eq!(tree.change_signal().revision(), before);
         assert_eq!(
             store
                 .read_key("key", 0)

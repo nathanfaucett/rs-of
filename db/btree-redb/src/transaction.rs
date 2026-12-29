@@ -36,6 +36,7 @@ pub struct NativeWriteTransaction {
     mutations: Mutations,
     pub read_budget: ReadBudget,
     changes: ChangeSignal,
+    invalidation_filter: Option<fn(&[u8]) -> bool>,
 }
 
 enum WriteBackend {
@@ -68,7 +69,13 @@ impl NativeWriteTransaction {
             mutations: Mutations::default(),
             read_budget: ReadBudget::default(),
             changes,
+            invalidation_filter: None,
         })
+    }
+
+    pub fn with_invalidation_filter(mut self, filter: Option<fn(&[u8]) -> bool>) -> Self {
+        self.invalidation_filter = filter;
+        self
     }
 
     pub fn ensure_table<K: RedbKey, V: RedbValue>(&self, name: &str) -> BTreeResult<()> {
@@ -157,6 +164,7 @@ impl NativeWriteTransaction {
             mutations: Mutations::default(),
             read_budget: ReadBudget::default(),
             changes,
+            invalidation_filter: None,
         }
     }
 
@@ -273,29 +281,34 @@ impl NativeWriteTransaction {
         Q: FnOnce() -> U,
         U: Future<Output = Result<(), E>>,
     {
-        let _invalidations = self.mutations.invalidations();
+        let invalidations = self.mutations.invalidations(self.invalidation_filter);
         let shared_admission = match &self.backend {
             WriteBackend::Shared(transaction) => transaction.writer_admission().await,
             WriteBackend::Native { .. } => None,
         };
-        match self.backend {
-            WriteBackend::Native { inner, .. } => {
+        let admission = match self.backend {
+            WriteBackend::Native {
+                inner,
+                _admission: admission,
+            } => {
                 if let Err(error) = check().await {
                     inner.abort().map_err(BTreeError::custom)?;
                     return Ok(Err(error));
                 }
                 inner.commit().map_err(BTreeError::custom)?;
+                Some(admission)
             }
-            WriteBackend::Shared(inner) if shared_admission.is_some() => {
-                if let Err(error) = inner.commit_checked(check).await? {
+            WriteBackend::Shared(inner) => {
+                if shared_admission.is_some()
+                    && let Err(error) = inner.commit_checked(check).await?
+                {
                     return Ok(Err(error));
                 }
+                shared_admission
             }
-            WriteBackend::Shared(_) => {}
-        }
-        let invalidations = self.mutations.invalidations();
+        };
         self.changes.committed_with(invalidations);
-        drop(shared_admission);
+        drop(admission);
         Ok(Ok(()))
     }
 

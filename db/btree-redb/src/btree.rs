@@ -22,6 +22,7 @@ pub struct RedbBTree<K, V> {
     db: Arc<Database>,
     admission: Arc<Mutex<()>>,
     changes: ChangeSignal,
+    invalidation_filter: Option<fn(&[u8]) -> bool>,
     shared: bool,
     name: String,
     _marker: PhantomData<(K, V)>,
@@ -34,11 +35,25 @@ impl<K, V> RedbBTree<K, V> {
         self.changes.subscribe()
     }
 
+    /// Shares the commit signal for clones of this table handle.
+    #[must_use]
+    pub fn change_signal(&self) -> ChangeSignal {
+        self.changes.clone()
+    }
+
+    /// Keeps only physical keys that represent changes relevant to this table's consumers.
+    #[must_use]
+    pub fn with_invalidation_filter(mut self, filter: fn(&[u8]) -> bool) -> Self {
+        self.invalidation_filter = Some(filter);
+        self
+    }
+
     pub fn new(db: Arc<Database>, name: impl Into<String>) -> Self {
         Self {
             db,
             admission: Arc::new(Mutex::new(())),
             changes: ChangeSignal::default(),
+            invalidation_filter: None,
             shared: false,
             name: name.into(),
             _marker: PhantomData,
@@ -54,6 +69,7 @@ impl<K, V> RedbBTree<K, V> {
             db,
             admission,
             changes: ChangeSignal::default(),
+            invalidation_filter: None,
             shared: true,
             name: name.into(),
             _marker: PhantomData,
@@ -152,13 +168,19 @@ where
                 Arc::clone(&self.admission),
                 self.changes.clone(),
             )?;
-            return Ok(RedbBTreeTransaction::new(transaction, &self.name));
+            return Ok(RedbBTreeTransaction::new(
+                transaction.with_invalidation_filter(self.invalidation_filter),
+                &self.name,
+            ));
         }
         let admission = self.admission.lock_arc().await;
         let tx = self.db.begin_write().map_err(BTreeError::custom)?;
 
         let tx = NativeWriteTransaction::new(tx, admission, self.changes.clone());
-        Ok(RedbBTreeTransaction::new(tx, &self.name))
+        Ok(RedbBTreeTransaction::new(
+            tx.with_invalidation_filter(self.invalidation_filter),
+            &self.name,
+        ))
     }
 }
 

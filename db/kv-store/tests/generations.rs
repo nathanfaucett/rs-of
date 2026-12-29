@@ -86,7 +86,6 @@ fn a_newer_delta_with_missing_dependencies_leaves_the_transaction_intact() {
         tx.commit().await.expect("commit target");
 
         for (local_edit, expected_value) in [(None, 1), (Some(2), 2)] {
-            let revision = target.change_signal().revision();
             let mut tx = target
                 .transaction()
                 .await
@@ -108,17 +107,12 @@ fn a_newer_delta_with_missing_dependencies_leaves_the_transaction_intact() {
                     .expect("check delta dependencies"),
                 ChangeApply::MissingDependencies
             );
-            assert_eq!(target.change_signal().revision(), revision);
             assert_eq!(tx.history("key").await.expect("read history"), Some(before));
             assert_eq!(
                 tx.get("key", 0).await.expect("read transaction value"),
                 Some(Value::Integer(expected_value))
             );
             tx.commit().await.expect("commit transaction");
-            assert_eq!(
-                target.change_signal().revision(),
-                revision + u64::from(local_edit.is_some())
-            );
             assert_eq!(
                 target.read_key("key", 0).await.expect("read committed key"),
                 Some(Value::Integer(expected_value))

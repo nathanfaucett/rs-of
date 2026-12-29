@@ -7,6 +7,12 @@ extern "C" {
     #[wasm_bindgen(catch, js_name = open)]
     pub fn open(name: &str, kind: &str) -> Result<Promise, JsValue>;
     pub fn close(database: &JsValue);
+    #[wasm_bindgen(js_name = watchCommitHints)]
+    pub fn watch_commit_hints(name: &str, listener: &js_sys::Function) -> JsValue;
+    #[wasm_bindgen(js_name = postCommitHint)]
+    pub fn post_commit_hint(channel: &JsValue);
+    #[wasm_bindgen(js_name = closeCommitHints)]
+    pub fn close_commit_hints(channel: &JsValue);
     #[wasm_bindgen(catch, js_name = ensureOpen)]
     pub fn ensure_open(database: &JsValue) -> Result<(), JsValue>;
     #[wasm_bindgen(catch, js_name = hasTable)]

@@ -65,4 +65,11 @@ if let Some(snapshot) = snapshot {
 
 `import_changes(id, changes)` validates every claimed hash and dependency list, checks dependency order/completeness before writing, validates the complete candidate, then merges through the same store path as snapshots. It preserves latest-generation selection, stale-generation rejection, tombstone wins, and concurrent history. `ChangeApply::MissingDependencies` makes no writes for that call; callers must **roll back the enclosing batch** before snapshot recovery, since earlier operations in the same transaction may have written. All other errors likewise require caller rollback. Known history is silent.
 
-`KvStore::committed_invalidations(storage_table, work)` maps a token from this backend's own subscription to `KvInvalidation::{All, Generation { key, generation }}`. Any generation invalidates latest-generation selection for its **logical key**. Capture work before reads and acknowledge only successful reconciliation; retain independent subscriptions per peer. New/gapped/unknown work forces broad comparison. The signal retains 128 commits capped at 128 physical invalidations / 16 KiB of identity bytes per commit, replacing oversized commits with All; selected tokens may combine retained commits. These are notification-retention limits, not transaction/session-memory bounds. Invalidations are process-local hints, not durable history; shared backend wrappers do not monitor external writes. `changed()` consumes wakeups without acknowledging work. Reconnect/restart requires a fresh broad subscription. Expiry emits no notification. A local subscription cannot observe remote-only commits; callers supply remote wakeups or explicit reconciliation.
+The KV facade subscribes to backend commits and maps physical summary or
+`DocumentChangeKey` identities with `Database::committed_invalidations`.
+The summary records logical history changes in the same transaction as raw
+history. Configured KV trees omit raw history from their commit batches, so
+storage-only compaction does not notify. Capture independent work for each peer
+before reading, and acknowledge only a successful exchange. A new subscription,
+ring overflow, or unknown changes require broad comparison. The commit signal
+retains no document values or durable replay.

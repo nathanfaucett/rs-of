@@ -47,7 +47,7 @@ writes at commit.
 
 Create an embedded client with `Database::client()`. It shares storage with the database and remains usable after the database handle is dropped. `Database::open(path)` uses the `ofdb-kv` Redb table; `Database::open_with_table(path, name)` selects a table for existing Redb integrations. `Database::open_existing(path)` and `Database::open_existing_with_table(path, name)` validate an existing database without creating files or tables. A remote client connects eagerly with `Client::connect` or `Client::connect_unix`. `Client::with_deadline(Duration)` configures a deadline for embedded or remote queries; no deadline is set by default. Configured native embedded deadlines require a Tokio runtime with time enabled; browser deadlines use platform timers. A timeout does not prove rollback or guarantee interruption of blocking storage work.
 
-The breaking value-format change uses a new persisted-document version and a new gRPC service name. Existing database documents and old clients are rejected; there is no migration path. Errors use the facade's `Error` and `ErrorKind` types; they do not expose Tonic statuses. Local storage errors and remote server responses retain KV categories through structured error details, not message parsing. Timeout and transport failures remain distinct from query failures. A lost write response does not prove that the write failed.
+Recreate development stores that use the previous KV document layout. Errors use the facade's `Error` and `ErrorKind` types; they do not expose Tonic statuses. Local storage errors and remote server responses retain KV categories through structured error details, not message parsing. Timeout and transport failures remain distinct from query failures. A lost write response does not prove that the write failed.
 
 ## Browser IndexedDB synchronization
 
@@ -59,21 +59,20 @@ Browser adapters can own `Rc`; no Tokio runtime or automatic replication task
 is required. The [TypeScript wrapper](../../packages/kv/README.md#browser-synchronization)
 exposes the same checked exchange over caller-supplied byte frames.
 
-`sync_changes()` observes durable changes from handles for the same database
-in the same Wasm runtime, including incoming history. Publication follows native IndexedDB transaction completion, including
-when an issued commit's caller stops polling. Cancellation before issue discards
-staging; cancellation after issue does **not** prove rollback. A small independent
-completion observer remains until persistence finishes; it does not run replication.
-Rollback, failure, read-only/net byte no-op commits and known replay stay silent.
+`sync_changes()` observes durable changes across handles for the same database
+in one WASM runtime, including incoming history. The IndexedDB completion
+observer publishes even when the caller drops an issued commit. Cancellation
+before issue discards staged writes. After issue, the commit can still succeed.
+Rollback, conflict, byte no-ops, and known replay stay silent.
 
-Subscriptions do **not** automatically observe writes from a separate Wasm
-runtime, such as another tab or worker, or remote-only writes. Reads in a fresh transaction can see
-committed external writes. Arrange caller-owned wakeups and run explicit broad
-reconciliation after reconnects or possible external-write gaps.
-Selected work narrows logical inventories, **not physical reads**: every IndexedDB
-transaction currently materializes the entire committed database snapshot, with
-O(database-size) read/memory cost. Origin scoping, quota, eviction and user-cleared
-site data remain browser storage constraints, not native filesystem durability.
+Tabs and workers receive broad reread hints after successful commits. Read
+current data in a fresh transaction. Call `refresh_commit_hints().await` before
+capturing selected work to detect an IndexedDB revision missed by the local
+signal. Callers schedule exchanges on wakeups and on resume or reconnect.
+
+IndexedDB reads the requested key ranges in bounded pages at one revision.
+Stale transactions report a conflict. Origin storage policy, quota, eviction,
+and user-cleared site data apply.
 
 ## Subscriptions and synchronization
 
@@ -91,6 +90,12 @@ database.exchange_history(
     ofdb_kv::SyncConfig::default(), || core::future::ready(Ok(())),
 ).await?;
 ```
+
+For selected exchange, keep an independent subscription for each peer. Capture
+`pending()`, map it with `Database::committed_invalidations`, and pass the
+result to `exchange_history_selected`. Acknowledge the captured work only after
+success. Later commits remain pending. A new subscription, a ring gap, or an
+unknown change requires broad comparison.
 
 **Local subscriptions do not observe remote-only writes.** The caller must
 provide authorized remote wakeups or explicitly reconcile. Read-only commits,

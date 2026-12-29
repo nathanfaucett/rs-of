@@ -285,6 +285,29 @@ export function inspectRevision(db, inspect) {
   });
 }
 
+export function watchCommitHints(name, listener) {
+  try {
+    const channel = new BroadcastChannel(name);
+    channel.onmessage = listener;
+    return channel;
+  } catch {
+    // A fresh revision read remains available if delivery is unavailable.
+    return null;
+  }
+}
+
+export function postCommitHint(channel) {
+  try {
+    channel?.postMessage(null);
+  } catch {
+    // Delivery is advisory. It cannot change a durable commit outcome.
+  }
+}
+
+export function closeCommitHints(channel) {
+  channel?.close();
+}
+
 function wakeSqlReaders(db) {
   if (connections.get(db).kind !== "sql") return;
   // Delivery is advisory. A channel failure must not change the commit outcome.

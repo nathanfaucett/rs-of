@@ -3,7 +3,7 @@ use std::{collections::BTreeSet, ops::Range};
 
 use automerge::{ActorId, AutoCommit, Change, ChangeHash, ROOT, ReadDoc};
 use btree::{
-    BTree, BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeSignal, StorageInvalidation,
+    BTree, BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeWork, StorageInvalidation,
 };
 use btree_automerge::{
     AutomergeChangeStore, CompactionPolicy, DocumentChangeKey, ThresholdPolicy, hash_heads,
@@ -36,6 +36,44 @@ pub enum KvInvalidation {
     Generation { key: String, generation: Uuid },
 }
 
+/// History records can be rewritten without changing the document. Logical changes
+/// always update the summary in the same transaction. Keep unknown keys for fallback.
+#[must_use]
+pub fn tracks_commit_key(key: &[u8]) -> bool {
+    summary_document_id(key).is_some()
+        || DocumentChangeKey::decode_ordered(key)
+            .and_then(|change| decode_document_id(&change.id))
+            .is_err()
+}
+
+/// Decodes physical changes for the owned table. A gap or unknown key requires full comparison.
+#[must_use]
+pub fn committed_invalidations(storage_table: &str, work: &ChangeWork) -> Vec<KvInvalidation> {
+    let mut result = BTreeSet::new();
+    for invalidation in work.invalidations() {
+        let key = match invalidation {
+            StorageInvalidation::All => return vec![KvInvalidation::All],
+            StorageInvalidation::Table(table) if table == storage_table => {
+                return vec![KvInvalidation::All];
+            }
+            StorageInvalidation::Key { table, key } if table == storage_table => key,
+            _ => continue,
+        };
+        let decoded = summary_document_id(key).map_or_else(
+            || {
+                DocumentChangeKey::decode_ordered(key)
+                    .and_then(|change| decode_document_id(&change.id))
+            },
+            decode_document_id,
+        );
+        let Ok((key, generation)) = decoded else {
+            return vec![KvInvalidation::All];
+        };
+        result.insert(KvInvalidation::Generation { key, generation });
+    }
+    result.into_iter().collect()
+}
+
 #[derive(Clone)]
 pub struct KvStore<B>
 where
@@ -43,7 +81,6 @@ where
 {
     inner: B,
     timestamp_provider: TimestampProvider,
-    change_signal: ChangeSignal,
     actor: ActorId,
 }
 
@@ -55,7 +92,6 @@ where
         f.debug_struct("KvStore")
             .field("inner", &self.inner)
             .field("timestamp_provider", &self.timestamp_provider)
-            .field("change_signal", &self.change_signal)
             .finish_non_exhaustive()
     }
 }
@@ -68,52 +104,13 @@ where
         Self {
             inner,
             timestamp_provider,
-            change_signal: ChangeSignal::default(),
             actor: ActorId::random(),
         }
     }
 
-    pub const fn change_signal(&self) -> &ChangeSignal {
-        &self.change_signal
-    }
-
-    /// Interpret work from this backend's subscription using its physical table name.
-    /// Unknown tables/keys and gaps require full comparison, never skipped work.
-    #[allow(
-        clippy::unused_self,
-        reason = "the backend instance anchors subscription interpretation"
-    )]
-    pub fn committed_invalidations(
-        &self,
-        storage_table: &str,
-        work: &btree::ChangeWork,
-    ) -> Vec<KvInvalidation> {
-        let mut result = BTreeSet::new();
-        for invalidation in work.invalidations() {
-            let btree::StorageInvalidation::Key { table, key } = invalidation else {
-                return vec![KvInvalidation::All];
-            };
-            if table != storage_table {
-                return vec![KvInvalidation::All];
-            }
-            let decoded = if storage_table.is_empty() {
-                decode_document_id(key)
-            } else {
-                let id = summary_document_id(key);
-                id.map_or_else(
-                    || {
-                        DocumentChangeKey::decode_ordered(key)
-                            .and_then(|change| decode_document_id(&change.id))
-                    },
-                    decode_document_id,
-                )
-            };
-            let Ok((key, generation)) = decoded else {
-                return vec![KvInvalidation::All];
-            };
-            result.insert(KvInvalidation::Generation { key, generation });
-        }
-        result.into_iter().collect()
+    /// Returns the physical tree owned by this store.
+    pub const fn backend(&self) -> &B {
+        &self.inner
     }
 
     /// Opens a consistent view for discovery, export, or queries.
@@ -177,8 +174,6 @@ where
             inner: AutomergeChangeStore::new(inner),
             actor: self.actor.clone(),
             timestamp_provider: self.timestamp_provider,
-            change_signal: self.change_signal.clone(),
-            modified_keys: BTreeSet::new(),
         })
     }
 }
@@ -190,8 +185,6 @@ where
     inner: AutomergeChangeStore<T>,
     actor: ActorId,
     timestamp_provider: TimestampProvider,
-    change_signal: ChangeSignal,
-    modified_keys: BTreeSet<Vec<u8>>,
 }
 
 impl<T> fmt::Debug for KvTransaction<T>
@@ -202,8 +195,6 @@ where
         f.debug_struct("KvTransaction")
             .field("inner", &self.inner)
             .field("timestamp_provider", &self.timestamp_provider)
-            .field("change_signal", &self.change_signal)
-            .field("modified_keys", &self.modified_keys)
             .finish_non_exhaustive()
     }
 }
@@ -636,26 +627,13 @@ where
             .await
     }
 
-    /// Commits the transaction and publishes committed events.
+    /// Commits the transaction through its storage backend.
     ///
     /// # Errors
     ///
     /// Returns an error for document decoding or persistence failure.
     pub async fn commit(self) -> BTreeResult<()> {
-        let invalidations = self
-            .modified_keys
-            .iter()
-            .filter_map(|id| decode_document_id(id).ok())
-            .map(|(key, generation)| StorageInvalidation::Key {
-                table: String::new(),
-                key: encode_document_id(&key, generation),
-            })
-            .collect::<Vec<_>>();
-        self.inner.commit().await?;
-        if !invalidations.is_empty() {
-            self.change_signal.committed_with(invalidations);
-        }
-        Ok(())
+        self.inner.commit().await
     }
 
     /// Rolls back the transaction.
@@ -731,7 +709,6 @@ where
                     .collect(),
             )
             .await?;
-        self.modified_keys.insert(id);
         Ok(())
     }
 

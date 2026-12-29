@@ -3,7 +3,7 @@
 See the [browser persistence handle conventions](../README.md#browser-persistence-handles).
 
 Private workspace TypeScript wrapper for browser key-value storage over
-IndexedDB. The KV-only WASM module is built from `db/kv-wasm`. No SQL artifact is
+IndexedDB. Reads use bounded key ranges at a pinned revision. The KV-only WASM module is built from `db/kv-wasm`. No SQL artifact is
 required. This package is not published to npm.
 
 The package root uses the ESM build. `@ofsdk/kv/browser` uses the browser bundle.
@@ -65,14 +65,25 @@ The required synchronous `transport.canApply()` guard can stop sends and later a
 cancelled transports to release any pending receive; committed batches are not rolled
 back. Schedule a new exchange to reconcile after a possible missed write.
 
+For a selected exchange, keep one `database.syncChanges()` subscription per
+peer. Capture work with `await changes.pending()` and pass it as the third
+argument to `synchronizeHistory` with the same database handle. Each peer supplies
+its own work. Acknowledge it with `changes.acknowledge(work)` after success,
+then call `work.free()`. A failed exchange leaves the work pending. A successful
+acknowledgement advances only through the captured commits.
+
+First use, ring overflow, or an unexplained IndexedDB revision selects all keys.
+`work.all` indicates broad work and `work.keys` lists selected logical keys.
+Pass `true` to `pending()` to force broad comparison. Schedule an exchange after
+resume or reconnect to check for missed hints, and when the remote peer has work.
+
 ## Local change notifications
 
-`syncChanges()` wakes callers after local durable commits in the same Wasm
-runtime, including incoming history applied there. Each event identifies a table
-and key to reread. Its generation is local to the stream. The event carries no
-value or history payload. For writes in another tab or worker, read current data
-in a fresh transaction. For peer reconciliation, schedule a caller-owned history
-exchange.
+`syncChanges()` wakes callers after durable commits, including incoming history.
+`event.key` is a logical UTF-8 string that you can pass to `Client.get`. An
+undefined key requests a broad reread. Tab and worker commits give broad hints
+only. Confirm the value with a fresh read. Reading events does not advance the
+peer's exchange checkpoint.
 
 ```ts
 import { Database } from "@ofsdk/kv";
@@ -85,7 +96,12 @@ async function rereadAfterCommit(name: string, key: string, signal: AbortSignal)
   signal.addEventListener("abort", close, { once: true });
   try {
     if (signal.aborted || !(await changes.waitForChanges())) return;
-    return await client.get(key);
+    const event = await changes.nextEvent();
+    try {
+      return await client.get(event?.key ?? key);
+    } finally {
+      event?.free();
+    }
   } finally {
     signal.removeEventListener("abort", close);
     changes.close();
@@ -96,8 +112,8 @@ async function rereadAfterCommit(name: string, key: string, signal: AbortSignal)
 ```
 
 Free each event after reading it. Close the subscription when observation ends.
-A pending `waitForChanges()` returns `false` when the subscription closes.
-Calls to `nextEvent()` and `waitForChanges()` must run one at a time.
+A pending `waitForChanges()` uses no idle timers and returns `false` on close.
+Finish the current read or wait before starting another subscription operation.
 
 ## SDK peer connections
 

@@ -20,6 +20,18 @@ impl RedbByteBTree {
         self.0.subscribe_changes()
     }
 
+    /// Shares the commit signal for clones of this table handle.
+    #[must_use]
+    pub fn change_signal(&self) -> btree::ChangeSignal {
+        self.0.change_signal()
+    }
+
+    /// Keeps only physical keys that represent changes relevant to this table's consumers.
+    #[must_use]
+    pub fn with_invalidation_filter(self, filter: fn(&[u8]) -> bool) -> Self {
+        Self(self.0.with_invalidation_filter(filter))
+    }
+
     pub fn with_admission(
         db: Arc<Database>,
         name: impl Into<String>,

@@ -14,6 +14,7 @@ use crate::Database;
 pub struct ByteBTree {
     database: Database,
     table: String,
+    invalidation_filter: Option<fn(&[u8]) -> bool>,
 }
 
 impl ByteBTree {
@@ -22,7 +23,20 @@ impl ByteBTree {
         Self {
             database,
             table: table.into(),
+            invalidation_filter: None,
         }
+    }
+
+    /// Keeps only physical keys that represent changes relevant to this table's consumers.
+    #[must_use]
+    pub fn with_invalidation_filter(mut self, filter: fn(&[u8]) -> bool) -> Self {
+        self.invalidation_filter = Some(filter);
+        self
+    }
+
+    /// Returns this table's physical database.
+    pub const fn database(&self) -> &Database {
+        &self.database
     }
 
     pub(crate) fn pages<R>(
@@ -183,10 +197,12 @@ impl Transaction {
                 Uint8Array::from(bytes.as_slice()).into()
             }));
             records.push(&record);
-            invalidations.push(StorageInvalidation::Key {
-                table: self.tree.table.clone(),
-                key,
-            });
+            if self.tree.invalidation_filter.is_none_or(|keep| keep(&key)) {
+                invalidations.push(StorageInvalidation::Key {
+                    table: self.tree.table.clone(),
+                    key,
+                });
+            }
         }
     }
 
@@ -308,7 +324,7 @@ impl BTreeTransaction<Vec<u8>, Vec<u8>> for Transaction {
         let records = Array::new();
         let mut invalidations = Vec::new();
         self.append_changes(&records, &mut invalidations);
-        if invalidations.is_empty() {
+        if records.length() == 0 {
             return Ok(());
         }
         let tables = Array::new();

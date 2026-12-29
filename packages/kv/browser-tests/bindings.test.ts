@@ -31,8 +31,10 @@ test("KV committed changes exclude rejected writes", async ({ page }, testInfo) 
     const staleClient = staleDatabase.client();
     const subscription = staleDatabase.syncChanges();
     try {
-      await client.set("flag", "initial");
-      (await subscription.nextEvent())?.free();
+      await client.set("é/雪", "initial");
+      const first = await subscription.nextEvent();
+      const firstKey = first?.key;
+      first?.free();
       const staleTransaction = await staleClient.transaction();
       await staleTransaction.set("flag", "rejected");
       await staleTransaction.set("uncommitted", true);
@@ -66,6 +68,7 @@ test("KV committed changes exclude rejected writes", async ({ page }, testInfo) 
       acceptedEvent?.free();
       laterEvent?.free();
       return {
+        firstKey,
         commitError,
         retained,
         observedPeerCommit,
@@ -85,11 +88,15 @@ test("KV committed changes exclude rejected writes", async ({ page }, testInfo) 
     }
   }, testInfo.project.metadata.entry as string);
 
+  expect(result.firstKey).toBe("é/雪");
   expect(result.observedPeerCommit).toBe(true);
   expect(result.includesBlob).toBe(false);
   expect(result.noRejectedEvent).toBe(true);
   expect(result.commitError).toBe("rejected");
-  expect(result.retained).toEqual([{ key: "flag", value: "durable" }]);
+  expect(result.retained).toEqual([
+    { key: "flag", value: "durable" },
+    { key: "é/雪", value: "initial" },
+  ]);
   expect(result.acceptedValue).toBe("accepted");
   expect(result.laterValue).toBe("latest");
   expect(result.notifiedAccepted).toBe(true);
@@ -104,8 +111,21 @@ test("closing an idle subscription settles its wait without a commit", async ({
     const db = await Database.open("idle-subscription");
     const client = db.client();
     const subscription = db.syncChanges();
+    const nativeTimeout = window.setTimeout;
+    const nativeInterval = window.setInterval;
+    let timers = 0;
+    window.setTimeout = (...args) => {
+      timers++;
+      return nativeTimeout(...args);
+    };
+    window.setInterval = (...args) => {
+      timers++;
+      return nativeInterval(...args);
+    };
     try {
       const wait = subscription.waitForChanges();
+      await new Promise<void>((resolve) => nativeTimeout(resolve, 30));
+      const idleTimers = timers;
       const busy = await subscription
         .nextEvent()
         .catch((error) => (error instanceof KvError ? error.kind : String(error)));
@@ -123,11 +143,13 @@ test("closing an idle subscription settles its wait without a commit", async ({
         const event = await next.nextEvent();
         const gotEvent = event !== undefined;
         event?.free();
-        return { busy, cancelled, closed, woke, gotEvent };
+        return { busy, cancelled, closed, woke, gotEvent, timers: idleTimers };
       } finally {
         next.close();
       }
     } finally {
+      window.setTimeout = nativeTimeout;
+      window.setInterval = nativeInterval;
       client.close();
       db.close();
     }
@@ -138,29 +160,29 @@ test("closing an idle subscription settles its wait without a commit", async ({
     closed: "rejected",
     woke: true,
     gotEvent: true,
+    timers: 0,
   });
 });
 
-test("another tab's writes are readable without a local notification", async ({
-  page,
-  context,
-}, testInfo) => {
-  const entry = testInfo.project.metadata.entry as string;
-  const writer = await context.newPage();
-  try {
-    await writer.goto("/package.json");
+for (const source of ["tab", "worker"] as const) {
+  test(`another ${source} wakes a waiting reader after a durable commit`, async ({
+    page,
+    context,
+  }, testInfo) => {
+    const entry = testInfo.project.metadata.entry as string;
     await page.evaluate(async (entry) => {
       const { Database } = (await import(entry)) as typeof import("../src/index.js");
-      const database = await Database.open("cross-tab");
+      const database = await Database.open("cross-context");
       const client = database.client();
       const subscription = database.syncChanges();
+      const wake = subscription.waitForChanges();
       const read = async () => {
         try {
-          const value = await client.get("external");
+          const woke = await wake;
           const event = await subscription.nextEvent();
-          const notified = event !== undefined;
+          const key = event?.key ?? null;
           event?.free();
-          return { value, notified };
+          return { woke, key, value: await client.get("external") };
         } finally {
           subscription.close();
           client.close();
@@ -169,22 +191,68 @@ test("another tab's writes are readable without a local notification", async ({
       };
       Object.assign(window, { read });
     }, entry);
-    await writer.evaluate(async (entry) => {
-      const { Database } = (await import(entry)) as typeof import("../src/index.js");
-      const database = await Database.open("cross-tab");
-      const client = database.client();
+
+    if (source === "tab") {
+      const writer = await context.newPage();
       try {
-        await client.set("external", true);
+        await writer.goto("/package.json");
+        await writer.evaluate(async (entry) => {
+          const { Database } = (await import(entry)) as typeof import("../src/index.js");
+          const database = await Database.open("cross-context");
+          const client = database.client();
+          try {
+            const tx = await client.transaction();
+            await tx.set("external", "discarded");
+            await tx.rollback();
+            await client.set("external", true);
+          } finally {
+            client.close();
+            database.close();
+          }
+        }, entry);
       } finally {
-        client.close();
-        database.close();
+        await writer.close();
       }
-    }, entry);
+    } else {
+      await page.evaluate(async (entry) => {
+        const script = URL.createObjectURL(
+          new Blob(
+            [
+              `
+              import { Database } from ${JSON.stringify(new URL(entry, location.href).href)};
+              try {
+                const database = await Database.open("cross-context");
+                const client = database.client();
+                await client.set("external", true);
+                client.close();
+                database.close();
+                postMessage("committed");
+              } catch (error) {
+                postMessage(String(error));
+              }
+            `,
+            ],
+            { type: "text/javascript" }
+          )
+        );
+        const worker = new Worker(script, { type: "module" });
+        try {
+          await new Promise<void>((resolve, reject) => {
+            worker.onmessage = ({ data }) => {
+              if (data === "committed") resolve();
+              else reject(new Error(data));
+            };
+            worker.onerror = (event) => reject(new Error(event.message));
+          });
+        } finally {
+          worker.terminate();
+          URL.revokeObjectURL(script);
+        }
+      }, entry);
+    }
     const result = await page.evaluate(() =>
       (window as unknown as { read(): Promise<unknown> }).read()
     );
-    expect(result).toEqual({ value: true, notified: false });
-  } finally {
-    await writer.close();
-  }
-});
+    expect(result).toEqual({ value: true, woke: true, key: null });
+  });
+}

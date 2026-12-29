@@ -3,7 +3,10 @@ use std::{
     collections::BTreeMap,
     ops::Bound,
     rc::Rc,
-    sync::{Arc, Weak},
+    sync::{
+        Arc, Weak,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use btree::{BTreeError, BTreeResult, ChangeSignal, ChangeSubscription, StorageInvalidation};
@@ -19,11 +22,62 @@ pub(crate) type Table = BTreeMap<Vec<u8>, Vec<u8>>;
 #[derive(Clone, Debug)]
 pub struct Database {
     handle: Arc<Connection>,
-    changes: Arc<ChangeSignal>,
+    commits: Arc<Commits>,
 }
 
 thread_local! {
-    static CHANGES: RefCell<BTreeMap<String, Weak<ChangeSignal>>> = const { RefCell::new(BTreeMap::new()) };
+    static CHANGES: RefCell<BTreeMap<String, Weak<Commits>>> = const { RefCell::new(BTreeMap::new()) };
+}
+
+#[derive(Debug)]
+struct Commits {
+    changes: ChangeSignal,
+    kv: Option<KvCommitHints>,
+}
+
+struct KvCommitHints {
+    revision: AtomicU64,
+    channel: JsValue,
+    _listener: Closure<dyn FnMut()>,
+}
+
+impl core::fmt::Debug for KvCommitHints {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("KvCommitHints").finish_non_exhaustive()
+    }
+}
+
+// The browser connection and its event handler belong to this single WASM thread.
+unsafe impl Send for KvCommitHints {}
+unsafe impl Sync for KvCommitHints {}
+
+impl Drop for KvCommitHints {
+    fn drop(&mut self) {
+        platform::close_commit_hints(&self.channel);
+    }
+}
+
+impl Commits {
+    fn refresh_revision(&self, revision: u64) {
+        if let Some(kv) = &self.kv
+            && kv.revision.fetch_max(revision, Ordering::Relaxed) < revision
+        {
+            self.changes.committed();
+        }
+    }
+
+    fn publish(&self, previous_revision: u64, invalidations: Vec<StorageInvalidation>) {
+        if let Some(kv) = &self.kv {
+            let revision = previous_revision + 1;
+            if kv.revision.fetch_max(revision, Ordering::Relaxed) < previous_revision {
+                self.changes.committed();
+            }
+            if !invalidations.is_empty() {
+                platform::post_commit_hint(&kv.channel);
+            }
+        }
+        self.changes.committed_with(invalidations);
+    }
 }
 
 struct Connection(JsValue);
@@ -53,29 +107,56 @@ impl Database {
             .await
             .map_err(error)?;
         // Independent handles in this WASM runtime observe the same physical store.
-        let changes = CHANGES.with(|signals| {
+        let commits = CHANGES.with(|signals| {
             let mut signals = signals.borrow_mut();
             signals.retain(|_, signal| signal.strong_count() != 0);
             if let Some(signal) = signals.get(&physical).and_then(Weak::upgrade) {
                 return signal;
             }
-            let signal = Arc::new(ChangeSignal::default());
-            signals.insert(physical, Arc::downgrade(&signal));
-            signal
+            let changes = ChangeSignal::default();
+            let kv = (kind == "kv").then(|| {
+                let signal = changes.clone();
+                let listener = Closure::new(move || signal.committed());
+                let channel =
+                    platform::watch_commit_hints(&physical, listener.as_ref().unchecked_ref());
+                KvCommitHints {
+                    revision: AtomicU64::new(0),
+                    channel,
+                    _listener: listener,
+                }
+            });
+            let commits = Arc::new(Commits { changes, kv });
+            signals.insert(physical, Arc::downgrade(&commits));
+            commits
         });
-        Ok(Self {
+        let database = Self {
             handle: Arc::new(Connection(handle)),
-            changes,
-        })
+            commits,
+        };
+        if kind == "kv" {
+            database.refresh_commit_hints().await?;
+        }
+        Ok(database)
     }
 
     pub fn subscribe_changes(&self) -> ChangeSubscription {
-        self.changes.subscribe()
+        self.commits.changes.subscribe()
     }
 
     /// Shares this runtime's signal for durable commits to this database.
     pub fn change_signal(&self) -> ChangeSignal {
-        self.changes.as_ref().clone()
+        self.commits.changes.clone()
+    }
+
+    /// Checks for IndexedDB KV revisions that the runtime did not observe.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the durable revision cannot be read.
+    pub async fn refresh_commit_hints(&self) -> BTreeResult<()> {
+        let commits = Arc::clone(&self.commits);
+        self.inspect_revision(move |revision| commits.refresh_revision(revision))
+            .await
     }
 
     /// Calls `inspect` before writers can change the observed commit revision.
@@ -163,7 +244,7 @@ impl Database {
         spawn_local(async move {
             let result = JsFuture::from(promise).await.map_err(error);
             if result.is_ok() {
-                database.changes.committed_with(invalidations);
+                database.commits.publish(revision, invalidations);
             }
             let _ = sender.send(result.map(|_| ()));
         });
