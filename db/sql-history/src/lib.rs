@@ -40,10 +40,10 @@ pub use session::{
     SyncResult, SyncRole, apply_incremental_changes_for, apply_sync_state_batch_for,
     apply_sync_state_for, catalog_history_is_empty_for, check_history_publication_for,
     compare_publish_history_for, export_sync_state_bounded_for, export_sync_state_for,
-    initial_restore_tag_for, publish_initial_history_for, publish_local_history_for,
-    replace_initial_restore_tag_checked_for, replace_initial_restore_tag_for,
-    resolve_history_publication_for, restore_initial_history_for, sync_manifest_for, synchronize,
-    synchronize_pull_snapshot, synchronize_pull_with_stage_factory,
+    history_revision_for, initial_restore_tag_for, publish_initial_history_for,
+    publish_local_history_for, replace_initial_restore_tag_checked_for,
+    replace_initial_restore_tag_for, resolve_history_publication_for, restore_initial_history_for,
+    sync_manifest_for, synchronize, synchronize_pull_snapshot, synchronize_pull_with_stage_factory,
     synchronize_selected_with_stage_factory_checked,
     synchronize_tables_with_stage_factory_candidate_validated_checked,
     synchronize_tables_with_stage_factory_checked,
@@ -53,7 +53,7 @@ pub use session::{
 pub use staging::{MemorySyncStageFactory, SyncStage, SyncStageFactory};
 pub use state::{
     HistoryPublication, HistoryRevision, StateDigest, SyncChangeId, SyncKey, SyncManifest,
-    SyncStateUnit, history_revision,
+    SyncStateUnit, history_revision, history_revision_from_digests,
 };
 pub use transport::SyncTransport;
 

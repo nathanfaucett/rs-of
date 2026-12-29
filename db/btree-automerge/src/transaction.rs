@@ -3,7 +3,7 @@ use core::ops::RangeBounds;
 use platform::MaybeSend;
 
 use async_stream::stream;
-use automerge::AutoCommit;
+use automerge::{ActorId, AutoCommit};
 use futures::{Stream, StreamExt, pin_mut};
 
 use btree::{BTreeRead, BTreeResult, BTreeTransaction};
@@ -35,6 +35,7 @@ where
     T: BTreeTransaction<DocumentChangeKey, Vec<u8>>,
 {
     inner_tx: T,
+    actor: ActorId,
     policy: ThresholdPolicy,
 }
 
@@ -42,8 +43,12 @@ impl<T> AutomergeBTreeTransaction<T>
 where
     T: BTreeTransaction<DocumentChangeKey, Vec<u8>>,
 {
-    pub const fn new(inner_tx: T, policy: ThresholdPolicy) -> Self {
-        Self { inner_tx, policy }
+    pub const fn new(inner_tx: T, actor: ActorId, policy: ThresholdPolicy) -> Self {
+        Self {
+            inner_tx,
+            actor,
+            policy,
+        }
     }
 }
 
@@ -96,7 +101,14 @@ where
     where
         F: FnOnce(&mut AutoCommit) -> BTreeResult<()> + MaybeSend,
     {
-        tx_update(&mut self.inner_tx, key, update_fn, &self.policy).await?;
+        tx_update(
+            &mut self.inner_tx,
+            key,
+            self.actor.clone(),
+            update_fn,
+            &self.policy,
+        )
+        .await?;
         Ok(Some(()))
     }
 

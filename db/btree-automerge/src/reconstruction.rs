@@ -8,43 +8,47 @@ use crate::{DocumentChangeKey, document_change_key::DocumentId};
 #[derive(Debug, Clone)]
 pub struct ReconstructedDocument {
     pub id: DocumentId,
+    pub summary: Option<Vec<u8>>,
     pub doc: Option<AutoCommit>,
     pub deltas: usize,
     pub bytes_size: usize,
 }
 
 impl ReconstructedDocument {
+    #[must_use]
     pub const fn new(id: DocumentId) -> Self {
         Self {
             id,
+            summary: None,
             doc: None,
             deltas: 0,
             bytes_size: 0,
         }
     }
 
+    #[must_use]
     pub fn same_id(&self, key: &DocumentChangeKey) -> bool {
         &self.id == key.id()
     }
 
+    /// Applies one stored summary, snapshot, or incremental chunk to this document.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the chunk cannot be loaded or an incremental precedes a snapshot.
     pub fn apply(&mut self, key: &DocumentChangeKey, data: &[u8]) -> BTreeResult<()> {
-        if key.r#type().is_metadata() {
-            self.doc = None;
-            self.deltas += 1;
-            self.bytes_size += data.len();
+        if key.r#type().is_summary() {
+            self.summary = Some(data.to_vec());
             return Ok(());
         }
         if let Some(doc) = self.doc.as_mut() {
             doc.load_incremental(data).map_err(BTreeError::custom)?;
         } else if key.r#type().is_snapshot() {
-            self.doc.replace(
-                AutoCommit::load(data)
-                    .map_err(BTreeError::custom)?
-                    .with_actor(key.actor_id()),
-            );
+            self.doc
+                .replace(AutoCommit::load(data).map_err(BTreeError::custom)?);
         } else {
             return Err(BTreeError::custom(format!(
-                "Expected delta for document {:x?}, but found snapshot",
+                "Expected snapshot for document {:x?}, but found incremental",
                 key.id()
             )));
         }
@@ -156,6 +160,11 @@ where
     })
 }
 
+/// Reconstructs one document (and optional summary) from its ordered key range.
+///
+/// # Errors
+///
+/// Returns an error if range iteration or Automerge chunk decoding fails.
 pub async fn reconstruct_document<T>(
     tx: &T,
     key: &DocumentId,

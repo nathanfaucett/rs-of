@@ -16,15 +16,28 @@ pub struct DocumentChangeId(pub Vec<u8>);
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct DocumentDigest(pub [u8; 32]);
 
+const DOCUMENT_DIGEST_DOMAIN: &[u8] = b"ofdb-sql-document-digest-v2";
+
 impl DocumentDigest {
     #[must_use]
-    pub fn from_parts(state: &[u8], metadata: &[u8]) -> Self {
+    pub fn from_heads_and_metadata(heads: &[[u8; 32]], canonical_metadata: &[u8]) -> Self {
+        let mut sorted = heads.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
         let mut hasher = Sha256::new();
-        hasher.update((state.len() as u64).to_le_bytes());
-        hasher.update(state);
-        hasher.update((metadata.len() as u64).to_le_bytes());
-        hasher.update(metadata);
+        hasher.update(DOCUMENT_DIGEST_DOMAIN);
+        hasher.update((sorted.len() as u64).to_le_bytes());
+        for head in sorted {
+            hasher.update(head);
+        }
+        hasher.update((canonical_metadata.len() as u64).to_le_bytes());
+        hasher.update(canonical_metadata);
         Self(hasher.finalize().into())
+    }
+
+    #[must_use]
+    pub fn from_metadata(canonical_metadata: &[u8]) -> Self {
+        Self::from_heads_and_metadata(&[], canonical_metadata)
     }
 }
 
@@ -136,6 +149,33 @@ pub trait RowReconciler: RowCodec {
         transaction: &'a T,
         table: &'a str,
     ) -> impl futures::Stream<Item = EngineResult<Uuid>> + MaybeSend + 'a;
+    /// Returns `(row_id, digest)` for every row in `table` using persisted summaries when available.
+    fn row_digests<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+    ) -> impl Future<Output = EngineResult<Vec<(Uuid, DocumentDigest)>>> + MaybeSend {
+        async move {
+            let mut ids = Vec::new();
+            {
+                let stream = self.row_ids(transaction, table);
+                futures::pin_mut!(stream);
+                while let Some(id) = futures::StreamExt::next(&mut stream).await {
+                    ids.push(id?);
+                }
+            }
+            let mut digests = Vec::with_capacity(ids.len());
+            for row in ids {
+                if let Some(summary) = self
+                    .history_summary(transaction, table, row, usize::MAX)
+                    .await?
+                {
+                    digests.push((row, summary.digest));
+                }
+            }
+            Ok(digests)
+        }
+    }
     fn export_state<T: ReadTransaction>(
         &self,
         transaction: &T,
@@ -143,14 +183,12 @@ pub trait RowReconciler: RowCodec {
         row: Uuid,
         max_bytes: usize,
     ) -> impl Future<Output = EngineResult<Option<Vec<u8>>>> + MaybeSend;
-    /// Computes a digest for state and metadata.
+    /// Computes a canonical digest from row state and canonical metadata.
     ///
     /// # Errors
     ///
-    /// Returns an error when the backend cannot compute the digest.
-    fn manifest_digest(&self, state: &[u8], metadata: &[u8]) -> EngineResult<DocumentDigest> {
-        Ok(DocumentDigest::from_parts(state, metadata))
-    }
+    /// Returns an error when the backend cannot decode the state or compute the digest.
+    fn manifest_digest(&self, state: &[u8], metadata: &[u8]) -> EngineResult<DocumentDigest>;
     fn merge_state<T: WriteTransaction>(
         &self,
         transaction: &mut T,
@@ -253,4 +291,20 @@ pub trait RowReconciler: RowCodec {
         id: &DocumentChangeId,
         payload: &[u8],
     ) -> impl Future<Output = EngineResult<()>> + MaybeSend;
+    /// Applies several changes for one row against a single loaded document when supported.
+    fn apply_changes<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+        row: Uuid,
+        changes: &[(DocumentChangeId, &[u8])],
+    ) -> impl Future<Output = EngineResult<()>> + MaybeSend {
+        async move {
+            for (id, payload) in changes {
+                self.apply_change(transaction, table, row, id, payload)
+                    .await?;
+            }
+            Ok(())
+        }
+    }
 }

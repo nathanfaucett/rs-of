@@ -112,6 +112,29 @@ pub trait RowCodec: MaybeSend + MaybeSync {
         row: Uuid,
         value: &[u8],
     ) -> impl Future<Output = EngineResult<Option<Row>>> + MaybeSend;
+    /// Mutates one row from a single load and returns `(old_row, new_row, encoded_delta)`.
+    fn mutate_row<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+        row: Uuid,
+        value: &Row,
+        changed_columns: &[usize],
+        allow_conflicts: bool,
+    ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>, Vec<u8>)>> + MaybeSend {
+        async move {
+            let old = self.get_row(transaction, table, &row).await?;
+            let encoded = if allow_conflicts {
+                self.encode_resolution(transaction, table, &row, value, changed_columns)
+                    .await?
+            } else {
+                self.encode_row(transaction, table, &row, value, changed_columns)
+                    .await?
+            };
+            let new = self.merge_row(transaction, table, row, &encoded).await?;
+            Ok((old, new, encoded))
+        }
+    }
     fn delete_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,

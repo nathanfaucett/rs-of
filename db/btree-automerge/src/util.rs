@@ -29,6 +29,7 @@ where
     };
 
     let compacted = allow_compaction
+        && reconstructed_document.deltas > 1
         && if policy.should_compact(
             reconstructed_document.deltas,
             reconstructed_document.bytes_size,
@@ -82,6 +83,7 @@ where
 pub async fn tx_update<T, F>(
     tx: &mut T,
     doc_id: DocumentId,
+    actor: ActorId,
     update_fn: F,
     policy: &ThresholdPolicy,
 ) -> BTreeResult<()>
@@ -89,16 +91,19 @@ where
     T: BTreeTransaction<DocumentChangeKey, Vec<u8>>,
     F: FnOnce(&mut AutoCommit) -> BTreeResult<()>,
 {
-    let mut current_doc = tx_get_document(tx, &doc_id, false, policy)
-        .await?
-        .map_or_else(
-            || {
-                AutoCommit::new().with_actor(ActorId::from(
-                    DocumentChangeKey::id_to_uuid(doc_id.as_slice()).as_bytes(),
-                ))
-            },
-            |(doc, _)| doc,
-        );
+    let (mut current_doc, is_new, prev_deltas, prev_bytes) =
+        match reconstruct_document(tx, &doc_id).await? {
+            Some(reconstructed) => (
+                reconstructed
+                    .doc
+                    .unwrap_or_else(AutoCommit::new)
+                    .with_actor(actor),
+                false,
+                reconstructed.deltas,
+                reconstructed.bytes_size,
+            ),
+            None => (AutoCommit::new().with_actor(actor), true, 0, 0),
+        };
 
     let previous_heads = current_doc.get_heads();
     update_fn(&mut current_doc)?;
@@ -107,10 +112,20 @@ where
         return Ok(());
     }
 
-    let key = DocumentChangeKey::new_incremental(doc_id, hash_heads(heads));
-    let delta = current_doc.save_incremental();
-
-    tx.insert(key, delta).await?;
+    if is_new {
+        let key = DocumentChangeKey::new_snapshot(doc_id, hash_heads(heads));
+        tx.insert(key, current_doc.save()).await?;
+    } else {
+        let delta = current_doc.save_incremental();
+        let next_deltas = prev_deltas.saturating_add(1);
+        let next_bytes = prev_bytes.saturating_add(delta.len());
+        if next_deltas > 1 && policy.should_compact(next_deltas, next_bytes) {
+            run_compaction(tx, &doc_id, &mut current_doc).await?;
+        } else {
+            let key = DocumentChangeKey::new_incremental(doc_id, hash_heads(heads));
+            tx.insert(key, delta).await?;
+        }
+    }
 
     Ok(())
 }

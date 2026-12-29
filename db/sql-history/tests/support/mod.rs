@@ -201,6 +201,22 @@ impl SyncRowCodec for TestCodec {
         Ok(state)
     }
 
+    fn manifest_digest(
+        &self,
+        state: &[u8],
+        metadata: &[u8],
+    ) -> EngineResult<engine::DocumentDigest> {
+        use sha2::{Digest, Sha256};
+        let heads = if state.is_empty() {
+            Vec::new()
+        } else {
+            alloc::vec![Sha256::digest(state).into()]
+        };
+        Ok(engine::DocumentDigest::from_heads_and_metadata(
+            &heads, metadata,
+        ))
+    }
+
     async fn merge_state<T: WriteTransaction>(
         &self,
         transaction: &mut T,

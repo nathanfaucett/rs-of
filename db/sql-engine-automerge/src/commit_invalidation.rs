@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use btree::{ChangeWork, StorageInvalidation};
-use btree_automerge::DocumentChangeKey;
+use btree_automerge::{DocumentChangeKey, DocumentType};
 use engine::{Engine, EngineResult, Kernel, Uuid, catalog_table_for_storage};
 
 use crate::AutomergeRowCodec;
@@ -47,10 +47,15 @@ pub async fn committed_invalidations<K: Kernel>(
             continue;
         }
         let row = match invalidation {
-            StorageInvalidation::Key { key, .. } => DocumentChangeKey::decode_ordered(key)
-                .ok()
-                .and_then(|key| Uuid::from_slice(key.id()).ok())
-                .filter(|row| engine::validate_row_id(table, row).is_ok()),
+            StorageInvalidation::Key { key, .. } => match DocumentChangeKey::decode_ordered(key) {
+                Ok(decoded) => match decoded.r#type() {
+                    DocumentType::Summary => Uuid::from_slice(decoded.id())
+                        .ok()
+                        .filter(|row| engine::validate_row_id(table, row).is_ok()),
+                    DocumentType::Snapshot | DocumentType::Incremental => continue,
+                },
+                Err(_) => None,
+            },
             _ => None,
         };
         result.insert(row.map_or_else(

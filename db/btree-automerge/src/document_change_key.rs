@@ -4,10 +4,8 @@ use core::{
     ops::{Bound, RangeBounds},
 };
 
-use automerge::ActorId;
 use btree::BTreeError;
 use serde::{Deserialize, Serialize};
-use uuid::Uuid;
 
 use crate::document_type::DocumentType;
 
@@ -47,19 +45,8 @@ impl DocumentChangeKey {
     }
 
     #[must_use]
-    pub const fn new_metadata(id: DocumentId) -> Self {
-        Self::new(id, DocumentType::Metadata, [0; 32])
-    }
-
-    #[must_use]
-    pub fn id_to_uuid(id: &[u8]) -> Uuid {
-        if id.len() == 16
-            && let Some(uuid) = Uuid::from_slice(id).ok()
-        {
-            return uuid;
-        }
-
-        Uuid::new_v5(&Uuid::NAMESPACE_DNS, id)
+    pub const fn new_summary(id: DocumentId) -> Self {
+        Self::new(id, DocumentType::Summary, [0; 32])
     }
 
     #[must_use]
@@ -80,16 +67,6 @@ impl DocumentChangeKey {
     #[must_use]
     pub const fn change_hash(&self) -> &DocumentChangeHash {
         &self.change_hash
-    }
-
-    #[must_use]
-    pub fn uuid(&self) -> Uuid {
-        Self::id_to_uuid(&self.id)
-    }
-
-    #[must_use]
-    pub fn actor_id(&self) -> ActorId {
-        ActorId::from(self.uuid().as_bytes())
     }
 
     #[must_use]
@@ -137,9 +114,9 @@ impl DocumentChangeKey {
             }
         }
         let r#type = match bytes.get(index) {
-            Some(0) => DocumentType::Snapshot,
-            Some(1) => DocumentType::Incremental,
-            Some(2) => DocumentType::Metadata,
+            Some(0) => DocumentType::Summary,
+            Some(1) => DocumentType::Snapshot,
+            Some(2) => DocumentType::Incremental,
             _ => return Err(BTreeError::InvalidDocument),
         };
         let hash: DocumentChangeHash = bytes
@@ -154,7 +131,7 @@ impl DocumentChangeKey {
     pub const fn min_for_id(id: DocumentId) -> Self {
         Self {
             id,
-            r#type: DocumentType::Snapshot,
+            r#type: DocumentType::Summary,
             change_hash: [0u8; 32],
         }
     }
@@ -163,7 +140,7 @@ impl DocumentChangeKey {
     pub const fn max_for_id(id: DocumentId) -> Self {
         Self {
             id,
-            r#type: DocumentType::Metadata,
+            r#type: DocumentType::Incremental,
             change_hash: [255u8; 32],
         }
     }
@@ -223,14 +200,25 @@ mod tests {
 
     #[test]
     fn ordered_codec_round_trips_and_preserves_order() {
+        assert_eq!(DocumentType::Summary as u8, 0);
+        assert_eq!(DocumentType::Snapshot as u8, 1);
+        assert_eq!(DocumentType::Incremental as u8, 2);
+        assert_eq!(
+            DocumentChangeKey::min_for_id(vec![1]),
+            DocumentChangeKey::new(vec![1], DocumentType::Summary, [0; 32])
+        );
+        assert_eq!(
+            DocumentChangeKey::max_for_id(vec![1]),
+            DocumentChangeKey::new(vec![1], DocumentType::Incremental, [255; 32])
+        );
         let keys = [
-            DocumentChangeKey::new(vec![], DocumentType::Snapshot, [0; 32]),
-            DocumentChangeKey::new(vec![0], DocumentType::Snapshot, [0; 32]),
-            DocumentChangeKey::new(vec![0, 1], DocumentType::Snapshot, [0; 32]),
+            DocumentChangeKey::new(vec![], DocumentType::Summary, [0; 32]),
+            DocumentChangeKey::new(vec![0], DocumentType::Summary, [0; 32]),
+            DocumentChangeKey::new(vec![0, 1], DocumentType::Summary, [0; 32]),
+            DocumentChangeKey::new(vec![1], DocumentType::Summary, [0; 32]),
             DocumentChangeKey::new(vec![1], DocumentType::Snapshot, [0; 32]),
             DocumentChangeKey::new(vec![1], DocumentType::Incremental, [0; 32]),
             DocumentChangeKey::new(vec![1], DocumentType::Incremental, [1; 32]),
-            DocumentChangeKey::new(vec![1], DocumentType::Metadata, [0; 32]),
         ];
         for pair in keys.windows(2) {
             assert_eq!(
@@ -238,10 +226,16 @@ mod tests {
                 pair[0].encode_ordered().cmp(&pair[1].encode_ordered())
             );
             assert_eq!(
-                DocumentChangeKey::decode_ordered(&pair[0].encode_ordered()).unwrap(),
+                DocumentChangeKey::decode_ordered(&pair[0].encode_ordered())
+                    .expect("ordered key decodes"),
                 pair[0]
             );
         }
+        assert_eq!(
+            DocumentChangeKey::decode_ordered(&keys[6].encode_ordered())
+                .expect("last ordered key decodes"),
+            keys[6]
+        );
     }
 
     #[test]

@@ -660,7 +660,7 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
             .expect("tombstone chunk");
     }
     let ok_cfg = SessionConfig {
-        max_session_bytes: 512 * 1024,
+        max_session_bytes: 240 * 1024,
         ..SessionConfig::default()
     };
     let pull_ok_dst = Database::open(pull_dst_dir.path().join("ok.redb")).expect("pull ok dst");
@@ -679,12 +679,12 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
         )
     })
     .await
-    .expect("pull within limit finishes");
-    p_res.expect("serve_pull succeeds at 512 KiB");
+    .expect("pull within reclaimed limit finishes");
+    p_res.expect("serve_pull succeeds at 240 KiB after tombstone pruning");
     d_res.expect("receiver succeeds");
 
     let tight_cfg = SessionConfig {
-        max_session_bytes: 240 * 1024,
+        max_session_bytes: 120 * 1024,
         ..SessionConfig::default()
     };
     let (mut ptx, _, _, _) = MeasuredTransport::pair(pull_src_dir.path(), pull_dst_dir.path());
@@ -692,7 +692,7 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
         .history_session()
         .serve_pull(&mut ptx, &tight_cfg)
         .await
-        .expect_err("serve_pull fails when tombstones push exported bytes over limit");
+        .expect_err("serve_pull fails when live rows push exported bytes over limit");
     assert!(
         matches!(
             err,
@@ -702,6 +702,11 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
         ),
         "expected Engine payload size error, got {err:?}"
     );
+
+    let tight_cfg = SessionConfig {
+        max_session_bytes: 240 * 1024,
+        ..SessionConfig::default()
+    };
 
     // Bound exchange_selected fails with SessionTooLarge when ReceiveBudget (1x wire frame bytes
     // plus ~2x decoded payload/metadata/identity for State/Changes) exceeds 240 KiB; existing

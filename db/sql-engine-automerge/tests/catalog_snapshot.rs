@@ -123,13 +123,17 @@ fn table_state_observation_preserves_defaults_tombstones_conflicts_and_freshness
             assert_eq!(row.row.values.len(), 3);
             assert_eq!(row.row.values[0], Value::Uuid(key));
             assert_eq!(row.row.values[2], Value::from("current-default"));
-            assert_eq!(row.conflicts.len(), 1);
-            assert_eq!(row.conflicts[0].0, "label");
-            let values = &row.conflicts[0].1;
-            assert_eq!(values.len(), 2);
-            assert!(values.contains(&Value::from("left")));
-            assert!(values.contains(&Value::from("right")));
-            assert!(values.contains(&row.row.values[1]));
+            if key == second {
+                assert_eq!(row.conflicts, []);
+            } else {
+                assert_eq!(row.conflicts.len(), 1);
+                assert_eq!(row.conflicts[0].0, "label");
+                let values = &row.conflicts[0].1;
+                assert_eq!(values.len(), 2);
+                assert!(values.contains(&Value::from("left")));
+                assert!(values.contains(&Value::from("right")));
+                assert!(values.contains(&row.row.values[1]));
+            }
         }
         assert_eq!(empty.name, "empty_items");
         assert_eq!(empty.columns, vec!["id", "label"]);
@@ -165,85 +169,75 @@ fn table_state_observation_preserves_defaults_tombstones_conflicts_and_freshness
     clippy::large_futures,
     reason = "sequential integration test operations"
 )]
-fn table_state_observation_rejects_malformed_losing_values_even_on_tombstones() {
+fn table_state_observation_rejects_malformed_losing_values_on_live_rows() {
     block_on(async {
-        for deleted in [false, true] {
-            for malformed in [
-                ScalarValue::Str("not encoded bytes".into()),
-                ScalarValue::Bytes(vec![255]),
-            ] {
-                let kernel = InMemoryKernel::new();
-                let database = engine::Engine::new(kernel.clone(), AutomergeRowCodec::new());
-                let inserted = database
-                    .translate_and_execute(
-                        "CREATE TABLE items (id UUID PRIMARY KEY, label TEXT); \
-                         INSERT INTO items (label) VALUES ('base') RETURNING id",
-                        &sql_translator::SqlTranslator,
-                    )
-                    .await
-                    .expect("valid row fixture");
-                let key = *inserted[1].rows[0].values[0]
-                    .as_uuid()
-                    .expect("generated key");
-                let codec = AutomergeRowCodec::new();
-                let mut transaction = kernel
-                    .write_transaction()
-                    .await
-                    .expect("malformed conflict transaction");
-                let state = codec
-                    .export_state(&transaction, "items", key, usize::MAX)
-                    .await
-                    .expect("existing state")
-                    .expect("row document");
-                let mut document = AutoCommit::load(&state).expect("existing document");
-                let mut losing = document.fork();
-                losing.set_actor(ActorId::from(vec![0; 32]));
-                document.set_actor(ActorId::from(vec![255; 32]));
-                losing
-                    .put(ROOT, "label", malformed)
-                    .expect("malformed losing value");
-                let safe = postcard::to_allocvec(&Value::from("safe")).expect("encoded safe value");
+        for malformed in [
+            ScalarValue::Str("not encoded bytes".into()),
+            ScalarValue::Bytes(vec![255]),
+        ] {
+            let kernel = InMemoryKernel::new();
+            let database = engine::Engine::new(kernel.clone(), AutomergeRowCodec::new());
+            let inserted = database
+                .translate_and_execute(
+                    "CREATE TABLE items (id UUID PRIMARY KEY, label TEXT); \
+                     INSERT INTO items (label) VALUES ('base') RETURNING id",
+                    &sql_translator::SqlTranslator,
+                )
+                .await
+                .expect("valid row fixture");
+            let key = *inserted[1].rows[0].values[0]
+                .as_uuid()
+                .expect("generated key");
+            let codec = AutomergeRowCodec::new();
+            let mut transaction = kernel
+                .write_transaction()
+                .await
+                .expect("malformed conflict transaction");
+            let state = codec
+                .export_state(&transaction, "items", key, usize::MAX)
+                .await
+                .expect("existing state")
+                .expect("row document");
+            let mut document = AutoCommit::load(&state).expect("existing document");
+            let mut losing = document.fork();
+            losing.set_actor(ActorId::from(vec![0; 32]));
+            document.set_actor(ActorId::from(vec![255; 32]));
+            losing
+                .put(ROOT, "label", malformed)
+                .expect("malformed losing value");
+            let safe = postcard::to_allocvec(&Value::from("safe")).expect("encoded safe value");
+            document
+                .put(ROOT, "label", ScalarValue::Bytes(safe.clone()))
+                .expect("safe winner");
+            document
+                .merge(&mut losing)
+                .expect("merge hostile local conflict");
+            assert_eq!(document.get_all(ROOT, "label").expect("conflicts").len(), 2);
+            assert_eq!(
                 document
-                    .put(ROOT, "label", ScalarValue::Bytes(safe.clone()))
-                    .expect("safe winner");
-                document
-                    .merge(&mut losing)
-                    .expect("merge hostile local conflict");
-                assert_eq!(document.get_all(ROOT, "label").expect("conflicts").len(), 2);
-                assert_eq!(
-                    document
-                        .get(ROOT, "label")
-                        .expect("visible value")
-                        .expect("label")
-                        .0
-                        .as_bytes(),
-                    Some(safe.as_slice()),
-                    "the malformed value must be a losing conflict"
-                );
-                codec
-                    .merge_state(&mut transaction, "items", key, &document.save())
-                    .await
-                    .expect("visible safe value remains decodable");
-                if deleted {
-                    codec
-                        .delete_row(&mut transaction, "items", &key)
-                        .await
-                        .expect("tombstone hostile row");
-                }
-                transaction
-                    .commit()
-                    .await
-                    .expect("commit hostile local state");
-                let error = database
-                    .read_transaction(|codec, transaction| {
-                        Box::pin(
-                            async move { codec.observe_table_state(transaction, "items").await },
-                        )
-                    })
-                    .await
-                    .expect_err("losing values must be decoded even on deleted rows");
-                assert!(matches!(error, engine::EngineError::Custom(_)));
-            }
+                    .get(ROOT, "label")
+                    .expect("visible value")
+                    .expect("label")
+                    .0
+                    .as_bytes(),
+                Some(safe.as_slice()),
+                "the malformed value must be a losing conflict"
+            );
+            codec
+                .merge_state(&mut transaction, "items", key, &document.save())
+                .await
+                .expect("visible safe value remains decodable");
+            transaction
+                .commit()
+                .await
+                .expect("commit hostile local state");
+            let error = database
+                .read_transaction(|codec, transaction| {
+                    Box::pin(async move { codec.observe_table_state(transaction, "items").await })
+                })
+                .await
+                .expect_err("losing values must be decoded on live rows");
+            assert!(matches!(error, engine::EngineError::Custom(_)));
         }
     });
 }
@@ -701,7 +695,11 @@ fn catalog_snapshot_select_decodes_malformed_nonmatching_rows() {
                 &mut transaction,
                 "items",
             ));
-            let mut documents = AutomergeBTreeTransaction::new(changes, ThresholdPolicy::default());
+            let mut documents = AutomergeBTreeTransaction::new(
+                changes,
+                automerge::ActorId::from(vec![9; 16]),
+                ThresholdPolicy::default(),
+            );
             documents
                 .insert(id(2).as_bytes().to_vec(), malformed)
                 .await

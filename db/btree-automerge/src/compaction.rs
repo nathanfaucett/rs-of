@@ -59,7 +59,8 @@ impl CompactionPolicy for ThresholdPolicy {
     }
 }
 
-/// Replaces a document's retained changes with one snapshot.
+/// Replaces a document's retained snapshot and incremental records with one snapshot.
+/// Summary records and an already-matching snapshot key are preserved.
 ///
 /// # Errors
 ///
@@ -68,18 +69,23 @@ pub async fn run_compaction<T>(
     tx: &mut T,
     doc_id: &DocumentId,
     compacted_doc: &mut AutoCommit,
-) -> BTreeResult<()>
+) -> BTreeResult<usize>
 where
     T: BTreeTransaction<DocumentChangeKey, Vec<u8>>,
 {
-    let to_remove = document_keys(tx, doc_id).await?;
+    let existing_keys = document_keys(tx, doc_id).await?;
     let new_key =
         DocumentChangeKey::new_snapshot(doc_id.clone(), hash_heads(compacted_doc.get_heads()));
-    tx.insert(new_key, compacted_doc.save()).await?;
-    for key in to_remove {
+    let bytes = compacted_doc.save();
+    let size = bytes.len();
+    tx.insert(new_key.clone(), bytes).await?;
+    for key in existing_keys {
+        if key.r#type().is_summary() || key == new_key {
+            continue;
+        }
         tx.remove(&key).await?;
     }
-    Ok(())
+    Ok(size)
 }
 
 async fn document_keys<T>(tx: &T, doc_id: &DocumentId) -> BTreeResult<Vec<DocumentChangeKey>>

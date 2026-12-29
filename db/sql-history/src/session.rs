@@ -32,7 +32,7 @@ use crate::{
     SyncRowCodec, SyncRowInventory, SyncSelection, SyncSnapshotRequest, SyncStage,
     SyncStageFactory, SyncStateUnit, SyncTransport, SyncValidationDirection,
     candidate::{CandidateValidator, read_candidate_view},
-    history_revision,
+    history_revision, history_revision_from_digests,
 };
 
 // Construct outside the caller's poll frame without erasing conditional auto-Send.
@@ -270,7 +270,7 @@ where
     if config.max_units_per_frame == 0 || config.max_session_bytes == 0 {
         return Err(SyncError::InvalidConfiguration);
     }
-    validate_state_batch(&units)?;
+    validate_state_batch_nonempty(&units)?;
     validate_row_addresses(&units, &[])?;
     let retained_bytes = units.iter().fold(0usize, |total, unit| {
         total.saturating_add(state_unit_payload_size(unit))
@@ -1017,7 +1017,64 @@ where
         .await
 }
 
-/// Builds a manifest for the current history.
+/// Computes the canonical history revision from persisted summaries in one read transaction.
+///
+/// # Errors
+///
+/// Returns an error for storage or summary decoding failure.
+pub async fn history_revision_for<K, R>(
+    engine: &Engine<K, R>,
+) -> Result<HistoryRevision, EngineError>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+{
+    let entries = sync_manifest_via_digests(engine).await?;
+    Ok(history_revision_from_digests(
+        entries.iter().map(|(key, digest)| (key, *digest)),
+    ))
+}
+
+async fn sync_manifest_via_digests<K, R>(
+    engine: &Engine<K, R>,
+) -> Result<Vec<(SyncKey, crate::StateDigest)>, EngineError>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+{
+    engine
+        .read_transaction(|codec, transaction| {
+            Box::pin(async move {
+                let mut tables = alloc::vec![
+                    String::from(ENGINE_TABLES_STORAGE),
+                    String::from(ENGINE_TABLE_FIELDS_STORAGE),
+                    String::from(ENGINE_INDICES_STORAGE),
+                    String::from(ENGINE_INDEX_FIELDS_STORAGE),
+                ];
+                tables.extend(active_table_names(transaction, codec).await?);
+                tables.sort_unstable();
+                tables.dedup();
+                let mut entries = Vec::new();
+                for table in tables {
+                    for (row, digest) in codec.row_digests(transaction, &table).await? {
+                        entries.push((
+                            SyncKey::Row {
+                                table: table.clone(),
+                                row,
+                            },
+                            digest,
+                        ));
+                    }
+                }
+                entries.sort_unstable_by(|left, right| left.0.cmp(&right.0));
+                entries.dedup_by(|left, right| left.0 == right.0);
+                Ok(entries)
+            })
+        })
+        .await
+}
+
+/// Builds a manifest for the current history using persisted summaries when available.
 ///
 /// # Errors
 ///
@@ -1027,25 +1084,9 @@ where
     K: Kernel,
     R: SyncRowCodec,
 {
-    sync_manifest_limited(engine, usize::MAX, None).await
-}
-
-async fn sync_manifest_limited<K, R>(
-    engine: &Engine<K, R>,
-    max_bytes: usize,
-    scope: Option<&TableScope<'_>>,
-) -> Result<SyncManifest, EngineError>
-where
-    K: Kernel,
-    R: SyncRowCodec,
-{
-    Ok(SyncManifest::new(
-        discover(engine, max_bytes, scope, None)
-            .await?
-            .into_iter()
-            .map(|(key, summary)| (key, summary.digest))
-            .collect(),
-    ))
+    Ok(SyncManifest {
+        entries: sync_manifest_via_digests(engine).await?,
+    })
 }
 
 /// Tests for retained catalog history, including dropped definitions.
@@ -1491,7 +1532,7 @@ where
     {
         return Err(EngineError::InvalidQuery("invalid publication candidate revision").into());
     }
-    validate_state_batch(&units)?;
+    validate_state_batch_nonempty(&units)?;
     validate_row_addresses(&units, &[])?;
     let tables = units
         .iter()
@@ -1801,14 +1842,15 @@ where
                     .saturating_add(row.as_bytes().len())
                     .saturating_add(64);
                 used_bytes = account_engine_payload(used_bytes, state_bytes, max_bytes)?;
-                units.push(SyncStateUnit::new(
+                units.push(SyncStateUnit::from_codec(
+                    codec,
                     SyncKey::Row {
                         table: table_for_rows.clone(),
                         row,
                     },
                     state,
                     metadata,
-                ));
+                )?);
             }
         }
     }
@@ -1878,7 +1920,7 @@ where
     K: Kernel,
     R: SyncRowCodec,
 {
-    validate_state_batch(&snapshots)?;
+    validate_state_batch_nonempty(&snapshots)?;
     validate_change_batch(&changes)?;
     validate_row_addresses(&snapshots, &changes)?;
     let has_catalog = snapshots.iter().any(|unit| {
@@ -1920,6 +1962,7 @@ where
                     let snapshots = batch_snapshots;
                     let changes = batch_changes;
                     Box::pin(async move {
+                        validate_state_batch(codec, &snapshots)?;
                         let mut mutations = MutationSummary::default();
                         for order in 0..4 {
                             for unit in snapshots.iter() {
@@ -1931,11 +1974,20 @@ where
                             }
                         }
                         for order in 0..4 {
+                            let mut grouped =
+                                BTreeMap::<(String, Uuid), Vec<&SyncIncrementalChange>>::new();
                             for change in changes.iter() {
                                 if catalog_order(&change.table) == order {
-                                    merge_change(codec, transaction, change).await?;
-                                    mutations.record_table(&change.table);
+                                    grouped
+                                        .entry((change.table.clone(), change.row))
+                                        .or_default()
+                                        .push(change);
                                 }
+                            }
+                            for ((table, row), row_changes) in grouped {
+                                merge_changes(codec, transaction, &table, row, &row_changes)
+                                    .await?;
+                                mutations.record_table(&table);
                             }
                         }
                         validate_catalog(
@@ -2037,6 +2089,7 @@ where
             tables.as_slice(),
             move |codec, transaction| {
                 Box::pin(async move {
+                    validate_state_batch(codec, &snapshots)?;
                     let mut mutations = MutationSummary::default();
                     let mut candidates = Vec::new();
                     for (table, snapshot_indices, change_indices) in rows {
@@ -2053,8 +2106,13 @@ where
                             merge_snapshot(codec, transaction, &snapshots[index]).await?;
                             mutations.record_table(&table);
                         }
+                        let mut grouped = BTreeMap::<Uuid, Vec<&SyncIncrementalChange>>::new();
                         for index in change_indices {
-                            merge_change(codec, transaction, &changes[index]).await?;
+                            let change = &changes[index];
+                            grouped.entry(change.row).or_default().push(change);
+                        }
+                        for (row, row_changes) in grouped {
+                            merge_changes(codec, transaction, &table, row, &row_changes).await?;
                             mutations.record_table(&table);
                         }
                     }
@@ -2132,25 +2190,22 @@ where
     Ok(())
 }
 
-async fn merge_change<T, R>(
+async fn merge_changes<T, R>(
     codec: &R,
     transaction: &mut T,
-    change: &SyncIncrementalChange,
+    table: &str,
+    row: Uuid,
+    changes: &[&SyncIncrementalChange],
 ) -> Result<(), EngineError>
 where
     T: WriteTransaction,
     R: SyncRowCodec,
 {
-    codec
-        .apply_change(
-            transaction,
-            &change.table,
-            change.row,
-            &change.id,
-            &change.payload,
-        )
-        .await?;
-    Ok(())
+    let batch: Vec<_> = changes
+        .iter()
+        .map(|change| (change.id.clone(), change.payload.as_slice()))
+        .collect();
+    codec.apply_changes(transaction, table, row, &batch).await
 }
 
 #[allow(
@@ -2488,7 +2543,7 @@ fn validate_history_row_address(table: &str, row: &Uuid) -> Result<(), EngineErr
     validate_row_id(table, row)
 }
 
-fn validate_state_batch(batch: &[SyncStateUnit]) -> Result<(), EngineError> {
+fn validate_state_batch_nonempty(batch: &[SyncStateUnit]) -> Result<(), EngineError> {
     if batch
         .iter()
         .any(|unit| unit.state.is_empty() && unit.metadata.is_empty())
@@ -2497,11 +2552,20 @@ fn validate_state_batch(batch: &[SyncStateUnit]) -> Result<(), EngineError> {
             "Invalid sync state: empty row state and metadata",
         ));
     }
-    if batch.iter().all(SyncStateUnit::verify_digest) {
-        Ok(())
-    } else {
-        Err(EngineError::custom("Invalid sync state digest"))
+    Ok(())
+}
+
+fn validate_state_batch<R: SyncRowCodec>(
+    codec: &R,
+    batch: &[SyncStateUnit],
+) -> Result<(), EngineError> {
+    validate_state_batch_nonempty(batch)?;
+    for unit in batch {
+        if !unit.verify_with_codec(codec)? {
+            return Err(EngineError::custom("Invalid sync state digest"));
+        }
     }
+    Ok(())
 }
 
 /// Direct unchecked apply; caller authorization is required for each atomic operation.
@@ -2553,7 +2617,7 @@ fn inventory_for(
         let item = SyncRowInventory {
             table: table.clone(),
             row: *row,
-            metadata_digest: engine::DocumentDigest::from_parts(b"", &summary.metadata),
+            metadata_digest: engine::DocumentDigest::from_metadata(&summary.metadata),
             changes: summary.changes.clone(),
         };
         let size = serialized_size(&item).map_err(EngineError::custom)?;
@@ -2707,7 +2771,7 @@ where
         // Metadata is outside document history. Never select document-only deltas
         // when metadata must travel with them.
         if remote.is_none_or(|remote| {
-            remote.metadata_digest != engine::DocumentDigest::from_parts(b"", &summary.metadata)
+            remote.metadata_digest != engine::DocumentDigest::from_metadata(&summary.metadata)
         }) {
             snapshot_requests.push(SyncSnapshotRequest { table, row });
             continue;
@@ -2787,14 +2851,7 @@ where
                 if let Some(scope) = scope {
                     scope
                         .clone()
-                        .validate(
-                            engine,
-                            &SyncStateUnit::new(
-                                unit_key.clone(),
-                                change.payload.clone(),
-                                Vec::new(),
-                            ),
-                        )
+                        .validate_payload(engine, &table, row, &change.payload, &[])
                         .await?;
                 }
                 used_bytes = account_engine_payload(
@@ -2990,14 +3047,15 @@ where
                         .export_metadata(transaction, &request.table, request.row)
                         .await?;
                     if !state.is_empty() || !metadata.is_empty() {
-                        let snapshot = SyncStateUnit::new(
+                        let snapshot = SyncStateUnit::from_codec(
+                            codec,
                             SyncKey::Row {
                                 table: request.table,
                                 row: request.row,
                             },
                             state,
                             metadata,
-                        );
+                        )?;
                         used_bytes = account_engine_payload(
                             used_bytes,
                             state_unit_payload_size(&snapshot),
@@ -3193,7 +3251,7 @@ where
                                 SyncMessage::State(units) => {
                                     for unit in units {
                                         validate_row_addresses(from_ref(&unit), &[])?;
-                                        validate_state_batch(from_ref(&unit))?;
+                                        validate_state_batch(codec, from_ref(&unit))?;
                                         let SyncKey::Row { table, .. } = &unit.key;
                                         if catalog_order(table)
                                             != u8::try_from(stage_index % 4)
@@ -3209,7 +3267,11 @@ where
                                 }
                                 SyncMessage::Changes(changes) => {
                                     validate_row_addresses(&[], &changes)?;
-                                    for change in changes {
+                                    let mut grouped = BTreeMap::<
+                                        (String, Uuid),
+                                        Vec<&SyncIncrementalChange>,
+                                    >::new();
+                                    for change in &changes {
                                         if catalog_order(&change.table)
                                             != u8::try_from(stage_index % 4)
                                                 .expect("four catalog stages")
@@ -3218,8 +3280,21 @@ where
                                                 "Staged catalog change has an invalid apply order",
                                             ));
                                         }
-                                        merge_change(codec, transaction, &change).await?;
-                                        mutations.record_table(&change.table);
+                                        grouped
+                                            .entry((change.table.clone(), change.row))
+                                            .or_default()
+                                            .push(change);
+                                    }
+                                    for ((table, row), row_changes) in grouped {
+                                        merge_changes(
+                                            codec,
+                                            transaction,
+                                            &table,
+                                            row,
+                                            &row_changes,
+                                        )
+                                        .await?;
+                                        mutations.record_table(&table);
                                     }
                                 }
                                 _ => {
@@ -3619,15 +3694,19 @@ where
             SyncMessage::Changes(batch) => {
                 for change in batch {
                     if let Some(scope) = scope.as_deref_mut() {
-                        let unit = SyncStateUnit::new(
-                            SyncKey::Row {
-                                table: change.table.clone(),
-                                row: change.row,
-                            },
-                            change.payload.clone(),
-                            Vec::new(),
-                        );
-                        with_engine_abort(transport, scope.validate(engine, &unit).await).await?;
+                        with_engine_abort(
+                            transport,
+                            scope
+                                .validate_payload(
+                                    engine,
+                                    &change.table,
+                                    change.row,
+                                    &change.payload,
+                                    &[],
+                                )
+                                .await,
+                        )
+                        .await?;
                     }
                     let order = catalog_order(&change.table);
                     if order < 4 {
@@ -4215,7 +4294,8 @@ mod tests {
         SyncRowInventory, SyncSnapshotRequest, SyncStateUnit, SyncTransport,
     };
     use engine::{
-        DocumentSummary, Engine, EngineResult, InMemoryKernel, Kernel, RowCodec, WriteTransaction,
+        DocumentSummary, Engine, EngineResult, InMemoryKernel, Kernel, RowCodec, RowReconciler,
+        WriteTransaction,
     };
 
     #[derive(Default)]
@@ -4298,17 +4378,24 @@ mod tests {
     }
 
     fn history(changes: Vec<SyncChangeId>) -> (SyncKey, DocumentSummary) {
+        let digest = TestCodec
+            .manifest_digest(b"history", b"")
+            .expect("synthetic digest");
         (
             SyncKey::Row {
                 table: "people".into(),
                 row: Uuid::from_bytes([1; 16]),
             },
             DocumentSummary {
-                digest: StateDigest::from_parts(b"history", b""),
+                digest,
                 metadata: Vec::new(),
                 changes,
             },
         )
+    }
+
+    fn unit(key: SyncKey, state: Vec<u8>, metadata: Vec<u8>) -> SyncStateUnit {
+        SyncStateUnit::from_codec(&TestCodec, key, state, metadata).expect("synthetic state unit")
     }
 
     fn row_inventory(
@@ -4320,7 +4407,7 @@ mod tests {
         SyncRowInventory {
             table,
             row,
-            metadata_digest: engine::DocumentDigest::from_parts(b"", metadata),
+            metadata_digest: engine::DocumentDigest::from_metadata(metadata),
             changes,
         }
     }
@@ -4330,7 +4417,7 @@ mod tests {
         block_on(async {
             let snapshots = (0..3)
                 .map(|id| {
-                    SyncStateUnit::new(
+                    unit(
                         SyncKey::Row {
                             table: "people".into(),
                             row: Uuid::from_bytes([id; 16]),
@@ -4384,7 +4471,7 @@ mod tests {
     #[test]
     fn pull_serves_the_captured_snapshot_without_reimport() {
         block_on(async {
-            let unit = SyncStateUnit::new(
+            let unit = unit(
                 SyncKey::Row {
                     table: String::from("people"),
                     row: Uuid::now_v7(),
@@ -4433,14 +4520,13 @@ mod tests {
     #[test]
     fn outbound_respects_count_limit_and_rejects_oversized_single_unit() {
         block_on(async {
-            let snapshot = SyncStateUnit::new(history(Vec::new()).0, vec![1], Vec::new());
+            let snapshot = unit(history(Vec::new()).0, vec![1], Vec::new());
             let mut transport = RecordingTransport::default();
             send_snapshots(&mut transport, &vec![snapshot.clone(); 3], 2)
                 .await
                 .expect("count bounded transfer");
             assert_eq!(transport.frames.len(), 3);
-            let oversized =
-                SyncStateUnit::new(snapshot.key, vec![0; MAX_MESSAGE_BYTES], Vec::new());
+            let oversized = unit(snapshot.key, vec![0; MAX_MESSAGE_BYTES], Vec::new());
             let mut transport = RecordingTransport::default();
             assert!(matches!(
                 send_snapshots(&mut transport, &[oversized], 64).await,
@@ -4578,7 +4664,9 @@ mod tests {
             let engine = Engine::new(kernel, TestCodec);
             let (key, mut summary) = history(vec![SyncChangeId(vec![9]), SyncChangeId(vec![2])]);
             summary.metadata = vec![7, 8];
-            summary.digest = StateDigest::from_parts(b"history", &summary.metadata);
+            summary.digest = TestCodec
+                .manifest_digest(b"history", &summary.metadata)
+                .expect("digest");
             let SyncKey::Row { table, row } = key.clone();
             let remote = BTreeMap::from([(
                 key.clone(),
@@ -4628,7 +4716,9 @@ mod tests {
                 .expect("seed row state");
             tx.commit().await.expect("commit row state");
             summary.metadata = vec![1];
-            summary.digest = StateDigest::from_parts(b"history", &summary.metadata);
+            summary.digest = TestCodec
+                .manifest_digest(b"history", &summary.metadata)
+                .expect("digest");
             let remote =
                 BTreeMap::from([(key.clone(), row_inventory(table, row, Vec::new(), b""))]);
             let engine = Engine::new(kernel, TestCodec);
@@ -4653,7 +4743,7 @@ mod tests {
         block_on(async {
             let engine = Engine::new(InMemoryKernel::new(), TestCodec);
             for byte in [1, 2] {
-                let unit = SyncStateUnit::new(
+                let unit = unit(
                     SyncKey::Row {
                         table: String::from("items"),
                         row: Uuid::now_v7(),
@@ -4772,7 +4862,7 @@ mod tests {
     #[test]
     fn snapshot_at_frame_limit_sends_before_next_snapshot() {
         block_on(async {
-            let mut snapshot = SyncStateUnit::new(
+            let mut snapshot = unit(
                 history(Vec::new()).0,
                 vec![1; MAX_MESSAGE_BYTES - 100],
                 Vec::new(),
@@ -4785,10 +4875,7 @@ mod tests {
             let mut transport = RecordingTransport::default();
             send_snapshots(
                 &mut transport,
-                &[
-                    snapshot,
-                    SyncStateUnit::new(history(Vec::new()).0, vec![2], Vec::new()),
-                ],
+                &[snapshot, unit(history(Vec::new()).0, vec![2], Vec::new())],
                 64,
             )
             .await
@@ -4834,7 +4921,7 @@ mod tests {
             },
         ];
         let snapshot = |row| {
-            SyncStateUnit::new(
+            unit(
                 SyncKey::Row {
                     table: String::from("people"),
                     row: Uuid::from_bytes([row; 16]),
@@ -4868,11 +4955,11 @@ mod tests {
             table: ENGINE_TABLES_STORAGE.into(),
             row: Uuid::from_bytes([1; 16]),
         };
-        let unit = SyncStateUnit::new(key, vec![3], vec![4]);
-        validate_state_batch(from_ref(&unit)).unwrap();
+        let unit = unit(key, vec![3], vec![4]);
+        validate_state_batch(&TestCodec, from_ref(&unit)).unwrap();
         let mut corrupted = unit;
         corrupted.state.push(5);
-        assert!(validate_state_batch(&[corrupted]).is_err());
+        assert!(validate_state_batch(&TestCodec, &[corrupted]).is_err());
     }
 
     #[test]
@@ -4885,7 +4972,7 @@ mod tests {
                 table: "entries".into(),
                 row: Uuid::from_bytes(bytes),
             };
-            let manifest = SyncManifest::new(vec![(key, StateDigest::from_parts(&[], &[]))]);
+            let manifest = SyncManifest::new(vec![(key, StateDigest::from_metadata(&[]))]);
             postcard::to_allocvec(&SyncMessage::Manifest(manifest)).expect("encode manifest")
         };
         let mut transport = PullTransport {
@@ -4948,7 +5035,7 @@ mod tests {
 
     #[test]
     fn retained_record_estimate_counts_decoded_overhead_against_session_budget() {
-        let message = SyncMessage::State(vec![SyncStateUnit::new(
+        let message = SyncMessage::State(vec![unit(
             SyncKey::Row {
                 table: String::from("rows"),
                 row: Uuid::from_bytes([1; 16]),

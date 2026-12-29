@@ -3,6 +3,7 @@ use alloc::{string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use value::Row;
 
 use crate::{
     EngineResult, RowCodec, WriteTransaction,
@@ -31,6 +32,59 @@ impl Change {
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub enum ChangeKey {
     Row { table: String, row: Uuid },
+}
+
+#[allow(
+    clippy::too_many_arguments,
+    reason = "single-load row mutation keeps transaction, target, layout, and conflict policy explicit"
+)]
+pub async fn apply_local_mutation<T: WriteTransaction, R: RowCodec>(
+    transaction: &mut T,
+    codec: &R,
+    changes: &mut Vec<Change>,
+    change_id: Uuid,
+    table: &str,
+    row: Uuid,
+    value: &Row,
+    changed_columns: &[usize],
+    allow_conflicts: bool,
+) -> EngineResult<()> {
+    let catalog = catalog_table_for_storage(table).is_some();
+    if !catalog && columns(transaction, codec, table).await.is_err() {
+        return Ok(());
+    }
+    let (old, new, encoded) = codec
+        .mutate_row(
+            transaction,
+            table,
+            row,
+            value,
+            changed_columns,
+            allow_conflicts,
+        )
+        .await?;
+    if !catalog
+        && let Some(new_value) = new.as_ref()
+        && active_user_row(transaction, codec, table, &row).await?
+    {
+        update_row(
+            transaction,
+            codec,
+            table,
+            row,
+            old.as_ref(),
+            Some(new_value),
+            true,
+        )
+        .await?;
+    }
+    changes.push(Change::row(
+        change_id,
+        String::from(table),
+        row,
+        Some(encoded),
+    ));
+    Ok(())
 }
 
 pub async fn apply_local_change<T: WriteTransaction, R: RowCodec>(

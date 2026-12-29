@@ -37,7 +37,7 @@ fn next_uuid(timestamp_provider: TimestampProvider) -> EngineResult<Uuid> {
 
 use crate::{
     Change, EngineError, EngineResult,
-    change::apply_local_change,
+    change::{apply_local_change, apply_local_mutation},
     codec::RowCodec,
     engine::{Engine, TimestampProvider},
     index::{indexes_for_table, lookup as index_lookup, rebuild_table},
@@ -991,19 +991,16 @@ async fn catalog_put<T: WriteTransaction, R: RowCodec>(
     row: Row,
 ) -> EngineResult<()> {
     let fields: Vec<_> = (0..row.values.len()).collect();
-    let encoded = codec
-        .encode_row(transaction, storage, &id, &row, &fields)
-        .await?;
-    apply_local_change(
+    apply_local_mutation(
         transaction,
         codec,
         changes,
-        Change::row(
-            next_uuid(timestamp_provider)?,
-            storage.into(),
-            id,
-            Some(encoded),
-        ),
+        next_uuid(timestamp_provider)?,
+        storage,
+        id,
+        &row,
+        &fields,
+        false,
     )
     .await
 }
@@ -1090,19 +1087,16 @@ where
         return Err(EngineError::InvalidQuery("Primary key already exists"));
     }
     let changed_columns: Vec<_> = (0..row_value.values.len()).collect();
-    let value = reconciler
-        .encode_row(transaction, &table, &row, &row_value, &changed_columns)
-        .await?;
-    apply_local_change(
+    apply_local_mutation(
         transaction,
         reconciler,
         changes,
-        Change::row(
-            next_uuid(timestamp_provider)?,
-            table.clone(),
-            row,
-            Some(value),
-        ),
+        next_uuid(timestamp_provider)?,
+        &table,
+        row,
+        &row_value,
+        &changed_columns,
+        false,
     )
     .await?;
 
@@ -1325,19 +1319,16 @@ where
                     continue;
                 }
                 transaction.check_read_row(&existing)?;
-                let encoded = reconciler
-                    .encode_row(transaction, &table, &row_id, &existing, &changed_columns)
-                    .await?;
-                apply_local_change(
+                apply_local_mutation(
                     transaction,
                     reconciler,
                     changes,
-                    Change::row(
-                        next_uuid(timestamp_provider)?,
-                        table.clone(),
-                        row_id,
-                        Some(encoded),
-                    ),
+                    next_uuid(timestamp_provider)?,
+                    &table,
+                    row_id,
+                    &existing,
+                    &changed_columns,
+                    false,
                 )
                 .await?;
                 continue;
@@ -1427,19 +1418,16 @@ where
         validate_row(&schema, &row)?;
         transaction.check_read_row(&row)?;
         let changed_columns: Vec<_> = assignments.iter().map(|(index, _)| *index).collect();
-        let value = reconciler
-            .encode_row(transaction, &table, &id, &row, &changed_columns)
-            .await?;
-        apply_local_change(
+        apply_local_mutation(
             transaction,
             reconciler,
             changes,
-            Change::row(
-                next_uuid(timestamp_provider)?,
-                table.clone(),
-                id,
-                Some(value),
-            ),
+            next_uuid(timestamp_provider)?,
+            &table,
+            id,
+            &row,
+            &changed_columns,
+            false,
         )
         .await?;
         if let Some(returning) = &returning {
@@ -1678,20 +1666,17 @@ where
         row.values[index] = value;
         changed_columns.push(index);
     }
-    let value = reconciler
-        .encode_resolution(transaction, &table, &row_id, &row, &changed_columns)
-        .await?;
     let mut changes = Vec::new();
-    apply_local_change(
+    apply_local_mutation(
         transaction,
         reconciler,
         &mut changes,
-        Change::row(
-            next_uuid(timestamp_provider)?,
-            table.clone(),
-            row_id,
-            Some(value),
-        ),
+        next_uuid(timestamp_provider)?,
+        &table,
+        row_id,
+        &row,
+        &changed_columns,
+        true,
     )
     .await?;
     Ok(())

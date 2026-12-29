@@ -2,9 +2,13 @@ use core::fmt;
 use std::{
     collections::{BTreeMap, BTreeSet, VecDeque},
     ops::{Bound, Range},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
-use automerge::{AutoCommit, ChangeHash, ROOT, ReadDoc};
+use automerge::{ActorId, AutoCommit, ChangeHash, ROOT, ReadDoc};
 use btree::{
     BTree, BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeSignal, StorageInvalidation,
 };
@@ -39,6 +43,8 @@ where
 {
     inner: B,
     timestamp_provider: TimestampProvider,
+    actor_prefix: [u8; 16],
+    actor_seq: Arc<AtomicU64>,
     change_signal: ChangeSignal,
 }
 
@@ -51,7 +57,7 @@ where
             .field("inner", &self.inner)
             .field("timestamp_provider", &self.timestamp_provider)
             .field("change_signal", &self.change_signal)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -63,8 +69,17 @@ where
         Self {
             inner,
             timestamp_provider,
+            actor_prefix: *Uuid::new_v7(timestamp_provider()).as_bytes(),
+            actor_seq: Arc::new(AtomicU64::new(0)),
             change_signal: ChangeSignal::default(),
         }
+    }
+
+    fn next_actor(&self) -> ActorId {
+        let mut bytes = [0u8; 24];
+        bytes[..16].copy_from_slice(&self.actor_prefix);
+        bytes[16..].copy_from_slice(&self.actor_seq.fetch_add(1, Ordering::Relaxed).to_be_bytes());
+        ActorId::from(bytes.as_slice())
     }
 
     pub const fn change_signal(&self) -> &ChangeSignal {
@@ -179,6 +194,7 @@ where
         Ok(KvTransaction {
             inner: AutomergeBTreeTransaction::new(
                 AutomergeChangeStore::new(inner),
+                self.next_actor(),
                 ThresholdPolicy::default(),
             ),
             timestamp_provider: self.timestamp_provider,

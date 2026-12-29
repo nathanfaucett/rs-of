@@ -80,6 +80,32 @@ impl RowCodec for CountingCodec {
         Ok(())
     }
 
+    async fn mutate_row<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+        row: Uuid,
+        value: &Row,
+        changed_columns: &[usize],
+        allow_conflicts: bool,
+    ) -> EngineResult<(Option<Row>, Option<Row>, Vec<u8>)> {
+        let result = self
+            .inner
+            .mutate_row(
+                transaction,
+                table,
+                row,
+                value,
+                changed_columns,
+                allow_conflicts,
+            )
+            .await?;
+        if table == "items" && self.reads.pause_merge.swap(false, Ordering::Relaxed) {
+            pending::<()>().await;
+        }
+        Ok(result)
+    }
+
     async fn merge_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
@@ -655,8 +681,8 @@ fn cached_reads_preserve_defaults_row_tombstones_and_deleted_catalog_filtering()
             transaction
                 .row_conflicts("other", &key(ids[1]))
                 .await
-                .expect("tombstone retains conflict history"),
-            vec!["label"]
+                .expect("pruned tombstone has no live conflict chunks"),
+            Vec::<String>::new()
         );
         assert_eq!(reads.take(), (1, 1, 2));
         transaction.rollback().await.expect("finish snapshot");
@@ -680,7 +706,11 @@ fn cached_schema_does_not_skip_malformed_nonmatching_row_decoding() {
         {
             let changes =
                 AutomergeChangeStore::new(engine::BytesTableTransaction::new(&mut raw, "items"));
-            let mut documents = AutomergeBTreeTransaction::new(changes, ThresholdPolicy::default());
+            let mut documents = AutomergeBTreeTransaction::new(
+                changes,
+                automerge::ActorId::from(vec![9; 16]),
+                ThresholdPolicy::default(),
+            );
             documents
                 .insert(id(99).as_bytes().to_vec(), malformed)
                 .await

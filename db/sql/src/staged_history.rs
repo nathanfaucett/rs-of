@@ -11,7 +11,7 @@ use engine::{
 use engine_automerge::AutomergeRowCodec;
 use history::{
     DEFAULT_MAX_SESSION_BYTES, HistoryRevision, SyncError, SyncKey, SyncStateUnit,
-    export_sync_state_bounded_for, history_revision,
+    export_sync_state_bounded_for,
 };
 use platform::MaybeSend;
 use schema::{IndexSchema, TableSchema};
@@ -246,12 +246,34 @@ impl Database {
             .map_err(from_engine)
     }
 
-    /// Reads the exact bounded history revision from one transaction.
+    /// Reads the exact bounded history revision from one transaction using persisted summaries.
     /// # Errors
-    /// Returns an error if the snapshot fails or exceeds the history budget.
+    /// Returns an error if the summary read fails.
     pub async fn history_revision(&self) -> Result<HistoryRevision, Error> {
-        let units = self.staging_snapshot().await.map_err(from_engine)?;
-        Ok(history_revision(&units))
+        match &self.backend {
+            DatabaseBackend::InMemory(engine) => {
+                conflict_stage(|| history::history_revision_for(engine))
+                    .await
+                    .map_err(from_engine)
+            }
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => {
+                conflict_stage(|| history::history_revision_for(engine))
+                    .await
+                    .map_err(from_engine)
+            }
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(resource) => {
+                let engine = resource
+                    .read()
+                    .await
+                    .map_err(EngineError::custom)
+                    .map_err(from_engine)?;
+                conflict_stage(|| history::history_revision_for(&*engine))
+                    .await
+                    .map_err(from_engine)
+            }
+        }
     }
 
     /// Captures each database separately and reconciles the snapshots in private memory.
@@ -453,10 +475,14 @@ async fn redundant_migrations(
     for (version, (definition, first, left_rows)) in left {
         let (other_definition, second, right_rows) = &right[&version];
         if &definition != other_definition
-            || left_rows.iter().any(|(key, unit)| {
-                right_rows
-                    .get(key)
-                    .is_some_and(|other| unit.state != other.state)
+            || left_rows.iter().any(|(key, (unit, left_row))| {
+                right_rows.get(key).is_some_and(|(other, right_row)| {
+                    if unit.state.is_empty() == other.state.is_empty() {
+                        unit.digest != other.digest
+                    } else {
+                        left_row != right_row
+                    }
+                })
             })
         {
             return Err(INCOMPATIBLE_MIGRATIONS);
@@ -469,7 +495,7 @@ async fn redundant_migrations(
     Ok(redundant)
 }
 
-type MigrationRows<'a> = BTreeMap<SyncKey, &'a SyncStateUnit>;
+type MigrationRows<'a> = BTreeMap<SyncKey, (&'a SyncStateUnit, value::Row)>;
 type MigrationDefinitions<'a> =
     BTreeMap<u32, ((String, Vec<u8>), &'a SyncStateUnit, MigrationRows<'a>)>;
 
@@ -516,9 +542,14 @@ async fn migration_definitions<'a>(
             return Err(INCOMPATIBLE_MIGRATIONS);
         };
         let version = u32::try_from(*version).map_err(|_error| INCOMPATIBLE_MIGRATIONS)?;
+        let unedited = if row.deleted && unit.state.is_empty() {
+            AutomergeRowCodec::tombstone_is_unedited_insert(&unit.metadata)?
+        } else {
+            AutomergeRowCodec::is_unedited_insert(&unit.state, &view.columns)?
+        };
         if !row.conflicts.is_empty()
             || (!row.deleted && !unit.metadata.is_empty())
-            || !AutomergeRowCodec::is_unedited_insert(&unit.state, &view.columns)?
+            || !unedited
             || version == 0
             || fingerprint.len() != 32
             || *elapsed < 0
@@ -532,7 +563,7 @@ async fn migration_definitions<'a>(
         if *existing != definition || (!row.deleted && live.replace(unit).is_some()) {
             return Err(INCOMPATIBLE_MIGRATIONS);
         }
-        rows.insert(unit.key.clone(), unit);
+        rows.insert(unit.key.clone(), (unit, row.row));
     }
     // A previous stage can leave redundant untouched inserts as tombstones. The same
     // canonical minimum must still be the sole live copy on that side.
@@ -792,7 +823,7 @@ async fn resolve_groups(
                         .resolve_history_group(tx, table, row, &assignments)
                         .await?;
                     let metadata = codec.export_metadata(tx, table, *row).await?;
-                    units.push(SyncStateUnit::new(key, snapshot, metadata));
+                    units.push(SyncStateUnit::from_codec(codec, key, snapshot, metadata)?);
                 }
                 Ok(units)
             })

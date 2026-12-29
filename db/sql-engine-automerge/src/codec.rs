@@ -1,6 +1,10 @@
-use std::{borrow::Cow, collections::BTreeSet};
+use std::{
+    borrow::Cow,
+    collections::{BTreeMap, BTreeSet},
+    sync::atomic::{AtomicU64, Ordering},
+};
 
-use core::{mem::take, ops::Bound};
+use core::mem::take;
 
 use platform::MaybeSend;
 
@@ -11,39 +15,40 @@ use automerge::{
     ActorId, AutoCommit, Change, LoadOptions, OnPartialLoad, ROOT, ReadDoc, ScalarValue,
     Value as AutomergeValue,
 };
-use btree::{BTreeRead, BTreeTransaction};
+use btree::BTreeRead;
 use btree_automerge::{
-    AutomergeBTreeTransaction, AutomergeChangeStore, DocumentChangeKey, DocumentId,
-    ThresholdPolicy, hash_heads, reconstruct_document_values,
+    AutomergeChangeStore, DocumentChangeKey, DocumentId, ThresholdPolicy, hash_heads,
+    reconstruct_document_values, run_compaction,
 };
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
+use sha2::{Digest, Sha256};
 
 use engine::{
     BytesTable, BytesTableTransaction, DocumentChangeId, DocumentDigest, DocumentSummary,
-    ENGINE_TABLE_FIELDS_STORAGE, EngineError, EngineResult, InspectedHistory, ReadTransaction,
+    ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE, ENGINE_TABLE_FIELDS_STORAGE,
+    ENGINE_TABLES_STORAGE, EngineError, EngineResult, InspectedHistory, ReadTransaction,
     RowCatalog, RowCodec, RowReconciler, RowStateView, TableStateView, Uuid, WriteTransaction,
     catalog_table_for_storage,
 };
 use futures::{Stream, StreamExt, future::Either, pin_mut, stream as futures_stream};
 use value::{Row, Value, ValueType};
 
-use crate::catalog_cache::{CatalogCache, CatalogSnapshots};
+use crate::{
+    RowMetadata, RowSummary, TombstoneClaims,
+    catalog_cache::{CatalogCache, CatalogSnapshots},
+    summary::is_small_tombstone_value,
+};
 
 const COLUMN_COUNT_BYTES: usize = size_of::<u32>();
 const DOCUMENT_COLUMNS: &str = "\0engine_columns";
 const DOCUMENT_SCHEMA: &str = "\0engine_schema";
-
-#[derive(Clone, Debug, Deserialize, Serialize)]
-pub struct RowMetadata {
-    pub version: u8,
-    pub deleted: bool,
-    pub drop_events: Vec<Uuid>,
-    pub observed_drops: Vec<Uuid>,
-}
+const RESOLUTION_ACTOR_DOMAIN: &[u8] = b"ofdb-sql-envelope-resolution-actor-v1";
 
 #[derive(Debug)]
 pub struct AutomergeRowCodec {
-    actor: ActorId,
+    actor_prefix: [u8; 16],
+    actor_counter: AtomicU64,
+    compaction_policy: ThresholdPolicy,
     catalog: CatalogCache,
     catalog_snapshots: CatalogSnapshots,
 }
@@ -51,11 +56,31 @@ pub struct AutomergeRowCodec {
 impl AutomergeRowCodec {
     #[must_use]
     pub fn new() -> Self {
+        Self::with_compaction_policy(ThresholdPolicy::default())
+    }
+
+    #[must_use]
+    pub fn with_compaction_policy(compaction_policy: ThresholdPolicy) -> Self {
         Self {
-            actor: ActorId::from(uuid::Uuid::now_v7().as_bytes().to_vec()),
+            actor_prefix: *Uuid::now_v7().as_bytes(),
+            actor_counter: AtomicU64::new(0),
+            compaction_policy,
             catalog: CatalogCache::default(),
             catalog_snapshots: CatalogSnapshots::default(),
         }
+    }
+
+    #[must_use]
+    pub fn next_actor(&self) -> ActorId {
+        let mut bytes = [0u8; 24];
+        bytes[..16].copy_from_slice(&self.actor_prefix);
+        bytes[16..].copy_from_slice(
+            &self
+                .actor_counter
+                .fetch_add(1, Ordering::Relaxed)
+                .to_be_bytes(),
+        );
+        ActorId::from(bytes.as_slice())
     }
 }
 
@@ -65,10 +90,18 @@ impl Default for AutomergeRowCodec {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 struct Column {
     id: String,
     default: Value,
+}
+
+struct LoadedRow {
+    summary: Option<RowSummary>,
+    doc: Option<AutoCommit>,
+    chunk_keys: Vec<DocumentChangeKey>,
+    chunk_count: u32,
+    chunk_bytes: u64,
 }
 
 impl AutomergeRowCodec {
@@ -140,47 +173,60 @@ impl AutomergeRowCodec {
         table: &str,
         history: Vec<(DocumentChangeKey, Vec<u8>)>,
     ) -> EngineResult<Option<(Uuid, Row, bool)>> {
-        if history.iter().all(|(key, _)| key.r#type().is_metadata()) {
+        let Some(first) = history.first() else {
             return Ok(None);
-        }
-        let id = history.first().expect("catalog history is nonempty").0.id();
-        let row = Self::row_id(id)?;
-        let metadata_key = DocumentChangeKey::new_metadata(id.clone());
-        let deleted = history
+        };
+        let id = first.0.id().clone();
+        let row = Self::row_id(&id)?;
+        let summary_key = DocumentChangeKey::new_summary(id.clone());
+        let summary = history
             .iter()
-            .find(|(key, _)| *key == metadata_key)
-            .map(|(_, bytes)| postcard::from_bytes::<RowMetadata>(bytes))
-            .transpose()
-            .map_err(EngineError::custom)?
-            .is_some_and(|metadata| metadata.deleted);
-        if let Some(value) = self.catalog.get(table, id, &history) {
+            .find(|(key, _)| *key == summary_key)
+            .map(|(_, bytes)| RowSummary::from_bytes(bytes))
+            .transpose()?;
+        let deleted = summary.as_ref().is_some_and(|s| s.metadata.deleted);
+        let has_chunks = history.iter().any(|(key, _)| !key.r#type().is_summary());
+        let columns = catalog_table_for_storage(table)
+            .ok_or_else(|| EngineError::custom("Invalid catalog storage"))?
+            .columns()
+            .iter()
+            .map(|column| Column {
+                id: String::from(*column),
+                default: Value::Null,
+            })
+            .collect::<Vec<_>>();
+        if !has_chunks {
+            let Some(summary) = summary else {
+                return Ok(None);
+            };
+            if !deleted {
+                return Ok(None);
+            }
+            let Some(tombstone) = summary.metadata.tombstone.as_ref() else {
+                return Ok(None);
+            };
+            let value = Self::decode_row_from_tombstone(tombstone, &columns);
+            return Ok(Some((row, value, true)));
+        }
+        if let Some(value) = self.catalog.get(table, &id, &history) {
             return Ok(Some((row, value, deleted)));
         }
-        let (id, value) = {
+        let (doc_id, value) = {
             let source = history
                 .iter()
-                .filter(|(key, _)| !key.r#type().is_metadata())
+                .filter(|(key, _)| !key.r#type().is_summary())
                 .cloned()
                 .map(Ok);
             let documents = reconstruct_document_values(futures_stream::iter(source));
             pin_mut!(documents);
-            let (id, document) = documents
+            let (doc_id, document) = documents
                 .next()
                 .await
                 .ok_or_else(|| EngineError::custom("Missing catalog document"))?
                 .map_err(EngineError::custom)?;
-            let columns = catalog_table_for_storage(table)
-                .ok_or_else(|| EngineError::custom("Invalid catalog storage"))?
-                .columns()
-                .iter()
-                .map(|column| Column {
-                    id: String::from(*column),
-                    default: Value::Null,
-                })
-                .collect::<Vec<_>>();
-            (id, Self::decode_row(&document, &columns)?)
+            (doc_id, Self::decode_row(&document, &columns)?)
         };
-        self.catalog.insert(table, id, history, value.clone());
+        self.catalog.insert(table, doc_id, history, value.clone());
         Ok(Some((row, value, deleted)))
     }
 
@@ -280,6 +326,111 @@ impl AutomergeRowCodec {
         })
     }
 
+    fn decode_row_from_tombstone(tombstone: &TombstoneClaims, columns: &[Column]) -> Row {
+        let mut values = Vec::with_capacity(columns.len());
+        for column in columns {
+            let value = tombstone
+                .value_for(&column.id)
+                .cloned()
+                .unwrap_or_else(|| column.default.clone());
+            values.push(value);
+        }
+        Row::new(values)
+    }
+
+    async fn read_summary<T>(
+        transaction: &T,
+        table: &str,
+        id: &DocumentId,
+    ) -> EngineResult<Option<RowSummary>>
+    where
+        T: ReadTransaction,
+    {
+        let key = DocumentChangeKey::new_summary(id.clone()).encode_ordered();
+        transaction
+            .get_bytes(table, &key)
+            .await?
+            .map(|bytes| RowSummary::from_bytes(&bytes))
+            .transpose()
+    }
+
+    /// Reads the persisted summary record for a row.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when storage reads or summary decoding fails.
+    pub async fn read_row_summary<T: ReadTransaction>(
+        transaction: &T,
+        table: &str,
+        row: &Uuid,
+    ) -> EngineResult<Option<RowSummary>> {
+        Self::read_summary(transaction, table, &Self::document_id(row)).await
+    }
+
+    async fn write_summary<T>(
+        transaction: &mut T,
+        table: &str,
+        id: &DocumentId,
+        summary: &RowSummary,
+    ) -> EngineResult<()>
+    where
+        T: WriteTransaction,
+    {
+        let key = DocumentChangeKey::new_summary(id.clone()).encode_ordered();
+        transaction.put_bytes(table, key, summary.to_bytes()?).await
+    }
+
+    async fn load_row_state<T>(
+        transaction: &T,
+        table: &str,
+        id: &DocumentId,
+        skip_deleted_doc: bool,
+    ) -> EngineResult<LoadedRow>
+    where
+        T: ReadTransaction,
+    {
+        let changes = AutomergeChangeStore::new(BytesTable::new(transaction, table));
+        let entries = changes.range(DocumentChangeKey::range_for(id));
+        pin_mut!(entries);
+        let mut summary = None;
+        let mut doc: Option<AutoCommit> = None;
+        let mut chunk_keys = Vec::new();
+        let mut chunk_count = 0u32;
+        let mut chunk_bytes = 0u64;
+        while let Some(entry) = entries.next().await {
+            let (key, data) = entry.map_err(EngineError::custom)?;
+            if key.r#type().is_summary() {
+                summary = Some(RowSummary::from_bytes(&data)?);
+                continue;
+            }
+            chunk_count = chunk_count.saturating_add(1);
+            chunk_bytes = chunk_bytes.saturating_add(data.len() as u64);
+            chunk_keys.push(key.clone());
+            if skip_deleted_doc && summary.as_ref().is_some_and(|s| s.metadata.deleted) {
+                continue;
+            }
+            if let Some(existing) = doc.as_mut() {
+                existing
+                    .load_incremental(&data)
+                    .map_err(EngineError::custom)?;
+            } else if key.r#type().is_snapshot() {
+                doc = Some(AutoCommit::load(&data).map_err(EngineError::custom)?);
+            } else {
+                return Err(EngineError::custom(format!(
+                    "Expected snapshot for document {:x?}, but found incremental",
+                    key.id()
+                )));
+            }
+        }
+        Ok(LoadedRow {
+            summary,
+            doc,
+            chunk_keys,
+            chunk_count,
+            chunk_bytes,
+        })
+    }
+
     fn document<'a, T>(
         transaction: &'a T,
         table: &'a str,
@@ -289,58 +440,20 @@ impl AutomergeRowCodec {
         T: ReadTransaction,
     {
         Box::pin(async move {
-            let changes = AutomergeChangeStore::new(BytesTable::new(transaction, table));
-            let documents = reconstruct_document_values(
-                changes
-                    .range(DocumentChangeKey::range_for(id))
-                    .filter_map(|entry| async {
-                        match &entry {
-                            Ok((key, _)) if key.r#type().is_metadata() => None,
-                            _ => Some(entry),
-                        }
-                    }),
-            );
-            pin_mut!(documents);
-            documents
-                .next()
-                .await
-                .transpose()
-                .map_err(EngineError::custom)
-                .map(|document| document.map(|(_, value)| value))
+            Ok(Self::load_row_state(transaction, table, id, false)
+                .await?
+                .doc)
         })
-    }
-
-    fn changes<'a, T>(
-        transaction: &'a mut T,
-        table: &str,
-    ) -> AutomergeBTreeTransaction<AutomergeChangeStore<BytesTableTransaction<'a, T>>>
-    where
-        T: WriteTransaction + MaybeSend,
-    {
-        AutomergeBTreeTransaction::new(
-            AutomergeChangeStore::new(BytesTableTransaction::new(transaction, table)),
-            ThresholdPolicy::default(),
-        )
     }
 
     async fn row_metadata<T>(transaction: &T, table: &str, row: &Uuid) -> EngineResult<RowMetadata>
     where
         T: ReadTransaction,
     {
-        let changes = AutomergeChangeStore::new(BytesTable::new(transaction, table));
-        let Some(bytes) = changes
-            .get(&DocumentChangeKey::new_metadata(Self::document_id(row)))
-            .await
-            .map_err(EngineError::custom)?
-        else {
-            return Ok(RowMetadata {
-                version: 1,
-                deleted: false,
-                drop_events: Vec::new(),
-                observed_drops: Vec::new(),
-            });
-        };
-        postcard::from_bytes(&bytes).map_err(EngineError::custom)
+        let id = Self::document_id(row);
+        Ok(Self::read_summary(transaction, table, &id)
+            .await?
+            .map_or_else(RowMetadata::default, |summary| summary.metadata))
     }
 
     async fn metadata_deleted<T>(transaction: &T, table: &str, row: &Uuid) -> EngineResult<bool>
@@ -348,6 +461,156 @@ impl AutomergeRowCodec {
         T: ReadTransaction,
     {
         Ok(Self::row_metadata(transaction, table, row).await?.deleted)
+    }
+
+    fn should_compact_chunks(&self, count: u32, bytes: u64) -> bool {
+        use btree_automerge::CompactionPolicy;
+        let count_usize = usize::try_from(count).unwrap_or(usize::MAX);
+        let bytes_usize = usize::try_from(bytes).unwrap_or(usize::MAX);
+        count > 1
+            && self
+                .compaction_policy
+                .should_compact(count_usize, bytes_usize)
+    }
+
+    fn chunk_hash(bytes: &[u8]) -> [u8; 32] {
+        Sha256::digest(bytes).into()
+    }
+
+    async fn write_document_and_summary<T>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+        id: &DocumentId,
+        document: &mut AutoCommit,
+        metadata: RowMetadata,
+        previous_heads: &[automerge::ChangeHash],
+        loaded_keys: &[DocumentChangeKey],
+        loaded_count: u32,
+        loaded_bytes: u64,
+    ) -> EngineResult<()>
+    where
+        T: WriteTransaction,
+    {
+        let heads: Vec<[u8; 32]> = {
+            let mut heads: Vec<[u8; 32]> = document.get_heads().into_iter().map(|h| h.0).collect();
+            heads.sort_unstable();
+            heads.dedup();
+            heads
+        };
+        let (delta_count, delta_bytes) = if loaded_count == 0 {
+            let snapshot = document.save();
+            let size = snapshot.len() as u64;
+            let key = DocumentChangeKey::new_snapshot(id.clone(), hash_heads(document.get_heads()))
+                .encode_ordered();
+            transaction.put_bytes(table, key, snapshot).await?;
+            (1u32, size)
+        } else {
+            let delta = document.save_after(previous_heads);
+            let next_count = loaded_count.saturating_add(1);
+            let next_bytes = loaded_bytes.saturating_add(delta.len() as u64);
+            if self.should_compact_chunks(next_count, next_bytes) {
+                let mut store =
+                    AutomergeChangeStore::new(BytesTableTransaction::new(transaction, table));
+                let saved_bytes = run_compaction(&mut store, id, document)
+                    .await
+                    .map_err(EngineError::custom)?;
+                (1u32, saved_bytes as u64)
+            } else {
+                let chunk_key =
+                    DocumentChangeKey::new_incremental(id.clone(), Self::chunk_hash(&delta));
+                let existed = loaded_keys.iter().any(|existing| existing == &chunk_key);
+                if existed {
+                    (loaded_count, loaded_bytes)
+                } else {
+                    transaction
+                        .put_bytes(table, chunk_key.encode_ordered(), delta)
+                        .await?;
+                    (next_count, next_bytes)
+                }
+            }
+        };
+        let summary = RowSummary {
+            heads,
+            metadata,
+            delta_count,
+            delta_bytes,
+        };
+        Self::write_summary(transaction, table, id, &summary).await
+    }
+
+    async fn prune_chunks<T>(
+        transaction: &mut T,
+        table: &str,
+        chunk_keys: &[DocumentChangeKey],
+    ) -> EngineResult<()>
+    where
+        T: WriteTransaction,
+    {
+        for key in chunk_keys {
+            if !key.r#type().is_summary() {
+                transaction
+                    .remove_bytes(table, &key.encode_ordered())
+                    .await?;
+            }
+        }
+        Ok(())
+    }
+
+    fn scan_row_records<'a, T: ReadTransaction>(
+        transaction: &'a T,
+        table: &'a str,
+        skip_deleted_docs: bool,
+    ) -> impl Stream<Item = EngineResult<(DocumentId, Option<RowSummary>, Option<AutoCommit>)>>
+    + MaybeSend
+    + 'a {
+        stream! {
+            let entries = transaction.scan_bytes(table);
+            pin_mut!(entries);
+            let mut current_id: Option<DocumentId> = None;
+            let mut current_summary: Option<RowSummary> = None;
+            let mut current_doc: Option<AutoCommit> = None;
+            let mut skip_current = false;
+
+            while let Some(entry) = entries.next().await {
+                let (raw_key, data) = entry?;
+                let key = DocumentChangeKey::decode_ordered(&raw_key).map_err(EngineError::custom)?;
+                if current_id.as_ref().is_some_and(|id| id != key.id()) {
+                    let id = current_id.take().expect("current id present");
+                    let summary = current_summary.take();
+                    let doc = current_doc.take();
+                    skip_current = false;
+                    yield Ok((id, summary, doc));
+                }
+                if current_id.is_none() {
+                    current_id = Some(key.id().clone());
+                }
+                if key.r#type().is_summary() {
+                    let summary = RowSummary::from_bytes(&data)?;
+                    skip_current = skip_deleted_docs && summary.metadata.deleted;
+                    current_summary = Some(summary);
+                    continue;
+                }
+                if skip_current {
+                    continue;
+                }
+                if let Some(doc) = current_doc.as_mut() {
+                    doc.load_incremental(&data).map_err(EngineError::custom)?;
+                } else if key.r#type().is_snapshot() {
+                    current_doc = Some(AutoCommit::load(&data).map_err(EngineError::custom)?);
+                } else {
+                    yield Err(EngineError::custom(format!(
+                        "Expected snapshot for document {:x?}, but found incremental",
+                        key.id()
+                    )));
+                    return;
+                }
+            }
+
+            if let Some(id) = current_id {
+                yield Ok((id, current_summary, current_doc));
+            }
+        }
     }
 
     async fn document_has_dropped_definition<T>(
@@ -548,9 +811,20 @@ impl AutomergeRowCodec {
                 "Unavailable history envelope row",
             ));
         }
-        let heads = hash_heads(document.get_heads());
+        let mut sorted_heads: Vec<[u8; 32]> =
+            document.get_heads().into_iter().map(|h| h.0).collect();
+        sorted_heads.sort_unstable();
+        sorted_heads.dedup();
         let writes = postcard::to_allocvec(assignments).map_err(EngineError::custom)?;
-        let actor = ActorId::from(DocumentDigest::from_parts(&heads, &writes).0.to_vec());
+        let mut actor_hasher = Sha256::new();
+        actor_hasher.update(RESOLUTION_ACTOR_DOMAIN);
+        actor_hasher.update((sorted_heads.len() as u64).to_le_bytes());
+        for head in &sorted_heads {
+            actor_hasher.update(head);
+        }
+        actor_hasher.update((writes.len() as u64).to_le_bytes());
+        actor_hasher.update(&writes);
+        let actor = ActorId::from(actor_hasher.finalize().to_vec());
         if document
             .get_changes(&[])
             .iter()
@@ -580,12 +854,29 @@ impl AutomergeRowCodec {
         Ok(ordered.save())
     }
 
-    /// Checks for one original SQL insert and its catalog identity stamp, with no later edits.
+    /// Checks for one original SQL insert with optional catalog identity stamp, and no later edits.
     ///
     /// # Errors
     ///
     /// Returns an error if the document cannot be decoded.
     pub fn is_unedited_insert(state: &[u8], columns: &[String]) -> EngineResult<bool> {
+        let mut document = AutoCommit::load(state).map_err(EngineError::custom)?;
+        Ok(Self::is_unedited_insert_document(&mut document, columns))
+    }
+
+    /// Checks whether canonical tombstone metadata marks an unedited insert.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if metadata bytes are malformed.
+    pub fn tombstone_is_unedited_insert(metadata: &[u8]) -> EngineResult<bool> {
+        let parsed = RowMetadata::from_canonical_bytes(metadata)?;
+        Ok(parsed
+            .tombstone
+            .is_some_and(|claims| claims.unedited_insert && claims.mutated_columns.is_empty()))
+    }
+
+    fn is_unedited_insert_document(document: &mut AutoCommit, columns: &[String]) -> bool {
         fn initial_puts(change: &Change) -> Option<BTreeSet<String>> {
             let mut keys = BTreeSet::new();
             for op in change.decode().operations {
@@ -603,32 +894,51 @@ impl AutomergeRowCodec {
             Some(keys)
         }
 
-        let mut document = AutoCommit::load(state).map_err(EngineError::custom)?;
-        let changes = document.get_changes(&[]);
-        let [insert, stamp] = changes.as_slice() else {
-            return Ok(false);
-        };
-        if !document.get_missing_deps(&[]).is_empty()
-            || !insert.deps().is_empty()
-            || stamp.deps() != [insert.hash()]
-        {
-            return Ok(false);
+        if !document.get_missing_deps(&[]).is_empty() {
+            return false;
         }
-        Ok(initial_puts(insert).is_some_and(|keys| {
-            keys.len() == columns.len() + 1
-                && keys.contains(DOCUMENT_COLUMNS)
-                && columns.iter().all(|column| keys.contains(column))
-        }) && initial_puts(stamp)
-            .is_some_and(|keys| keys.len() == 1 && keys.contains(DOCUMENT_SCHEMA)))
+        let changes = document.get_changes(&[]);
+        match changes.as_slice() {
+            [insert] => {
+                if !insert.deps().is_empty() {
+                    return false;
+                }
+                initial_puts(insert).is_some_and(|keys| {
+                    keys.len() == columns.len() + 2
+                        && keys.contains(DOCUMENT_COLUMNS)
+                        && keys.contains(DOCUMENT_SCHEMA)
+                        && columns.iter().all(|column| keys.contains(column))
+                })
+            }
+            [insert, stamp] => {
+                if !insert.deps().is_empty() || stamp.deps() != [insert.hash()] {
+                    return false;
+                }
+                initial_puts(insert).is_some_and(|keys| {
+                    keys.len() == columns.len() + 1
+                        && keys.contains(DOCUMENT_COLUMNS)
+                        && columns.iter().all(|column| keys.contains(column))
+                }) && initial_puts(stamp)
+                    .is_some_and(|keys| keys.len() == 1 && keys.contains(DOCUMENT_SCHEMA))
+            }
+            _ => false,
+        }
     }
 
     fn encode_row(&self, row: &Row, columns: &[Column]) -> EngineResult<AutoCommit> {
-        let mut document = AutoCommit::new().with_actor(self.actor.clone());
+        let mut document = AutoCommit::new().with_actor(self.next_actor());
         Self::update_document(&mut document, row, columns)?;
         Ok(document)
     }
 
-    fn write_columns(document: &mut AutoCommit, columns: &[Column]) -> EngineResult<()> {
+    fn write_columns_if_changed(document: &mut AutoCommit, columns: &[Column]) -> EngineResult<()> {
+        let existing_count = document
+            .get_all(ROOT, DOCUMENT_COLUMNS)
+            .map_err(EngineError::custom)?
+            .len();
+        if existing_count == 1 && Self::stored_columns(document)?.as_deref() == Some(columns) {
+            return Ok(());
+        }
         let layout: Vec<_> = columns
             .iter()
             .map(|column| (column.id.clone(), column.default.clone()))
@@ -668,7 +978,7 @@ impl AutomergeRowCodec {
         row: &Row,
         columns: &[Column],
     ) -> EngineResult<()> {
-        Self::write_columns(document, columns)?;
+        Self::write_columns_if_changed(document, columns)?;
         for (value, column) in row.values.iter().zip(columns) {
             let bytes = postcard::to_allocvec(value).map_err(EngineError::custom)?;
             document
@@ -684,7 +994,7 @@ impl AutomergeRowCodec {
         columns: &[Column],
         changed_columns: &[usize],
     ) -> EngineResult<()> {
-        Self::write_columns(document, columns)?;
+        Self::write_columns_if_changed(document, columns)?;
         for &index in changed_columns {
             let (value, column) =
                 row.values
@@ -802,7 +1112,7 @@ impl AutomergeRowCodec {
         Ok(Cow::Owned(
             document
                 .keys(ROOT)
-                .filter(|key| key != DOCUMENT_COLUMNS)
+                .filter(|key| key != DOCUMENT_COLUMNS && key != DOCUMENT_SCHEMA)
                 .map(|id| Column {
                     id,
                     default: Value::Null,
@@ -851,6 +1161,225 @@ impl AutomergeRowCodec {
         Ok(ids)
     }
 
+    #[allow(
+        clippy::too_many_lines,
+        reason = "collects catalog, primary-key, and active-index columns in one pass"
+    )]
+    async fn required_tombstone_columns<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+    ) -> EngineResult<(Vec<Column>, BTreeSet<String>)> {
+        if let Some(catalog) = catalog_table_for_storage(table) {
+            let columns: Vec<Column> = catalog
+                .columns()
+                .iter()
+                .map(|name| Column {
+                    id: String::from(*name),
+                    default: Value::Null,
+                })
+                .collect();
+            let required = columns.iter().map(|col| col.id.clone()).collect();
+            return Ok((columns, required));
+        }
+
+        let tables = self.catalog_states(transaction, ENGINE_TABLES_STORAGE);
+        pin_mut!(tables);
+        let mut table_id = None;
+        while let Some(entry) = tables.next().await {
+            let (identity, row, deleted) = entry?;
+            if !deleted
+                && row.values.first().and_then(Value::as_text) == Some(table)
+                && table_id.is_none_or(|selected| identity > selected)
+            {
+                table_id = Some(identity);
+            }
+        }
+        let mut indexed_cols = Vec::new();
+        let mut required = BTreeSet::new();
+        if let Some(table_id) = table_id {
+            let fields = self.catalog_states(transaction, ENGINE_TABLE_FIELDS_STORAGE);
+            pin_mut!(fields);
+            while let Some(entry) = fields.next().await {
+                let (_, field, deleted) = entry?;
+                if deleted
+                    || field.values.first().and_then(Value::as_uuid).copied() != Some(table_id)
+                {
+                    continue;
+                }
+                let id = field
+                    .values
+                    .get(2)
+                    .and_then(Value::to_text)
+                    .ok_or_else(|| EngineError::custom("Invalid table field name"))?;
+                let position = field
+                    .values
+                    .get(5)
+                    .and_then(Value::to_integer)
+                    .ok_or_else(|| EngineError::custom("Invalid table field column index"))?;
+                let default = field
+                    .values
+                    .get(4)
+                    .cloned()
+                    .ok_or_else(|| EngineError::custom("Invalid table field default"))?;
+                if field.values.get(6).and_then(Value::to_bool) == Some(true) {
+                    required.insert(id.clone());
+                }
+                indexed_cols.push((position, Column { id, default }));
+            }
+            let indices = self.catalog_states(transaction, ENGINE_INDICES_STORAGE);
+            pin_mut!(indices);
+            let mut active_indices: BTreeMap<String, (Uuid, Uuid)> = BTreeMap::new();
+            while let Some(entry) = indices.next().await {
+                let (idx_id, row, deleted) = entry?;
+                if deleted {
+                    continue;
+                }
+                let Some(name) = row.values.first().and_then(Value::to_text) else {
+                    continue;
+                };
+                let Some(idx_table_id) = row.values.get(3).and_then(Value::to_uuid) else {
+                    continue;
+                };
+                match active_indices.get(&name) {
+                    Some((winner, _)) if idx_id <= *winner => {}
+                    _ => {
+                        active_indices.insert(name, (idx_id, idx_table_id));
+                    }
+                }
+            }
+            let target_indices: BTreeSet<Uuid> = active_indices
+                .into_values()
+                .filter(|(_, idx_table_id)| *idx_table_id == table_id)
+                .map(|(idx_id, _)| idx_id)
+                .collect();
+            if !target_indices.is_empty() {
+                let index_fields = self.catalog_states(transaction, ENGINE_INDEX_FIELDS_STORAGE);
+                pin_mut!(index_fields);
+                while let Some(entry) = index_fields.next().await {
+                    let (_, row, deleted) = entry?;
+                    if deleted {
+                        continue;
+                    }
+                    let Some(idx_id) = row.values.first().and_then(Value::to_uuid) else {
+                        continue;
+                    };
+                    if target_indices.contains(&idx_id)
+                        && let Some(col_name) = row.values.get(2).and_then(Value::to_text)
+                    {
+                        required.insert(col_name);
+                    }
+                }
+            }
+        }
+        indexed_cols.sort_by(|(left_index, left), (right_index, right)| {
+            left_index
+                .cmp(right_index)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        let columns: Vec<Column> = indexed_cols.into_iter().map(|(_, col)| col).collect();
+        Ok((columns, required))
+    }
+
+    async fn extract_tombstone_claims<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+        document: &mut AutoCommit,
+    ) -> EngineResult<TombstoneClaims> {
+        let (catalog_columns, required) =
+            self.required_tombstone_columns(transaction, table).await?;
+        let active_columns = Self::document_columns_for(document, &catalog_columns)?;
+        let column_names: Vec<String> = active_columns.iter().map(|c| c.id.clone()).collect();
+        let schema_ids = {
+            let mut ids = Self::document_schema_ids(document)?;
+            ids.sort_unstable();
+            ids.dedup();
+            ids
+        };
+        let unedited_insert = Self::is_unedited_insert_document(document, &column_names);
+
+        let mut seen_values: BTreeMap<String, Vec<u8>> = BTreeMap::new();
+        let mut mutated: BTreeSet<String> = BTreeSet::new();
+        for change in document.get_changes(&[]) {
+            for op in change.decode().operations {
+                if op.obj != ObjectId::Root {
+                    continue;
+                }
+                let Key::Map(key) = op.key else {
+                    continue;
+                };
+                let name = key.as_str();
+                if name == DOCUMENT_COLUMNS || name == DOCUMENT_SCHEMA {
+                    continue;
+                }
+                match op.action {
+                    OpType::Put(ScalarValue::Bytes(bytes)) => match seen_values.get(name) {
+                        Some(existing) if existing.as_slice() != bytes.as_slice() => {
+                            mutated.insert(name.to_owned());
+                        }
+                        None => {
+                            seen_values.insert(name.to_owned(), bytes);
+                        }
+                        _ => {}
+                    },
+                    OpType::Delete => {
+                        mutated.insert(name.to_owned());
+                    }
+                    _ => {}
+                }
+            }
+        }
+
+        let is_catalog = catalog_table_for_storage(table).is_some();
+        let mut claims_cols = Vec::new();
+        let root_keys: Vec<String> = document
+            .keys(ROOT)
+            .filter(|key| key != DOCUMENT_COLUMNS && key != DOCUMENT_SCHEMA)
+            .collect();
+        for key in root_keys {
+            let entries = document.get_all(ROOT, &key).map_err(EngineError::custom)?;
+            if entries.len() > 1 {
+                mutated.insert(key.clone());
+            }
+            let Some((value, obj_id)) =
+                entries.into_iter().max_by_key(|(_, obj_id)| match obj_id {
+                    automerge::ObjId::Id(op, actor, _) => (*op, actor.to_bytes().to_vec()),
+                    automerge::ObjId::Root => (0, Vec::new()),
+                })
+            else {
+                continue;
+            };
+            let AutomergeValue::Scalar(scalar) = value else {
+                continue;
+            };
+            let ScalarValue::Bytes(bytes) = scalar.as_ref() else {
+                continue;
+            };
+            let Ok(decoded) = postcard::from_bytes::<Value>(bytes) else {
+                continue;
+            };
+            let keep = is_catalog || required.contains(&key) || is_small_tombstone_value(&decoded);
+            if !keep {
+                continue;
+            }
+            let (lamport, actor) = match obj_id {
+                automerge::ObjId::Id(op, actor, _) => (op, actor.to_bytes().to_vec()),
+                automerge::ObjId::Root => (0, Vec::new()),
+            };
+            claims_cols.push((key, lamport, actor, decoded));
+        }
+
+        let mut claims = TombstoneClaims {
+            schema_ids,
+            columns: claims_cols,
+            mutated_columns: mutated.into_iter().collect(),
+            unedited_insert,
+        };
+        claims.canonicalize();
+        Ok(claims)
+    }
+
     async fn store_row<T>(
         &self,
         transaction: &mut T,
@@ -867,52 +1396,122 @@ impl AutomergeRowCodec {
         } else {
             None
         };
-        let mut changes = Self::changes(transaction, table);
-        if let Some(document) = changes.get(&id).await.map_err(EngineError::custom)? {
+        let loaded = Self::load_row_state(transaction, table, &id, false).await?;
+        let metadata = loaded
+            .summary
+            .as_ref()
+            .map_or_else(RowMetadata::default, |summary| summary.metadata.clone());
+        let (mut document, previous_heads) = if let Some(existing) = loaded.doc {
             let changed_columns: Vec<_> = (0..columns.len()).collect();
-            if Self::has_conflicts(&document, columns, &changed_columns)? {
+            if Self::has_conflicts(&existing, columns, &changed_columns)? {
                 return Err(EngineError::InvalidQuery(
                     "Logical row column is conflicted",
                 ));
             }
-            changes
-                .update(id, |document| {
-                    Self::update_document(document, value, columns)
-                        .and_then(|()| {
-                            if Self::document_schema_ids(document)?.is_empty()
-                                && let Some(schema_id) = schema_id
-                            {
-                                document
-                                    .put(
-                                        ROOT,
-                                        DOCUMENT_SCHEMA,
-                                        ScalarValue::Bytes(schema_id.as_bytes().to_vec()),
-                                    )
-                                    .map_err(EngineError::custom)?;
-                            }
-                            Ok(())
-                        })
-                        .map_err(btree::BTreeError::custom)
-                })
-                .await
-                .map_err(EngineError::custom)?;
+            let previous_heads = existing.clone().get_heads();
+            (existing.with_actor(self.next_actor()), previous_heads)
         } else {
-            let mut document = self.encode_row(value, columns)?;
-            if let Some(schema_id) = schema_id {
-                document
-                    .put(
-                        ROOT,
-                        DOCUMENT_SCHEMA,
-                        ScalarValue::Bytes(schema_id.as_bytes().to_vec()),
-                    )
-                    .map_err(EngineError::custom)?;
-            }
-            changes
-                .insert(id, document)
-                .await
+            (self.encode_row(value, columns)?, Vec::new())
+        };
+        let is_new = loaded.chunk_count == 0;
+        if !is_new {
+            Self::update_document(&mut document, value, columns)?;
+        }
+        if Self::document_schema_ids(&document)?.is_empty()
+            && let Some(schema_id) = schema_id
+        {
+            document
+                .put(
+                    ROOT,
+                    DOCUMENT_SCHEMA,
+                    ScalarValue::Bytes(schema_id.as_bytes().to_vec()),
+                )
                 .map_err(EngineError::custom)?;
         }
-        Ok(())
+        self.write_document_and_summary(
+            transaction,
+            table,
+            &id,
+            &mut document,
+            metadata,
+            &previous_heads,
+            &loaded.chunk_keys,
+            loaded.chunk_count,
+            loaded.chunk_bytes,
+        )
+        .await
+    }
+
+    /// Compacts a live row with more than one stored chunk into a single snapshot.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when loading or compacting the row fails.
+    pub async fn compact_row<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+        row: &Uuid,
+    ) -> EngineResult<bool> {
+        let id = Self::document_id(row);
+        let loaded = Self::load_row_state(transaction, table, &id, true).await?;
+        if loaded.summary.as_ref().is_some_and(|s| s.metadata.deleted) || loaded.chunk_count <= 1 {
+            return Ok(false);
+        }
+        let Some(mut document) = loaded.doc else {
+            return Ok(false);
+        };
+        let mut store = AutomergeChangeStore::new(BytesTableTransaction::new(transaction, table));
+        run_compaction(&mut store, &id, &mut document)
+            .await
+            .map_err(EngineError::custom)?;
+        Ok(true)
+    }
+
+    async fn delete_row_with_loaded<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+        id: &DocumentId,
+        mut loaded: LoadedRow,
+        extra_drop_event: Option<Uuid>,
+    ) -> EngineResult<Option<Row>> {
+        let mut metadata = loaded
+            .summary
+            .as_ref()
+            .map_or_else(RowMetadata::default, |summary| summary.metadata.clone());
+        let was_deleted = metadata.deleted;
+        let old_row = if !was_deleted && let Some(document) = loaded.doc.as_ref() {
+            let columns = self
+                .document_columns(transaction, table, &Self::row_id(id)?, document)
+                .await?;
+            Some(Self::decode_row(document, &columns)?)
+        } else {
+            None
+        };
+        if let Some(document) = loaded.doc.as_mut() {
+            let extracted = self
+                .extract_tombstone_claims(transaction, table, document)
+                .await?;
+            metadata.tombstone = Some(match &metadata.tombstone {
+                Some(existing) => existing.merge(&extracted),
+                None => extracted,
+            });
+        }
+        metadata.deleted = true;
+        if let Some(event) = extra_drop_event {
+            metadata.drop_events.push(event);
+        }
+        metadata.canonicalize();
+        Self::prune_chunks(transaction, table, &loaded.chunk_keys).await?;
+        let summary = RowSummary {
+            heads: Vec::new(),
+            metadata,
+            delta_count: 0,
+            delta_bytes: 0,
+        };
+        Self::write_summary(transaction, table, id, &summary).await?;
+        Ok(old_row)
     }
 }
 
@@ -939,17 +1538,16 @@ impl RowCodec for AutomergeRowCodec {
         table: &str,
         row: &Uuid,
     ) -> EngineResult<Option<Row>> {
-        if Self::metadata_deleted(transaction, table, row).await? {
+        let id = Self::document_id(row);
+        let loaded = Self::load_row_state(transaction, table, &id, true).await?;
+        if loaded.summary.as_ref().is_some_and(|s| s.metadata.deleted) {
             return Ok(None);
         }
-
-        let id = Self::document_id(row);
-        let Some(document) = Self::document(transaction, table, &id).await? else {
+        let Some(document) = loaded.doc else {
             return Ok(None);
         };
-        let table_name = table;
         let columns = self
-            .document_columns(transaction, table_name, row, &document)
+            .document_columns(transaction, table, row, &document)
             .await?;
         Self::decode_row(&document, &columns).map(Some)
     }
@@ -961,24 +1559,19 @@ impl RowCodec for AutomergeRowCodec {
         catalog: Option<RowCatalog<'a>>,
     ) -> impl Stream<Item = EngineResult<(Uuid, Row)>> + MaybeSend + 'a {
         stream! {
-            let storage = table;
-            let changes = AutomergeChangeStore::new(BytesTable::new(transaction, storage));
-            let documents = reconstruct_document_values(changes.range(..).filter_map(|entry| async {
-                match &entry {
-                    Ok((key, _)) if key.r#type().is_metadata() => None,
-                    _ => Some(entry),
-                }
-            }));
-            pin_mut!(documents);
+            let records = Self::scan_row_records(transaction, table, true);
+            pin_mut!(records);
             let mut columns = None;
 
-            while let Some(document) = documents.next().await {
-                let (id, document) = document.map_err(EngineError::custom)?;
-                let row = Self::row_id(&id)?;
-                if Self::metadata_deleted(transaction, table, &row).await? {
+            while let Some(record) = records.next().await {
+                let (id, summary, doc) = record?;
+                if summary.as_ref().is_some_and(|s| s.metadata.deleted) {
                     continue;
                 }
-
+                let Some(document) = doc else {
+                    continue;
+                };
+                let row = Self::row_id(&id)?;
                 if columns.is_none() {
                     columns = Some(self.columns(transaction, table, 0, catalog).await?);
                 }
@@ -1000,32 +1593,36 @@ impl RowCodec for AutomergeRowCodec {
             if catalog_table_for_storage(table).is_some() {
                 let states = self.catalog_states(transaction, table);
                 pin_mut!(states);
-                while let Some(state) = states.next().await { yield state; }
+                while let Some(state) = states.next().await {
+                    yield state;
+                }
             } else {
-                let changes = AutomergeChangeStore::new(BytesTable::new(transaction, table));
-                let documents = reconstruct_document_values(changes.range((
-                                    Bound::<DocumentChangeKey>::Unbounded,
-                                    Bound::<DocumentChangeKey>::Unbounded,
-                                )).filter_map(|entry| async {
-                    match &entry {
-                        Ok((key, _)) if key.r#type().is_metadata() => None,
-                        _ => Some(entry),
-                    }
-                }));
-                pin_mut!(documents);
+                let records = Self::scan_row_records(transaction, table, false);
+                pin_mut!(records);
                 let mut columns = None;
-                while let Some(document) = documents.next().await {
-                    let (id, document) = document.map_err(EngineError::custom)?;
+                while let Some(record) = records.next().await {
+                    let (id, summary, doc) = record?;
                     let row = Self::row_id(&id)?;
-                    let deleted = Self::metadata_deleted(transaction, table, &row).await?;
+                    let deleted = summary.as_ref().is_some_and(|s| s.metadata.deleted);
                     if columns.is_none() {
                         columns = Some(self.columns(transaction, table, 0, None).await?);
                     }
-                    let columns = Self::document_columns_for(
-                        &document,
-                        columns.as_deref().expect("scan initialized current column layout"),
-                    )?;
-                    yield Self::decode_row(&document, &columns).map(|value| (row, value, deleted));
+                    let active_columns = columns
+                        .as_deref()
+                        .expect("scan initialized current column layout");
+                    if let Some(document) = doc {
+                        let resolved = Self::document_columns_for(&document, active_columns)?;
+                        yield Self::decode_row(&document, &resolved)
+                            .map(|value| (row, value, deleted));
+                    } else if deleted
+                        && let Some(tombstone) = summary.and_then(|s| s.metadata.tombstone)
+                    {
+                        yield Ok((
+                            row,
+                            Self::decode_row_from_tombstone(&tombstone, active_columns),
+                            true,
+                        ));
+                    }
                 }
             }
         }
@@ -1039,14 +1636,13 @@ impl RowCodec for AutomergeRowCodec {
         value: &Row,
         changed_columns: &[usize],
     ) -> EngineResult<Vec<u8>> {
-        let table_name = table;
         let id = Self::document_id(row);
         let mut document = Self::document(transaction, table, &id)
             .await?
             .unwrap_or_else(AutoCommit::new)
-            .with_actor(self.actor.clone());
+            .with_actor(self.next_actor());
         let columns = self
-            .columns(transaction, table_name, value.values.len(), None)
+            .columns(transaction, table, value.values.len(), None)
             .await?;
         if Self::has_conflicts(&document, &columns, changed_columns)? {
             return Err(EngineError::InvalidQuery(
@@ -1125,18 +1721,105 @@ impl RowCodec for AutomergeRowCodec {
         value: &Row,
         changed_columns: &[usize],
     ) -> EngineResult<Vec<u8>> {
-        let table_name = table;
         let id = Self::document_id(row);
         let mut document = Self::document(transaction, table, &id)
             .await?
             .unwrap_or_else(AutoCommit::new)
-            .with_actor(self.actor.clone());
+            .with_actor(self.next_actor());
         let columns = self
-            .columns(transaction, table_name, value.values.len(), None)
+            .columns(transaction, table, value.values.len(), None)
             .await?;
         let previous_heads = document.get_heads();
         Self::update_document_columns(&mut document, value, &columns, changed_columns)?;
         Self::encode_incremental(columns.len(), &document.save_after(&previous_heads))
+    }
+
+    async fn mutate_row<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+        row: Uuid,
+        value: &Row,
+        changed_columns: &[usize],
+        allow_conflicts: bool,
+    ) -> EngineResult<(Option<Row>, Option<Row>, Vec<u8>)> {
+        let id = Self::document_id(&row);
+        let loaded = Self::load_row_state(transaction, table, &id, true).await?;
+        let metadata = loaded
+            .summary
+            .as_ref()
+            .map_or_else(RowMetadata::default, |summary| summary.metadata.clone());
+        if metadata.deleted {
+            return Err(EngineError::InvalidQuery("Logical row is deleted"));
+        }
+        let columns = self
+            .columns(transaction, table, value.values.len(), None)
+            .await?;
+        let old = match loaded.doc.as_ref() {
+            Some(document) => {
+                let old_columns = Self::document_columns_for(document, &columns)?;
+                Some(Self::decode_row(document, &old_columns)?)
+            }
+            None => None,
+        };
+        let was_existing = loaded.doc.is_some();
+        let mut document = loaded
+            .doc
+            .unwrap_or_else(AutoCommit::new)
+            .with_actor(self.next_actor());
+        if !allow_conflicts && Self::has_conflicts(&document, &columns, changed_columns)? {
+            return Err(EngineError::InvalidQuery(
+                "Logical row column is conflicted",
+            ));
+        }
+        let previous_heads = document.get_heads();
+        Self::update_document_columns(&mut document, value, &columns, changed_columns)?;
+        if catalog_table_for_storage(table).is_none()
+            && Self::document_schema_ids(&document)?.is_empty()
+            && let Some(schema_id) = self.table_definition_id(transaction, table).await?
+        {
+            document
+                .put(
+                    ROOT,
+                    DOCUMENT_SCHEMA,
+                    ScalarValue::Bytes(schema_id.as_bytes().to_vec()),
+                )
+                .map_err(EngineError::custom)?;
+        }
+        let encoded_delta = document.save_after(&previous_heads);
+        let encoded = Self::encode_incremental(columns.len(), &encoded_delta)?;
+        if self
+            .document_is_stale(transaction, table, &document)
+            .await?
+        {
+            let stale_loaded = LoadedRow {
+                summary: loaded.summary,
+                doc: Some(document),
+                chunk_keys: loaded.chunk_keys,
+                chunk_count: loaded.chunk_count,
+                chunk_bytes: loaded.chunk_bytes,
+            };
+            self.delete_row_with_loaded(transaction, table, &id, stale_loaded, None)
+                .await?;
+            return Ok((old, None, encoded));
+        }
+        let new_row = Self::decode_row(&document, &columns)?;
+        if was_existing && document.get_heads() == previous_heads {
+            return Ok((old, Some(new_row), encoded));
+        }
+        self.write_document_and_summary(
+            transaction,
+            table,
+            &id,
+            &mut document,
+            metadata,
+            &previous_heads,
+            &loaded.chunk_keys,
+            loaded.chunk_count,
+            loaded.chunk_bytes,
+        )
+        .await?;
+        Ok((old, Some(new_row), encoded))
     }
 
     async fn merge_row<T: WriteTransaction>(
@@ -1146,19 +1829,25 @@ impl RowCodec for AutomergeRowCodec {
         row: Uuid,
         value: &[u8],
     ) -> EngineResult<Option<Row>> {
-        if Self::metadata_deleted(transaction, table, &row).await? {
+        let id = Self::document_id(&row);
+        let loaded = Self::load_row_state(transaction, table, &id, true).await?;
+        let metadata = loaded
+            .summary
+            .as_ref()
+            .map_or_else(RowMetadata::default, |summary| summary.metadata.clone());
+        if metadata.deleted {
             return Ok(None);
         }
-        let table_name = table;
         let (column_count, incremental) = Self::decode_incremental(value)?;
-        let id = Self::document_id(&row);
-
-        let existing = Self::document(transaction, table, &id).await?;
-        let was_existing = existing.is_some();
-        let previous_heads = existing
+        let was_existing = loaded.doc.is_some();
+        let previous_heads = loaded
+            .doc
             .as_ref()
             .map_or_else(Vec::new, |document| document.clone().get_heads());
-        let mut document = existing.unwrap_or_else(AutoCommit::new);
+        let mut document = loaded
+            .doc
+            .unwrap_or_else(AutoCommit::new)
+            .with_actor(self.next_actor());
         document
             .load_incremental(incremental)
             .map_err(EngineError::custom)?;
@@ -1178,45 +1867,38 @@ impl RowCodec for AutomergeRowCodec {
             .document_is_stale(transaction, table, &document)
             .await?
         {
-            self.delete_row(transaction, table, &row).await?;
+            let stale_loaded = LoadedRow {
+                summary: loaded.summary,
+                doc: Some(document),
+                chunk_keys: loaded.chunk_keys,
+                chunk_count: loaded.chunk_count,
+                chunk_bytes: loaded.chunk_bytes,
+            };
+            self.delete_row_with_loaded(transaction, table, &id, stale_loaded, None)
+                .await?;
             return Ok(None);
         }
-        let columns = self
-            .columns(transaction, table_name, column_count, None)
-            .await?;
-        let row = Self::decode_row(&document, &columns)?;
-
-        let mut changes = AutomergeChangeStore::new(BytesTableTransaction::new(transaction, table));
-        let (key, bytes) = if was_existing {
-            let changes = document.get_changes(&previous_heads);
-            let Some(change) = changes.last() else {
-                if incremental.is_empty() {
-                    return Ok(Some(row));
-                }
-                return Err(EngineError::custom("Incremental payload has no change"));
-            };
-            (
-                DocumentChangeKey::new_incremental(id, change.hash().0),
-                incremental.to_vec(),
-            )
-        } else {
-            (
-                DocumentChangeKey::new_snapshot(id, hash_heads(document.get_heads())),
-                document.save(),
-            )
-        };
-        if changes
-            .get(&key)
-            .await
-            .map_err(EngineError::custom)?
-            .is_none()
-        {
-            changes
-                .insert(key, bytes)
-                .await
-                .map_err(EngineError::custom)?;
+        let columns = self.columns(transaction, table, column_count, None).await?;
+        let decoded = Self::decode_row(&document, &columns)?;
+        if was_existing && document.get_heads() == previous_heads {
+            if incremental.is_empty() {
+                return Ok(Some(decoded));
+            }
+            return Ok(Some(decoded));
         }
-        Ok(Some(row))
+        self.write_document_and_summary(
+            transaction,
+            table,
+            &id,
+            &mut document,
+            metadata,
+            &previous_heads,
+            &loaded.chunk_keys,
+            loaded.chunk_count,
+            loaded.chunk_bytes,
+        )
+        .await?;
+        Ok(Some(decoded))
     }
 
     async fn delete_row<T: WriteTransaction>(
@@ -1225,18 +1907,10 @@ impl RowCodec for AutomergeRowCodec {
         table: &str,
         row: &Uuid,
     ) -> EngineResult<Option<Row>> {
-        let value = self.get_row(transaction, table, row).await?;
-        let key = DocumentChangeKey::new_metadata(Self::document_id(row)).encode_ordered();
-        let mut metadata = Self::row_metadata(transaction, table, row).await?;
-        metadata.deleted = true;
-        transaction
-            .put_bytes(
-                table,
-                key,
-                postcard::to_allocvec(&metadata).map_err(EngineError::custom)?,
-            )
-            .await?;
-        Ok(value)
+        let id = Self::document_id(row);
+        let loaded = Self::load_row_state(transaction, table, &id, true).await?;
+        self.delete_row_with_loaded(transaction, table, &id, loaded, None)
+            .await
     }
 
     async fn row_is_deleted<T: ReadTransaction>(
@@ -1254,11 +1928,26 @@ impl RowCodec for AutomergeRowCodec {
         table: &str,
         row: &Uuid,
     ) -> EngineResult<bool> {
-        let Some(document) = Self::document(transaction, table, &Self::document_id(row)).await?
-        else {
-            return Ok(false);
+        let loaded =
+            Self::load_row_state(transaction, table, &Self::document_id(row), false).await?;
+        let schema_ids = match loaded.doc.as_ref() {
+            Some(document) => Self::document_schema_ids(document)?,
+            None => loaded
+                .summary
+                .as_ref()
+                .and_then(|s| s.metadata.tombstone.as_ref())
+                .map_or_default(|t| t.schema_ids.clone()),
         };
-        Self::document_has_dropped_definition(transaction, &document).await
+        for schema_id in schema_ids {
+            if !Self::row_metadata(transaction, engine::ENGINE_TABLES_STORAGE, &schema_id)
+                .await?
+                .drop_events
+                .is_empty()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
     }
 
     async fn table_definition_was_dropped<T: ReadTransaction>(
@@ -1280,19 +1969,18 @@ impl RowCodec for AutomergeRowCodec {
         row: &Uuid,
         event: Uuid,
     ) -> EngineResult<()> {
-        let mut metadata =
-            Self::row_metadata(transaction, engine::ENGINE_TABLES_STORAGE, row).await?;
-        metadata.deleted = true;
-        metadata.drop_events.push(event);
-        metadata.drop_events.sort_unstable();
-        metadata.drop_events.dedup();
-        transaction
-            .put_bytes(
-                engine::ENGINE_TABLES_STORAGE,
-                DocumentChangeKey::new_metadata(Self::document_id(row)).encode_ordered(),
-                postcard::to_allocvec(&metadata).map_err(EngineError::custom)?,
-            )
-            .await
+        let id = Self::document_id(row);
+        let loaded =
+            Self::load_row_state(transaction, engine::ENGINE_TABLES_STORAGE, &id, true).await?;
+        self.delete_row_with_loaded(
+            transaction,
+            engine::ENGINE_TABLES_STORAGE,
+            &id,
+            loaded,
+            Some(event),
+        )
+        .await?;
+        Ok(())
     }
 
     async fn table_drop_events<T: ReadTransaction>(
@@ -1322,20 +2010,38 @@ impl RowCodec for AutomergeRowCodec {
         &self,
         transaction: &mut T,
         row: &Uuid,
-        events: Vec<Uuid>,
+        mut events: Vec<Uuid>,
     ) -> EngineResult<()> {
-        let mut metadata =
-            Self::row_metadata(transaction, engine::ENGINE_TABLES_STORAGE, row).await?;
-        metadata.observed_drops = events;
-        metadata.observed_drops.sort_unstable();
-        metadata.observed_drops.dedup();
-        transaction
-            .put_bytes(
-                engine::ENGINE_TABLES_STORAGE,
-                DocumentChangeKey::new_metadata(Self::document_id(row)).encode_ordered(),
-                postcard::to_allocvec(&metadata).map_err(EngineError::custom)?,
-            )
-            .await
+        events.sort_unstable();
+        events.dedup();
+        let id = Self::document_id(row);
+        let loaded =
+            Self::load_row_state(transaction, engine::ENGINE_TABLES_STORAGE, &id, true).await?;
+        if loaded
+            .summary
+            .as_ref()
+            .is_some_and(|s| s.metadata.observed_drops == events)
+        {
+            return Ok(());
+        }
+        let mut summary = if let Some(existing) = loaded.summary {
+            existing
+        } else {
+            let mut heads: Vec<[u8; 32]> = loaded
+                .doc
+                .map_or_default(|mut doc| doc.get_heads().into_iter().map(|h| h.0).collect());
+            heads.sort_unstable();
+            heads.dedup();
+            RowSummary {
+                heads,
+                metadata: RowMetadata::default(),
+                delta_count: loaded.chunk_count,
+                delta_bytes: loaded.chunk_bytes,
+            }
+        };
+        summary.metadata.observed_drops = events;
+        summary.metadata.canonicalize();
+        Self::write_summary(transaction, engine::ENGINE_TABLES_STORAGE, &id, &summary).await
     }
 
     async fn observed_table_drops<T: ReadTransaction>(
@@ -1358,11 +2064,10 @@ impl RowCodec for AutomergeRowCodec {
         value: Row,
     ) -> EngineResult<()> {
         if Self::metadata_deleted(transaction, table, &row).await? {
-            return Err(EngineError::InvalidQuery("Logical row is metadatad"));
+            return Err(EngineError::InvalidQuery("Logical row is deleted"));
         }
-        let table_name = table;
         let columns = self
-            .columns(transaction, table_name, value.values.len(), None)
+            .columns(transaction, table, value.values.len(), None)
             .await?;
         let id = Self::document_id(&row);
         self.store_row(transaction, table, id, &columns, &value)
@@ -1391,30 +2096,34 @@ impl RowReconciler for AutomergeRowCodec {
                 "Candidate rows require a transaction catalog layout",
             ));
         }
-        let changes = AutomergeChangeStore::new(BytesTable::new(transaction, table));
-        let documents = reconstruct_document_values(changes.range(..).filter_map(|entry| async {
-            match &entry {
-                Ok((key, _)) if key.r#type().is_metadata() => None,
-                _ => Some(entry),
-            }
-        }));
-        pin_mut!(documents);
+        let records = Self::scan_row_records(transaction, table, false);
+        pin_mut!(records);
         let mut rows = Vec::new();
-        while let Some(document) = documents.next().await {
-            let (id, document) = document.map_err(EngineError::custom)?;
+        while let Some(record) = records.next().await {
+            let (id, summary, doc) = record?;
             let id = Self::row_id(&id)?;
-            let deleted = Self::metadata_deleted(transaction, table, &id).await?;
-            let row = Self::decode_row(&document, &columns)?;
-            let conflicts = Self::document_conflict_values(&document, &columns)?
-                .into_iter()
-                .map(|(index, values)| (columns[index].id.clone(), values))
-                .collect();
-            rows.push(RowStateView {
-                id,
-                row,
-                deleted,
-                conflicts,
-            });
+            let deleted = summary.as_ref().is_some_and(|s| s.metadata.deleted);
+            if let Some(document) = doc {
+                let row = Self::decode_row(&document, &columns)?;
+                let conflicts = Self::document_conflict_values(&document, &columns)?
+                    .into_iter()
+                    .map(|(index, values)| (columns[index].id.clone(), values))
+                    .collect();
+                rows.push(RowStateView {
+                    id,
+                    row,
+                    deleted,
+                    conflicts,
+                });
+            } else if deleted && let Some(tombstone) = summary.and_then(|s| s.metadata.tombstone) {
+                let row = Self::decode_row_from_tombstone(&tombstone, &columns);
+                rows.push(RowStateView {
+                    id,
+                    row,
+                    deleted: true,
+                    conflicts: Vec::new(),
+                });
+            }
         }
         Ok(TableStateView {
             name: table.into(),
@@ -1436,16 +2145,73 @@ impl RowReconciler for AutomergeRowCodec {
         metadata: &[u8],
         columns: &[(String, ValueType, Value, bool)],
     ) -> EngineResult<InspectedHistory> {
-        if !metadata.is_empty() {
-            let metadata: RowMetadata = Self::scoped_decode(metadata)?;
-            if metadata.version != 1
-                || !metadata.drop_events.is_empty()
-                || !metadata.observed_drops.is_empty()
+        let parsed_metadata = if metadata.is_empty() {
+            RowMetadata::default()
+        } else {
+            let parsed = RowMetadata::from_canonical_bytes(metadata)?;
+            if parsed.version != 1
+                || !parsed.drop_events.is_empty()
+                || !parsed.observed_drops.is_empty()
             {
                 return Err(EngineError::Unsupported(
                     "Scoped sessions require immutable catalog history",
                 ));
             }
+            parsed
+        };
+        let catalog = catalog_table_for_storage(table).is_some();
+        if payload.is_empty() {
+            if !parsed_metadata.deleted {
+                return Err(EngineError::custom(
+                    "Scoped payload has no inspectable history",
+                ));
+            }
+            let Some(claims) = parsed_metadata.tombstone.as_ref() else {
+                return Err(EngineError::custom(
+                    "Deleted scoped row has no tombstone claims",
+                ));
+            };
+            let single_uuid_pk = columns.iter().filter(|column| column.3).count() == 1;
+            let mut values = Vec::with_capacity(columns.len());
+            let mut observations = Vec::new();
+            for (name, expected, default, immutable) in columns {
+                if *immutable && claims.mutated_columns.iter().any(|col| col == name) {
+                    return Err(EngineError::custom(
+                        "Historical scoped primary key is not immutable or differs from row identity",
+                    ));
+                }
+                let value = claims
+                    .value_for(name)
+                    .cloned()
+                    .unwrap_or_else(|| default.clone());
+                if *immutable
+                    && (value == Value::Null
+                        || (single_uuid_pk
+                            && *expected == ValueType::Uuid
+                            && value != Value::Uuid(row)))
+                {
+                    return Err(EngineError::custom(
+                        "Historical scoped primary key is not immutable or differs from row identity",
+                    ));
+                }
+                if value != Value::Null
+                    && *expected != ValueType::Null
+                    && value.r#type() != *expected
+                {
+                    return Err(EngineError::custom("Invalid historical scoped value type"));
+                }
+                if catalog && claims.mutated_columns.iter().any(|col| col == name) {
+                    return Err(EngineError::custom(
+                        "Scoped catalog history is not immutable",
+                    ));
+                }
+                observations.push((name.clone(), value.clone()));
+                values.push(value);
+            }
+            let mut schema_ids = claims.schema_ids.clone();
+            schema_ids.sort_unstable();
+            schema_ids.dedup();
+            return Ok((Row::new(values), schema_ids, observations));
         }
         let incoming_change = Change::from_bytes(payload.to_vec()).ok();
         if incoming_change.is_none() {
@@ -1484,7 +2250,6 @@ impl RowReconciler for AutomergeRowCodec {
             })
             .collect::<Vec<_>>();
         let value = Self::decode_row(&document, &layout)?;
-        let catalog = catalog_table_for_storage(table).is_some();
         let mut schema_ids = Vec::new();
         let mut observations = Vec::new();
         for change in changes {
@@ -1578,6 +2343,70 @@ impl RowReconciler for AutomergeRowCodec {
         Ok((value, schema_ids, observations))
     }
 
+    async fn row_digests<T: ReadTransaction>(
+        &self,
+        transaction: &T,
+        table: &str,
+    ) -> EngineResult<Vec<(Uuid, DocumentDigest)>> {
+        let entries = transaction.scan_bytes(table);
+        pin_mut!(entries);
+        let mut digests = Vec::new();
+        let mut current_id: Option<DocumentId> = None;
+        let mut current_has_summary = false;
+        let mut current_doc: Option<AutoCommit> = None;
+
+        while let Some(entry) = entries.next().await {
+            let (raw_key, data) = entry?;
+            let key = DocumentChangeKey::decode_ordered(&raw_key).map_err(EngineError::custom)?;
+            if current_id.as_ref().is_some_and(|id| id != key.id()) {
+                let id = current_id.take().expect("current id present");
+                if !current_has_summary && let Some(mut doc) = current_doc.take() {
+                    let heads: Vec<[u8; 32]> = doc.get_heads().into_iter().map(|h| h.0).collect();
+                    digests.push((
+                        Self::row_id(&id)?,
+                        DocumentDigest::from_heads_and_metadata(&heads, &[]),
+                    ));
+                }
+                current_has_summary = false;
+                current_doc = None;
+            }
+            if current_id.is_none() {
+                current_id = Some(key.id().clone());
+            }
+            if key.r#type().is_summary() {
+                let summary = RowSummary::from_bytes(&data)?;
+                let id_bytes = key.id();
+                digests.push((Self::row_id(id_bytes)?, summary.digest()?));
+                current_has_summary = true;
+                continue;
+            }
+            if current_has_summary {
+                continue;
+            }
+            if let Some(doc) = current_doc.as_mut() {
+                doc.load_incremental(&data).map_err(EngineError::custom)?;
+            } else if key.r#type().is_snapshot() {
+                current_doc = Some(AutoCommit::load(&data).map_err(EngineError::custom)?);
+            } else {
+                return Err(EngineError::custom(format!(
+                    "Expected snapshot for document {:x?}, but found incremental",
+                    key.id()
+                )));
+            }
+        }
+        if let Some(id) = current_id
+            && !current_has_summary
+            && let Some(mut doc) = current_doc
+        {
+            let heads: Vec<[u8; 32]> = doc.get_heads().into_iter().map(|h| h.0).collect();
+            digests.push((
+                Self::row_id(&id)?,
+                DocumentDigest::from_heads_and_metadata(&heads, &[]),
+            ));
+        }
+        Ok(digests)
+    }
+
     fn row_ids<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
@@ -1623,12 +2452,13 @@ impl RowReconciler for AutomergeRowCodec {
 
     fn manifest_digest(&self, state: &[u8], metadata: &[u8]) -> EngineResult<DocumentDigest> {
         let heads = if state.is_empty() {
-            [0; 32]
+            Vec::new()
         } else {
             let mut document = AutoCommit::load(state).map_err(EngineError::custom)?;
-            hash_heads(document.get_heads())
+            document.get_heads().into_iter().map(|h| h.0).collect()
         };
-        Ok(DocumentDigest::from_parts(&heads, metadata))
+        let canonical = RowMetadata::from_canonical_bytes(metadata)?.to_canonical_bytes()?;
+        Ok(DocumentDigest::from_heads_and_metadata(&heads, &canonical))
     }
 
     async fn merge_state<T: WriteTransaction>(
@@ -1638,14 +2468,36 @@ impl RowReconciler for AutomergeRowCodec {
         row: Uuid,
         state: &[u8],
     ) -> EngineResult<Option<Row>> {
-        let deleted = Self::metadata_deleted(transaction, table, &row).await?;
         let mut incoming = AutoCommit::load(state).map_err(EngineError::custom)?;
         if !incoming.get_missing_deps(&[]).is_empty() {
             return Err(EngineError::SyncDependencyUnavailable);
         }
         let id = Self::document_id(&row);
-        let existing = Self::document(transaction, table, &id).await?;
-        let (mut document, previous_heads) = if let Some(mut existing) = existing {
+        let loaded = Self::load_row_state(transaction, table, &id, true).await?;
+        let mut metadata = loaded
+            .summary
+            .as_ref()
+            .map_or_else(RowMetadata::default, |summary| summary.metadata.clone());
+        if metadata.deleted {
+            let incoming_claims = self
+                .extract_tombstone_claims(transaction, table, &mut incoming)
+                .await?;
+            metadata.tombstone = Some(match &metadata.tombstone {
+                Some(existing) => existing.merge(&incoming_claims),
+                None => incoming_claims,
+            });
+            metadata.canonicalize();
+            Self::prune_chunks(transaction, table, &loaded.chunk_keys).await?;
+            let summary = RowSummary {
+                heads: Vec::new(),
+                metadata,
+                delta_count: 0,
+                delta_bytes: 0,
+            };
+            Self::write_summary(transaction, table, &id, &summary).await?;
+            return Ok(None);
+        }
+        let (mut document, previous_heads) = if let Some(mut existing) = loaded.doc {
             let heads = existing.get_heads();
             let previous = Some(hash_heads(heads.iter().copied()));
             if existing.get_missing_deps(&[]).is_empty()
@@ -1653,7 +2505,6 @@ impl RowReconciler for AutomergeRowCodec {
                     .iter()
                     .all(|head| incoming.get_change_by_hash(head).is_some())
             {
-                // A fast-forward retains the complete incoming snapshot for exact publication.
                 (incoming, previous)
             } else {
                 existing.merge(&mut incoming).map_err(EngineError::custom)?;
@@ -1666,35 +2517,40 @@ impl RowReconciler for AutomergeRowCodec {
             .document_is_stale(transaction, table, &document)
             .await?;
         if stale_definition {
-            self.delete_row(transaction, table, &row).await?;
+            let stale_loaded = LoadedRow {
+                summary: loaded.summary,
+                doc: Some(document),
+                chunk_keys: loaded.chunk_keys,
+                chunk_count: loaded.chunk_count,
+                chunk_bytes: loaded.chunk_bytes,
+            };
+            self.delete_row_with_loaded(transaction, table, &id, stale_loaded, None)
+                .await?;
+            return Ok(None);
         }
         let columns = self
             .document_columns(transaction, table, &row, &document)
             .await?;
         let value = Self::decode_row(&document, &columns)?;
-        let heads = hash_heads(document.get_heads());
-        if previous_heads == Some(heads) {
-            return Ok((!deleted && !stale_definition).then_some(value));
+        let heads_hash = hash_heads(document.get_heads());
+        if previous_heads == Some(heads_hash) && loaded.summary.is_some() {
+            return Ok(Some(value));
         }
-        let stale_keys = {
-            let store = AutomergeChangeStore::new(BytesTable::new(&*transaction, table));
-            let entries = store.range(DocumentChangeKey::range_for(&id));
-            pin_mut!(entries);
-            let mut keys = Vec::new();
-            while let Some(entry) = entries.next().await {
-                let (key, _) = entry.map_err(EngineError::custom)?;
-                if !key.r#type().is_metadata() {
-                    keys.push(key.encode_ordered());
-                }
-            }
-            keys
+        let mut store = AutomergeChangeStore::new(BytesTableTransaction::new(transaction, table));
+        let saved_bytes = run_compaction(&mut store, &id, &mut document)
+            .await
+            .map_err(EngineError::custom)?;
+        let mut heads: Vec<[u8; 32]> = document.get_heads().into_iter().map(|h| h.0).collect();
+        heads.sort_unstable();
+        heads.dedup();
+        let summary = RowSummary {
+            heads,
+            metadata,
+            delta_count: 1,
+            delta_bytes: saved_bytes as u64,
         };
-        for key in stale_keys {
-            transaction.remove_bytes(table, &key).await?;
-        }
-        let key = DocumentChangeKey::new_snapshot(id, heads).encode_ordered();
-        transaction.put_bytes(table, key, document.save()).await?;
-        Ok((!deleted && !stale_definition).then_some(value))
+        Self::write_summary(transaction, table, &id, &summary).await?;
+        Ok(Some(value))
     }
 
     async fn export_metadata<T: ReadTransaction>(
@@ -1703,11 +2559,11 @@ impl RowReconciler for AutomergeRowCodec {
         table: &str,
         row: Uuid,
     ) -> EngineResult<Vec<u8>> {
-        let key = DocumentChangeKey::new_metadata(Self::document_id(&row)).encode_ordered();
-        Ok(transaction
-            .get_bytes(table, &key)
-            .await?
-            .unwrap_or_default())
+        let id = Self::document_id(&row);
+        let Some(summary) = Self::read_summary(transaction, table, &id).await? else {
+            return Ok(Vec::new());
+        };
+        summary.metadata.to_canonical_bytes()
     }
 
     async fn merge_metadata<T: WriteTransaction>(
@@ -1717,43 +2573,45 @@ impl RowReconciler for AutomergeRowCodec {
         row: Uuid,
         metadata: &[u8],
     ) -> EngineResult<()> {
-        let incoming: RowMetadata = postcard::from_bytes(metadata).map_err(EngineError::custom)?;
-        let key = DocumentChangeKey::new_metadata(Self::document_id(&row)).encode_ordered();
-        let existing = transaction
-            .get_bytes(table, &key)
-            .await?
-            .map(|bytes| postcard::from_bytes::<RowMetadata>(&bytes))
-            .transpose()
-            .map_err(EngineError::custom)?;
-        let metadata = RowMetadata {
-            version: existing.as_ref().map_or(incoming.version, |value| {
-                value.version.max(incoming.version)
-            }),
-            deleted: incoming.deleted || existing.as_ref().is_some_and(|value| value.deleted),
-            drop_events: existing
-                .as_ref()
-                .map_or_default(|value| value.drop_events.clone())
-                .into_iter()
-                .chain(incoming.drop_events)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect(),
-            observed_drops: existing
-                .as_ref()
-                .map_or_default(|value| value.observed_drops.clone())
-                .into_iter()
-                .chain(incoming.observed_drops)
-                .collect::<BTreeSet<_>>()
-                .into_iter()
-                .collect(),
-        };
-        transaction
-            .put_bytes(
-                table,
-                key,
-                postcard::to_allocvec(&metadata).map_err(EngineError::custom)?,
-            )
-            .await
+        let incoming = RowMetadata::from_canonical_bytes(metadata)?;
+        let id = Self::document_id(&row);
+        let mut loaded = Self::load_row_state(transaction, table, &id, true).await?;
+        let existing = loaded
+            .summary
+            .as_ref()
+            .map_or_else(RowMetadata::default, |summary| summary.metadata.clone());
+        let mut merged = existing.merge(&incoming);
+        if merged.deleted {
+            if let Some(document) = loaded.doc.as_mut() {
+                let extracted = self
+                    .extract_tombstone_claims(transaction, table, document)
+                    .await?;
+                merged.tombstone = Some(match &merged.tombstone {
+                    Some(existing_claims) => existing_claims.merge(&extracted),
+                    None => extracted,
+                });
+                merged.canonicalize();
+            }
+            Self::prune_chunks(transaction, table, &loaded.chunk_keys).await?;
+            let summary = RowSummary {
+                heads: Vec::new(),
+                metadata: merged,
+                delta_count: 0,
+                delta_bytes: 0,
+            };
+            Self::write_summary(transaction, table, &id, &summary).await
+        } else {
+            let mut summary = loaded.summary.unwrap_or_default();
+            summary.metadata = merged;
+            if summary.heads.is_empty()
+                && let Some(doc) = loaded.doc.as_mut()
+            {
+                summary.heads = doc.get_heads().into_iter().map(|h| h.0).collect();
+                summary.delta_count = loaded.chunk_count;
+                summary.delta_bytes = loaded.chunk_bytes;
+            }
+            Self::write_summary(transaction, table, &id, &summary).await
+        }
     }
 
     async fn history_summary<T: ReadTransaction>(
@@ -1763,21 +2621,24 @@ impl RowReconciler for AutomergeRowCodec {
         row: Uuid,
         max_bytes: usize,
     ) -> EngineResult<Option<DocumentSummary>> {
-        let mut document = Self::document(transaction, table, &Self::document_id(&row)).await?;
-        let metadata = self.export_metadata(transaction, table, row).await?;
-        if document.is_none() && metadata.is_empty() {
+        let id = Self::document_id(&row);
+        let loaded = Self::load_row_state(transaction, table, &id, true).await?;
+        if loaded.summary.is_none() && loaded.doc.is_none() {
             return Ok(None);
         }
-        let heads = document
-            .as_mut()
-            .map_or([0; 32], |document| hash_heads(document.get_heads()));
-        let changes: Vec<_> = document.as_mut().map_or_default(|document| {
-            document
+        let summary = loaded.summary.unwrap_or_default();
+        let metadata = summary.metadata.to_canonical_bytes()?;
+        let (heads, changes) = if let Some(mut document) = loaded.doc {
+            let heads: Vec<[u8; 32]> = document.get_heads().into_iter().map(|h| h.0).collect();
+            let changes: Vec<_> = document
                 .get_changes(&[])
                 .into_iter()
                 .map(|change| DocumentChangeId(change.hash().0.to_vec()))
-                .collect()
-        });
+                .collect();
+            (heads, changes)
+        } else {
+            (summary.heads, Vec::new())
+        };
         if metadata
             .len()
             .saturating_add(changes.len().saturating_mul(160))
@@ -1786,7 +2647,7 @@ impl RowReconciler for AutomergeRowCodec {
             return Err(EngineError::custom("History summary exceeds byte budget"));
         }
         Ok(Some(DocumentSummary {
-            digest: DocumentDigest::from_parts(&heads, &metadata),
+            digest: DocumentDigest::from_heads_and_metadata(&heads, &metadata),
             metadata,
             changes,
         }))
@@ -1875,20 +2736,53 @@ impl RowReconciler for AutomergeRowCodec {
         Ok(Some(payloads))
     }
 
-    #[allow(
-        clippy::unused_async_trait_impl,
-        reason = "the trait contract requires an async snapshot check"
-    )]
     async fn snapshot_extends<T: ReadTransaction>(
         &self,
-        _transaction: &T,
-        _table: &str,
+        transaction: &T,
+        table: &str,
         _row: Uuid,
         current_state: &[u8],
         current_metadata: &[u8],
         candidate_state: &[u8],
         candidate_metadata: &[u8],
     ) -> EngineResult<Option<bool>> {
+        let current_meta = RowMetadata::from_canonical_bytes(current_metadata)?;
+        let candidate_meta = RowMetadata::from_canonical_bytes(candidate_metadata)?;
+        let metadata_extends = current_meta.version <= candidate_meta.version
+            && (!current_meta.deleted || candidate_meta.deleted)
+            && current_meta
+                .drop_events
+                .iter()
+                .all(|event| candidate_meta.drop_events.contains(event))
+            && current_meta
+                .observed_drops
+                .iter()
+                .all(|event| candidate_meta.observed_drops.contains(event));
+        if !metadata_extends {
+            return Ok(Some(false));
+        }
+        if candidate_meta.deleted && candidate_state.is_empty() {
+            let Some(candidate_claims) = candidate_meta.tombstone.as_ref() else {
+                return Ok(Some(
+                    current_state.is_empty() && current_meta.tombstone.is_none(),
+                ));
+            };
+            let current_claims = if current_state.is_empty() {
+                current_meta.tombstone
+            } else {
+                let mut current = AutoCommit::load(current_state).map_err(EngineError::custom)?;
+                let extracted = self
+                    .extract_tombstone_claims(transaction, table, &mut current)
+                    .await?;
+                Some(match &current_meta.tombstone {
+                    Some(existing) => existing.merge(&extracted),
+                    None => extracted,
+                })
+            };
+            return Ok(Some(
+                current_claims.is_none_or(|older| candidate_claims.extends(&older)),
+            ));
+        }
         let state_extends = if current_state.is_empty() {
             true
         } else if candidate_state.is_empty() {
@@ -1906,41 +2800,9 @@ impl RowReconciler for AutomergeRowCodec {
                 .into_iter()
                 .all(|change| candidate_changes.contains(&change.hash()))
         };
-        let metadata_extends = if current_metadata.is_empty() {
-            true
-        } else if candidate_metadata.is_empty() {
-            false
-        } else {
-            let current: RowMetadata =
-                postcard::from_bytes(current_metadata).map_err(EngineError::custom)?;
-            let candidate: RowMetadata =
-                postcard::from_bytes(candidate_metadata).map_err(EngineError::custom)?;
-            current.version <= candidate.version
-                && (!current.deleted || candidate.deleted)
-                && candidate
-                    .drop_events
-                    .windows(2)
-                    .all(|pair| pair[0] < pair[1])
-                && candidate
-                    .observed_drops
-                    .windows(2)
-                    .all(|pair| pair[0] < pair[1])
-                && current
-                    .drop_events
-                    .iter()
-                    .all(|event| candidate.drop_events.contains(event))
-                && current
-                    .observed_drops
-                    .iter()
-                    .all(|event| candidate.observed_drops.contains(event))
-        };
-        Ok(Some(state_extends && metadata_extends))
+        Ok(Some(state_extends))
     }
 
-    #[allow(
-        clippy::map_err_ignore,
-        reason = "a change ID with the wrong length has one stable error"
-    )]
     async fn apply_change<T: WriteTransaction>(
         &self,
         transaction: &mut T,
@@ -1949,58 +2811,91 @@ impl RowReconciler for AutomergeRowCodec {
         id: &DocumentChangeId,
         payload: &[u8],
     ) -> EngineResult<()> {
-        let hash: [u8; 32] =
-            id.0.as_slice()
-                .try_into()
-                .map_err(|_| EngineError::custom("Invalid sync change ID"))?;
-        let document_id = Self::document_id(&row);
-        let changes = Self::native_changes(payload)?;
-        if !changes.iter().any(|change| change.hash().0 == hash) {
-            return Err(EngineError::custom(
-                "Incremental change hash does not match payload",
-            ));
+        self.apply_changes(transaction, table, row, &[(id.clone(), payload)])
+            .await
+    }
+
+    #[allow(
+        clippy::map_err_ignore,
+        reason = "a change ID with the wrong length has one stable error"
+    )]
+    async fn apply_changes<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+        row: Uuid,
+        changes: &[(DocumentChangeId, &[u8])],
+    ) -> EngineResult<()> {
+        if changes.is_empty() {
+            return Ok(());
         }
-        let Some(mut document) = Self::document(transaction, table, &document_id).await? else {
+        let mut all_changes = Vec::new();
+        for (id, payload) in changes {
+            let hash: [u8; 32] =
+                id.0.as_slice()
+                    .try_into()
+                    .map_err(|_| EngineError::custom("Invalid sync change ID"))?;
+            let changes = Self::native_changes(payload)?;
+            if !changes.iter().any(|change| change.hash().0 == hash) {
+                return Err(EngineError::custom(
+                    "Incremental change hash does not match payload",
+                ));
+            }
+            all_changes.extend(changes);
+        }
+        let document_id = Self::document_id(&row);
+        let loaded = Self::load_row_state(transaction, table, &document_id, true).await?;
+        let metadata = loaded
+            .summary
+            .as_ref()
+            .map_or_else(RowMetadata::default, |summary| summary.metadata.clone());
+        if metadata.deleted {
+            return Ok(());
+        }
+        let Some(mut document) = loaded.doc else {
             return Err(EngineError::SyncDependencyUnavailable);
         };
         let previous_heads = document.get_heads();
-        let new_changes: Vec<_> = changes
-            .iter()
-            .filter(|change| document.get_change_by_hash(&change.hash()).is_none())
-            .cloned()
-            .collect();
         document
-            .apply_changes(changes)
+            .apply_changes(all_changes)
             .map_err(EngineError::custom)?;
         if !document.get_missing_deps(&[]).is_empty() {
             return Err(EngineError::SyncDependencyUnavailable);
         }
-        if document.get_heads() == previous_heads
-            || Self::metadata_deleted(transaction, table, &row).await?
-        {
+        if document.get_heads() == previous_heads {
             return Ok(());
         }
         let columns = self
             .document_columns(transaction, table, &row, &document)
             .await?;
         Self::decode_row(&document, &columns)?;
-        let stale_definition = self
+        if self
             .document_is_stale(transaction, table, &document)
-            .await?;
-        let mut store = AutomergeChangeStore::new(BytesTableTransaction::new(transaction, table));
-        for change in new_changes {
-            store
-                .insert(
-                    DocumentChangeKey::new_incremental(document_id.clone(), change.hash().0),
-                    change.raw_bytes().to_vec(),
-                )
-                .await
-                .map_err(EngineError::custom)?;
+            .await?
+        {
+            let stale_loaded = LoadedRow {
+                summary: loaded.summary,
+                doc: Some(document),
+                chunk_keys: loaded.chunk_keys,
+                chunk_count: loaded.chunk_count,
+                chunk_bytes: loaded.chunk_bytes,
+            };
+            self.delete_row_with_loaded(transaction, table, &document_id, stale_loaded, None)
+                .await?;
+            return Ok(());
         }
-        if stale_definition {
-            self.delete_row(transaction, table, &row).await?;
-        }
-        Ok(())
+        self.write_document_and_summary(
+            transaction,
+            table,
+            &document_id,
+            &mut document,
+            metadata,
+            &previous_heads,
+            &loaded.chunk_keys,
+            loaded.chunk_count,
+            loaded.chunk_bytes,
+        )
+        .await
     }
 }
 
