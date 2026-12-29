@@ -51,8 +51,8 @@ fn summary_end() -> Vec<u8> {
     vec![0, 1]
 }
 
-fn decode_summary(key: Vec<u8>, bytes: &[u8]) -> BTreeResult<StoredSummary> {
-    let id = summary_document_id(&key).ok_or(BTreeError::InvalidDocument)?;
+fn decode_summary(key: &[u8], bytes: &[u8]) -> BTreeResult<StoredSummary> {
+    let id = summary_document_id(key).ok_or(BTreeError::InvalidDocument)?;
     decode_document_id(id)?;
     let (size, heads) = bytes
         .split_at_checked(HistorySize::BYTES)
@@ -63,8 +63,8 @@ fn decode_summary(key: Vec<u8>, bytes: &[u8]) -> BTreeResult<StoredSummary> {
     }
     Ok(StoredSummary {
         id: id.to_vec(),
-        size: HistorySize::decode(size)?,
         heads: heads.iter().copied().map(ChangeHash).collect(),
+        size: HistorySize::decode(size)?,
     })
 }
 
@@ -279,7 +279,7 @@ impl<T: BTreeRead<Vec<u8>, Vec<u8>>> KvReadSnapshot<T> {
                 id: summary.id,
                 changes: document
                     .get_changes(&heads)
-                    .into_iter()
+                    .iter()
                     .map(native_change)
                     .collect(),
             });
@@ -309,6 +309,11 @@ impl<T: BTreeRead<Vec<u8>, Vec<u8>>> KvReadSnapshot<T> {
         Ok(snapshots)
     }
 
+    /// Reads a stored summary by logical key.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for storage or summary decoding failure.
     pub async fn summary(&self, key: &str) -> BTreeResult<Option<StoredSummary>> {
         let start = summary_key(&logical_prefix(key));
         let end = prefix_end(start.clone());
@@ -327,9 +332,14 @@ impl<T: BTreeRead<Vec<u8>, Vec<u8>>> KvReadSnapshot<T> {
     ) -> impl Stream<Item = BTreeResult<StoredSummary>> {
         self.backend
             .range(bounds)
-            .map(|row| row.and_then(|(key, data)| decode_summary(key, &data)))
+            .map(|row| row.and_then(|(key, data)| decode_summary(&key, &data)))
     }
 
+    /// Reconstructs the summarized document and its physical delta cost.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for storage failure or history that does not match the summary.
     pub async fn load(&self, summary: &StoredSummary) -> BTreeResult<(AutoCommit, usize, usize)> {
         let records = AutomergeChangeStore::new(&self.backend);
         let Some(ReconstructedDocument {
@@ -398,7 +408,7 @@ pub fn snapshot_parts(id: Vec<u8>, mut document: AutoCommit) -> (DocumentChangeK
     (key, document.save())
 }
 
-pub fn native_change(change: Change) -> NativeChange {
+pub fn native_change(change: &Change) -> NativeChange {
     NativeChange {
         hash: change.hash().0,
         deps: change.deps().iter().map(|hash| hash.0).collect(),

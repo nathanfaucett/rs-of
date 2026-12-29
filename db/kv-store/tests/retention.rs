@@ -20,6 +20,11 @@ fn timestamp() -> uuid::Timestamp {
 }
 
 #[test]
+#[allow(
+    clippy::too_many_lines,
+    clippy::significant_drop_tightening,
+    reason = "one end-to-end workload consumes each transaction at commit"
+)]
 fn local_and_replicated_edits_retain_one_snapshot_and_one_writer_actor() {
     block_on(async {
         let path = env::temp_dir().join(format!("kv-retention-{}.db", Uuid::now_v7()));
@@ -31,8 +36,8 @@ fn local_and_replicated_edits_retain_one_snapshot_and_one_writer_actor() {
                 .expect("create table");
         }
         setup.commit().expect("commit setup");
-        let source_tree = RedbByteBTree::new(db.clone(), "source");
-        let replica_tree = RedbByteBTree::new(db.clone(), "replica");
+        let source_tree = RedbByteBTree::new(Arc::clone(&db), "source");
+        let replica_tree = RedbByteBTree::new(Arc::clone(&db), "replica");
         let source = KvStore::new(source_tree.clone(), timestamp);
         let replica = KvStore::new(replica_tree.clone(), timestamp);
         let mut remote = None;

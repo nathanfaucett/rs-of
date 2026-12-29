@@ -2,7 +2,7 @@ use automerge::Change;
 use btree::{BTreeError, BTreeResult};
 
 /// Maximum UTF-8 bytes in one logical key.
-pub const MAX_KEY_BYTES: usize = 4096;
+pub const MAX_KEY_BYTES: usize = 16 * 1024;
 /// Maximum uncompressed bytes in one native Automerge change.
 pub const MAX_CHANGE_BYTES: usize = 2 * 1024 * 1024;
 /// Maximum uncompressed native history bytes for one Generation.
@@ -12,7 +12,7 @@ const MAX_HISTORY_OPS: usize = 131_072;
 const MAX_HISTORY_CHANGES: usize = 16_384;
 const TOMBSTONE_ROOM: usize = 1024;
 
-pub fn validate_key(key: &str) -> BTreeResult<()> {
+pub const fn validate_key(key: &str) -> BTreeResult<()> {
     limit("key bytes", key.len(), MAX_KEY_BYTES)
 }
 
@@ -26,7 +26,7 @@ pub struct HistorySize {
 impl HistorySize {
     pub const BYTES: usize = 12;
 
-    pub fn decode(bytes: &[u8]) -> BTreeResult<Self> {
+    pub const fn decode(bytes: &[u8]) -> BTreeResult<Self> {
         let (fields, remainder) = bytes.as_chunks::<4>();
         let [bytes, ops, changes] = fields else {
             return Err(BTreeError::InvalidDocument);

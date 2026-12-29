@@ -38,7 +38,7 @@ let store = kv::KvStore::new(tree, || uuid::Timestamp::now(uuid::NoContext));
 
 Use `KvStore::read_snapshot()` for related queries, summary pages, or export. Redb lets a writer commit while the snapshot stays open. IndexedDB reads fixed-revision pages and reports a conflict if a writer changes that revision between reads. Release the snapshot before waiting for the peer.
 
-Each Generation stores its heads and history size separately from its native history. Equal summaries match without loading the document. For a known frontier, export only changes after its heads. For an unknown frontier or newer Generation, export complete history.
+Keys can hold up to 16 KiB of UTF-8 bytes. Each Generation stores its heads and history size separately from its native history. Equal summaries match without loading the document. For a known frontier, export only changes after its heads. For an unknown frontier or newer Generation, export complete history.
 
 A store handle reuses its random Automerge actor. A Generation keeps one compact snapshot and bounded incremental records. Compaction preserves native history and the winning tombstone. Discard and recreate development stores from the previous physical layout.
 

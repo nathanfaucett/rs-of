@@ -47,7 +47,7 @@ fn histories_peak_rss() {
         for n in 0..KEYS {
             let id = encode_document_id(&format!("key-{n:04}"), generation);
             let key = DocumentChangeKey::new_snapshot(id, heads);
-            tx.import_snapshot((key, snapshot.clone()))
+            Box::pin(tx.import_snapshot((key, snapshot.clone())))
                 .await
                 .expect("seed snapshot");
         }

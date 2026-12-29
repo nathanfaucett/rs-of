@@ -3,7 +3,10 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicU64, Ordering},
+        mpsc,
     },
+    thread,
+    time::Duration,
 };
 
 use btree_redb::{Bytes, RedbByteBTree, table_definition};
@@ -116,6 +119,10 @@ fn redb_public_api_persists_live_values_and_tombstones_after_reopen() {
 }
 
 #[test]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "each transaction is consumed at commit"
+)]
 fn redb_read_snapshot_keeps_its_view_while_another_key_commits() {
     block_on(async {
         let path = env::temp_dir().join(format!("kv-snapshot-{}.db", Uuid::now_v7()));
@@ -138,8 +145,8 @@ fn redb_read_snapshot_keeps_its_view_while_another_key_commits() {
             .await
             .expect("read seed");
         let writer = store.clone();
-        let (done, wait) = std::sync::mpsc::channel();
-        let thread = std::thread::spawn(move || {
+        let (done, wait) = mpsc::channel();
+        let thread = thread::spawn(move || {
             block_on(async {
                 let mut tx = writer.transaction().await.expect("open write during read");
                 tx.set("b", Value::Integer(2), None)
@@ -149,7 +156,7 @@ fn redb_read_snapshot_keeps_its_view_while_another_key_commits() {
             });
             done.send(()).expect("report writer success");
         });
-        let committed = wait.recv_timeout(std::time::Duration::from_secs(5));
+        let committed = wait.recv_timeout(Duration::from_secs(5));
         let paused_scan = read.scan_all(0).await;
         let paused_summaries = read.summaries(None, None, 10, 4096).await;
         drop(read);

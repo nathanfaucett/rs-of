@@ -54,7 +54,7 @@ where
             .field("inner", &self.inner)
             .field("timestamp_provider", &self.timestamp_provider)
             .field("change_signal", &self.change_signal)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -202,7 +202,7 @@ where
             .field("timestamp_provider", &self.timestamp_provider)
             .field("change_signal", &self.change_signal)
             .field("modified_keys", &self.modified_keys)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -210,7 +210,7 @@ impl<T> KvTransaction<T>
 where
     T: BTreeTransaction<Vec<u8>, Vec<u8>>,
 {
-    fn read(&self) -> KvReadSnapshot<&T> {
+    const fn read(&self) -> KvReadSnapshot<&T> {
         KvReadSnapshot::new(self.inner.backend())
     }
 
@@ -464,7 +464,7 @@ where
         let known = known.iter().collect::<BTreeSet<_>>();
         Ok(document
             .get_changes(&[])
-            .into_iter()
+            .iter()
             .filter(|change| !known.contains(&change.hash().0))
             .map(native_change)
             .collect())
