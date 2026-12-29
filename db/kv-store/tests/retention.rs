@@ -210,9 +210,8 @@ fn recompacting_the_same_heads_preserves_the_replacement_snapshot() {
     use btree::BTree;
 
     block_on(async {
-        let root = tempfile::tempdir().expect("store root");
-        let db =
-            Arc::new(Database::create(root.path().join("compaction.redb")).expect("create Redb"));
+        let path = env::temp_dir().join(format!("kv-compaction-{}.db", Uuid::now_v7()));
+        let db = Arc::new(Database::create(&path).expect("create Redb"));
         let setup = db.begin_write().expect("open setup transaction");
         setup
             .open_table(table_definition::<Bytes, Vec<u8>>("kv"))
@@ -263,5 +262,7 @@ fn recompacting_the_same_heads_preserves_the_replacement_snapshot() {
                 .expect("read compacted snapshot"),
             Some(Value::Integer(1))
         );
+        drop((store, tree));
+        fs::remove_file(path).expect("remove Redb fixture");
     });
 }
