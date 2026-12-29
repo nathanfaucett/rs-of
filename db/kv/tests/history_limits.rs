@@ -187,7 +187,7 @@ async fn interrupted_batch_stays_committed_after_reopen_and_retry() {
                             config,
                             || {
                                 admission_count += 1;
-                                let admit = !interrupt || admission_count <= 2;
+                                let admit = !interrupt || admission_count == 1;
                                 async move {
                                     if admit {
                                         Ok(())

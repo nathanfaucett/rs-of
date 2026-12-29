@@ -98,7 +98,10 @@ async fn restore_more_than_65k_keys_including_tombstones() {
 
     let mut left_state = Continuation::default();
     let mut right_state = Continuation::default();
-    let config = SyncConfig::default();
+    let config = SyncConfig {
+        max_session_bytes: 128 * 1024,
+        ..SyncConfig::default()
+    };
     for cut in [
         Cut::BeforeApply,
         Cut::AfterCommit,
@@ -108,7 +111,7 @@ async fn restore_more_than_65k_keys_including_tombstones() {
         let (left_out, right_in) = mpsc::channel(1);
         let (right_out, left_in) = mpsc::channel(1);
         let previous = right_state.point.clone();
-        let (left_result, (right_result, first_manifest)) =
+        let ((left_result, first_manifest), right_result) =
             timeout(Duration::from_secs(120), async {
                 tokio::join!(
                     async {
@@ -124,13 +127,14 @@ async fn restore_more_than_65k_keys_including_tombstones() {
                             sent_ranges: 0,
                             first_manifest: None,
                         };
-                        Box::pin(left.exchange_history(
+                        let result = Box::pin(left.exchange_history(
                             &mut link,
                             SyncRole::Initiator,
                             config,
                             || ready(Ok(())),
                         ))
-                        .await
+                        .await;
+                        (result, link.first_manifest)
                     },
                     async {
                         let mut link = Link {
@@ -145,14 +149,13 @@ async fn restore_more_than_65k_keys_including_tombstones() {
                             sent_ranges: 0,
                             first_manifest: None,
                         };
-                        let result = Box::pin(right.exchange_history(
+                        Box::pin(right.exchange_history(
                             &mut link,
                             SyncRole::Responder,
                             config,
                             || ready(Ok(())),
                         ))
-                        .await;
-                        (result, link.first_manifest)
+                        .await
                     },
                 )
             })

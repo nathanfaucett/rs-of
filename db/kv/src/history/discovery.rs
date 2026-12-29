@@ -85,11 +85,7 @@ impl<'a> Discovery<'a> {
                 } else {
                     None
                 },
-                if let Some(keys) = &selection {
-                    keys.len()
-                } else {
-                    limit
-                },
+                selection.as_ref().map_or(limit, Vec::len),
                 page_bytes,
             )
             .await
@@ -216,10 +212,10 @@ fn manifest<E>(
     for item in items {
         let (key, _) = decode_document_id(&item.id).map_err(|_error| Error::InvalidFrame)?;
         if key.len() > MAX_KEY_BYTES
-            || match selection {
-                Some(keys) => keys.binary_search(&key).is_err(),
-                None => after.is_some_and(|after| key.as_str() <= after),
-            }
+            || selection.map_or_else(
+                || after.is_some_and(|after| key.as_str() <= after),
+                |keys| keys.binary_search(&key).is_err(),
+            )
             || result
                 .last_key_value()
                 .is_some_and(|(last, _)| last >= &key)

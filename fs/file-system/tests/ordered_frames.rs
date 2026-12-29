@@ -875,7 +875,7 @@ async fn assert_invalid_exchange(source: &FileSystem<String>, native: &FileSyste
     })
     .await
     .expect("exchange completes");
-    assert!(matches!(result, Err(Error::Metadata(reason)) if reason.contains("z-invalid")));
+    assert!(matches!(result, Err(Error::SyncValidation(reason)) if reason.contains("z-invalid")));
 }
 
 #[tokio::test]

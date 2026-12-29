@@ -40,9 +40,6 @@ impl Progress {
                 point: None,
             });
         };
-        if let Some(state) = exchange.transport.continuation() {
-            state.point = None;
-        }
         let mut progress = Self {
             enabled: true,
             point: None,
@@ -61,11 +58,11 @@ impl Progress {
             let valid = digest == expected.digest;
             let peer = exchange_pair(exchange, role, &Message::RangeReceipt(digest)).await?;
             if valid && peer == Message::RangeReceipt(digest) {
-                if let Some(state) = exchange.transport.continuation() {
-                    state.point = Some(expected.clone());
-                }
                 progress.point = Some(expected);
             }
+        }
+        if let Some(state) = exchange.transport.continuation() {
+            state.point.clone_from(&progress.point);
         }
         Ok(progress)
     }
@@ -116,7 +113,7 @@ impl Progress {
         Ok(())
     }
 
-    pub fn finish<T: SyncTransport>(&self, exchange: &mut Exchange<'_, T>) {
+    pub fn finish<T: SyncTransport>(exchange: &mut Exchange<'_, T>) {
         if let Some(state) = exchange.transport.continuation() {
             state.point = None;
         }

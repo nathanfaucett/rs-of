@@ -114,6 +114,7 @@ impl Default for Config {
 }
 
 impl Config {
+    #[must_use]
     pub fn shared(self, peer: Self) -> Self {
         let defaults = Self::default();
         Self {

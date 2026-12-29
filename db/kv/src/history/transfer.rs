@@ -1,5 +1,7 @@
+use core::mem::take;
 use std::collections::{BTreeMap, BTreeSet};
 
+use automerge::AutoCommit;
 use btree::{BTree, BTreeError, BTreeResult, BTreeTransaction};
 use kv_store::{
     ChangeApply, HistoryExport, KvStore, KvTransaction, MAX_KEY_BYTES, NativeChange,
@@ -17,7 +19,7 @@ use super::{
 
 pub struct Apply<'a, 'v, Q, L> {
     pub check: &'a mut Q,
-    pub lock_apply: &'a mut L,
+    pub lock: &'a mut L,
     pub validate: Option<&'a dyn CandidateValidator<'v>>,
 }
 
@@ -133,7 +135,9 @@ async fn send_direction<B: BTree<Vec<u8>, Vec<u8>>, T: SyncTransport>(
         .max_frame_bytes
         .min(exchange.config.max_session_bytes / 8);
     let mut snapshots = Vec::new();
-    let mut bytes = 0usize;
+    let mut snapshot_bytes = 0usize;
+    let mut deltas = Vec::new();
+    let mut delta_bytes = 0usize;
     for (key, item) in &range.local {
         let remote = range.remote.get(key);
         if remote == Some(item) {
@@ -154,46 +158,37 @@ async fn send_direction<B: BTree<Vec<u8>, Vec<u8>>, T: SyncTransport>(
         match exported {
             HistoryExport::Unchanged => {}
             HistoryExport::Changes { id, changes } => {
-                if !snapshots.is_empty() {
-                    send_batch(
-                        exchange,
-                        Message::Snapshots(core::mem::take(&mut snapshots)),
-                    )
-                    .await?;
-                    bytes = 0;
+                let delta = KvChanges {
+                    id,
+                    changes: changes
+                        .into_iter()
+                        .map(|change| KvChange {
+                            hash: change.hash,
+                            deps: change.deps,
+                            payload: change.payload,
+                        })
+                        .collect(),
+                };
+                let size = measure(&delta)?;
+                if !deltas.is_empty()
+                    && (deltas.len() == max_batch || delta_bytes + size > target_bytes)
+                {
+                    send_deltas(store, exchange, take(&mut deltas)).await?;
+                    delta_bytes = 0;
                 }
-                send_delta(
-                    store,
-                    exchange,
-                    key,
-                    KvChanges {
-                        id,
-                        changes: changes
-                            .into_iter()
-                            .map(|change| KvChange {
-                                hash: change.hash,
-                                deps: change.deps,
-                                payload: change.payload,
-                            })
-                            .collect(),
-                    },
-                )
-                .await?;
+                delta_bytes += size;
+                deltas.push(delta);
             }
             HistoryExport::Snapshot { key, payload } => {
                 let snapshot = KvSnapshot { key, payload };
                 let size = measure(&snapshot)?;
                 if !snapshots.is_empty()
-                    && (snapshots.len() == max_batch || bytes + size > target_bytes)
+                    && (snapshots.len() == max_batch || snapshot_bytes + size > target_bytes)
                 {
-                    send_batch(
-                        exchange,
-                        Message::Snapshots(core::mem::take(&mut snapshots)),
-                    )
-                    .await?;
-                    bytes = 0;
+                    send_batch(exchange, Message::Snapshots(take(&mut snapshots))).await?;
+                    snapshot_bytes = 0;
                 }
-                bytes += size;
+                snapshot_bytes += size;
                 snapshots.push(snapshot);
             }
         }
@@ -201,33 +196,43 @@ async fn send_direction<B: BTree<Vec<u8>, Vec<u8>>, T: SyncTransport>(
     if !snapshots.is_empty() {
         send_batch(exchange, Message::Snapshots(snapshots)).await?;
     }
+    if !deltas.is_empty() {
+        send_deltas(store, exchange, deltas).await?;
+    }
     exchange.send_control(&Message::End).await
 }
 
-async fn send_delta<B: BTree<Vec<u8>, Vec<u8>>, T: SyncTransport>(
+async fn send_deltas<B: BTree<Vec<u8>, Vec<u8>>, T: SyncTransport>(
     store: &KvStore<B>,
     exchange: &mut Exchange<'_, T>,
-    key: &str,
-    changes: KvChanges,
+    changes: Vec<KvChanges>,
 ) -> Result<(), Error<T::Error>> {
-    exchange.send(&Message::Changes(vec![changes])).await?;
+    let keys = changes
+        .iter()
+        .map(|delta| protocol_id(&delta.id).map(|(key, _)| key))
+        .collect::<Result<Vec<_>, _>>()?;
+    exchange.send(&Message::Changes(changes)).await?;
     match exchange.receive().await? {
         Message::Applied => Ok(()),
         Message::Recover => {
+            let mut snapshots = Vec::new();
+            let mut bytes = 0usize;
             let page = store.read_snapshot().await.map_err(storage_error)?;
-            let HistoryExport::Snapshot { key, payload } = page
-                .export_history(key, None)
-                .await
-                .map_err(storage_error)?
-            else {
-                return Err(Error::Validation("recovery snapshot is missing".into()));
-            };
+            for key in keys {
+                let HistoryExport::Snapshot { key, payload } = page
+                    .export_history(&key, None)
+                    .await
+                    .map_err(storage_error)?
+                else {
+                    return Err(Error::Validation("recovery snapshot is missing".into()));
+                };
+                let snapshot = KvSnapshot { key, payload };
+                bytes += measure(&snapshot)?;
+                exchange.charge(bytes.saturating_mul(2))?;
+                snapshots.push(snapshot);
+            }
             drop(page);
-            send_batch(
-                exchange,
-                Message::Snapshots(vec![KvSnapshot { key, payload }]),
-            )
-            .await
+            send_batch(exchange, Message::Snapshots(snapshots)).await
         }
         _ => Err(Error::UnexpectedMessage),
     }
@@ -292,11 +297,16 @@ fn batch_keys<E>(
                 .map(|item| item.key.id.as_slice())
                 .collect::<Vec<_>>()
         }
-        Message::Changes(items) if items.len() == 1 && !items[0].changes.is_empty() => {
-            for change in &items[0].changes {
-                raw_history::validate(&change.payload, true)?;
+        Message::Changes(items) if !items.is_empty() && items.len() <= max => {
+            for item in items {
+                if item.changes.is_empty() {
+                    return Err(Error::InvalidFrame);
+                }
+                for change in &item.changes {
+                    raw_history::validate(&change.payload, true)?;
+                }
             }
-            vec![items[0].id.as_slice()]
+            items.iter().map(|item| item.id.as_slice()).collect()
         }
         _ => return Err(Error::UnexpectedMessage),
     };
@@ -313,7 +323,7 @@ fn batch_keys<E>(
     Ok(keys)
 }
 
-type Required = (String, uuid::Uuid, Vec<[u8; 32]>);
+type Required = BTreeMap<String, (uuid::Uuid, Vec<[u8; 32]>)>;
 
 #[allow(
     clippy::too_many_arguments,
@@ -334,15 +344,14 @@ where
     L: FnMut() -> V,
     V: Future<Output = Result<G, T::Error>>,
 {
-    let mut required = Vec::new();
+    let mut required = Required::new();
     loop {
-        (apply.check)().await.map_err(Error::PreApply)?;
         exchange
             .transport
             .validate_batch(&message)
             .map_err(Error::BatchRejected)?;
         {
-            let _guard = (apply.lock_apply)().await.map_err(Error::Transport)?;
+            let _guard = (apply.lock)().await.map_err(Error::Transport)?;
             let mut tx = store.transaction().await.map_err(storage_error)?;
             let result = apply_batch(
                 &mut tx,
@@ -369,32 +378,42 @@ where
                 }
             }
         }
-        let Message::Changes(mut deltas) = message else {
+        let Message::Changes(deltas) = message else {
             return Ok(false);
         };
-        let delta = deltas.pop().expect("one delta per reconstructed batch");
-        let (key, generation) = protocol_id(&delta.id)?;
-        required.push((
-            key,
-            generation,
-            delta
-                .changes
-                .into_iter()
-                .map(|change| change.hash)
-                .collect(),
-        ));
+        for delta in deltas {
+            let (key, generation) = protocol_id(&delta.id)?;
+            required.insert(
+                key,
+                (
+                    generation,
+                    delta
+                        .changes
+                        .into_iter()
+                        .map(|change| change.hash)
+                        .collect(),
+                ),
+            );
+        }
         exchange.send_control(&Message::Recover).await?;
         message = exchange.receive().await?;
         let Message::Snapshots(snapshots) = &message else {
             return Err(Error::UnexpectedMessage);
         };
-        let [snapshot] = snapshots.as_slice() else {
+        if snapshots.len() != required.len() {
             return Err(Error::InvalidFrame);
-        };
-        let (key, generation) = protocol_id(&snapshot.key.id)?;
-        raw_history::validate(&snapshot.payload, false)?;
-        if key != required[0].0 || generation < required[0].1 {
-            return Err(Error::InvalidFrame);
+        }
+        let mut recovered = BTreeSet::new();
+        for snapshot in snapshots {
+            let (key, generation) = protocol_id(&snapshot.key.id)?;
+            raw_history::validate(&snapshot.payload, false)?;
+            if required
+                .get(&key)
+                .is_none_or(|(expected, _)| generation < *expected)
+                || !recovered.insert(key)
+            {
+                return Err(Error::InvalidFrame);
+            }
         }
     }
 }
@@ -404,7 +423,7 @@ async fn apply_batch<T, E>(
     max_bytes: usize,
     message: &Message,
     keys: &BTreeSet<String>,
-    required: &[Required],
+    required: &Required,
     validate: Option<&dyn CandidateValidator<'_>>,
 ) -> Result<bool, Error<E>>
 where
@@ -425,7 +444,7 @@ where
         match message {
             Message::Snapshots(items) => {
                 for item in items {
-                    let document = automerge::AutoCommit::load(&item.payload)
+                    let document = AutoCommit::load(&item.payload)
                         .map_err(|_error| BTreeError::InvalidDocument)?;
                     tx.import_snapshot_document(&item.key, document).await?;
                 }
@@ -450,7 +469,7 @@ where
             }
             _ => unreachable!("only complete data batches reach apply"),
         }
-        for (key, generation, hashes) in required {
+        for (key, (generation, hashes)) in required {
             if !tx.contains_changes(key, *generation, hashes).await? {
                 return Err(BTreeError::InvalidDocument);
             }

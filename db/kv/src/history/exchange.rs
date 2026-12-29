@@ -156,7 +156,7 @@ where
         &mut exchange,
         Apply {
             check: &mut check,
-            lock_apply: &mut lock_apply,
+            lock: &mut lock_apply,
             validate,
         },
     )
@@ -233,6 +233,6 @@ where
     if exchange_pair(exchange, role, &Message::Finished).await? != Message::Finished {
         return Err(Error::UnexpectedMessage);
     }
-    progress.finish(exchange);
+    Progress::finish(exchange);
     Ok(())
 }

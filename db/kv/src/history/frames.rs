@@ -72,7 +72,7 @@ impl<T: SyncTransport> Exchange<'_, T> {
         }
     }
 
-    pub fn charge(&self, size: usize) -> Result<(), Error<T::Error>> {
+    pub const fn charge(&self, size: usize) -> Result<(), Error<T::Error>> {
         charge(self.config.max_session_bytes, size)
     }
 

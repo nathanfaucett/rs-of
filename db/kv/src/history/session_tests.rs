@@ -566,7 +566,7 @@ mod continuations {
             self.receive
                 .recv()
                 .await
-                .ok_or(io::ErrorKind::UnexpectedEof.into())
+                .ok_or_else(|| io::ErrorKind::UnexpectedEof.into())
         }
 
         async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
