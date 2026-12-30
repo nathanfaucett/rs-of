@@ -536,21 +536,18 @@ async fn serve_pull_pins_snapshot_across_concurrent_write_and_resets_on_catalog_
     assert_ne!(src.history_revision().await.expect("src moved"), pinned_rev);
 
     // Resumable cursor resets cleanly when catalog changes between sessions.
-    let mut src_cursor = RangeCursor::new("r", "dst", "all");
     let mut dst_cursor = RangeCursor::new("r", "src", "all");
-    src_cursor.next_after = Some(SyncKey::Row {
+    dst_cursor.next_after = Some(SyncKey::Row {
         table: String::from("items"),
         row: Uuid::from_bytes([0xff; 16]),
     });
-    dst_cursor.next_after = src_cursor.next_after.clone();
     src.client()
         .execute_sql("CREATE TABLE extra (id UUID PRIMARY KEY, note TEXT)", None)
         .await
         .expect("schema change");
     let (mut stx, _, mut dtx, _) = MeasuredTransport::pair(src_dir.path(), dst_dir.path());
     let (sres, dres) = tokio::join!(
-        src.history_session()
-            .serve_pull_resumable(&mut stx, &cfg, &mut src_cursor),
+        src.history_session().serve_pull(&mut stx, &cfg, None),
         dst.history_session().exchange_resumable(
             &mut dtx,
             &cfg,
@@ -560,7 +557,7 @@ async fn serve_pull_pins_snapshot_across_concurrent_write_and_resets_on_catalog_
             || ready(Ok(())),
         ),
     );
-    assert!(sres.expect("resumable reset src").0.completed);
+    assert!(sres.expect("serve after schema change").0.completed);
     assert!(dres.expect("resumable reset dst").completed);
     assert_eq!(
         dst.history_revision().await.expect("dst final"),
@@ -670,7 +667,6 @@ async fn database_over_64_mib_cold_restores_across_resumed_sessions() {
         max_session_bytes: 64 * 1024 * 1024,
         ..SessionConfig::default()
     };
-    let mut src_cursor = RangeCursor::new("big-db", "dst", "all");
     let mut dst_cursor = RangeCursor::new("big-db", "src", "all");
     let mut rounds = 0usize;
     let mut total_wire = 0u64;
@@ -680,8 +676,7 @@ async fn database_over_64_mib_cold_restores_across_resumed_sessions() {
         let (mut stx, sm, mut dtx, dm) = MeasuredTransport::pair(src_dir.path(), dst_dir.path());
         let (sres, dres) = timeout(Duration::from_secs(120), async {
             tokio::join!(
-                src.history_session()
-                    .serve_pull_resumable(&mut stx, &cfg, &mut src_cursor),
+                src.history_session().serve_pull(&mut stx, &cfg, None),
                 dst.history_session().exchange_resumable(
                     &mut dtx,
                     &cfg,
@@ -694,7 +689,7 @@ async fn database_over_64_mib_cold_restores_across_resumed_sessions() {
         })
         .await
         .expect("large resume round finishes");
-        let (sres, rev) = sres.expect("serve_pull_resumable");
+        let (sres, rev, _) = sres.expect("serve_pull");
         let dres = dres.expect("exchange_resumable");
         assert_eq!(rev, expected_rev);
         assert!(sm.max_frame_bytes() <= DEFAULT_MAX_FRAME_BYTES as u64);

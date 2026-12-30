@@ -12,7 +12,7 @@ use core::{future::ready, time::Duration};
 use std::{fs, io, path::Path, sync::Arc};
 
 use ofdb_sql::{
-    Database, ErrorKind, QueryParams, Value,
+    Database, ErrorKind, MAX_TABLE_NAME_BYTES, QueryParams, Value,
     history::{
         DEFAULT_MAX_FRAME_BYTES, HistoryPublication, MAX_MESSAGE_BYTES, RangeCursor, SessionConfig,
         SyncError, SyncKey, SyncResult, SyncRole, SyncSelection,
@@ -945,7 +945,7 @@ async fn large_manifest_converges_and_selected_rounds_send_only_pending_rows() {
     let target_path = target_dir.path().join("target.redb");
     let source = Database::open(&source_path).expect("source");
     let target = Database::open(&target_path).expect("target");
-    let table = format!("items_{}", "x".repeat(1024));
+    let table = format!("items_{}", "x".repeat(MAX_TABLE_NAME_BYTES - 6));
     let client = source.client();
     client
         .execute_sql(
@@ -969,11 +969,12 @@ async fn large_manifest_converges_and_selected_rounds_send_only_pending_rows() {
         .await
         .expect("retain tombstones");
     let manifest = source.history_manifest().await.expect("source manifest");
-    assert!(1100 * table.len() > MAX_MESSAGE_BYTES);
     let config = SessionConfig {
         max_units_per_frame: 4096,
+        max_frame_bytes: 64 * 1024,
         ..SessionConfig::default()
     };
+    assert!(1100 * table.len() > config.max_frame_bytes);
     let ((left, metrics), (right, _)) = run_selected(
         &source,
         source_dir.path(),
@@ -992,7 +993,7 @@ async fn large_manifest_converges_and_selected_rounds_send_only_pending_rows() {
         metrics.manifest_wire_bytes(),
         1100 * table.len()
     );
-    assert!(metrics.max_frame_bytes() <= MAX_MESSAGE_BYTES as u64);
+    assert!(metrics.max_frame_bytes() <= config.max_frame_bytes as u64);
     drop(target);
     let target = Database::open_existing(&target_path).expect("reopen target");
     assert_eq!(
@@ -1077,7 +1078,6 @@ async fn resumable_cold_restore_converges_across_bounded_sessions() {
         max_frame_bytes: 4096,
         ..SessionConfig::default()
     };
-    let mut src_cursor = RangeCursor::new("res", "dst", "all");
     let mut dst_cursor = RangeCursor::new("res", "src", "all");
     let mut rounds = 0usize;
     loop {
@@ -1086,8 +1086,7 @@ async fn resumable_cold_restore_converges_across_bounded_sessions() {
         let (mut stx, sm, mut dtx, dm) = MeasuredTransport::pair(src_dir.path(), dst_dir.path());
         let (sres, dres) = timeout(Duration::from_secs(30), async {
             tokio::join!(
-                src.history_session()
-                    .serve_pull_resumable(&mut stx, &cfg, &mut src_cursor),
+                src.history_session().serve_pull(&mut stx, &cfg, None),
                 dst.history_session().exchange_resumable(
                     &mut dtx,
                     &cfg,
@@ -1100,7 +1099,7 @@ async fn resumable_cold_restore_converges_across_bounded_sessions() {
         })
         .await
         .expect("resumable round finishes");
-        let (sres, rev) = sres.expect("serve_pull_resumable");
+        let (sres, rev, _) = sres.expect("serve_pull");
         let dres = dres.expect("exchange_resumable");
         assert_eq!(rev, expected_rev);
         assert!(sm.max_frame_bytes() <= 4096 && dm.max_frame_bytes() <= 4096);

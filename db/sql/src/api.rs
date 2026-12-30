@@ -4,7 +4,9 @@
     all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"),
     feature = "sync"
 ))]
-pub use engine::{MAX_ROW_HISTORY_BYTES, MAX_ROW_PAYLOAD_BYTES, RowWriteLimits};
+pub use engine::{
+    MAX_ROW_HISTORY_BYTES, MAX_ROW_PAYLOAD_BYTES, MAX_TABLE_NAME_BYTES, RowWriteLimits,
+};
 #[cfg(feature = "macros")]
 pub use macros::FromRow;
 pub use query::{

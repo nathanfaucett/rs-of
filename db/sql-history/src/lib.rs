@@ -9,6 +9,7 @@ extern crate std;
 
 mod candidate;
 mod codec;
+mod duplex;
 #[cfg(all(
     feature = "native-stage",
     not(all(target_arch = "wasm32", target_os = "unknown"))

@@ -27,14 +27,15 @@ use engine::{
     MutationSummary, ReadTransaction, RowMutation, RowSyncSummary, Uuid, WriteTransaction,
     active_table_names, catalog_table_for_storage, validate_row_id,
 };
-use futures::{StreamExt, future::try_join, pin_mut};
-use platform::{BoxFuture, MaybeSend, MaybeSync};
+use futures::{StreamExt, pin_mut};
+use platform::{MaybeSend, MaybeSync};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 use value::Value;
 
 use crate::candidate::{CandidateValidator, read_candidate_view};
+use crate::duplex::{FrameGate, answers_with_abort};
 use crate::pre_apply::{ApplyError, Check, CheckFuture, check_apply, commit_apply};
 use crate::scope::TableScope;
 use crate::wire::{
@@ -1075,7 +1076,7 @@ where
         SyncRole::Initiator => {
             if local_mode == SelectionMode::Chunks {
                 send_selection_chunks(
-                    &mut DirectSender(transport),
+                    &mut DirectTransportSender(transport),
                     &local_sel,
                     max_units,
                     max_frame,
@@ -1102,7 +1103,7 @@ where
             };
             if local_mode == SelectionMode::Chunks {
                 send_selection_chunks(
-                    &mut DirectSender(transport),
+                    &mut DirectTransportSender(transport),
                     &local_sel,
                     max_units,
                     max_frame,
@@ -1133,17 +1134,6 @@ where
         SyncSelection::Selected { tables, rows } if tables.is_empty() && rows.is_empty()
     );
     Ok((union, is_empty))
-}
-
-struct DirectSender<'a, T>(&'a mut T);
-
-impl<T> SyncSender<T::Error> for DirectSender<'_, T>
-where
-    T: SyncTransport + MaybeSend,
-{
-    fn send_frame(&mut self, frame: Vec<u8>) -> BoxFuture<'_, Result<(), T::Error>> {
-        Box::pin(self.0.send(frame))
-    }
 }
 
 struct Level0Page {
@@ -1756,6 +1746,48 @@ struct RecvCounts {
     data_changes: usize,
     tombstones: usize,
     working_set_charged: usize,
+}
+
+/// Sends one phase while receiving the other side's. A transport that cannot split takes
+/// turns, the initiator sending first.
+macro_rules! send_and_receive {
+    ($transport:ident, $role:ident, |$tx:ident| $send:expr, |$rx:ident| $receive:expr $(,)?) => {
+        if let Some((duplex, $rx)) = $transport.split_duplex() {
+            let gate = FrameGate::default();
+            let mut gated = gate.sender(duplex);
+            let $tx: &mut dyn SyncSender<_> = &mut gated;
+            gate.join($send, $receive).await
+        } else {
+            match $role {
+                SyncRole::Initiator => {
+                    let sent = {
+                        let $tx = &mut DirectTransportSender($transport);
+                        $send.await
+                    };
+                    match sent {
+                        Ok(sent) => {
+                            let $rx = &mut DirectTransportReceiver($transport);
+                            $receive.await.map(|received| (sent, received))
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+                SyncRole::Responder => {
+                    let received = {
+                        let $rx = &mut DirectTransportReceiver($transport);
+                        $receive.await
+                    };
+                    match received {
+                        Ok(received) => {
+                            let $tx = &mut DirectTransportSender($transport);
+                            $send.await.map(|sent| (sent, received))
+                        }
+                        Err(error) => Err(error),
+                    }
+                }
+            }
+        }
+    };
 }
 
 #[allow(
@@ -2899,202 +2931,64 @@ where
         } else {
             config.max_session_bytes
         };
-        let send_counts = if pull_respond_only {
-            let res = if let Some((tx_half, rx_half)) = transport.split_duplex() {
-                try_join(
-                    send_planned_items(
-                        tx_half,
-                        &planned_items,
-                        &mut local_dict,
-                        max_units,
-                        max_frame,
-                        max_send_bytes,
-                        sent_wire_total,
-                    ),
-                    receive_pull_phase_end(rx_half, max_units, &mut budget),
-                )
-                .await
-            } else {
-                match role {
-                    SyncRole::Initiator => {
-                        match send_planned_items(
-                            &mut DirectTransportSender(transport),
-                            &planned_items,
-                            &mut local_dict,
-                            max_units,
-                            max_frame,
-                            max_send_bytes,
-                            sent_wire_total,
-                        )
-                        .await
-                        {
-                            Ok(s) => receive_pull_phase_end(
-                                &mut DirectTransportReceiver(transport),
-                                max_units,
-                                &mut budget,
-                            )
-                            .await
-                            .map(|()| (s, ())),
-                            Err(e) => Err(e),
-                        }
-                    }
-                    SyncRole::Responder => {
-                        match receive_pull_phase_end(
-                            &mut DirectTransportReceiver(transport),
-                            max_units,
-                            &mut budget,
-                        )
-                        .await
-                        {
-                            Ok(()) => send_planned_items(
-                                &mut DirectTransportSender(transport),
-                                &planned_items,
-                                &mut local_dict,
-                                max_units,
-                                max_frame,
-                                max_send_bytes,
-                                sent_wire_total,
-                            )
-                            .await
-                            .map(|s| (s, ())),
-                            Err(e) => Err(e),
-                        }
-                    }
-                }
-            };
-            match res {
-                Ok((s, ())) => s,
-                Err(err) => {
-                    drop(owned_tx);
-                    if !matches!(
-                        err,
-                        SyncError::Transport(_)
-                            | SyncError::RemoteAbort(_)
-                            | SyncError::UnexpectedMessage
-                    ) {
-                        send_abort(transport, max_frame, err.to_string()).await;
-                    }
-                    return Err(err);
-                }
-            }
+        let res = if pull_respond_only {
+            send_and_receive!(
+                transport,
+                role,
+                |sender| send_planned_items(
+                    sender,
+                    &planned_items,
+                    &mut local_dict,
+                    max_units,
+                    max_frame,
+                    max_send_bytes,
+                    sent_wire_total,
+                ),
+                |receiver| receive_pull_phase_end(receiver, max_units, &mut budget),
+            )
+            .map(|(sent, ())| sent)
         } else {
-            let res = if let Some((tx_half, rx_half)) = transport.split_duplex() {
-                try_join(
-                    send_planned_items(
-                        tx_half,
-                        &planned_items,
-                        &mut local_dict,
-                        max_units,
-                        max_frame,
-                        max_send_bytes,
-                        sent_wire_total,
-                    ),
-                    receive_planned_items(
-                        rx_half,
-                        &remote_dict,
-                        max_units,
-                        max_frame,
-                        max_row_hist,
-                        is_disk_stage,
-                        scope.as_ref(),
-                        None,
-                        &mut catalog_stages,
-                        &mut data_snapshot_stage,
-                        &mut data_change_stage,
-                        &mut received_data_tables,
-                        &mut recv_counts,
-                        &mut budget,
-                    ),
-                )
-                .await
-            } else {
-                match role {
-                    SyncRole::Initiator => {
-                        match send_planned_items(
-                            &mut DirectTransportSender(transport),
-                            &planned_items,
-                            &mut local_dict,
-                            max_units,
-                            max_frame,
-                            max_send_bytes,
-                            sent_wire_total,
-                        )
-                        .await
-                        {
-                            Ok(s) => receive_planned_items(
-                                &mut DirectTransportReceiver(transport),
-                                &remote_dict,
-                                max_units,
-                                max_frame,
-                                max_row_hist,
-                                is_disk_stage,
-                                scope.as_ref(),
-                                None,
-                                &mut catalog_stages,
-                                &mut data_snapshot_stage,
-                                &mut data_change_stage,
-                                &mut received_data_tables,
-                                &mut recv_counts,
-                                &mut budget,
-                            )
-                            .await
-                            .map(|()| (s, ())),
-                            Err(e) => Err(e),
-                        }
-                    }
-                    SyncRole::Responder => {
-                        match receive_planned_items(
-                            &mut DirectTransportReceiver(transport),
-                            &remote_dict,
-                            max_units,
-                            max_frame,
-                            max_row_hist,
-                            is_disk_stage,
-                            scope.as_ref(),
-                            None,
-                            &mut catalog_stages,
-                            &mut data_snapshot_stage,
-                            &mut data_change_stage,
-                            &mut received_data_tables,
-                            &mut recv_counts,
-                            &mut budget,
-                        )
-                        .await
-                        {
-                            Ok(()) => send_planned_items(
-                                &mut DirectTransportSender(transport),
-                                &planned_items,
-                                &mut local_dict,
-                                max_units,
-                                max_frame,
-                                max_send_bytes,
-                                sent_wire_total,
-                            )
-                            .await
-                            .map(|s| (s, ())),
-                            Err(e) => Err(e),
-                        }
-                    }
+            send_and_receive!(
+                transport,
+                role,
+                |sender| send_planned_items(
+                    sender,
+                    &planned_items,
+                    &mut local_dict,
+                    max_units,
+                    max_frame,
+                    max_send_bytes,
+                    sent_wire_total,
+                ),
+                |receiver| receive_planned_items(
+                    receiver,
+                    &remote_dict,
+                    max_units,
+                    max_frame,
+                    max_row_hist,
+                    is_disk_stage,
+                    scope.as_ref(),
+                    None,
+                    &mut catalog_stages,
+                    &mut data_snapshot_stage,
+                    &mut data_change_stage,
+                    &mut received_data_tables,
+                    &mut recv_counts,
+                    &mut budget,
+                ),
+            )
+            .map(|(sent, ())| sent)
+        };
+        let send_counts = match res {
+            Ok(sent) => sent,
+            Err(err) => {
+                drop(owned_tx);
+                if answers_with_abort(&err) {
+                    send_abort(transport, max_frame, err.to_string()).await;
                 }
-            };
-            match res {
-                Ok((s, ())) => s,
-                Err(err) => {
-                    drop(owned_tx);
-                    if !matches!(
-                        err,
-                        SyncError::Transport(_)
-                            | SyncError::RemoteAbort(_)
-                            | SyncError::UnexpectedMessage
-                    ) {
-                        send_abort(transport, max_frame, err.to_string()).await;
-                    }
-                    return Err(err);
-                }
+                return Err(err);
             }
         };
-
-        drop(owned_tx);
         sent_wire_total = sent_wire_total.saturating_add(send_counts.wire_bytes);
 
         let mut requests: Vec<(String, Uuid)> = Vec::new();
@@ -3382,200 +3276,65 @@ where
         let mut rec_dict = TableDictWriter::default();
         let mut rec_recv_counts = RecvCounts::default();
         let mut rec_tables = BTreeSet::new();
-        let rec_sent = if pull_respond_only {
-            let res = if let Some((tx_half, rx_half)) = transport.split_duplex() {
-                try_join(
-                    send_planned_items(
-                        tx_half,
-                        &recovery_items,
-                        &mut rec_dict,
-                        max_units,
-                        max_frame,
-                        max_send_bytes,
-                        sent_wire_total,
-                    ),
-                    receive_pull_phase_end(rx_half, max_units, &mut budget),
-                )
-                .await
-            } else {
-                match role {
-                    SyncRole::Initiator => {
-                        match send_planned_items(
-                            &mut DirectTransportSender(transport),
-                            &recovery_items,
-                            &mut rec_dict,
-                            max_units,
-                            max_frame,
-                            max_send_bytes,
-                            sent_wire_total,
-                        )
-                        .await
-                        {
-                            Ok(s) => receive_pull_phase_end(
-                                &mut DirectTransportReceiver(transport),
-                                max_units,
-                                &mut budget,
-                            )
-                            .await
-                            .map(|()| (s, ())),
-                            Err(e) => Err(e),
-                        }
-                    }
-                    SyncRole::Responder => {
-                        match receive_pull_phase_end(
-                            &mut DirectTransportReceiver(transport),
-                            max_units,
-                            &mut budget,
-                        )
-                        .await
-                        {
-                            Ok(()) => send_planned_items(
-                                &mut DirectTransportSender(transport),
-                                &recovery_items,
-                                &mut rec_dict,
-                                max_units,
-                                max_frame,
-                                max_send_bytes,
-                                sent_wire_total,
-                            )
-                            .await
-                            .map(|s| (s, ())),
-                            Err(e) => Err(e),
-                        }
-                    }
-                }
-            };
-            match res {
-                Ok((s, ())) => s,
-                Err(err) => {
-                    if !matches!(
-                        err,
-                        SyncError::Transport(_)
-                            | SyncError::RemoteAbort(_)
-                            | SyncError::UnexpectedMessage
-                    ) {
-                        send_abort(transport, max_frame, err.to_string()).await;
-                    }
-                    return Err(err);
-                }
-            }
+        let res = if pull_respond_only {
+            send_and_receive!(
+                transport,
+                role,
+                |sender| send_planned_items(
+                    sender,
+                    &recovery_items,
+                    &mut rec_dict,
+                    max_units,
+                    max_frame,
+                    max_send_bytes,
+                    sent_wire_total,
+                ),
+                |receiver| receive_pull_phase_end(receiver, max_units, &mut budget),
+            )
+            .map(|(sent, ())| sent)
         } else {
             let mut dummy_cat: [LazySyncStage<'_, F>; 8] =
                 from_fn(|_| LazySyncStage::new(stage_factory));
             let mut dummy_chg = LazySyncStage::new(stage_factory);
             let dummy_dict = TableDictReader::default();
-            let res = if let Some((tx_half, rx_half)) = transport.split_duplex() {
-                try_join(
-                    send_planned_items(
-                        tx_half,
-                        &recovery_items,
-                        &mut rec_dict,
-                        max_units,
-                        max_frame,
-                        max_send_bytes,
-                        sent_wire_total,
-                    ),
-                    receive_planned_items(
-                        rx_half,
-                        &dummy_dict,
-                        max_units,
-                        max_frame,
-                        max_row_hist,
-                        is_disk_stage,
-                        scope.as_ref(),
-                        Some(&expected_recovery),
-                        &mut dummy_cat,
-                        &mut rec_stage,
-                        &mut dummy_chg,
-                        &mut rec_tables,
-                        &mut rec_recv_counts,
-                        &mut budget,
-                    ),
-                )
-                .await
-            } else {
-                match role {
-                    SyncRole::Initiator => {
-                        match send_planned_items(
-                            &mut DirectTransportSender(transport),
-                            &recovery_items,
-                            &mut rec_dict,
-                            max_units,
-                            max_frame,
-                            max_send_bytes,
-                            sent_wire_total,
-                        )
-                        .await
-                        {
-                            Ok(s) => receive_planned_items(
-                                &mut DirectTransportReceiver(transport),
-                                &dummy_dict,
-                                max_units,
-                                max_frame,
-                                max_row_hist,
-                                is_disk_stage,
-                                scope.as_ref(),
-                                Some(&expected_recovery),
-                                &mut dummy_cat,
-                                &mut rec_stage,
-                                &mut dummy_chg,
-                                &mut rec_tables,
-                                &mut rec_recv_counts,
-                                &mut budget,
-                            )
-                            .await
-                            .map(|()| (s, ())),
-                            Err(e) => Err(e),
-                        }
-                    }
-                    SyncRole::Responder => {
-                        match receive_planned_items(
-                            &mut DirectTransportReceiver(transport),
-                            &dummy_dict,
-                            max_units,
-                            max_frame,
-                            max_row_hist,
-                            is_disk_stage,
-                            scope.as_ref(),
-                            Some(&expected_recovery),
-                            &mut dummy_cat,
-                            &mut rec_stage,
-                            &mut dummy_chg,
-                            &mut rec_tables,
-                            &mut rec_recv_counts,
-                            &mut budget,
-                        )
-                        .await
-                        {
-                            Ok(()) => send_planned_items(
-                                &mut DirectTransportSender(transport),
-                                &recovery_items,
-                                &mut rec_dict,
-                                max_units,
-                                max_frame,
-                                max_send_bytes,
-                                sent_wire_total,
-                            )
-                            .await
-                            .map(|s| (s, ())),
-                            Err(e) => Err(e),
-                        }
-                    }
+            send_and_receive!(
+                transport,
+                role,
+                |sender| send_planned_items(
+                    sender,
+                    &recovery_items,
+                    &mut rec_dict,
+                    max_units,
+                    max_frame,
+                    max_send_bytes,
+                    sent_wire_total,
+                ),
+                |receiver| receive_planned_items(
+                    receiver,
+                    &dummy_dict,
+                    max_units,
+                    max_frame,
+                    max_row_hist,
+                    is_disk_stage,
+                    scope.as_ref(),
+                    Some(&expected_recovery),
+                    &mut dummy_cat,
+                    &mut rec_stage,
+                    &mut dummy_chg,
+                    &mut rec_tables,
+                    &mut rec_recv_counts,
+                    &mut budget,
+                ),
+            )
+            .map(|(sent, ())| sent)
+        };
+        let rec_sent = match res {
+            Ok(sent) => sent,
+            Err(err) => {
+                if answers_with_abort(&err) {
+                    send_abort(transport, max_frame, err.to_string()).await;
                 }
-            };
-            match res {
-                Ok((s, ())) => s,
-                Err(err) => {
-                    if !matches!(
-                        err,
-                        SyncError::Transport(_)
-                            | SyncError::RemoteAbort(_)
-                            | SyncError::UnexpectedMessage
-                    ) {
-                        send_abort(transport, max_frame, err.to_string()).await;
-                    }
-                    return Err(err);
-                }
+                return Err(err);
             }
         };
         sent_wire_total = sent_wire_total.saturating_add(rec_sent.wire_bytes);
