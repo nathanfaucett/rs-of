@@ -392,7 +392,7 @@ async fn rows_from_a_direct_peer_count_as_local_commits_on_both_sides() {
 
             local
                 .history_session()
-                .from_direct_peer()
+                .for_direct_peer()
                 .reconcile_replica(
                     &peer,
                     "scope".into(),
@@ -478,6 +478,74 @@ async fn a_first_upload_runs_the_validator() {
                     .await
                     .expect("empty destination")
             );
+        })
+        .await;
+}
+
+/// 75 MiB of random bytes: above one session's 64 MiB budget, and incompressible.
+async fn fill_large(database: &Database) {
+    execute(
+        database,
+        "CREATE TABLE items (id TEXT PRIMARY KEY, body BLOB)",
+    )
+    .await;
+    for row in 0..600 {
+        let body = (0..8 * 1024)
+            .map(|_| uuid::Uuid::new_v4().simple().to_string())
+            .collect::<String>();
+        execute(
+            database,
+            &format!("INSERT INTO items VALUES ('{row}', X'{body}')"),
+        )
+        .await;
+    }
+}
+
+async fn assert_converged(local: &Database, remote: &Database) {
+    assert_eq!(
+        local.history_revision().await.expect("local revision"),
+        remote.history_revision().await.expect("remote revision")
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "capacity: moves 75 MiB of rows; run with --ignored"]
+async fn a_replica_above_one_session_budget_restores_from_storage() {
+    LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir().expect("directory");
+            let native = Database::open(directory.path().join("native.redb")).expect("native");
+            fill_large(&native).await;
+            let local = Database::in_memory();
+            let peer = Peer {
+                remote: native,
+                native: true,
+                wire: Wire::default(),
+            };
+
+            reconcile(&local, &peer).await.expect("restore");
+
+            assert_converged(&local, &peer.remote).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+#[ignore = "capacity: moves 75 MiB of rows; run with --ignored"]
+async fn a_replica_above_one_session_budget_uploads_first() {
+    LocalSet::new()
+        .run_until(async {
+            let local = Database::in_memory();
+            fill_large(&local).await;
+            let peer = Peer {
+                remote: Database::in_memory(),
+                native: false,
+                wire: Wire::default(),
+            };
+
+            reconcile(&local, &peer).await.expect("upload");
+
+            assert_converged(&local, &peer.remote).await;
         })
         .await;
 }

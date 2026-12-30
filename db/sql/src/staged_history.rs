@@ -10,9 +10,9 @@ use engine::{
 };
 use engine_automerge::AutomergeRowCodec;
 use history::{
-    DEFAULT_MAX_SESSION_BYTES, HistoryRevision, RemoteDelta, SessionConfig, SyncError, SyncKey,
-    SyncStateUnit, SyncTransport, export_sync_state_bounded_for, export_sync_state_keys_for,
-    history_revision_from_digests, sync_manifest_for,
+    HistoryRevision, RemoteDelta, SessionConfig, SyncError, SyncKey, SyncStateUnit, SyncTransport,
+    export_sync_state_bounded_for, export_sync_state_keys_for, history_revision_from_digests,
+    sync_manifest_for,
 };
 use platform::MaybeSend;
 use schema::{IndexSchema, TableSchema};
@@ -130,7 +130,7 @@ impl HistorySession<'_> {
                         history::compare_publish_history_for(
                             $engine,
                             stage,
-                            DEFAULT_MAX_SESSION_BYTES,
+                            MAX_REPLICA_BYTES,
                             receipt,
                             origin,
                             check,
@@ -141,7 +141,7 @@ impl HistorySession<'_> {
                         history::publish_initial_history_for(
                             $engine,
                             stage,
-                            DEFAULT_MAX_SESSION_BYTES,
+                            MAX_REPLICA_BYTES,
                             origin,
                             check,
                         )
@@ -231,7 +231,7 @@ impl HistorySession<'_> {
                     history::publish_local_history_for(
                         engine,
                         stage,
-                        DEFAULT_MAX_SESSION_BYTES,
+                        MAX_REPLICA_BYTES,
                         expected,
                         candidate,
                         tag,
@@ -246,7 +246,7 @@ impl HistorySession<'_> {
                     history::publish_local_history_for(
                         engine,
                         stage,
-                        DEFAULT_MAX_SESSION_BYTES,
+                        MAX_REPLICA_BYTES,
                         expected,
                         candidate,
                         tag,
@@ -271,6 +271,9 @@ pub struct DeltaRevisions {
     pub remote: HistoryRevision,
     pub(super) local_rows: Manifest,
 }
+
+/// Bounds history held in memory for one replica. Each sync session has its own, smaller budget.
+const MAX_REPLICA_BYTES: usize = 1 << 30;
 
 /// Every row's canonical digest, read from persisted summaries.
 pub(super) type Manifest = BTreeMap<SyncKey, history::StateDigest>;
@@ -314,7 +317,9 @@ impl Database {
         &self,
         transport: &mut T,
         selection: Option<history::SyncSelection>,
-    ) -> Result<RemoteDelta, SyncError<T::Error>>
+        cursor: &mut history::RangeCursor,
+        delta: &mut RemoteDelta,
+    ) -> Result<(), SyncError<T::Error>>
     where
         T: SyncTransport + MaybeSend,
         T::Error: fmt::Display + MaybeSend,
@@ -323,14 +328,18 @@ impl Database {
         match &self.backend {
             DatabaseBackend::InMemory(engine) => {
                 conflict_stage(|| {
-                    history::synchronize_pull_delta(engine, transport, &config, selection.clone())
+                    history::synchronize_pull_delta(
+                        engine, transport, &config, selection, cursor, delta,
+                    )
                 })
                 .await
             }
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             DatabaseBackend::IndexedDb(engine) => {
                 conflict_stage(|| {
-                    history::synchronize_pull_delta(engine, transport, &config, selection.clone())
+                    history::synchronize_pull_delta(
+                        engine, transport, &config, selection, cursor, delta,
+                    )
                 })
                 .await
             }
@@ -367,7 +376,7 @@ impl Database {
                     export_sync_state_keys_for(
                         engine,
                         keys.into_iter().collect(),
-                        DEFAULT_MAX_SESSION_BYTES,
+                        MAX_REPLICA_BYTES,
                     )
                 })
                 .await?
@@ -496,21 +505,16 @@ impl Database {
     async fn staging_snapshot(&self) -> Result<Vec<SyncStateUnit>, EngineError> {
         match &self.backend {
             DatabaseBackend::InMemory(engine) => {
-                conflict_stage(|| export_sync_state_bounded_for(engine, DEFAULT_MAX_SESSION_BYTES))
-                    .await
+                conflict_stage(|| export_sync_state_bounded_for(engine, MAX_REPLICA_BYTES)).await
             }
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             DatabaseBackend::IndexedDb(engine) => {
-                conflict_stage(|| export_sync_state_bounded_for(engine, DEFAULT_MAX_SESSION_BYTES))
-                    .await
+                conflict_stage(|| export_sync_state_bounded_for(engine, MAX_REPLICA_BYTES)).await
             }
             #[cfg(feature = "redb")]
             DatabaseBackend::File(resource) => {
                 let engine = resource.read().await.map_err(EngineError::custom)?;
-                conflict_stage(|| {
-                    export_sync_state_bounded_for(&*engine, DEFAULT_MAX_SESSION_BYTES)
-                })
-                .await
+                conflict_stage(|| export_sync_state_bounded_for(&*engine, MAX_REPLICA_BYTES)).await
             }
         }
     }
@@ -618,8 +622,7 @@ async fn reconcile(
     if !redundant.is_empty() {
         suppress_migrations(&stage, redundant).await?;
     }
-    let units =
-        conflict_stage(|| export_sync_state_bounded_for(&stage, DEFAULT_MAX_SESSION_BYTES)).await?;
+    let units = conflict_stage(|| export_sync_state_bounded_for(&stage, MAX_REPLICA_BYTES)).await?;
     if history_keys(&units) != keys {
         return Err(EngineError::InvalidQuery(
             "Stage did not retain all history keys",
@@ -628,7 +631,7 @@ async fn reconcile(
     Ok(StagedHistory(units))
 }
 
-const MIGRATIONS: &str = "_ofdb_migrations";
+pub(super) const MIGRATIONS: &str = "_ofdb_migrations";
 const INCOMPATIBLE_MIGRATIONS: EngineError =
     EngineError::InvalidQuery("Incompatible migration history");
 

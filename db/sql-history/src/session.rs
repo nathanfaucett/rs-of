@@ -340,7 +340,6 @@ pub async fn synchronize_pull_with_stage_factory<K, R, T, F>(
     config: &SessionConfig,
     role: SyncRole,
     stage_factory: &F,
-    selection: Option<SyncSelection>,
 ) -> Result<SyncResult, SyncError<T::Error>>
 where
     K: Kernel,
@@ -360,7 +359,7 @@ where
             stage_factory,
             || ready(Ok(())),
             None,
-            selection,
+            None,
             None,
             true,
             None,
@@ -381,6 +380,7 @@ pub async fn synchronize_pull_resumable_with_stage_factory<K, R, T, F>(
     config: &SessionConfig,
     role: SyncRole,
     stage_factory: &F,
+    selection: Option<SyncSelection>,
     cursor: &mut RangeCursor,
 ) -> Result<SyncResult, SyncError<T::Error>>
 where
@@ -401,7 +401,7 @@ where
             stage_factory,
             || ready(Ok(())),
             None,
-            None,
+            selection,
             Some(cursor),
             true,
             None,
@@ -485,6 +485,9 @@ impl RemoteDelta {
 /// Pulls only the rows that differ from a peer that serves a pinned snapshot.
 /// `engine` is read, never written.
 ///
+/// One session is bounded. Adds its rows to `delta` and advances `cursor`; repeat with a new
+/// session until `cursor.complete`.
+///
 /// # Errors
 ///
 /// Returns an error for configuration, transport, protocol, staging, or engine failure.
@@ -493,7 +496,9 @@ pub async fn synchronize_pull_delta<K, R, T>(
     transport: &mut T,
     config: &SessionConfig,
     selection: Option<SyncSelection>,
-) -> Result<RemoteDelta, SyncError<T::Error>>
+    cursor: &mut RangeCursor,
+    delta: &mut RemoteDelta,
+) -> Result<(), SyncError<T::Error>>
 where
     K: Kernel,
     R: SyncRowCodec,
@@ -502,7 +507,6 @@ where
 {
     let factory =
         MemorySyncStageFactory::new(config.max_working_set_bytes.min(config.max_session_bytes));
-    let mut delta = RemoteDelta::default();
     sync_stage(|| {
         synchronize_scoped(
             engine,
@@ -514,15 +518,15 @@ where
             || ready(Ok(())),
             None,
             selection,
-            None,
+            Some(cursor),
             true,
-            Some(&mut delta),
+            Some(&mut *delta),
             ReceiveBudget::new(config),
         )
     })
     .await?;
     delta.absent.retain(|key| !delta.units.contains_key(key));
-    Ok(delta)
+    Ok(())
 }
 
 /// Serves a previously captured immutable snapshot without importing it into another engine.
@@ -1818,24 +1822,30 @@ where
         && cursor.is_none()
         && rows.len() <= max_page_rows
     {
+        let mut bytes = 0u64;
         for key in rows {
             let SyncKey::Row { table, row } = key;
             if scope.is_some_and(|s| !s.permits_address(table)) {
                 continue;
             }
             if let Some(summary) = codec.row_sync_summary(tx, table, *row).await? {
+                bytes = bytes.saturating_add(summary.retained_bytes);
                 tables_map.entry(table.clone()).or_default().push(summary);
             }
         }
-        for list in tables_map.values_mut() {
-            list.sort_by_key(|s| s.row);
+        // Rows that exceed one page stream in pages like any other selection.
+        if bytes <= max_page_bytes as u64 {
+            for list in tables_map.values_mut() {
+                list.sort_by_key(|s| s.row);
+            }
+            return Ok(PageDiscovery {
+                tables: tables_map,
+                page_end: None,
+                has_more: false,
+                narrow_exact: true,
+            });
         }
-        return Ok(PageDiscovery {
-            tables: tables_map,
-            page_end: None,
-            has_more: false,
-            narrow_exact: true,
-        });
+        tables_map.clear();
     }
 
     for table in CATALOG_TABLES {
@@ -2062,28 +2072,30 @@ where
 
     let receiving_only = pull_only && role == SyncRole::Initiator && capture.is_none();
     let local_mode = selection_mode(selection.as_ref());
-    let local_catalog_digest = if local_mode == SelectionMode::Empty || receiving_only {
-        DocumentDigest([0u8; 32])
-    } else if let Some(tx) = pinned_tx {
-        match read_catalog_digest(engine.reconciler(), tx).await {
-            Ok(d) => d,
-            Err(err) => {
-                send_abort(transport, config.max_frame_bytes, err.to_string()).await;
-                return Err(err.into());
+    // The zero digest says that this side applies no page, so no catalog change restarts it.
+    let local_catalog_digest =
+        if local_mode == SelectionMode::Empty || receiving_only || capture.is_some() {
+            DocumentDigest([0u8; 32])
+        } else if let Some(tx) = pinned_tx {
+            match read_catalog_digest(engine.reconciler(), tx).await {
+                Ok(d) => d,
+                Err(err) => {
+                    send_abort(transport, config.max_frame_bytes, err.to_string()).await;
+                    return Err(err.into());
+                }
             }
-        }
-    } else {
-        match engine
-            .read_transaction(|codec, tx| Box::pin(read_catalog_digest(codec, tx)))
-            .await
-        {
-            Ok(d) => d,
-            Err(err) => {
-                send_abort(transport, config.max_frame_bytes, err.to_string()).await;
-                return Err(err.into());
+        } else {
+            match engine
+                .read_transaction(|codec, tx| Box::pin(read_catalog_digest(codec, tx)))
+                .await
+            {
+                Ok(d) => d,
+                Err(err) => {
+                    send_abort(transport, config.max_frame_bytes, err.to_string()).await;
+                    return Err(err.into());
+                }
             }
-        }
-    };
+        };
 
     let resumable = cursor.is_some();
     let initial_cursor_key = cursor.as_ref().and_then(|c| c.next_after.clone());
@@ -2103,14 +2115,19 @@ where
         .min(remote_hello.max_frame_bytes as usize);
     budget.set_max_frame_bytes(max_frame);
     let session_resumable = resumable && remote_hello.resumable;
-    let mut current_cursor =
-        if !session_resumable || local_catalog_digest != remote_hello.catalog_digest {
-            None
-        } else {
-            min_opt_key(initial_cursor_key.as_ref(), remote_hello.cursor.as_ref())
-        };
+    // Applied pages depend on the catalog, so a different one restarts the range. A capture
+    // applies nothing until it completes, and its caller rejects a changed source.
+    let unapplied = DocumentDigest([0u8; 32]);
+    let restart = local_catalog_digest != unapplied
+        && remote_hello.catalog_digest != unapplied
+        && local_catalog_digest != remote_hello.catalog_digest;
+    let mut current_cursor = if !session_resumable || restart {
+        None
+    } else {
+        min_opt_key(initial_cursor_key.as_ref(), remote_hello.cursor.as_ref())
+    };
     if let Some(c) = cursor.as_deref_mut()
-        && local_catalog_digest != remote_hello.catalog_digest
+        && restart
     {
         c.reset();
     }

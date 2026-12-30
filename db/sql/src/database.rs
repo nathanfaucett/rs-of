@@ -1169,7 +1169,7 @@ impl HistorySession<'_> {
     /// Marks rows received in this session as new to Storage. They count as local commits, so
     /// a Storage sync uploads them. Without this they are not sent back to their source.
     #[must_use]
-    pub const fn from_direct_peer(mut self) -> Self {
+    pub const fn for_direct_peer(mut self) -> Self {
         self.origin = engine::CommitOrigin::LocalClient;
         self
     }

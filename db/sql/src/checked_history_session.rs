@@ -269,8 +269,15 @@ impl HistorySession<'_> {
                 let tx = engine.kernel().read_transaction().await?;
                 let revision =
                     Box::pin(history::history_revision_in_tx(engine.reconciler(), &tx)).await?;
+                // The initiator holds the position. A session pauses at its byte budget.
+                let mut cursor = RangeCursor::new("", "", "pull");
                 let result = history::synchronize_pull_pinned(
-                    &*engine, &tx, transport, config, selection, None,
+                    &*engine,
+                    &tx,
+                    transport,
+                    config,
+                    selection,
+                    Some(&mut cursor),
                 )
                 .await?;
                 drop(tx);

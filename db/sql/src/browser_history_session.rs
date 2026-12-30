@@ -3,18 +3,18 @@
     reason = "browser adapters are local to one worker"
 )]
 
-use core::{convert::Infallible, fmt::Display, future::ready};
+use core::{convert::Infallible, fmt::Display, future::ready, mem::replace};
 use std::collections::BTreeMap;
 
 use engine::EngineError;
 use history::{
-    HistoryRevision, RemoteDelta, SessionConfig, SyncError, SyncKey, SyncRole, SyncStateUnit,
-    SyncTransport,
+    HistoryRevision, RangeCursor, RemoteDelta, SessionConfig, SyncError, SyncKey, SyncRole,
+    SyncStateUnit, SyncTransport,
 };
 use platform::{MaybeSend, MaybeSync};
 
 use super::replica_checkpoint::{Checkpoint, checkpoint_key};
-use super::staged_history::{DeltaRevisions, Manifest};
+use super::staged_history::{DeltaRevisions, MIGRATIONS, Manifest, revision_of};
 use super::{Database, DatabaseBackend, HistoryRecord, HistorySession, StagedHistory};
 use crate::{Error, Uuid, error::from_engine};
 
@@ -103,6 +103,35 @@ async fn send_stage<P: HistoryReplicaPeer>(
     Ok(acknowledge(peer, &transport).await?.cursor)
 }
 
+/// Row history that one upload session carries, well inside its byte budget.
+const UPLOAD_PART_BYTES: usize = 32 * 1024 * 1024;
+
+/// Splits an upload into sessions. Each part repeats the catalog that describes its rows.
+fn upload_parts(units: Vec<SyncStateUnit>) -> Vec<Vec<SyncStateUnit>> {
+    let (catalog, rows): (Vec<_>, Vec<_>) = units.into_iter().partition(|unit| {
+        let SyncKey::Row { table, .. } = &unit.key;
+        engine::catalog_table_for_storage(table).is_some() || table == MIGRATIONS
+    });
+    let mut parts = Vec::new();
+    let mut part = catalog.clone();
+    let mut bytes = 0;
+    for unit in rows {
+        let size = unit.state.len() + unit.metadata.len();
+        if bytes > 0 && bytes + size > UPLOAD_PART_BYTES {
+            parts.push(replace(&mut part, catalog.clone()));
+            bytes = 0;
+        }
+        bytes += size;
+        part.push(unit);
+    }
+    parts.push(part);
+    parts
+}
+
+fn manifest_of(units: &[SyncStateUnit]) -> impl Iterator<Item = (SyncKey, history::StateDigest)> {
+    units.iter().map(|unit| (unit.key.clone(), unit.digest))
+}
+
 /// A peer's changes, its snapshot revision, and its position in its change history.
 struct Pulled {
     delta: RemoteDelta,
@@ -125,24 +154,38 @@ async fn pull_once<P: HistoryReplicaPeer>(
         }
         None => None,
     };
-    let intent = ReplicaIntent::Pull {
-        since: checkpoint.and_then(|checkpoint| checkpoint.cursor.clone()),
-        agreed: checkpoint.map(Checkpoint::revision),
-    };
-    let mut transport = open(peer, id, intent).await?;
-    let delta = match database.pull_delta(&mut transport, selection).await {
-        Ok(delta) => delta,
-        Err(error) => return Err(ReplicaError::Peer(transport.exchange_error(error))),
-    };
-    let receipt = acknowledge(peer, &transport).await?;
-    let pinned = receipt
-        .revision
-        .ok_or(ReplicaError::Protocol("Missing SQL snapshot revision"))?;
+    let mut delta = RemoteDelta::default();
+    let mut position = RangeCursor::new("", "", "pull");
+    // The peer position and revision of the first session.
+    let mut first: Option<(HistoryRevision, Option<String>)> = None;
+    while !position.complete {
+        let intent = ReplicaIntent::Pull {
+            since: checkpoint.and_then(|checkpoint| checkpoint.cursor.clone()),
+            agreed: checkpoint.map(Checkpoint::revision),
+        };
+        let mut transport = open(peer, id, intent).await?;
+        if let Err(error) = database
+            .pull_delta(&mut transport, selection.clone(), &mut position, &mut delta)
+            .await
+        {
+            return Err(ReplicaError::Peer(transport.exchange_error(error)));
+        }
+        let receipt = acknowledge(peer, &transport).await?;
+        let revision = receipt
+            .revision
+            .ok_or(ReplicaError::Protocol("Missing SQL snapshot revision"))?;
+        if first.get_or_insert((revision, receipt.cursor)).0 != revision {
+            return Err(ReplicaError::Protocol(
+                "SQL destination changed during a paged pull",
+            ));
+        }
+    }
+    let (pinned, cursor) = first.ok_or(ReplicaError::Protocol("Missing SQL snapshot"))?;
     let revisions = database.delta_revisions(&delta).await?;
     Ok(Pulled {
         delta,
         pinned,
-        cursor: receipt.cursor,
+        cursor,
         revisions,
     })
 }
@@ -261,9 +304,8 @@ impl Candidate {
     }
 
     /// The rows the peer does not already hold, with the catalog that describes them.
-    async fn upload(&self, delta: &RemoteDelta) -> Result<Database, Error> {
-        let units = self
-            .units
+    fn upload(&self, delta: &RemoteDelta) -> Vec<SyncStateUnit> {
+        self.units
             .iter()
             .filter(|unit| {
                 let SyncKey::Row { table, .. } = &unit.key;
@@ -275,8 +317,7 @@ impl Candidate {
                         .is_some_and(|remote| remote.digest != unit.digest)
             })
             .cloned()
-            .collect();
-        StagedHistory(units).into_memory_database().await
+            .collect()
     }
 }
 
@@ -442,6 +483,56 @@ async fn send_publication<P: HistoryReplicaPeer>(
     Ok((saved, cursor))
 }
 
+/// The peer relationship that publications are journaled for.
+struct Destination<'a> {
+    scope: &'a str,
+    id: &'a str,
+    login: &'a str,
+}
+
+/// Publishes `parts` one after another over `held`, the rows the peer holds. An interrupted
+/// round keeps the parts already published, so the next one sends only the rest.
+async fn publish_parts<P: HistoryReplicaPeer>(
+    database: &Database,
+    peer: &P,
+    mut previous: Option<Vec<u8>>,
+    journal: &mut Journal,
+    destination: &Destination<'_>,
+    mut held: Manifest,
+    parts: impl IntoIterator<Item = Vec<SyncStateUnit>>,
+) -> Result<(Option<Vec<u8>>, Option<String>), ReplicaError<P::Error>> {
+    let mut cursor = None;
+    for part in parts {
+        let expected = revision_of(&held);
+        held.extend(manifest_of(&part));
+        let candidate = revision_of(&held);
+        if candidate == expected {
+            continue;
+        }
+        let record = (
+            destination.id.into(),
+            destination.login.into(),
+            Uuid::now_v7().to_string(),
+            expected,
+            candidate,
+        );
+        let upload = StagedHistory(part).into_memory_database().await?;
+        let (saved, published) = send_publication(
+            database,
+            peer,
+            previous,
+            journal,
+            destination.scope.into(),
+            record,
+            &upload,
+        )
+        .await?;
+        previous = Some(saved);
+        cursor = published;
+    }
+    Ok((previous, cursor))
+}
+
 /// Records a completed round: no publication is pending, and `id` is the destination.
 async fn remember<P: HistoryReplicaPeer>(
     database: &Database,
@@ -590,8 +681,29 @@ impl HistorySession<'_> {
             let upload = database.pin_history().await?.into_memory_database().await?;
             let revision = upload.history_revision().await?;
             admit::<P, V, F>(&upload, revision, records, &validate).await?;
-            cursor = send_stage(&upload, peer, &id, ReplicaIntent::Upload).await?;
             agreed = upload.manifest().await.map_err(from_engine)?;
+            let mut parts = upload_parts(upload.pin_history().await?.units().to_vec()).into_iter();
+            let first = parts.next().unwrap_or_default();
+            let held = manifest_of(&first).collect();
+            let first = StagedHistory(first).into_memory_database().await?;
+            cursor = send_stage(&first, peer, &id, ReplicaIntent::Upload).await?;
+            let destination = Destination {
+                scope: &scope,
+                id: &id,
+                login: &login,
+            };
+            let (saved, published) = publish_parts(
+                database,
+                peer,
+                previous,
+                &mut journal,
+                &destination,
+                held,
+                parts,
+            )
+            .await?;
+            previous = saved;
+            cursor = published.or(cursor);
         } else if pristine {
             agreed = delta
                 .units
@@ -602,25 +714,30 @@ impl HistorySession<'_> {
         } else if revisions.local != pinned {
             let candidate = Candidate::new::<P, V, F>(database, &delta, records, &validate).await?;
             if candidate.revision != pinned {
-                let record = (
-                    id.clone(),
-                    login.clone(),
-                    Uuid::now_v7().to_string(),
-                    pinned,
-                    candidate.revision,
+                let destination = Destination {
+                    scope: &scope,
+                    id: &id,
+                    login: &login,
+                };
+                let mut held = revisions.local_rows;
+                held.retain(|key, _| !delta.absent.contains(key));
+                held.extend(
+                    delta
+                        .units
+                        .values()
+                        .map(|unit| (unit.key.clone(), unit.digest)),
                 );
-                let upload = candidate.upload(&delta).await?;
-                let (saved, published) = send_publication(
+                let (saved, published) = publish_parts(
                     database,
                     peer,
                     previous,
                     &mut journal,
-                    scope.clone(),
-                    record,
-                    &upload,
+                    &destination,
+                    held,
+                    upload_parts(candidate.upload(&delta)),
                 )
                 .await?;
-                previous = Some(saved);
+                previous = saved;
                 // Without one, the next round compares the published rows again.
                 cursor = published.or(cursor);
             }
@@ -670,15 +787,18 @@ impl HistorySession<'_> {
             }
             _ => None,
         };
+        // The initiator holds the position. A session pauses at its byte budget.
+        let mut cursor = history::RangeCursor::new("", "", "pull");
         macro_rules! serve {
             ($engine:expr) => {
-                history::synchronize_pull_with_stage_factory(
+                history::synchronize_pull_resumable_with_stage_factory(
                     $engine,
                     transport,
                     &config,
                     SyncRole::Responder,
                     &factory,
                     selection,
+                    &mut cursor,
                 )
                 .await
             };
@@ -698,7 +818,8 @@ impl HistorySession<'_> {
         let next = Checkpoint::new(None, self.database.manifest().await.map_err(from_engine)?);
         let revision = next.revision();
         check().map_err(ReplicaError::Ended)?;
-        if checkpoint.as_ref() != Some(&next) {
+        // An unfinished pull has not shared this state yet.
+        if cursor.complete && checkpoint.as_ref() != Some(&next) {
             self.database.save_checkpoint(&key, &next).await?;
         }
         Ok(revision)
@@ -765,7 +886,7 @@ impl HistorySession<'_> {
         }
         let next = Checkpoint::new(None, candidate.manifest().await.map_err(from_engine)?);
         let database = self.database;
-        self.from_direct_peer()
+        self.for_direct_peer()
             .publish_stage(&candidate, publication, check)
             .await
             .map_err(ReplicaError::Publication)?;

@@ -336,7 +336,7 @@ impl SqlDatabase {
         let columns = policy.columns();
         let session = self.database().history_session();
         let session = if direct_peer {
-            session.from_direct_peer()
+            session.for_direct_peer()
         } else {
             session
         };
