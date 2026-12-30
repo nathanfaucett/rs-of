@@ -173,6 +173,7 @@ test("Devices shows connection settings when no server is set and reports invali
 
 test("open tabs recover the code from the first Room claim", async ({ page }) => {
   await saveSignalingUrl(page);
+  await expect(page.getByText(/Default workspace.*records and images.*stops server sync/)).toBeVisible();
   const other = await page.context().newPage();
   await other.goto("/settings");
   await expect(other.getByRole("button", { name: "Add a device" })).toBeEnabled();

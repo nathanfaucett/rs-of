@@ -587,6 +587,7 @@ devices(
     await expect(first.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
     const roomSockets = [observeRooms(first), observeRooms(second)];
     await settings(first);
+    await expect(first.getByText(/Direct vault.*Storage sync stays active/)).toBeVisible();
     await settings(second);
     const code = await start(first);
     await useCode(second, code);

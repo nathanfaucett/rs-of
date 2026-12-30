@@ -858,6 +858,10 @@ test("Logger restores a photo after the source browser closes and merges offline
     try {
       await expect(photoProfile.page.getByText("Waiting for image sync")).toBeVisible();
       await expect.poll(() => downloadBlocked).toBe(true);
+      await photoProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
+      await expect(photoProfile.page.getByText("Images: Syncing…")).toBeVisible();
+      await expect(photoProfile.page.getByText("Cloud sync: Synced")).toHaveCount(0);
+      await photoProfile.page.getByRole("link", { name: /^Meals/ }).click();
       await expect(
         photoProfile.page.getByRole("status", { name: "Cloud sync: Syncing…", exact: true }).first()
       ).toBeVisible();
