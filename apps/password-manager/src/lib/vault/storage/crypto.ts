@@ -1,4 +1,6 @@
-export const PBKDF2_ITERATIONS = 600_000;
+import { PBKDF2_ITERATIONS } from "./kdf.ts";
+
+export { PBKDF2_ITERATIONS };
 
 export function toBase64(buffer: ArrayBuffer | Uint8Array): string {
   const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);

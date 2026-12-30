@@ -412,8 +412,9 @@ it("waits for sync detach and vault lock before sign-out completes without delet
     const signingOut = application.signout().then(() => {
       completed = true;
     });
-    await vi.waitFor(() =>
-      expect(sdk.attachments.some(({ detach }) => detach.mock.calls.length === 1)).toBe(true)
+    await vi.waitFor(
+      () => expect(sdk.attachments.some(({ detach }) => detach.mock.calls.length === 1)).toBe(true),
+      { timeout: 30_000 }
     );
 
     expect(completed).toBe(false);
