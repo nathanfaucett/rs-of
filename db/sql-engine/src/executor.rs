@@ -59,6 +59,41 @@ fn is_read_only(statements: &[query::Statement]) -> bool {
         .all(|statement| matches!(statement, query::Statement::Query(Query::Select(_))))
 }
 
+/// A pure read has no effect to repeat, so it restarts when a commit replaces its snapshot.
+const MAX_READ_RETRIES: usize = 16;
+
+async fn read_statements<K, R>(
+    engine: &Engine<K, R>,
+    statements: &[query::Statement],
+) -> EngineResult<Vec<QueryResult>>
+where
+    K: Kernel,
+    R: RowCodec + MaybeSend + MaybeSync,
+{
+    let transaction = engine.kernel.read_transaction().await?;
+    let mut catalog = None;
+    let mut results = Vec::with_capacity(statements.len());
+    for statement in statements {
+        let query::Statement::Query(Query::Select(select)) = statement else {
+            unreachable!("is_read_only matched non-SELECT statement");
+        };
+        let result = execution_stage(|| {
+            select_rows(
+                &transaction,
+                engine.reconciler.as_ref(),
+                select.clone(),
+                &mut catalog,
+            )
+        })
+        .await;
+        if transaction.read_limit_exceeded() {
+            return Err(EngineError::LimitExceeded);
+        }
+        results.push(result?);
+    }
+    Ok(results)
+}
+
 pub async fn execute_statement<K, R>(
     engine: &Engine<K, R>,
     statements: Vec<query::Statement>,
@@ -68,28 +103,13 @@ where
     R: RowCodec + MaybeSend + MaybeSync,
 {
     if is_read_only(&statements) {
-        let transaction = engine.kernel.read_transaction().await?;
-        let mut catalog = None;
-        let mut results = Vec::with_capacity(statements.len());
-        for statement in statements {
-            let query::Statement::Query(Query::Select(select)) = statement else {
-                unreachable!("is_read_only matched non-SELECT statement");
-            };
-            let result = execution_stage(|| {
-                select_rows(
-                    &transaction,
-                    engine.reconciler.as_ref(),
-                    select,
-                    &mut catalog,
-                )
-            })
-            .await;
-            if transaction.read_limit_exceeded() {
-                return Err(EngineError::LimitExceeded);
+        let mut retries = 0;
+        loop {
+            match read_statements(engine, &statements).await {
+                Err(EngineError::TransactionConflict) if retries < MAX_READ_RETRIES => retries += 1,
+                result => return result,
             }
-            results.push(result?);
         }
-        return Ok(results);
     }
     let mut transaction = engine.transaction().await?;
     match transaction.execute(statements).await {
