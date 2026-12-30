@@ -13,6 +13,7 @@ use std::{
 
 use futures_util::{SinkExt, StreamExt};
 use of_model::{id::Id, storage::resource_catalog::ResourceKind};
+use ofdb_sql::history::PullSide;
 use ofdb_sql::{
     SessionConfig, SyncRole, SyncTransport,
     history::{
@@ -2018,7 +2019,7 @@ async fn ws_sql_exchanges_a_manifest_larger_than_one_frame() {
             .expect("fits u32"),
         selection_mode: ofdb_sql::history::SelectionMode::All,
         resumable: false,
-        pull_side: ofdb_sql::history::PullSide::Exchange,
+        pull_side: PullSide::Exchange,
         cursor: None,
         catalog_digest: ofdb_sql::history::StateDigest::from_metadata(&[]),
     });

@@ -8,9 +8,11 @@
 use core::{
     convert::Infallible,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    time::Duration,
 };
 use std::sync::{Arc, Mutex};
 
+use futures::executor::block_on;
 use ofdb_sql::{
     Database, HistoryRecord, HistoryReplicaChannel, HistoryReplicaPeer, ReplicaIntent,
     ReplicaReceipt, Value,
@@ -23,6 +25,7 @@ use ofdb_sql::{
 use tokio::{
     sync::mpsc::{Receiver, Sender, channel},
     task::{JoinHandle, LocalSet, spawn_local},
+    time::timeout,
 };
 
 const RECORDS: &[HistoryRecord<'_>] = &[HistoryRecord {
@@ -137,6 +140,26 @@ fn stalled_page() -> Vec<Vec<u8>> {
     .collect()
 }
 
+/// Serves `stalled_page` from a script.
+async fn serve_stalled_page() -> Channel {
+    let (script, scripted) = channel(64);
+    for frame in stalled_page() {
+        script.send(frame).await.expect("queue the script");
+    }
+    let served = spawn_local(async move {
+        drop(script);
+        Ok(ReplicaReceipt {
+            revision: Some(history_revision(&[])),
+            cursor: None,
+        })
+    });
+    let (discard, _) = channel(1);
+    Channel(
+        Pipe(discard, scripted, Wire::default()),
+        Mutex::new(Some(served)),
+    )
+}
+
 struct Peer {
     remote: Database,
     /// Serves as Storage does, from a native Replica.
@@ -156,6 +179,50 @@ struct Peer {
     references: bool,
 }
 
+impl Peer {
+    fn new(remote: Database) -> Self {
+        Self {
+            remote,
+            native: false,
+            wire: Wire::default(),
+            busy: None,
+            published: AtomicBool::new(false),
+            writes: AtomicUsize::new(0),
+            churn: AtomicUsize::new(0),
+            pulls: AtomicUsize::new(0),
+            stalled: false,
+            references: false,
+        }
+    }
+
+    /// A channel to the session that `served` runs.
+    fn channel(
+        &self,
+        request: Sender<Vec<u8>>,
+        reply: Receiver<Vec<u8>>,
+        served: Served,
+    ) -> Channel {
+        Channel(
+            Pipe(request, reply, Wire::clone(&self.wire)),
+            Mutex::new(Some(served)),
+        )
+    }
+
+    async fn write_between_pulls(&self) {
+        if self.pulls.fetch_add(1, Ordering::Relaxed) > 0
+            && self
+                .churn
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+        {
+            // The first row by identity is in a page that was already pulled.
+            execute(&self.remote, "UPDATE items SET body = X'00' WHERE id = '0'").await;
+        }
+    }
+}
+
 impl HistoryReplicaPeer for Peer {
     type Error = String;
     type Channel = Channel;
@@ -165,7 +232,7 @@ impl HistoryReplicaPeer for Peer {
             && self.published.load(Ordering::Relaxed)
         {
             let write = self.writes.fetch_add(1, Ordering::Relaxed);
-            futures::executor::block_on(execute(
+            block_on(execute(
                 local,
                 &format!("INSERT INTO items VALUES ('busy-{write}', 'x')"),
             ));
@@ -186,37 +253,11 @@ impl HistoryReplicaPeer for Peer {
             self.published.store(true, Ordering::Relaxed);
         }
         let references = self.references;
-        if matches!(intent, ReplicaIntent::Pull { .. })
-            && self.pulls.fetch_add(1, Ordering::Relaxed) > 0
-            && self
-                .churn
-                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
-                    left.checked_sub(1)
-                })
-                .is_ok()
-        {
-            // The first row by identity is in a page that was already pulled.
-            execute(&self.remote, "UPDATE items SET body = X'00' WHERE id = '0'").await;
+        if matches!(intent, ReplicaIntent::Pull { .. }) {
+            self.write_between_pulls().await;
         }
         let publication = match intent {
-            ReplicaIntent::Pull { .. } if self.stalled => {
-                let (script, scripted) = channel(64);
-                for frame in stalled_page() {
-                    script.send(frame).await.expect("queue the script");
-                }
-                let served = spawn_local(async move {
-                    drop(script);
-                    Ok(ReplicaReceipt {
-                        revision: Some(history_revision(&[])),
-                        cursor: None,
-                    })
-                });
-                let (discard, _) = channel(1);
-                return Ok(Channel(
-                    Pipe(discard, scripted, Wire::default()),
-                    Mutex::new(Some(served)),
-                ));
-            }
+            ReplicaIntent::Pull { .. } if self.stalled => return Ok(serve_stalled_page().await),
             ReplicaIntent::Pull { since, .. } if self.native => {
                 let served = spawn_local(async move {
                     remote
@@ -229,10 +270,7 @@ impl HistoryReplicaPeer for Peer {
                         })
                         .map_err(|error| format!("{error:?}"))
                 });
-                return Ok(Channel(
-                    Pipe(request, reply, Wire::clone(&self.wire)),
-                    Mutex::new(Some(served)),
-                ));
+                return Ok(self.channel(request, reply, served));
             }
             ReplicaIntent::Pull { agreed, .. } => {
                 let served = spawn_local(async move {
@@ -252,10 +290,7 @@ impl HistoryReplicaPeer for Peer {
                         })
                         .map_err(|error| format!("{error:?}"))
                 });
-                return Ok(Channel(
-                    Pipe(request, reply, Wire::clone(&self.wire)),
-                    Mutex::new(Some(served)),
-                ));
+                return Ok(self.channel(request, reply, served));
             }
             ReplicaIntent::Upload => None,
             ReplicaIntent::Publish {
@@ -292,10 +327,7 @@ impl HistoryReplicaPeer for Peer {
                 .map(|()| ReplicaReceipt::default())
                 .map_err(|error| format!("{error:?}"))
         });
-        Ok(Channel(
-            Pipe(request, reply, Wire::clone(&self.wire)),
-            Mutex::new(Some(served)),
-        ))
+        Ok(self.channel(request, reply, served))
     }
 
     async fn resolve(
@@ -337,18 +369,7 @@ async fn copy(database: &Database) -> Database {
 async fn replicas(rows: usize) -> (Database, Peer) {
     let local = Database::in_memory();
     fill(&local, rows).await;
-    let peer = Peer {
-        remote: copy(&local).await,
-        native: false,
-        wire: Wire::default(),
-        references: false,
-        busy: None,
-        published: AtomicBool::new(false),
-        writes: AtomicUsize::new(0),
-        churn: AtomicUsize::new(0),
-        pulls: AtomicUsize::new(0),
-        stalled: false,
-    };
+    let peer = Peer::new(copy(&local).await);
     (local, peer)
 }
 
@@ -461,16 +482,8 @@ async fn a_native_peer_compares_only_rows_changed_since_its_watermark() {
             fill(&native, 2_000).await;
             let local = copy(&native).await;
             let peer = Peer {
-                remote: native,
                 native: true,
-                wire: Wire::default(),
-                references: false,
-                busy: None,
-                published: AtomicBool::new(false),
-                writes: AtomicUsize::new(0),
-                churn: AtomicUsize::new(0),
-                pulls: AtomicUsize::new(0),
-                stalled: false,
+                ..Peer::new(native)
             };
             reconcile(&local, &peer).await.expect("first round");
 
@@ -580,18 +593,7 @@ async fn a_first_upload_runs_the_validator() {
     LocalSet::new()
         .run_until(async {
             let (local, _) = replicas(1).await;
-            let peer = Peer {
-                remote: Database::in_memory(),
-                native: false,
-                wire: Wire::default(),
-                references: false,
-                busy: None,
-                published: AtomicBool::new(false),
-                writes: AtomicUsize::new(0),
-                churn: AtomicUsize::new(0),
-                pulls: AtomicUsize::new(0),
-                stalled: false,
-            };
+            let peer = Peer::new(Database::in_memory());
 
             let error = local
                 .history_session()
@@ -653,16 +655,8 @@ async fn a_replica_above_one_session_budget_restores_from_storage() {
             fill_large(&native, 600).await;
             let local = Database::in_memory();
             let peer = Peer {
-                remote: native,
                 native: true,
-                wire: Wire::default(),
-                references: false,
-                busy: None,
-                published: AtomicBool::new(false),
-                writes: AtomicUsize::new(0),
-                churn: AtomicUsize::new(0),
-                pulls: AtomicUsize::new(0),
-                stalled: false,
+                ..Peer::new(native)
             };
 
             reconcile(&local, &peer).await.expect("restore");
@@ -679,18 +673,7 @@ async fn a_replica_above_one_session_budget_uploads_first() {
         .run_until(async {
             let local = Database::in_memory();
             fill_large(&local, 600).await;
-            let peer = Peer {
-                remote: Database::in_memory(),
-                native: false,
-                wire: Wire::default(),
-                references: false,
-                busy: None,
-                published: AtomicBool::new(false),
-                writes: AtomicUsize::new(0),
-                churn: AtomicUsize::new(0),
-                pulls: AtomicUsize::new(0),
-                stalled: false,
-            };
+            let peer = Peer::new(Database::in_memory());
 
             reconcile(&local, &peer).await.expect("upload");
 
@@ -749,16 +732,8 @@ async fn a_direct_peer_validates_an_upload_above_one_part_as_a_whole() {
             fill_large(&local, 320).await;
             execute(&local, "INSERT INTO a_refs VALUES ('first', '319')").await;
             let peer = Peer {
-                remote: Database::in_memory(),
-                native: false,
-                wire: Wire::default(),
                 references: true,
-                busy: None,
-                published: AtomicBool::new(false),
-                writes: AtomicUsize::new(0),
-                churn: AtomicUsize::new(0),
-                pulls: AtomicUsize::new(0),
-                stalled: false,
+                ..Peer::new(Database::in_memory())
             };
 
             local
@@ -787,13 +762,10 @@ async fn a_pull_whose_position_stops_advancing_fails() {
             let (local, mut peer) = replicas(1).await;
             peer.stalled = true;
 
-            let error = tokio::time::timeout(
-                core::time::Duration::from_secs(10),
-                reconcile(&local, &peer),
-            )
-            .await
-            .expect("the pull ends")
-            .expect_err("a stalled pull");
+            let error = timeout(Duration::from_secs(10), reconcile(&local, &peer))
+                .await
+                .expect("the pull ends")
+                .expect_err("a stalled pull");
 
             assert!(error.contains("did not advance"), "{error}");
         })
@@ -810,10 +782,9 @@ async fn a_paged_pull_keeps_its_pages_while_the_source_is_written() {
             fill_large(&native, 600).await;
             let local = Database::in_memory();
             let peer = Peer {
-                remote: native,
                 native: true,
                 churn: AtomicUsize::new(2),
-                ..replicas(0).await.1
+                ..Peer::new(native)
             };
 
             reconcile(&local, &peer).await.expect("restore");

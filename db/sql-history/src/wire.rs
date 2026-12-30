@@ -209,8 +209,8 @@ impl ReceiveBudget {
     pub fn new(config: &SessionConfig) -> Self {
         Self {
             working_set_bytes: 0,
-            page_key_bytes: 0,
             max_working_set_bytes: config.max_working_set_bytes,
+            page_key_bytes: 0,
             session_wire_bytes: 0,
             max_session_wire_bytes: config.max_session_bytes,
             max_frame_bytes: config.max_frame_bytes.min(MAX_MESSAGE_BYTES),

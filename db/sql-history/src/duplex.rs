@@ -60,13 +60,13 @@ impl FrameGate {
     ) -> Result<(A, B), SyncError<E>> {
         let mut send = pin!(send);
         let mut receive = pin!(receive);
-        let mut sent = None;
-        let mut received = None;
+        let mut outgoing = None;
+        let mut incoming = None;
         let mut failed = None;
         poll_fn(|context| {
-            if failed.is_none() && received.is_none() {
+            if failed.is_none() && incoming.is_none() {
                 match receive.as_mut().poll(context) {
-                    Poll::Ready(Ok(value)) => received = Some(value),
+                    Poll::Ready(Ok(value)) => incoming = Some(value),
                     Poll::Ready(Err(error)) if answers_with_abort(&error) => {
                         self.closed.store(true, Ordering::Relaxed);
                         failed = Some(error);
@@ -75,23 +75,23 @@ impl FrameGate {
                     Poll::Pending => {}
                 }
             }
-            if sent.is_none() {
+            if outgoing.is_none() {
                 match send.as_mut().poll(context) {
-                    Poll::Ready(Ok(value)) => sent = Some(value),
+                    Poll::Ready(Ok(value)) => outgoing = Some(value),
                     Poll::Ready(Err(error)) => {
                         return Poll::Ready(Err(failed.take().unwrap_or(error)));
                     }
                     Poll::Pending => {}
                 }
             }
-            if failed.is_some() && (sent.is_some() || !self.writing.load(Ordering::Relaxed)) {
+            if failed.is_some() && (outgoing.is_some() || !self.writing.load(Ordering::Relaxed)) {
                 return Poll::Ready(Err(failed.take().expect("a receive failure")));
             }
-            match (sent.take(), received.take()) {
+            match (outgoing.take(), incoming.take()) {
                 (Some(a), Some(b)) => Poll::Ready(Ok((a, b))),
                 (a, b) => {
-                    sent = a;
-                    received = b;
+                    outgoing = a;
+                    incoming = b;
                     Poll::Pending
                 }
             }

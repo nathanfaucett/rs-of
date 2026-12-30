@@ -522,8 +522,8 @@ async fn peer_session_preserves_generated_keys_and_applies_later_edits() {
 async fn peer_session_charges_hello_and_manifest_to_one_budget() {
     use history_transport::{Channel, unbounded_channel};
     use ofdb_sql::history::{
-        PROTOCOL_VERSION, SelectionMode, SessionConfig, StateDigest, SyncError, SyncHello,
-        SyncMessage, SyncRole, encode_frame,
+        PROTOCOL_VERSION, PullSide, SelectionMode, SessionConfig, StateDigest, SyncError,
+        SyncHello, SyncMessage, SyncRole, encode_frame,
     };
 
     let hello = encode_frame(&SyncMessage::Hello(SyncHello {
@@ -531,7 +531,7 @@ async fn peer_session_charges_hello_and_manifest_to_one_budget() {
         max_frame_bytes: 4096,
         selection_mode: SelectionMode::All,
         resumable: false,
-        pull_side: ofdb_sql::history::PullSide::Exchange,
+        pull_side: PullSide::Exchange,
         cursor: None,
         catalog_digest: StateDigest::from_metadata(&[]),
     }))
@@ -1740,8 +1740,9 @@ async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
 
     use history_transport::{Channel, unbounded_channel};
     use ofdb_sql::history::{
-        MAX_MESSAGE_BYTES, PROTOCOL_VERSION, SelectionMode, SessionConfig, StateDigest, SyncError,
-        SyncHello, SyncMessage, SyncRole, TableDictionaryEntry, TableRangeDigest, encode_frame,
+        MAX_MESSAGE_BYTES, PROTOCOL_VERSION, PullSide, SelectionMode, SessionConfig, StateDigest,
+        SyncError, SyncHello, SyncMessage, SyncRole, TableDictionaryEntry, TableRangeDigest,
+        encode_frame,
     };
 
     let row_id = |id: u8| {
@@ -1756,7 +1757,7 @@ async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
             max_frame_bytes: 4096,
             selection_mode: SelectionMode::All,
             resumable: false,
-            pull_side: ofdb_sql::history::PullSide::Exchange,
+            pull_side: PullSide::Exchange,
             cursor: None,
             catalog_digest: StateDigest::from_metadata(&[]),
         }))
