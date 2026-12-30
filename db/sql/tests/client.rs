@@ -531,6 +531,7 @@ async fn peer_session_charges_hello_and_manifest_to_one_budget() {
         max_frame_bytes: 4096,
         selection_mode: SelectionMode::All,
         resumable: false,
+        pull_side: ofdb_sql::history::PullSide::Exchange,
         cursor: None,
         catalog_digest: StateDigest::from_metadata(&[]),
     }))
@@ -1755,6 +1756,7 @@ async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
             max_frame_bytes: 4096,
             selection_mode: SelectionMode::All,
             resumable: false,
+            pull_side: ofdb_sql::history::PullSide::Exchange,
             cursor: None,
             catalog_digest: StateDigest::from_metadata(&[]),
         }))

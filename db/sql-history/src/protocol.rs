@@ -55,12 +55,21 @@ pub enum SelectionMode {
     Chunks,
 }
 
+/// Whether a session moves rows both ways, or which end of a one-way pull the sender is.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+pub enum PullSide {
+    Exchange,
+    Client,
+    Server,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct SyncHello {
     pub protocol_version: u16,
     pub max_frame_bytes: u32,
     pub selection_mode: SelectionMode,
     pub resumable: bool,
+    pub pull_side: PullSide,
     pub cursor: Option<SyncKey>,
     pub catalog_digest: StateDigest,
 }

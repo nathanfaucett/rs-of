@@ -33,10 +33,10 @@ mod wire;
 pub use candidate::{SyncCandidateView, SyncRowView, SyncTableView, SyncValidationDirection};
 pub use codec::{InspectedHistory, SyncRowCodec};
 pub use protocol::{
-    DeltaChunk, PROTOCOL_VERSION, RangeCursor, RangeCursorScope, RowHeadAncestors, SelectionChunk,
-    SelectionMode, StateChunk, SyncHello, SyncIncrementalChange, SyncMessage, SyncSnapshotRequest,
-    TableDictionaryEntry, TableRangeDigest, WireRowSummary, WireTombstone, decode_frame,
-    encode_frame,
+    DeltaChunk, PROTOCOL_VERSION, PullSide, RangeCursor, RangeCursorScope, RowHeadAncestors,
+    SelectionChunk, SelectionMode, StateChunk, SyncHello, SyncIncrementalChange, SyncMessage,
+    SyncSnapshotRequest, TableDictionaryEntry, TableRangeDigest, WireRowSummary, WireTombstone,
+    decode_frame, encode_frame,
 };
 pub use session::{
     MAX_PUBLICATION_RECEIPTS, RemoteDelta, SessionConfig, SyncError, SyncResult, SyncRole,
@@ -49,8 +49,7 @@ pub use session::{
     resolve_history_publication_for, restore_initial_history_for, save_sync_frontier_for,
     sync_frontier_for, sync_manifest_for, synchronize, synchronize_pull_delta,
     synchronize_pull_pinned, synchronize_pull_resumable_with_stage_factory,
-    synchronize_pull_snapshot, synchronize_pull_with_stage_factory,
-    synchronize_resumable_with_stage_factory_checked,
+    synchronize_pull_with_stage_factory, synchronize_resumable_with_stage_factory_checked,
     synchronize_selected_with_stage_factory_checked,
     synchronize_tables_with_stage_factory_candidate_validated_checked,
     synchronize_tables_with_stage_factory_checked,

@@ -1,6 +1,13 @@
 use core::{
-    array::from_fn, cmp::Ordering, convert::Infallible, fmt::Display, future::ready, mem::take,
-    ops::DerefMut, pin::Pin, slice::from_ref,
+    array::from_fn,
+    cmp::Ordering,
+    convert::Infallible,
+    fmt::Display,
+    future::ready,
+    mem::take,
+    ops::{Bound, DerefMut},
+    pin::Pin,
+    slice::from_ref,
 };
 
 use alloc::{
@@ -36,15 +43,15 @@ use crate::wire::{
     MAX_APPLY_BATCH_BYTES, MAX_MESSAGE_BYTES, MIN_FRAME_BYTES, ReceiveBudget, SUB_BUCKET_THRESHOLD,
     StateChunkReassembler, TableDictReader, TableDictWriter, batch_frames, canonical_key_cmp,
     catalog_order, chunk_delta, chunk_state_unit, partition_range_buckets, range_digest,
-    send_abort, send_message, send_message_on,
+    retained_key_bytes, send_abort, send_message, send_message_on, validate_table_name,
 };
 use crate::{
     HistoryPublication, HistoryRevision, LazySyncStage, MemorySyncStageFactory, PROTOCOL_VERSION,
-    RangeCursor, RowHeadAncestors, SelectionChunk, SelectionMode, StateDigest, SyncCandidateView,
-    SyncChangeId, SyncHello, SyncIncrementalChange, SyncKey, SyncManifest, SyncMessage,
-    SyncReceiver, SyncRowCodec, SyncSelection, SyncSender, SyncSnapshotRequest, SyncStage,
-    SyncStageFactory, SyncStateUnit, SyncTransport, SyncValidationDirection, TableRangeDigest,
-    WireRowSummary, WireTombstone, history_revision_from_digests,
+    PullSide, RangeCursor, RowHeadAncestors, SelectionChunk, SelectionMode, StateDigest,
+    SyncCandidateView, SyncChangeId, SyncHello, SyncIncrementalChange, SyncKey, SyncManifest,
+    SyncMessage, SyncReceiver, SyncRowCodec, SyncSelection, SyncSender, SyncSnapshotRequest,
+    SyncStage, SyncStageFactory, SyncStateUnit, SyncTransport, SyncValidationDirection,
+    TableRangeDigest, WireRowSummary, WireTombstone, history_revision_from_digests,
 };
 
 #[inline(never)]
@@ -529,325 +536,6 @@ where
     Ok(())
 }
 
-/// Serves a previously captured immutable snapshot without importing it into another engine.
-///
-/// # Errors
-///
-/// Returns an error for invalid history, transport, protocol, or session limits.
-#[allow(
-    clippy::too_many_lines,
-    reason = "standalone snapshot pull mirrors v10 wire phases directly"
-)]
-pub async fn synchronize_pull_snapshot<T>(
-    units: Vec<SyncStateUnit>,
-    transport: &mut T,
-    config: &SessionConfig,
-) -> Result<SyncResult, SyncError<T::Error>>
-where
-    T: SyncTransport + MaybeSend,
-    T::Error: Display + MaybeSend,
-{
-    if !config.validate() {
-        return Err(SyncError::InvalidConfiguration);
-    }
-    validate_state_batch_nonempty(&units)?;
-    validate_row_addresses(&units, &[])?;
-    let mut by_table: BTreeMap<String, Vec<SyncStateUnit>> = BTreeMap::new();
-    for unit in units {
-        let SyncKey::Row { table, .. } = &unit.key;
-        by_table.entry(table.clone()).or_default().push(unit);
-    }
-    let mut tables: Vec<String> = by_table.keys().cloned().collect();
-    tables.sort_by(|a, b| {
-        catalog_order(a)
-            .cmp(&catalog_order(b))
-            .then_with(|| a.cmp(b))
-    });
-    let mut entries_by_table: BTreeMap<String, Vec<RowSyncSummary>> = BTreeMap::new();
-    let mut units_by_key: BTreeMap<SyncKey, SyncStateUnit> = BTreeMap::new();
-    for table in &tables {
-        let mut table_units = by_table.remove(table).unwrap_or_default();
-        table_units.sort_by(|a, b| canonical_key_cmp(&a.key, &b.key));
-        let mut summaries = Vec::with_capacity(table_units.len());
-        for unit in table_units {
-            let SyncKey::Row { row, .. } = unit.key;
-            let metadata_digest = DocumentDigest::from_metadata(&unit.metadata);
-            summaries.push(RowSyncSummary {
-                row,
-                digest: unit.digest,
-                heads: Vec::new(),
-                metadata_digest,
-                deleted: unit.state.is_empty() && !unit.metadata.is_empty(),
-                retained_bytes: unit.state.len().saturating_add(unit.metadata.len()) as u64,
-            });
-            units_by_key.insert(unit.key.clone(), unit);
-        }
-        entries_by_table.insert(table.clone(), summaries);
-    }
-    let catalog_digest = catalog_digest_from_map(&entries_by_table);
-    let mut budget = ReceiveBudget::new(config);
-    let local_hello = SyncHello {
-        protocol_version: PROTOCOL_VERSION,
-        max_frame_bytes: u32::try_from(config.max_frame_bytes.min(MAX_MESSAGE_BYTES))
-            .unwrap_or(u32::MAX),
-        selection_mode: SelectionMode::All,
-        resumable: false,
-        cursor: None,
-        catalog_digest,
-    };
-    let remote_hello =
-        exchange_hello(transport, SyncRole::Responder, &local_hello, &mut budget).await?;
-    if remote_hello.selection_mode != SelectionMode::All {
-        send_abort(
-            transport,
-            config.max_frame_bytes,
-            String::from("snapshot pull requires SelectionMode::All"),
-        )
-        .await;
-        return Err(SyncError::UnexpectedMessage);
-    }
-    let max_frame = config
-        .max_frame_bytes
-        .min(MAX_MESSAGE_BYTES)
-        .min(remote_hello.max_frame_bytes as usize);
-    budget.set_max_frame_bytes(max_frame);
-    let max_units = config.max_units_per_frame;
-    let mut dict = TableDictWriter::default();
-    let mut level0 = Vec::new();
-    for table in &tables {
-        let rows = &entries_by_table[table];
-        if rows.is_empty() {
-            continue;
-        }
-        let id = dict.intern(table).map_err(SyncError::Protocol)?;
-        level0.push(TableRangeDigest {
-            table_id: id,
-            start: rows[0].row,
-            end: rows[rows.len() - 1].row,
-            count: u32::try_from(rows.len()).unwrap_or(u32::MAX),
-            digest: range_digest(rows),
-        });
-    }
-    let mut remote_reader = TableDictReader::default();
-    let _remote_level0 =
-        receive_level0(transport, &mut remote_reader, max_units, &mut budget).await?;
-    let mut sent_wire_total = 0usize;
-    let dict_entries = dict.take_pending();
-    if !dict_entries.is_empty() {
-        for frame in batch_frames(
-            &dict_entries,
-            max_units,
-            max_frame,
-            SyncMessage::TableDictionary,
-        )
-        .map_err(SyncError::Protocol)?
-        {
-            sent_wire_total =
-                sent_wire_total.saturating_add(send_message(transport, max_frame, &frame).await?);
-        }
-    }
-    if !level0.is_empty() {
-        for frame in batch_frames(&level0, max_units, max_frame, |entries| {
-            SyncMessage::TableRangeDigests { level: 0, entries }
-        })
-        .map_err(SyncError::Protocol)?
-        {
-            sent_wire_total =
-                sent_wire_total.saturating_add(send_message(transport, max_frame, &frame).await?);
-        }
-    }
-    sent_wire_total = sent_wire_total.saturating_add(
-        send_message(
-            transport,
-            max_frame,
-            &SyncMessage::RangeDigestsEnd {
-                page_end: None,
-                has_more: false,
-            },
-        )
-        .await?,
-    );
-    let _remote_l1 = receive_level1(transport, &mut remote_reader, max_units, &mut budget).await?;
-    sent_wire_total = sent_wire_total
-        .saturating_add(send_message(transport, max_frame, &SyncMessage::PhaseEnd).await?);
-    let _remote_summaries =
-        receive_row_summaries(transport, &mut remote_reader, max_units, None, &mut budget).await?;
-    sent_wire_total = sent_wire_total
-        .saturating_add(send_message(transport, max_frame, &SyncMessage::PhaseEnd).await?);
-
-    let mut planned_items: Vec<PlannedItem> = units_by_key
-        .values()
-        .map(|unit| {
-            let SyncKey::Row { table, row } = &unit.key;
-            if unit.state.is_empty() && !unit.metadata.is_empty() {
-                PlannedItem::Tombstone {
-                    table: table.clone(),
-                    row: *row,
-                    digest: unit.digest,
-                    metadata: unit.metadata.clone(),
-                }
-            } else {
-                PlannedItem::Snapshot {
-                    table: table.clone(),
-                    row: *row,
-                    digest: unit.digest,
-                    state: unit.state.clone(),
-                    metadata: unit.metadata.clone(),
-                }
-            }
-        })
-        .collect();
-    planned_items.sort_by(|left, right| {
-        let (lt, lr, lk) = item_sort_key(left);
-        let (rt, rr, rk) = item_sort_key(right);
-        catalog_order(lt)
-            .cmp(&catalog_order(rt))
-            .then_with(|| lt.cmp(rt))
-            .then_with(|| lr.cmp(rr))
-            .then_with(|| lk.cmp(&rk))
-    });
-    let mut send_dict = TableDictWriter::default();
-    let send_res = if let Some((tx_half, rx_half)) = transport.split_duplex() {
-        try_join(
-            send_planned_items(
-                tx_half,
-                &planned_items,
-                &mut send_dict,
-                max_units,
-                max_frame,
-                config.max_session_bytes,
-                sent_wire_total,
-            ),
-            receive_pull_phase_end(rx_half, max_units, &mut budget),
-        )
-        .await
-    } else {
-        let r = receive_pull_phase_end(
-            &mut DirectTransportReceiver(transport),
-            max_units,
-            &mut budget,
-        )
-        .await;
-        match r {
-            Ok(()) => send_planned_items(
-                &mut DirectTransportSender(transport),
-                &planned_items,
-                &mut send_dict,
-                max_units,
-                max_frame,
-                config.max_session_bytes,
-                sent_wire_total,
-            )
-            .await
-            .map(|s| (s, ())),
-            Err(e) => Err(e),
-        }
-    };
-    let (send_counts, ()) = match send_res {
-        Ok(pair) => pair,
-        Err(err) => {
-            if !matches!(err, SyncError::Transport(_) | SyncError::RemoteAbort(_)) {
-                send_abort(transport, max_frame, err.to_string()).await;
-            }
-            return Err(err);
-        }
-    };
-    sent_wire_total = sent_wire_total.saturating_add(send_counts.wire_bytes);
-
-    let remote_requests = receive_snapshot_requests(transport, max_units, &mut budget).await?;
-    sent_wire_total = sent_wire_total
-        .saturating_add(send_snapshot_requests(transport, &[], max_units, max_frame).await?);
-
-    let mut recovery_items = Vec::with_capacity(remote_requests.len());
-    for (table, row) in remote_requests {
-        let key = SyncKey::Row { table, row };
-        let Some(unit) = units_by_key.get(&key) else {
-            let err = SyncError::Protocol(String::from("requested snapshot missing"));
-            send_abort(transport, max_frame, err.to_string()).await;
-            return Err(err);
-        };
-        let SyncKey::Row { table, row } = &unit.key;
-        if unit.state.is_empty() && !unit.metadata.is_empty() {
-            recovery_items.push(PlannedItem::Tombstone {
-                table: table.clone(),
-                row: *row,
-                digest: unit.digest,
-                metadata: unit.metadata.clone(),
-            });
-        } else {
-            recovery_items.push(PlannedItem::Snapshot {
-                table: table.clone(),
-                row: *row,
-                digest: unit.digest,
-                state: unit.state.clone(),
-                metadata: unit.metadata.clone(),
-            });
-        }
-    }
-    let mut rec_dict = TableDictWriter::default();
-    let rec_res = if let Some((tx_half, rx_half)) = transport.split_duplex() {
-        try_join(
-            send_planned_items(
-                tx_half,
-                &recovery_items,
-                &mut rec_dict,
-                max_units,
-                max_frame,
-                config.max_session_bytes,
-                sent_wire_total,
-            ),
-            receive_pull_phase_end(rx_half, max_units, &mut budget),
-        )
-        .await
-    } else {
-        let r = receive_pull_phase_end(
-            &mut DirectTransportReceiver(transport),
-            max_units,
-            &mut budget,
-        )
-        .await;
-        match r {
-            Ok(()) => send_planned_items(
-                &mut DirectTransportSender(transport),
-                &recovery_items,
-                &mut rec_dict,
-                max_units,
-                max_frame,
-                config.max_session_bytes,
-                sent_wire_total,
-            )
-            .await
-            .map(|s| (s, ())),
-            Err(e) => Err(e),
-        }
-    };
-    let (rec_counts, ()) = match rec_res {
-        Ok(pair) => pair,
-        Err(err) => {
-            if !matches!(err, SyncError::Transport(_) | SyncError::RemoteAbort(_)) {
-                send_abort(transport, max_frame, err.to_string()).await;
-            }
-            return Err(err);
-        }
-    };
-
-    let done = receive_done_or_phase(transport, &mut budget).await?;
-    if done != SyncMessage::Done {
-        return Err(SyncError::UnexpectedMessage);
-    }
-    send_message(transport, max_frame, &SyncMessage::Done).await?;
-    let sent_snapshots = send_counts.snapshots + rec_counts.snapshots;
-    let sent_tombstones = send_counts.tombstones + rec_counts.tombstones;
-    Ok(SyncResult {
-        sent_units: sent_snapshots + sent_tombstones,
-        sent_snapshots,
-        sent_tombstones,
-        pages_completed: 1,
-        completed: true,
-        ..SyncResult::default()
-    })
-}
-
 /// Synchronizes selected tables and rows with pre-apply checks.
 ///
 /// # Errors
@@ -1289,9 +977,13 @@ where
         budget.refund_working_set(ws);
         match message {
             SyncMessage::SelectionChunk(chunk) => {
-                tables.extend(chunk.tables);
+                for table in chunk.tables {
+                    admit_selected_name(transport, max_frame, budget, &table).await?;
+                    tables.push(table);
+                }
                 for (table, ids) in chunk.rows {
                     for row in ids {
+                        admit_selected_name(transport, max_frame, budget, &table).await?;
                         if let Err(err) = validate_row_id(&table, &row) {
                             send_abort(transport, max_frame, err.to_string()).await;
                             return Err(err.into());
@@ -1309,6 +1001,44 @@ where
             other => return Err(unexpected_or_abort(other)),
         }
     }
+}
+
+/// Checks and charges one selection entry. The selection stays for the whole session.
+async fn admit_selected_name<T>(
+    transport: &mut T,
+    max_frame: usize,
+    budget: &mut ReceiveBudget,
+    table: &str,
+) -> Result<(), SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let admitted = validate_table_name(table)
+        .map_err(SyncError::Protocol)
+        .and_then(|()| budget.charge_working_set(retained_key_bytes(table)));
+    if let Err(error) = &admitted {
+        send_abort(transport, max_frame, error.to_string()).await;
+    }
+    admitted
+}
+
+/// Charges one row key of the current page.
+async fn retain_key<T>(
+    transport: &mut T,
+    budget: &mut ReceiveBudget,
+    table: &str,
+    value_bytes: usize,
+) -> Result<(), SyncError<T::Error>>
+where
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let retained = budget.retain_page_key(retained_key_bytes(table).saturating_add(value_bytes));
+    if let Err(error) = &retained {
+        send_abort(transport, budget.max_frame_bytes(), error.to_string()).await;
+    }
+    retained
 }
 
 async fn exchange_selection<T>(
@@ -1557,6 +1287,13 @@ where
                             "Summary outside table scope",
                         )));
                     }
+                    retain_key(
+                        transport,
+                        budget,
+                        table,
+                        size_of::<WireRowSummary>() + item.heads.len() * 32,
+                    )
+                    .await?;
                     let key = SyncKey::Row {
                         table: String::from(table),
                         row: item.row,
@@ -1612,6 +1349,7 @@ where
                         )));
                     }
                     let table = dict.resolve(item.table_id).map_err(SyncError::Protocol)?;
+                    retain_key(transport, budget, table, item.ancestors.len() * 32).await?;
                     map.insert(
                         SyncKey::Row {
                             table: String::from(table),
@@ -1659,6 +1397,7 @@ where
                 for req in requests {
                     let table = dict.resolve(req.table_id).map_err(SyncError::Protocol)?;
                     validate_history_row_address(table, &req.row)?;
+                    retain_key(transport, budget, table, 0).await?;
                     out.push((String::from(table), req.row));
                 }
                 if is_final {
@@ -1777,6 +1516,17 @@ const fn check_item_count_raw<E>(message: &SyncMessage, max: usize) -> Result<()
     Ok(())
 }
 
+fn selection_cost(selection: &SyncSelection) -> usize {
+    match selection {
+        SyncSelection::All => 0,
+        SyncSelection::Selected { tables, rows } => tables
+            .iter()
+            .chain(rows.iter().map(|SyncKey::Row { table, .. }| table))
+            .map(|table| retained_key_bytes(table))
+            .fold(0, usize::saturating_add),
+    }
+}
+
 fn min_opt_key(left: Option<&SyncKey>, right: Option<&SyncKey>) -> Option<SyncKey> {
     match (left, right) {
         (Some(l), Some(r)) => {
@@ -1792,11 +1542,24 @@ fn min_opt_key(left: Option<&SyncKey>, right: Option<&SyncKey>) -> Option<SyncKe
     }
 }
 
+/// The key both sides resume after. In a pull only the client's position counts. In an
+/// exchange a side without a position has confirmed no row, so the range starts again.
+fn resume_key(local: &SyncHello, remote: &SyncHello) -> Option<SyncKey> {
+    match (local.pull_side, remote.pull_side) {
+        (PullSide::Client, _) | (_, PullSide::Server) => local.cursor.clone(),
+        (PullSide::Server, _) | (_, PullSide::Client) => remote.cursor.clone(),
+        _ => local
+            .cursor
+            .as_ref()
+            .zip(remote.cursor.as_ref())
+            .and_then(|(l, r)| min_opt_key(Some(l), Some(r))),
+    }
+}
+
 struct PageDiscovery {
     tables: BTreeMap<String, Vec<RowSyncSummary>>,
     page_end: Option<SyncKey>,
     has_more: bool,
-    narrow_exact: bool,
 }
 
 #[allow(
@@ -1817,37 +1580,6 @@ where
     T: ReadTransaction,
 {
     let mut tables_map: BTreeMap<String, Vec<RowSyncSummary>> = BTreeMap::new();
-    if let SyncSelection::Selected { tables, rows } = selection
-        && tables.is_empty()
-        && cursor.is_none()
-        && rows.len() <= max_page_rows
-    {
-        let mut bytes = 0u64;
-        for key in rows {
-            let SyncKey::Row { table, row } = key;
-            if scope.is_some_and(|s| !s.permits_address(table)) {
-                continue;
-            }
-            if let Some(summary) = codec.row_sync_summary(tx, table, *row).await? {
-                bytes = bytes.saturating_add(summary.retained_bytes);
-                tables_map.entry(table.clone()).or_default().push(summary);
-            }
-        }
-        // Rows that exceed one page stream in pages like any other selection.
-        if bytes <= max_page_bytes as u64 {
-            for list in tables_map.values_mut() {
-                list.sort_by_key(|s| s.row);
-            }
-            return Ok(PageDiscovery {
-                tables: tables_map,
-                page_end: None,
-                has_more: false,
-                narrow_exact: true,
-            });
-        }
-        tables_map.clear();
-    }
-
     for table in CATALOG_TABLES {
         let mut summaries = codec.row_sync_summaries(tx, table, None, None).await?;
         if let Some(scope) = scope {
@@ -1930,20 +1662,26 @@ where
             continue;
         }
 
-        let fetch_limit = if selected_rows_filter
-            .as_ref()
-            .is_some_and(|m| m.contains_key(&table))
-        {
-            None
-        } else {
-            Some(remaining_rows.saturating_add(1).max(2))
-        };
-        let mut summaries = codec
-            .row_sync_summaries(tx, &table, after_row, fetch_limit)
-            .await?;
-        if let Some(filter) = selected_rows_filter.as_ref().and_then(|m| m.get(&table)) {
-            summaries.retain(|s| filter.contains(&s.row));
-        }
+        // Selected rows are point reads, so a narrow round does not scan its table.
+        let summaries =
+            if let Some(selected) = selected_rows_filter.as_ref().and_then(|m| m.get(&table)) {
+                let start = after_row.map_or(Bound::Unbounded, Bound::Excluded);
+                let mut found = Vec::new();
+                for row in selected.range((start, Bound::Unbounded)) {
+                    if found.len() > remaining_rows.max(1) {
+                        break;
+                    }
+                    if let Some(summary) = codec.row_sync_summary(tx, &table, *row).await? {
+                        found.push(summary);
+                    }
+                }
+                found
+            } else {
+                let limit = remaining_rows.saturating_add(1).max(2);
+                codec
+                    .row_sync_summaries(tx, &table, after_row, Some(limit))
+                    .await?
+            };
 
         let mut admitted = Vec::new();
         for summary in summaries {
@@ -1977,7 +1715,6 @@ where
         tables: tables_map,
         page_end: if has_more { page_end } else { None },
         has_more,
-        narrow_exact: false,
     })
 }
 
@@ -2071,6 +1808,8 @@ where
     };
 
     let receiving_only = pull_only && role == SyncRole::Initiator && capture.is_none();
+    // The peer keeps the whole selection in memory, so a very large one compares every row.
+    let selection = selection.filter(|s| selection_cost(s) <= config.max_working_set_bytes / 2);
     let local_mode = selection_mode(selection.as_ref());
     // The zero digest says that this side applies no page, so no catalog change restarts it.
     let local_catalog_digest =
@@ -2105,6 +1844,11 @@ where
             .unwrap_or(u32::MAX),
         selection_mode: local_mode,
         resumable,
+        pull_side: match role {
+            SyncRole::Responder if pull_only => PullSide::Server,
+            SyncRole::Initiator if receiving_only => PullSide::Client,
+            _ => PullSide::Exchange,
+        },
         cursor: initial_cursor_key.clone(),
         catalog_digest: local_catalog_digest,
     };
@@ -2124,7 +1868,7 @@ where
     let mut current_cursor = if !session_resumable || restart {
         None
     } else {
-        min_opt_key(initial_cursor_key.as_ref(), remote_hello.cursor.as_ref())
+        resume_key(&local_hello, &remote_hello)
     };
     if let Some(c) = cursor.as_deref_mut()
         && restart
@@ -2190,7 +1934,6 @@ where
                 tables: BTreeMap::new(),
                 page_end: None,
                 has_more: false,
-                narrow_exact: false,
             }
         } else {
             match discover_page_in_tx(
@@ -2216,7 +1959,7 @@ where
         let mut local_dict = TableDictWriter::default();
         let mut remote_dict = TableDictReader::default();
         let mut level0_local = Vec::new();
-        if !discovery.narrow_exact {
+        {
             let mut ordered_tables: Vec<&String> = discovery.tables.keys().collect();
             ordered_tables.sort_by(|a, b| {
                 catalog_order(a)
@@ -2240,13 +1983,7 @@ where
             }
         }
 
-        let remote_level0 = if discovery.narrow_exact {
-            Level0Page {
-                entries: Vec::new(),
-                page_end: None,
-                has_more: false,
-            }
-        } else {
+        let remote_level0 = {
             let local_dict_entries = local_dict.take_pending();
             let local_page_end = discovery.page_end.clone();
             let local_has_more = discovery.has_more;
@@ -2403,11 +2140,7 @@ where
         let mut bucket_tables: BTreeSet<String> = BTreeSet::new();
         let mut summary_tables: BTreeSet<String> = BTreeSet::new();
 
-        if discovery.narrow_exact {
-            for table in discovery.tables.keys() {
-                summary_tables.insert(table.clone());
-            }
-        } else {
+        {
             let all_names: BTreeSet<String> = discovery
                 .tables
                 .keys()
@@ -2474,9 +2207,7 @@ where
                 local_buckets_by_table.insert(name.clone(), parts);
             }
         }
-        let remote_l1 = if discovery.narrow_exact {
-            Vec::new()
-        } else {
+        let remote_l1 = {
             let extra_dict = local_dict.take_pending();
             match role {
                 SyncRole::Initiator => {
@@ -2651,12 +2382,7 @@ where
             (catalog_order(table), String::from(table), summary.row)
         });
         let dict_for_summaries = local_dict.take_pending();
-        let remote_summaries = if discovery.narrow_exact
-            && local_summaries_to_send.is_empty()
-            && receiving_only
-        {
-            BTreeMap::new()
-        } else {
+        let remote_summaries = {
             match role {
                 SyncRole::Initiator => {
                     if !dict_for_summaries.is_empty() {
@@ -3883,6 +3609,7 @@ where
         total.sent_units = total.sent_snapshots + total.sent_tombstones;
         total.sent_changes += send_counts.changes + rec_sent.changes;
         total.pages_completed += 1;
+        budget.release_page();
 
         if !page_has_more {
             match role {
@@ -6525,6 +6252,7 @@ mod tests {
                     max_frame_bytes: 4096,
                     selection_mode: SelectionMode::All,
                     resumable: false,
+                    pull_side: crate::PullSide::Exchange,
                     cursor: None,
                     catalog_digest: DocumentDigest([0; 32]),
                 });
@@ -6537,6 +6265,7 @@ mod tests {
                     max_frame_bytes: 4096,
                     selection_mode: SelectionMode::All,
                     resumable: false,
+                    pull_side: crate::PullSide::Exchange,
                     cursor: None,
                     catalog_digest: DocumentDigest([0; 32]),
                 };
@@ -6907,6 +6636,50 @@ mod tests {
                 ltx.sent_bytes,
                 rtx.sent_bytes
             );
+        });
+    }
+
+    fn selection_frame(table: &str, rows: usize) -> Vec<u8> {
+        let ids = (0..rows)
+            .map(|i| {
+                let mut bytes = [0u8; 16];
+                bytes[6] = 0x70;
+                bytes[8] = 0x80;
+                bytes[12..].copy_from_slice(&u32::try_from(i).expect("small").to_be_bytes());
+                Uuid::from_bytes(bytes)
+            })
+            .collect();
+        encode_frame(&SyncMessage::SelectionChunk(crate::SelectionChunk {
+            tables: Vec::new(),
+            rows: vec![(String::from(table), ids)],
+            is_final: true,
+        }))
+        .expect("encode selection")
+    }
+
+    #[test]
+    fn selection_rejects_long_table_names_and_charges_every_retained_row() {
+        block_on(async {
+            let config = SessionConfig {
+                max_working_set_bytes: 64 * 1024,
+                ..SessionConfig::default()
+            };
+            let long = "t".repeat(256);
+            for (table, rows) in [(long.as_str(), 1), ("items", 4096)] {
+                let mut transport = VecTransport {
+                    inbound: vec![selection_frame(table, rows)],
+                    outbound: Vec::new(),
+                };
+                let mut budget = super::ReceiveBudget::new(&config);
+                super::receive_selection_chunks(&mut transport, 4096, &mut budget)
+                    .await
+                    .expect_err("oversized selection");
+                assert!(matches!(
+                    decode_frame(transport.outbound.last().expect("abort sent"))
+                        .expect("decode abort"),
+                    SyncMessage::Abort(_)
+                ));
+            }
         });
     }
 

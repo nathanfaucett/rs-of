@@ -51,3 +51,17 @@ async fn database_exposes_and_enforces_row_write_limits() {
         .expect("select ok item");
     assert_eq!(rows[0].rows[0].values[0], Value::Text("ok".into()));
 }
+
+#[tokio::test]
+async fn table_names_that_sync_peers_reject_fail_at_create() {
+    let database = Database::in_memory();
+    let error = database
+        .client()
+        .execute_sql(
+            &format!("CREATE TABLE \"{}\" (id UUID PRIMARY KEY)", "t".repeat(256)),
+            None,
+        )
+        .await
+        .expect_err("long table name rejected");
+    assert_eq!(error.kind, ErrorKind::LimitExceeded);
+}

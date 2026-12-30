@@ -44,12 +44,12 @@ use crate::{
     kernel::{Kernel, ReadTransaction, WriteTransaction},
     schema::{
         CatalogSnapshot, ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE,
-        ENGINE_TABLE_FIELDS_STORAGE, ENGINE_TABLES_STORAGE, IndexRow, TableFieldRow, TableRow,
-        cached_table_schema, catalog_table_for_storage, column_id, columns as schema_columns,
-        drop_inactive_index_storage, ensure as ensure_schema, index_schema, index_storage,
-        is_reserved_storage, largest_schema_name_claim, lookup_table_id, lookup_table_id_with_rows,
-        lookup_table_name, table_schema as schema_table_schema, table_schema_with_fields,
-        validate_row_id,
+        ENGINE_TABLE_FIELDS_STORAGE, ENGINE_TABLES_STORAGE, IndexRow, MAX_TABLE_NAME_BYTES,
+        TableFieldRow, TableRow, cached_table_schema, catalog_table_for_storage, column_id,
+        columns as schema_columns, drop_inactive_index_storage, ensure as ensure_schema,
+        index_schema, index_storage, is_reserved_storage, largest_schema_name_claim,
+        lookup_table_id, lookup_table_id_with_rows, lookup_table_name,
+        table_schema as schema_table_schema, table_schema_with_fields, validate_row_id,
     },
 };
 
@@ -917,6 +917,9 @@ where
         ));
     }
     let table = table_schema.name.clone();
+    if table.len() > MAX_TABLE_NAME_BYTES {
+        return Err(EngineError::LimitExceeded);
+    }
     let primary_columns: Vec<_> = table_schema
         .columns
         .iter()

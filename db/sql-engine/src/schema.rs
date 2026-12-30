@@ -42,6 +42,9 @@ pub fn is_reserved_storage(name: &str) -> bool {
     is_local_metadata_storage(name) || catalog_table_for_storage(name).is_some()
 }
 
+/// The longest table name. Sync peers retain one name per exchanged row key.
+pub const MAX_TABLE_NAME_BYTES: usize = 255;
+
 /// Validates RFC `UUIDv7` Logical Row identities.
 ///
 /// # Errors

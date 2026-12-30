@@ -10,7 +10,7 @@ use core::{cmp::Ordering, fmt::Display, mem::take};
 
 use engine::{
     ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE, ENGINE_TABLE_FIELDS_STORAGE,
-    ENGINE_TABLES_STORAGE, RowSyncSummary, Uuid,
+    ENGINE_TABLES_STORAGE, MAX_TABLE_NAME_BYTES, RowSyncSummary, Uuid,
 };
 use platform::MaybeSend;
 use postcard::experimental::serialized_size;
@@ -157,6 +157,14 @@ impl TableDictWriter {
     }
 }
 
+/// Rejects a peer's table name before any row key copies it.
+pub fn validate_table_name(name: &str) -> Result<(), String> {
+    if name.len() > MAX_TABLE_NAME_BYTES {
+        return Err(format!("table name exceeds {MAX_TABLE_NAME_BYTES} bytes"));
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct TableDictReader {
     by_id: BTreeMap<u32, String>,
@@ -166,6 +174,7 @@ pub struct TableDictReader {
 impl TableDictReader {
     pub fn insert_entries(&mut self, entries: Vec<TableDictionaryEntry>) -> Result<(), String> {
         for entry in entries {
+            validate_table_name(&entry.name)?;
             if self.by_id.contains_key(&entry.id) || !self.names.insert(entry.name.clone()) {
                 return Err(format!("duplicate table dictionary entry {}", entry.id));
             }
@@ -189,6 +198,7 @@ impl TableDictReader {
 pub struct ReceiveBudget {
     working_set_bytes: usize,
     max_working_set_bytes: usize,
+    page_key_bytes: usize,
     session_wire_bytes: usize,
     max_session_wire_bytes: usize,
     max_frame_bytes: usize,
@@ -199,6 +209,7 @@ impl ReceiveBudget {
     pub fn new(config: &SessionConfig) -> Self {
         Self {
             working_set_bytes: 0,
+            page_key_bytes: 0,
             max_working_set_bytes: config.max_working_set_bytes,
             session_wire_bytes: 0,
             max_session_wire_bytes: config.max_session_bytes,
@@ -254,6 +265,18 @@ impl ReceiveBudget {
         self.working_set_bytes = self.working_set_bytes.saturating_sub(bytes);
     }
 
+    /// Charges a row key that stays in memory until the page ends.
+    pub fn retain_page_key<E>(&mut self, bytes: usize) -> Result<(), SyncError<E>> {
+        self.charge_working_set(bytes)?;
+        self.page_key_bytes = self.page_key_bytes.saturating_add(bytes);
+        Ok(())
+    }
+
+    pub const fn release_page(&mut self) {
+        self.refund_working_set(self.page_key_bytes);
+        self.page_key_bytes = 0;
+    }
+
     pub fn decode_and_charge<E>(
         &mut self,
         frame: &[u8],
@@ -293,6 +316,12 @@ impl ReceiveBudget {
             }
         }
     }
+}
+
+/// The memory that one retained row key costs.
+#[must_use]
+pub const fn retained_key_bytes(table: &str) -> usize {
+    table.len().saturating_add(size_of::<SyncKey>())
 }
 
 #[must_use]

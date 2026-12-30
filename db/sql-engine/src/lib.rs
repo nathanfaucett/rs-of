@@ -37,7 +37,7 @@ pub use engine::{
 pub use schema::{
     CatalogTable, ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE,
     ENGINE_INITIAL_RESTORE_STORAGE, ENGINE_PUBLISH_RECEIPTS_STORAGE, ENGINE_TABLE_FIELDS_STORAGE,
-    ENGINE_TABLES_STORAGE, active_table_names, catalog_table_for_storage,
+    ENGINE_TABLES_STORAGE, MAX_TABLE_NAME_BYTES, active_table_names, catalog_table_for_storage,
     is_local_metadata_storage, validate_row_id,
 };
 pub use uuid::Uuid;

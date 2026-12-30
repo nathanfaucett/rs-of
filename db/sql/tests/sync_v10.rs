@@ -720,3 +720,124 @@ async fn database_over_64_mib_cold_restores_across_resumed_sessions() {
         .expect("count restored rows");
     assert_eq!(rows[0].rows.len(), 24);
 }
+
+#[tokio::test]
+async fn selected_rows_larger_than_a_page_on_one_side_only_converge() {
+    let left_dir = tempfile::tempdir().expect("left dir");
+    let right_dir = tempfile::tempdir().expect("right dir");
+    let left = Database::open(left_dir.path().join("left.redb")).expect("left");
+    let right = Database::open(right_dir.path().join("right.redb")).expect("right");
+    let _ = seed_rows(&left, 1, 16).await;
+    let cfg = SessionConfig {
+        max_page_bytes: 4 * 1024,
+        ..SessionConfig::default()
+    };
+    exchange_pair(&left, left_dir.path(), &right, right_dir.path(), &cfg).await;
+
+    let mut rows = Vec::new();
+    for i in 0..5 {
+        let res = left
+            .client()
+            .execute_sql(
+                &format!(
+                    "INSERT INTO items (body, rev) VALUES ('{}', 1) RETURNING id",
+                    ascii_payload(&format!("big-{i}"), 4 * 1024)
+                ),
+                None,
+            )
+            .await
+            .expect("insert");
+        let Value::Uuid(row) = res[0].rows[0].values[0] else {
+            panic!("expected UUID id");
+        };
+        rows.push(SyncKey::Row {
+            table: "items".into(),
+            row,
+        });
+    }
+
+    let (mut ltx, _, mut rtx, _) = MeasuredTransport::pair(left_dir.path(), right_dir.path());
+    let (lres, rres) = timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            left.history_session().exchange_selected(
+                &mut ltx,
+                &cfg,
+                SyncRole::Initiator,
+                SyncSelection::Selected {
+                    tables: Vec::new(),
+                    rows,
+                },
+                || ready(Ok(()))
+            ),
+            right.history_session().exchange_selected(
+                &mut rtx,
+                &cfg,
+                SyncRole::Responder,
+                SyncSelection::Selected {
+                    tables: Vec::new(),
+                    rows: Vec::new(),
+                },
+                || ready(Ok(()))
+            ),
+        )
+    })
+    .await
+    .expect("selected exchange finishes");
+    assert!(lres.expect("left selected").completed);
+    assert!(rres.expect("right selected").completed);
+    assert_eq!(
+        left.history_revision().await.expect("left rev"),
+        right.history_revision().await.expect("right rev")
+    );
+}
+
+#[tokio::test]
+async fn resumed_exchange_compares_every_row_when_one_side_lost_its_checkpoint() {
+    let left_dir = tempfile::tempdir().expect("left dir");
+    let right_dir = tempfile::tempdir().expect("right dir");
+    let left = Database::open(left_dir.path().join("left.redb")).expect("left");
+    let right = Database::open(right_dir.path().join("right.redb")).expect("right");
+    let ids = seed_rows(&left, 8, 16).await;
+    let cfg = SessionConfig::default();
+    exchange_pair(&left, left_dir.path(), &right, right_dir.path(), &cfg).await;
+    right
+        .client()
+        .execute_sql(
+            "UPDATE items SET rev = 7 WHERE id = $1",
+            Some(&uuid_param(ids[0])),
+        )
+        .await
+        .expect("edit before the cursor");
+
+    let mut left_cursor = RangeCursor::new("db", "right", "all");
+    left_cursor.next_after = Some(SyncKey::Row {
+        table: "items".into(),
+        row: ids[6],
+    });
+    let mut right_cursor = RangeCursor::new("db", "left", "all");
+    let (mut ltx, _, mut rtx, _) = MeasuredTransport::pair(left_dir.path(), right_dir.path());
+    let (lres, rres) = tokio::join!(
+        left.history_session().exchange_resumable(
+            &mut ltx,
+            &cfg,
+            SyncRole::Initiator,
+            SyncSelection::All,
+            &mut left_cursor,
+            || ready(Ok(())),
+        ),
+        right.history_session().exchange_resumable(
+            &mut rtx,
+            &cfg,
+            SyncRole::Responder,
+            SyncSelection::All,
+            &mut right_cursor,
+            || ready(Ok(())),
+        ),
+    );
+    assert!(lres.expect("left resume").completed);
+    assert!(rres.expect("right resume").completed);
+    assert_eq!(
+        left.history_revision().await.expect("left rev"),
+        right.history_revision().await.expect("right rev")
+    );
+}
