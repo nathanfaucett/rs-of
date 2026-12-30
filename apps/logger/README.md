@@ -1,5 +1,28 @@
 # Logger
 
+Use Logger to record personal Logs and images offline.
+
+## Create a Diary Entry
+
+Install the [development tools and workspace dependencies](../../README.md#development). Run these commands from the repository root:
+
+```sh
+pnpm frontend:prepare
+pnpm --filter @ofsdk/logger dev
+```
+
+Open the URL that Portless prints in a disposable browser profile. Select **New Log**, then **Diary**. Select **Add Entry**, enter a test note, and select **Save Entry**. Reload the same URL and open Diary. The Entry remains in the history. This task needs no account.
+
+Use the production build for offline reload checks. With Playwright Chromium installed, run `pnpm --filter @ofsdk/logger test:offline` from the repository root. Run `pnpm --filter @ofsdk/logger test:sync` for the Unified backend scenarios, including image sync. Stop the development server with Ctrl+C.
+
+## Restore an Entry with an image
+
+Use the [local Installation setup](../../README.md#local-backend). Open **Settings** in Logger, set the **Node URL** to your ready Unified Node, and sign in. Create a **Meals** Log for this check. Open **Add Entry**, select **Add image**, choose a disposable image, and save. Wait for **Synced**.
+
+In a clean browser profile, open the same Logger URL and sign in to the same Node and account. Open the Log and check that the Entry and its image appear. Keep the original profile until you confirm both. Logger stores records in SQL and image bytes in a File System Resource.
+
+## Logs and Entries
+
 Logger is an offline-first personal log for Diary, Meals, Walks, Kick Counts, Bowel Movements, and Sick Tracker. Create a Log without signing in, then add timestamped Entries, images, and Summaries. History can group records by day, week, or month without changing them. Each group shows its images in a grid, with the time and other Entry values below the images; an image with no other caption keeps the Entry's notes, and an Entry without notes shows no notes block; the ungrouped list keeps one card per Entry. Summaries and Entries without images stay in rows. Select an image or Entry to open its details, where you can edit or delete it. Select a Summary to view, edit, or delete it. Every Entry row and image tile also has its own **Delete entry** action. Each group header has **Add Summary**; the new Summary starts at the first instant of that group.
 
 **Sick Tracker** opens a Patient configuration and Field preview. Baby, Child, and Adult create Logs named **Sick Baby**, **Sick Child**, and **Sick Adult**. Templates without configuration still create immediately.
@@ -15,8 +38,6 @@ Logger keeps new image bytes and checks their references and local revisions
 before it confirms the save.
 
 A time-label field names each Entry from its time, so a meal reads as Breakfast, Lunch, Dinner, and such. You set the labels and their local start times in **Log Settings**. The Entry shows the label of the latest slot that starts at or before its time, in the Log's time zone; a time before the first slot uses the last label. The label is never stored, so correcting the Entry time renames the Entry. Meals starts with Breakfast, Snack (am), Lunch, Snack (pm), Dinner, Snack (evening), and Late night, so a late-night snack and one taken after midnight both read as Late night.
-
-Run `pnpm frontend:prepare` from the repository root, then `pnpm --filter @ofsdk/logger dev`. Open the URL that Portless prints. Use `pnpm --filter @ofsdk/logger test:offline` to check the production build and offline workflows in Chromium.
 
 Open tabs update records from the same workspace while offline. One tab at a
 time owns the workspace's image storage. If another tab owns it, you can still

@@ -4,6 +4,30 @@ WebSocket transport for Storage SQL v9. This package does not open a local
 `Database` or implement the SQL exchange. Apps with an already-open database
 can use the [Application SDK attachment](../sdk/README.md#named-sql-sync) instead.
 
+## Open a pull session
+
+This is a private workspace package. Build it from the repository root with `pnpm --filter @ofsdk/storage-sync-client build`. Use the Storage base and an authorized token provider for a disposable SQL Resource. Supply its complete store identity.
+
+```ts
+import { SyncClient, type StoreIdentity } from "@ofsdk/storage-sync-client";
+
+export async function checkPull(
+  storageApiUrl: string,
+  tokenProvider: () => Promise<string>,
+  identity: StoreIdentity
+) {
+  const client = new SyncClient({ storageApiUrl, tokenProvider });
+  const session = await client.attach({ identity, direction: "Pull" });
+  try {
+    console.log(session.result.status); // "attached" after Storage accepts
+  } finally {
+    session.close();
+  }
+}
+```
+
+This checks admission only. A replica needs a SQL history exchange to receive rows.
+
 ## Sessions
 
 Construct `SyncClient` with the full HTTP(S) Storage API prefix and a token

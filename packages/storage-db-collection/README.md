@@ -2,6 +2,8 @@
 
 Framework-independent, eager filesystem collections with optimistic single-record CRUD for TanStack DB. Storage remains authoritative for persistence and authorization. This package has no Svelte, environment, OAuth Client ID, or Secret schema dependency.
 
+Build with `pnpm frontend:prepare` from the repository root. In an authenticated workspace consumer, supply the local Installation service bases, OAuth Client ID, and current User token callback. Use a disposable filesystem and one record accepted by the application schema. The insert resolves after persistence, and the update and delete use the same key.
+
 ```ts
 import { StorageClient } from "@ofsdk/storage-client";
 import { createStorageCollection } from "@ofsdk/storage-db-collection";

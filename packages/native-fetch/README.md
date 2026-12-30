@@ -1,8 +1,48 @@
 # @ofsdk/native-fetch
 
-Bridge HTTP-style requests between a web app and a native application using custom URL schemes (for example `app://`, `app://`).
+Bridge HTTP-style requests between a web app and a native application using custom URL schemes.
+
+Use the built workspace package from this checkout.
 
 The browser cannot call custom protocol URLs with `fetch()`. This package defines a small callback protocol: the web page encodes the desired request in a deep link, the native app performs the work, then opens an HTTP(S) callback URL that returns the response to the waiting page.
+
+## TypeScript / browser usage
+
+From the repository root, run `pnpm --filter @ofsdk/native-fetch build`. Use a local native handler registered for the scheme and a browser callback on the caller’s origin. Management provides a [callback route](../../apps/management/src/routes/native-callback/+page.svelte).
+
+### Initiating a request from the web app
+
+```typescript
+import { createNativeFetch } from "@ofsdk/native-fetch";
+
+const nativeFetch = createNativeFetch("app://app");
+const response = await nativeFetch("/config", {
+  method: "GET",
+  headers: { accept: "application/json" },
+  timeout: 30_000,
+  callbackUrl: `${window.location.origin}/native-callback`,
+});
+
+const config = await response.json(); // The JSON returned by the native handler.
+```
+
+The fetch function requires `window` and `BroadcastChannel`. A matched response or the configured timeout closes the response listener.
+
+### Callback route (SvelteKit example)
+
+```svelte
+<script lang="ts">
+    import { onMount } from "svelte";
+    import { page } from "$app/state";
+    import { handleNativeFetchCallback } from "@ofsdk/native-fetch";
+
+    onMount(() => {
+        handleNativeFetchCallback(page.url.searchParams);
+    });
+</script>
+
+<p>Returning to app…</p>
+```
 
 ## Protocol overview
 
@@ -12,7 +52,7 @@ sequenceDiagram
     participant Native as Native app
     participant Callback as /native-callback page
 
-    Web->>Web: nativeFetch("app://app/config")
+    Web->>Web: nativeFetch("/config")
     Web->>Native: Open deep link with ?native={request}
     Native->>Native: Parse request, run handler
     Native->>Callback: Open callbackUrl?native={response}
@@ -22,7 +62,7 @@ sequenceDiagram
 
 ### Step 1 — Web initiates request
 
-The web client calls `nativeFetch(url, init?)`. The library:
+Create a fetch function with `createNativeFetch(nativeUri)`. Call it with the request URL and options. The library:
 
 1. Generates a random `state` token for correlation.
 2. Builds a **native request** object (see [Native request](#native-request)).
@@ -33,14 +73,14 @@ The web client calls `nativeFetch(url, init?)`. The library:
 Example deep link opened by the browser:
 
 ```text
-app://app/config?native=%7B%22url%22%3A%22storage%3A%2F%2Fapp%2Fconfig%22%2C...%7D
+app://app/config?native=%7B%22url%22%3A%22https%3A%2F%2Fmy-app.example%2Fconfig%22%2C...%7D
 ```
 
 Decoded `native` query value:
 
 ```json
 {
-  "url": "app://app/config",
+  "url": "https://my-app.example/config",
   "headers": { "accept": "application/json" },
   "method": "GET",
   "body": null,
@@ -90,7 +130,7 @@ Both sides can override the channel name via `channelName` in `NativeFetchInit` 
 
 | Field         | Type                     | Description                                                           |
 | ------------- | ------------------------ | --------------------------------------------------------------------- |
-| `url`         | `string`                 | Absolute URL of the resource (usually the deep link without `native`) |
+| `url`         | `string`                 | Absolute request URL, before mapping to the native handler |
 | `headers`     | `Record<string, string>` | Request headers                                                       |
 | `method`      | `string`                 | HTTP method (default `GET`)                                           |
 | `body`        | `string \| null`         | Request body as UTF-8 text, or `null`                                 |
@@ -108,6 +148,8 @@ Both sides can override the channel name via `channelName` in `NativeFetchInit` 
 | `state`      | `string`                 | Must match the request `state`         |
 
 ## Implementing a native handler (Rust / Tauri example)
+
+This sketch shows the callback format. Supply your own app registration and permitted local routes.
 
 This package does not ship a Rust crate; implement the protocol in your native shell.
 
@@ -175,46 +217,7 @@ Notes for native implementers:
 - On handler failure, still return a native response with `status: 500` and an error message in `body` / `statusText`.
 - For server-rendered callback flows (OAuth-style pages that produce a response after user interaction), the web app can call `handleNativeCallbackRequest()` instead of performing the fetch in native code.
 
-## TypeScript / browser usage
-
-Install:
-
-```bash
-pnpm add @ofsdk/native-fetch
-```
-
-### Initiating a request from the web app
-
-```typescript
-import { nativeFetch } from "@ofsdk/native-fetch";
-
-const response = await nativeFetch("app://app/config", {
-  method: "GET",
-  headers: { accept: "application/json" },
-  timeout: 30_000,
-  callbackUrl: `${window.location.origin}/native-callback`,
-});
-
-const config = await response.json();
-```
-
-`nativeFetch` requires a browser environment (`window`, `BroadcastChannel`).
-
-### Callback route (SvelteKit example)
-
-```svelte
-<script lang="ts">
-    import { onMount } from "svelte";
-    import { page } from "$app/state";
-    import { handleNativeFetchCallback } from "@ofsdk/native-fetch";
-
-    onMount(() => {
-        handleNativeFetchCallback(page.url.searchParams);
-    });
-</script>
-
-<p>Returning to app…</p>
-```
+## Additional browser tasks
 
 ### Web app as the handler (deep link opens your site)
 
@@ -250,16 +253,12 @@ const callbackUrl = await handleNativeCallbackRequest(
 ```typescript
 import { isNativeProtocol } from "@ofsdk/native-fetch";
 
-if (isNativeProtocol(new URL(endpoint))) {
-  await nativeFetch(endpoint, init);
-} else {
-  await fetch(endpoint, init);
-}
+console.log(isNativeProtocol(new URL("app://app"))); // true
 ```
 
 ## Node.js
 
-Functions that touch `window` or `BroadcastChannel` (`nativeFetch`, `handleNativeFetchCallback`, `openUrl`) are browser-only.
+Functions that touch `window` or `BroadcastChannel` (the fetch function, `handleNativeFetchCallback`, `openUrl`) are browser-only.
 
 These helpers work in Node and are suitable for unit tests or native-side tooling:
 
@@ -272,13 +271,17 @@ These helpers work in Node and are suitable for unit tests or native-side toolin
 
 | Export                           | Environment | Role                                                  |
 | -------------------------------- | ----------- | ----------------------------------------------------- |
-| `nativeFetch`                    | Browser     | Start request, wait for response                      |
+| `createNativeFetch`              | Browser     | Create a fetch function for the native URL           |
 | `handleNativeFetchCallback`      | Browser     | Callback page → `BroadcastChannel`                    |
 | `handleNativeCallbackRequest`    | Any         | Build callback URL from request JSON                  |
 | `handleNativeCallbackRequestUrl` | Any         | Parse deep link, then build callback URL              |
 | `isNativeProtocol`               | Any         | True for non-http(s) schemes                          |
 | `openUrl`                        | Browser     | Navigate or popup; native schemes use `location.href` |
 | `generateState`                  | Any         | Random correlation token                              |
+
+## Checks
+
+From the repository root run `pnpm --filter @ofsdk/native-fetch check` and `pnpm --filter @ofsdk/native-fetch test`.
 
 ## License
 

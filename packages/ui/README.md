@@ -2,6 +2,22 @@
 
 Shared UI components, design tokens, and base styles for the @ofsdk applications.
 
+Use the built workspace package from this checkout.
+
+## Usage
+
+Run `pnpm --filter @ofsdk/ui build` from the repository root. Render this in a Svelte workspace app to show a primary button. The button owns its component lifecycle.
+
+```svelte
+<script lang="ts">
+  import { Button } from "@ofsdk/ui";
+  import "@ofsdk/ui/tokens.css";
+  import "@ofsdk/ui/base.css";
+</script>
+
+<Button variant="primary">Continue</Button>
+```
+
 ## Components
 
 Presentational (styled markup over the shared tokens):
@@ -37,28 +53,6 @@ Interactive (built on [@ui-sdk/svelte](https://www.npmjs.com/package/@ui-sdk/sve
 
 - `cn(...inputs)` — Minimal class-merge helper (no external dependency)
 - `UiSdk` — Re-export of `@ui-sdk/svelte` for future headless primitives
-
-## Usage
-
-```ts
-import {
-  Alert,
-  Button,
-  Card,
-  Notifications,
-  Checkbox,
-  Dialog,
-  FormField,
-  Input,
-  Page,
-  PageHeader,
-  Select,
-  Textarea,
-  cn,
-} from "@ofsdk/ui";
-import "@ofsdk/ui/tokens.css";
-import "@ofsdk/ui/base.css";
-```
 
 ## UI SDK Integration
 

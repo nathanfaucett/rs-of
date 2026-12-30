@@ -4,7 +4,11 @@ This package provides a lightweight OpenID Connect client with
 support for dynamic client registration and both popup/redirect
 sign‑in flows.
 
+Use the built workspace package from this checkout.
+
 ## Basic usage
+
+Build with `pnpm --filter @ofsdk/oidc-client build` from the repository root. Use a disposable Client with a registered callback URL. Call `signin()` from a user action. Run the callback code on the redirect route. After sign-in, a verified User has a subject. Clear this Client’s local state with `clearStoredTokenResponse()` when you finish the test.
 
 ```ts
 import { OidcClient } from "@ofsdk/oidc-client";
@@ -13,6 +17,7 @@ const client = new OidcClient({
   clientConfig: {
     authority: "https://provider.example.com",
     redirectUri: "https://app.example.com/callback",
+    registration: { redirectUris: ["https://app.example.com/callback"] },
     // optional: clientId may be omitted if the provider supports
     // dynamic registration
     clientId: "myclient",
@@ -23,15 +28,14 @@ client.on("registered", (registration) => {
   console.log("dynamic registration client id", registration.client_id);
 });
 
-// redirect-based sign in
-await client.signin();
+export function signIn() {
+  return client.signin();
+}
 
-// or open a popup
-await client.signin({ popup: true });
-
-// later, after handling the callback, load userinfo explicitly
-const tokenResponse = await client.handleSigninCallback();
-const identity = tokenResponse ? await client.getVerifiedIdentity() : null;
+export async function completeSignIn() {
+  const tokenResponse = await client.handleSigninCallback();
+  return tokenResponse ? client.getVerifiedIdentity() : null;
+}
 ```
 
 ## Project-owned IdP APIs
@@ -69,9 +73,4 @@ Only state-bound authorization-code callbacks are accepted; no-code callbacks re
 
 See the `src` directory for more API details and tests.
 
-## Breaking change
-
-- The `registered` event now emits the full dynamic client registration response object.
-- `setClientId` has been removed from `OidcClient`.
-
-`getVerifiedIdentity()` returns `loginState` for a stored authorization-code session. This is the local PKCE transaction state, paired with the verified token response. It changes for a new sign-in with generated state and survives token refresh. It is not an IdP session identifier or a credential.
+Run `pnpm --filter @ofsdk/oidc-client check` and `pnpm --filter @ofsdk/oidc-client test` from the repository root.

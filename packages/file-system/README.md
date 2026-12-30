@@ -20,16 +20,20 @@ default page size of 256 entries.
 
 ## Usage
 
+Run the [build](#build-and-checks) from the repository root. Use a fresh browser origin with IndexedDB and OPFS.
+
 ```ts
 import { FileSystem } from "@ofsdk/file-system";
 
 const fileSystem = await FileSystem.openLocal("example");
-await fileSystem.createDir("/documents");
-await fileSystem.write("/documents/hello.txt", new TextEncoder().encode("Hello, world!"));
-
-const content = await fileSystem.read("/documents/hello.txt");
-console.log(new TextDecoder().decode(content));
-fileSystem.close();
+try {
+  await fileSystem.createDir("documents");
+  await fileSystem.write("documents/hello.txt", new TextEncoder().encode("Hello, world!"));
+  const content = await fileSystem.read("documents/hello.txt");
+  console.log(new TextDecoder().decode(content)); // Hello, world!
+} finally {
+  fileSystem.close();
+}
 ```
 
 `onMetadataChange(listener)` observes coalesced local metadata changes in this
