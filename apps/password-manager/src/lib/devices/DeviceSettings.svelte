@@ -5,12 +5,14 @@
 	import { application } from "$lib/auth/application.svelte";
 	import { notifications } from "$lib/shared/state/notifications.svelte";
 	import { saveDeviceSettings } from "./vault-binding";
+
+	let { roomScope }: { roomScope: string } = $props();
 </script>
 
 <DeviceSettings
 	settingsPath={resolve("/settings")}
 	mode={application.syncMode}
-	serverSyncNotice={application.isSignedIn ? "Linked and shared vaults can sync both directly and through the Sync Server." : undefined}
+	serverSyncNotice={`${roomScope} Existing Storage sync stays active. The Room exchanges this vault’s encrypted history with approved devices.`}
 	directStatus={application.directStatus}
 	directSession={application.directSession}
 	unifiedOrigin={env["PUBLIC_UNIFIED_ORIGIN"]}

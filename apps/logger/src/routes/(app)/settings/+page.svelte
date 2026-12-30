@@ -47,6 +47,10 @@ async function toggleReminders() {
       {#if application.syncError}
         <Alert tone="warning">{application.syncError}</Alert>
       {/if}
+      {#if application.syncError || application.directStatus === "error" || application.directStatus === "signaling"}
+        <p>Keep editing locally. Check your connection, then retry.</p>
+        <Button variant="secondary" onclick={application.retryRoom}>Retry sync</Button>
+      {/if}
     </SyncServerSettings>
 
     <Card title="Notifications" description="Control reminders for every log in this browser. Set each log’s schedule in its own settings.">
