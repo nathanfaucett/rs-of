@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { ArrowLeftRight, Download, KeyRound, Lock, Settings, Trash2, Upload, Vault, Wrench } from "@lucide/svelte";
+	import { ArrowLeftRight, Download, KeyRound, Lock, Settings, Trash2, Upload, Wrench } from "@lucide/svelte";
 	import { Button, Sidebar, type SidebarItem } from "@ofsdk/ui";
 	import type { Snippet } from "svelte";
 	import { onMount } from "svelte";
@@ -24,7 +24,7 @@
 	}
 
 	const items = $derived<SidebarItem[]>([
-		{ href: resolve("/vault"), label: "Vault", icon: Vault, active: active(resolve("/vault")) },
+		{ href: resolve("/vault"), label: "Vault", icon: Lock, active: active(resolve("/vault")) },
 		{
 			label: "Tools",
 			icon: Wrench,
@@ -46,7 +46,7 @@
 		class="flex min-w-0 items-center gap-3 rounded-lg focus-visible:outline-2 focus-visible:outline-ring"
 	>
 		<span class="grid size-9 shrink-0 place-items-center rounded-lg bg-primary text-primary-foreground"
-			><Vault class="size-5" aria-hidden="true" /></span
+			><Lock class="size-5" aria-hidden="true" /></span
 		>
 		<span data-rail-text class="min-w-0">
 			<span class="block truncate font-semibold">Password Manager</span>
