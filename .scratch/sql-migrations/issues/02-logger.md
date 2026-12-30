@@ -16,6 +16,7 @@ Logger creates its database from a SQL file.
 
 - [ ] `apps/logger/src/lib/store/migrations/0001_create_logger.sql` replaces `LOGGER_SCHEMA`. It does not use `IF NOT EXISTS`.
 - [ ] `LoggerStore.open` calls `client.migrate`. The reference database in `validateLoggerDatabase` uses the same files.
+- [ ] Stage validation calls `client.migrate` on the private stage. A stage with different SQL for one version fails.
 - [ ] `loggerHistoryRecords` lists `_ofdb_migrations` like its other tables.
 - [ ] Unit tests, including sync between two independently created databases, build, type check, lint, `test:offline`, and `test:devices` pass. Run `test:sync` and report its [known failures](../../documentation-findings/issues/01-logger-sync-tests.md) separately.
 - [ ] `docs/persistence-sync.md` describes the new startup.

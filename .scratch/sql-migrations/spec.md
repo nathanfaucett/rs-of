@@ -33,7 +33,7 @@ client.migrate(&ofdb_sql::migrations!["migrations/0001_create_entries.sql"]?).aw
 - TypeScript accepts a map from path to SQL. This is the type of the Vite glob, but the package does not depend on Vite. Rust uses a `macro_rules!` list over `include_str!`.
 - `client.migrate` keeps its current behavior. Add `transaction.migrate`, which runs the same code in the caller's transaction. Password Manager needs it to commit its schema and first record together.
 - `_ofdb_migrations` is an ordinary table. Sync must not have code for it. `stage_history` has such code today; ticket 04 deletes it.
-- Two databases can run the same file before they first merge. The merged table then has two equal rows for one version. The runner reads equal rows as one, so no sync code has to remove them. Rows with the same version and different SQL still fail in the runner.
+- Two databases can run the same file before they first merge. The merged table then has two equal rows for one version. The runner reads equal rows as one, so no sync code has to remove them. Ticket 04 makes this change. Rows with the same version and different SQL still fail in the runner.
 - The existing rule applies: an application lists every synchronized table in its history records, so it lists this one too.
 - Applications add no schema state checks. `migrate` already rejects history that does not match the files.
 - Keep one file for each application schema and edit it in place until the first release. Reset local development data and its Storage copies after a change.
