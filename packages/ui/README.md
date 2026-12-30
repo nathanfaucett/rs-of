@@ -15,14 +15,16 @@ Presentational (styled markup over the shared tokens):
 Composite (application workflows with one shared implementation):
 
 - **DeviceSettings** — Shared Room setup, invitation and key approval, and device status. Apps supply the Room binding and run sync automatically. If the configured signaling server is missing or does not answer, Advanced connection settings opens. Starting direct sync requires a working signaling URL, but an invitation can supply its own. The form checks the signaling server before saving its base URL; the client adds the WebSocket path. Include the service mount path for Unified (`/signaling`), but not the WebSocket endpoint suffix. `unifiedSignalingUrl(origin)` suggests a base URL only when the build configures a Node origin.
+- **SyncStatus** — Use compact indicators in navigation. Settings shows both channel labels and any app-supplied progress for records and images. A completed exchange does not confirm that every Device has the current data.
+- **SigninCallback** — Shows sign-in progress, failure, and retry. Apps handle credentials and redirects. Only local-first apps supply a link back to local work.
 - **SyncServerSettings** — Shared sign-in, sign-out, and Node URL settings. If the configured Node fails discovery or its service health checks, Advanced server settings opens and sign-in stays disabled until the user saves a working URL. Local use stays available.
 
 Interactive (built on [@ui-sdk/svelte](https://www.npmjs.com/package/@ui-sdk/svelte) primitives, so keyboard, focus, and ARIA behavior come from the SDK):
 
 - **Button** — `variant` (primary, secondary, ghost, danger, warning), `size` (sm, md, lg, icon), `type` (including `submit`), async `onclick` pending state, `bind:element` for focus management
 - **Checkbox** / **CheckboxGroup** — `bind:checked` / `bind:value` for single and grouped checkboxes
-- **Dialog** — Modal dialog with `bind:this` + `.show()` / `.close()`
-- **Field** — Label, description, validation issues, and required marker on the SDK field primitive (the control's `id`, `aria-labelledby`, `aria-describedby`, and `aria-invalid` are wired by the SDK)
+- **Dialog** — Keeps the title and close button visible while long content scrolls within the viewport.
+- **FormField** — Associates a control or group with its label, help, and validation errors. Pass the provided control attributes to a single input. For a group, give each option a distinct label and ID. Apps validate the form and use `focusFirstInvalid` to move focus after validation.
 - **Input** / **Textarea** / **Select** — Form controls with `bind:value`, `disabled`, `readOnly`, `required`
 - **Label** — Standalone label
 
@@ -46,7 +48,7 @@ import {
   Notifications,
   Checkbox,
   Dialog,
-  Field,
+  FormField,
   Input,
   Page,
   PageHeader,
@@ -62,7 +64,7 @@ import "@ofsdk/ui/base.css";
 
 This package builds interactive components on **shadcn's UI SDK** (`@ui-sdk/core` + `@ui-sdk/svelte`):
 
-- **Button, Checkbox, CheckboxGroup, Dialog, Field, Input, Label, Select, Textarea** all wrap SDK primitives and style them with the shared tokens
+- **Button, Checkbox, CheckboxGroup, Dialog, FormField, Input, Label, Select, Textarea** all wrap SDK primitives and style them with the shared tokens
 - New interactive components must use SDK primitives rather than hand-rolled ARIA wiring
 
 > **⚠️ Beta dependency**: The UI SDK is at `0.1.0-beta.24`. Its APIs may change; the dependency is pinned deliberately. Before building new components on it, read the SDK's shipped documentation:
