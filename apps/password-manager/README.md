@@ -232,6 +232,20 @@ The first command starts Vite on loopback port 1420 and opens the development wi
 
 The installed app starts from bundled files. It uses its own WebView storage. It does not import browser vaults. The vault format, public APIs, and sync protocols stay the same. Desktop builds are experimental. Sign-in and sync require separate qualification for each WebView origin.
 
+## Android debug APK
+
+Prepare the frontend as above. Install JDK 21, Android SDK Platform 36, Build Tools 36, Platform Tools, and the NDK. Set `JAVA_HOME` and `ANDROID_HOME` to the JDK and SDK directories. Start an x86_64 emulator. Run from the repository root.
+
+```sh
+export NDK_HOME="$ANDROID_HOME/ndk/29.0.13599879"
+rustup target add x86_64-linux-android
+cd apps/password-manager
+pnpm exec tauri android build --debug --apk --target x86_64
+"$ANDROID_HOME/platform-tools/adb" install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+```
+
+For an ARM64 phone, use `aarch64-linux-android` and `--target aarch64`. Open **Password Manager** from the launcher. The APK includes the static app and uses private WebView storage. It does not need a development server. Use test data only. Android support is experimental.
+
 ## Chrome extension
 
 Create a master password in the popup on first use. After setup or unlock, choose a vault or create one with a name. The popup and full extension tab use the same worker unlock session.
