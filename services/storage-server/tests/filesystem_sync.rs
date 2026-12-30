@@ -2,9 +2,10 @@
 
 use std::{
     env, fs,
+    mem::replace,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex as StdMutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -16,8 +17,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use file_system::{
-    Error, FILESYSTEM_SYNC_PROTOCOL_VERSION, FileResponse, FileSystem, FileSystemId,
-    OperationControl, OrderedFrames, Residency, exchange_ordered_metadata,
+    Error, FileResponse, FileSystem, FileSystemId, OperationControl, OrderedFrames, Residency,
     exchange_ordered_metadata_selected, fetch_ordered_file, serve_ordered_file,
 };
 use futures::{SinkExt as _, StreamExt as _};
@@ -35,6 +35,7 @@ use of_model::{
     id::Id,
     idp::contract::introspection_response::IntrospectionResponse,
 };
+use ofdb_kv::history::{Message as KvMessage, decode_frame, encode_frame};
 use ofdb_kv::{SyncConfig, SyncRole};
 use serde_json::Value;
 use storage_server::{IdpClient, IdpIntrospectionError, RouterState, resource_router};
@@ -43,7 +44,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::Mutex,
     task::JoinHandle,
-    time::{advance, pause, resume, timeout},
+    time::{advance, pause, resume, sleep, timeout},
 };
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -389,18 +390,46 @@ async fn full_replica(root: PathBuf) -> FileSystem<String> {
 
 async fn exchange_metadata(fs: &FileSystem<String>, url: &str, peer: &str) {
     let frames = ClientFrames::connect(&format!("{url}&mode=metadata")).await;
-    Box::pin(exchange_ordered_metadata(
+    Box::pin(exchange_ordered_metadata_selected(
         fs,
         peer.to_owned(),
         frames.clone(),
         allow_all(),
         ofdb_kv::SyncRole::Initiator,
         ofdb_kv::SyncConfig::default(),
+        None,
     ))
     .await
     .expect("metadata exchange");
     let receipt = frames.receive(36).await.expect("metadata receipt");
     receipt_uuid(&receipt);
+}
+
+#[derive(Clone)]
+struct MetadataTrace {
+    frames: ClientFrames,
+    received: Arc<StdMutex<Vec<KvMessage>>>,
+}
+
+impl OrderedFrames for MetadataTrace {
+    async fn send(&self, frame: Vec<u8>) -> Result<(), Error> {
+        self.frames.send(frame).await
+    }
+
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, Error> {
+        let frame = self.frames.receive(max_bytes).await?;
+        if let Ok(message) = decode_frame::<Error>(&frame, SyncConfig::default()) {
+            self.received
+                .lock()
+                .expect("metadata trace lock")
+                .push(message);
+        }
+        Ok(frame)
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        self.frames.check()
+    }
 }
 
 #[tokio::test]
@@ -419,18 +448,24 @@ async fn filesystem_metadata_checkpoint_reconciles_only_pending_keys() {
     }
     let mut changes = source.content_changes().await.expect("open checkpoint");
     let mut checkpoint = String::new();
-    for round in 0..3 {
-        if round == 2 {
+    let mut consumed = String::new();
+    for round in 0..5 {
+        if round == 3 {
             native
                 .write("pictures/0", b"remote edit")
                 .await
                 .expect("edit remote file");
         }
-        let frames = ClientFrames::connect(&format!("{url}{checkpoint}")).await;
+        let token = if round == 4 { &consumed } else { &checkpoint };
+        let frames = ClientFrames::connect(&format!("{url}{token}")).await;
+        let trace = MetadataTrace {
+            frames: frames.clone(),
+            received: Arc::default(),
+        };
         Box::pin(exchange_ordered_metadata_selected(
             &source,
             fixture.endpoint.to_string(),
-            frames.clone(),
+            trace.clone(),
             allow_all(),
             SyncRole::Initiator,
             SyncConfig::default(),
@@ -440,7 +475,25 @@ async fn filesystem_metadata_checkpoint_reconciles_only_pending_keys() {
         .expect("metadata exchange");
         let receipt = frames.receive(36).await.expect("metadata receipt");
         let next = receipt_uuid(&receipt);
-        checkpoint = format!("&checkpoint={next}");
+        consumed = replace(&mut checkpoint, format!("&checkpoint={next}"));
+        let received = trace.received.lock().expect("metadata trace lock");
+        assert!(matches!(
+            received.first(),
+            Some(KvMessage::Selection { all, .. }) if *all == (round == 0 || round == 4)
+        ));
+        if round == 2 || round == 3 {
+            let keys: Vec<_> = received
+                .iter()
+                .flat_map(|message| match message {
+                    KvMessage::Keys { keys, .. } => keys.as_slice(),
+                    _ => &[],
+                })
+                .map(String::as_str)
+                .collect();
+            let expected: &[&str] = if round == 2 { &[] } else { &["pictures/0"] };
+            assert_eq!(keys, expected);
+        }
+        drop(received);
     }
     assert_eq!(
         source
@@ -604,8 +657,16 @@ async fn websocket_metadata_deadline_closes_a_stalled_exchange() {
         "{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata"
     ))
     .await;
-    let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 5];
-    client.send(hello.to_vec()).await.expect("send hello");
+    let config = ofdb_kv::SyncConfig::default();
+    let hello = encode_frame(
+        &KvMessage::Selection {
+            all: true,
+            limits: config,
+        },
+        config,
+    )
+    .expect("encode selection");
+    client.send(hello.clone()).await.expect("send hello");
     assert_eq!(
         client.receive(hello.len()).await.expect("server hello"),
         hello
@@ -625,6 +686,35 @@ async fn websocket_metadata_deadline_closes_a_stalled_exchange() {
 }
 
 #[tokio::test]
+async fn websocket_reports_malformed_and_oversized_metadata_frames() {
+    let fixture = Fixture::new();
+    let id = fixture.ensure_pictures().await;
+    let (base, server) = fixture.websocket_server().await;
+    let url = format!("{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata");
+    for (frame, expected) in [
+        (
+            Message::Text("not a binary frame".into()),
+            CloseCode::Protocol,
+        ),
+        (
+            Message::Binary(vec![0; file_system::MAX_FILESYSTEM_SYNC_FRAME_SIZE + 1].into()),
+            CloseCode::Size,
+        ),
+    ] {
+        let client = ClientFrames::connect(&url).await;
+        client.0.lock().await.send(frame).await.expect("send frame");
+        let message = timeout(Duration::from_secs(5), client.next_message())
+            .await
+            .expect("close deadline");
+        assert!(
+            matches!(message, Some(Ok(Message::Close(Some(ref frame)))) if frame.code == expected),
+            "expected {expected:?}, got {message:?}"
+        );
+    }
+    server.abort();
+}
+
+#[tokio::test]
 async fn websocket_rechecks_token_after_waiting_for_metadata() {
     let fixture = Fixture::new();
     let id = fixture.ensure_pictures().await;
@@ -633,16 +723,33 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
         "{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata"
     ))
     .await;
-    // A filesystem frame wrapping a KV v5 Hello, followed by a broad Selection.
-    let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 5];
-    client.send(hello.to_vec()).await.expect("send hello");
+    // Revoke the member after scope selection and before discovery.
+    let config = ofdb_kv::SyncConfig::default();
+    let hello = encode_frame(
+        &KvMessage::Selection {
+            all: true,
+            limits: config,
+        },
+        config,
+    )
+    .expect("encode selection");
+    client.send(hello.clone()).await.expect("send hello");
     assert_eq!(
         client.receive(hello.len()).await.expect("server hello"),
         hello
     );
     fixture.owner_allowed.store(false, Ordering::SeqCst);
     client
-        .send(vec![FILESYSTEM_SYNC_PROTOCOL_VERSION, 1, 0])
+        .send(
+            encode_frame(
+                &KvMessage::Manifest {
+                    entries: Vec::new(),
+                    more: false,
+                },
+                config,
+            )
+            .expect("encode manifest"),
+        )
         .await
         .expect("send after revocation");
     let message = timeout(Duration::from_secs(5), client.next_message())
@@ -686,13 +793,14 @@ async fn storage_rejects_metadata_with_invalid_provider_identity() {
         let frames = ClientFrames::connect(&url).await;
         let result = timeout(
             Duration::from_secs(10),
-            Box::pin(exchange_ordered_metadata(
+            Box::pin(exchange_ordered_metadata_selected(
                 &source,
                 fixture.endpoint.to_string(),
                 frames,
                 allow_all(),
                 SyncRole::Initiator,
                 SyncConfig::default(),
+                None,
             )),
         )
         .await
@@ -700,5 +808,99 @@ async fn storage_rejects_metadata_with_invalid_provider_identity() {
         assert!(result.is_err());
         assert!(matches!(native.entry("bad").await, Err(Error::NotFound)));
     }
+    server.abort();
+}
+
+/// Loses the connection, without a close handshake, after the frames in `left`.
+#[derive(Clone)]
+struct LostConnection {
+    frames: ClientFrames,
+    left: Arc<StdMutex<usize>>,
+    after_range: bool,
+}
+
+impl OrderedFrames for LostConnection {
+    async fn send(&self, frame: Vec<u8>) -> Result<(), Error> {
+        self.frames.send(frame).await
+    }
+
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, Error> {
+        if *self.left.lock().expect("frame budget") == 0 {
+            return Err(Error::Offline);
+        }
+        let frame = self.frames.receive(max_bytes).await?;
+        let range_done = matches!(
+            decode_frame::<Error>(&frame, SyncConfig::default()),
+            Ok(KvMessage::RangeReceipt(_))
+        );
+        if !self.after_range || range_done {
+            let mut left = self.left.lock().expect("frame budget");
+            *left -= 1;
+        }
+        Ok(frame)
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn websocket_keeps_checkpoint_progress_across_lost_connections() {
+    let fixture = Fixture::new();
+    let id = fixture.ensure_pictures().await;
+    let (base, server) = fixture.websocket_server().await;
+    let url = format!("{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata");
+    let source = full_replica(fixture.root.join("source")).await;
+    let mut changes = source.content_changes().await.expect("open checkpoint");
+    let peer = fixture.endpoint.to_string();
+    macro_rules! exchange {
+        ($url:expr, $frames:expr) => {
+            Box::pin(exchange_ordered_metadata_selected(
+                &source,
+                peer.clone(),
+                $frames,
+                allow_all(),
+                SyncRole::Initiator,
+                SyncConfig::default(),
+                Some(&mut changes),
+            ))
+            .await
+        };
+    }
+    let first = ClientFrames::connect(&url).await;
+    exchange!(url, first.clone()).expect("first exchange");
+    let token = receipt_uuid(&first.receive(36).await.expect("metadata receipt"));
+    drop(first);
+    let url = format!("{url}&checkpoint={token}");
+    // More entries than one 256-entry inventory page, so a broad exchange has ranges.
+    for index in 0..300 {
+        source
+            .create_dir(&format!("offline-{index:03}"))
+            .await
+            .expect("offline entry");
+    }
+    // The first loss leaves a selected exchange. The second follows a completed range.
+    for (left, after_range) in [(1, false), (1, true)] {
+        let lost = LostConnection {
+            frames: ClientFrames::connect(&url).await,
+            left: Arc::new(StdMutex::new(left)),
+            after_range,
+        };
+        exchange!(url, lost).expect_err("connection lost");
+        sleep(Duration::from_millis(500)).await;
+    }
+    let trace = MetadataTrace {
+        frames: ClientFrames::connect(&url).await,
+        received: Arc::default(),
+    };
+    exchange!(url, trace.clone()).expect("resumed exchange");
+    let resumed = trace
+        .received
+        .lock()
+        .expect("metadata trace lock")
+        .iter()
+        .any(|message| matches!(message, KvMessage::Continue { point: Some(_), .. }));
+    assert!(resumed, "Storage keeps its range progress");
     server.abort();
 }

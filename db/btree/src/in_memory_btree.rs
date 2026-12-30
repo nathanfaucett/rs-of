@@ -27,8 +27,8 @@ pub struct InMemoryBTree<K, V> {
 
 #[derive(Debug)]
 struct State<K, V> {
-    entries: BTreeMap<K, V>,
-    revision: Option<u64>,
+    entries: Arc<BTreeMap<K, V>>,
+    revision: u64,
 }
 
 impl<K, V> InMemoryBTree<K, V> {
@@ -39,18 +39,11 @@ impl<K, V> InMemoryBTree<K, V> {
 
     #[must_use]
     pub fn with_map(map: BTreeMap<K, V>) -> Self {
-        Self::with_revision(map, None)
-    }
-
-    /// Creates a tree that rejects writes from transactions opened before a newer write.
-    #[must_use]
-    pub fn with_conflict_detection() -> Self {
-        Self::with_revision(BTreeMap::new(), Some(0))
-    }
-
-    fn with_revision(entries: BTreeMap<K, V>, revision: Option<u64>) -> Self {
         Self {
-            inner: Arc::new(RwLock::new(State { entries, revision })),
+            inner: Arc::new(RwLock::new(State {
+                entries: Arc::new(map),
+                revision: 0,
+            })),
         }
     }
 }
@@ -275,7 +268,8 @@ where
 #[derive(Debug)]
 pub struct InMemoryBTreeTransaction<K, V> {
     inner: Arc<RwLock<State<K, V>>>,
-    revision: Option<u64>,
+    revision: u64,
+    base: Arc<BTreeMap<K, V>>,
     patch: InMemoryTransactionPatch<K, V>,
 }
 
@@ -284,8 +278,8 @@ where
     K: BTreeKey + Clone + MaybeSend + MaybeSync,
     V: BTreeValue + Clone + MaybeSend + MaybeSync,
 {
-    async fn get(&self, key: &K) -> BTreeResult<Option<V>> {
-        Ok(self.patch.get(&self.inner.read().await.entries, key))
+    fn get(&self, key: &K) -> impl Future<Output = BTreeResult<Option<V>>> {
+        ready(Ok(self.patch.get(&self.base, key)))
     }
 
     fn range<R>(&self, range: R) -> impl Stream<Item = BTreeResult<(K, V)>> + MaybeSend
@@ -293,7 +287,7 @@ where
         R: RangeBounds<K> + MaybeSend,
     {
         stream!({
-            let merged = self.patch.range(&self.inner.read().await.entries, range);
+            let merged = self.patch.range(&self.base, range);
 
             for (key, value) in merged {
                 yield Ok((key, value));
@@ -315,24 +309,24 @@ where
         ready(Ok(()))
     }
 
-    async fn update<F>(&mut self, key: K, update_fn: F) -> BTreeResult<Option<()>>
+    fn update<F>(&mut self, key: K, update_fn: F) -> impl Future<Output = BTreeResult<Option<()>>>
     where
-        K: Ord,
         F: FnOnce(&mut V) -> BTreeResult<()>,
     {
-        let value = self.patch.get(&self.inner.read().await.entries, &key);
-        if let Some(value) = value {
-            let mut value_clone = value;
-            update_fn(&mut value_clone)?;
-            self.patch.insert(key.clone(), value_clone);
-            Ok(Some(()))
-        } else {
-            Ok(None)
-        }
+        ready(
+            self.patch
+                .get(&self.base, &key)
+                .map(|mut value| {
+                    update_fn(&mut value)?;
+                    self.patch.insert(key, value);
+                    Ok(())
+                })
+                .transpose(),
+        )
     }
 
-    async fn remove(&mut self, key: &K) -> BTreeResult<Option<V>> {
-        Ok(self.patch.remove(&self.inner.read().await.entries, key))
+    fn remove(&mut self, key: &K) -> impl Future<Output = BTreeResult<Option<V>>> {
+        ready(Ok(self.patch.remove(&self.base, key)))
     }
 
     fn remove_range<R>(&mut self, range: R) -> impl Stream<Item = BTreeResult<(K, V)>> + MaybeSend
@@ -340,10 +334,10 @@ where
         R: RangeBounds<K> + MaybeSend,
     {
         stream!({
-            let merged = self.patch.range(&self.inner.read().await.entries, range);
+            let merged = self.patch.range(&self.base, range);
 
             for (key, value) in merged {
-                self.patch.remove(&self.inner.read().await.entries, &key);
+                self.patch.remove(&self.base, &key);
                 yield Ok((key, value));
             }
         })
@@ -353,19 +347,19 @@ where
         let Self {
             inner,
             revision,
+            base,
             patch,
         } = self;
         if patch.inner.is_empty() {
             return Ok(());
         }
+        drop(base);
         let mut state = inner.write().await;
         if state.revision != revision {
             return Err(BTreeError::Conflict);
         }
-        if let Some(revision) = revision {
-            state.revision = Some(revision.checked_add(1).ok_or(BTreeError::Conflict)?);
-        }
-        patch.commit(&mut state.entries);
+        state.revision = revision.checked_add(1).ok_or(BTreeError::Conflict)?;
+        patch.commit(Arc::make_mut(&mut state.entries));
         drop(state);
         Ok(())
     }
@@ -382,13 +376,41 @@ where
 {
     type Transaction = InMemoryBTreeTransaction<K, V>;
 
+    async fn read_snapshot(&self) -> BTreeResult<impl BTreeRead<K, V>> {
+        Ok(MemorySnapshot(Arc::clone(&self.inner.read().await.entries)))
+    }
+
     async fn transaction(&self) -> BTreeResult<Self::Transaction> {
-        let revision = self.inner.read().await.revision;
+        let state = self.inner.read().await;
         Ok(InMemoryBTreeTransaction {
             inner: Arc::clone(&self.inner),
-            revision,
+            revision: state.revision,
+            base: Arc::clone(&state.entries),
             patch: InMemoryTransactionPatch::default(),
         })
+    }
+}
+
+struct MemorySnapshot<K, V>(Arc<BTreeMap<K, V>>);
+
+impl<K, V> BTreeRead<K, V> for MemorySnapshot<K, V>
+where
+    K: BTreeKey + Clone + MaybeSend + MaybeSync,
+    V: BTreeValue + Clone + MaybeSend + MaybeSync,
+{
+    fn get(&self, key: &K) -> impl Future<Output = BTreeResult<Option<V>>> {
+        ready(Ok(self.0.get(key).cloned()))
+    }
+
+    fn range<R>(&self, range: R) -> impl Stream<Item = BTreeResult<(K, V)>> + MaybeSend
+    where
+        R: RangeBounds<K> + MaybeSend,
+    {
+        stream! {
+            for (key, value) in self.0.range(range) {
+                yield Ok((key.clone(), value.clone()));
+            }
+        }
     }
 }
 

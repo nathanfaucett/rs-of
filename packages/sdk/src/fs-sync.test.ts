@@ -1,5 +1,5 @@
 import type { FileSystem, SyncTransport } from "@ofsdk/file-system";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { type FileSystemPeer, type FileSystemSyncStatus, watchFileSystemSync } from "./fs-sync.js";
 import type { PeerConnection } from "./peer-frames.js";
 
@@ -323,6 +323,122 @@ describe("watchFileSystemSync", () => {
     await closing;
     expect(connections).toBe(1);
     expect(await fs.read("/local.txt")).toEqual(new Uint8Array([1]));
+  });
+
+  it("retries a closed transport while the peer is still approved", async () => {
+    const fs = new FakeFileSystem();
+    let connections = 0;
+    const cursors = vi.spyOn(fs, "openContentCursor");
+    fs.exchangeMetadata = async (_peer, frames) => {
+      if (connections === 1) {
+        (frames as PeerConnection).close();
+        throw Object.assign(new Error("cannot apply"), { kind: "rejected" });
+      }
+      throw Object.assign(new Error("metadata capacity"), { kind: "limit-exceeded" });
+    };
+
+    vi.useFakeTimers();
+    const watcher = watchFileSystemSync(
+      fs as unknown as FileSystem,
+      {
+        peers: () => ["remote"],
+        async connect() {
+          connections++;
+          return loopbackPair()[0];
+        },
+      },
+      { store: "test-store", signal: new AbortController().signal, onStatus() {} }
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(connections).toBe(2);
+      expect(cursors).toHaveBeenCalledTimes(1);
+      await fs.write("/local.txt", Uint8Array.of(1));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connections).toBe(3);
+    } finally {
+      await watcher.close();
+      vi.useRealTimers();
+    }
+  });
+
+  async function connectionsAfter(exchange: (fs: FakeFileSystem, round: number) => Promise<void>) {
+    const fs = new FakeFileSystem();
+    let connections = 0;
+    fs.exchangeMetadata = async () => {
+      await exchange(fs, connections);
+      throw Object.assign(new Error("stop"), { kind: "denied" });
+    };
+    vi.useFakeTimers();
+    const watcher = watchFileSystemSync(
+      fs as unknown as FileSystem,
+      {
+        peers: () => ["remote"],
+        async connect() {
+          connections++;
+          return loopbackPair()[0];
+        },
+      },
+      { store: "test-store", signal: new AbortController().signal, onStatus() {} }
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      return connections;
+    } finally {
+      await watcher.close();
+      vi.useRealTimers();
+    }
+  }
+
+  it("retries a rejected exchange without parking the peer", async () => {
+    const connections = await connectionsAfter(async (_fs, round) => {
+      if (round === 1) throw Object.assign(new Error("stale"), { kind: "rejected" });
+    });
+    expect(connections).toBe(2);
+  });
+
+  it("does not park a peer when a local change arrives during the failing round", async () => {
+    const connections = await connectionsAfter(async (fs, round) => {
+      if (round === 1) await fs.write("/local.txt", Uint8Array.of(1));
+    });
+    expect(connections).toBe(2);
+  });
+
+  it("restores the retry budget on a wake that arrives between retries", async () => {
+    const fs = new FakeFileSystem();
+    let attempts = 0;
+    let wake = () => {};
+    fs.exchangeMetadata = async () => {
+      if (++attempts <= 22) throw Object.assign(new Error("interrupted"), { kind: "connect" });
+    };
+    const onStatus = vi.fn();
+
+    vi.useFakeTimers();
+    const watcher = watchFileSystemSync(
+      fs as unknown as FileSystem,
+      {
+        peers: () => ["remote"],
+        watch(listener) {
+          wake = listener;
+          return () => {};
+        },
+        async connect() {
+          const [connection] = loopbackPair();
+          return { ...connection, role: "initiator", receive: async () => Uint8Array.of(0) };
+        },
+      },
+      { store: "test-store", signal: new AbortController().signal, onStatus }
+    );
+    try {
+      // Nineteen retries are spent while the peer is unreachable.
+      await vi.advanceTimersByTimeAsync(38_000);
+      wake();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(attempts).toBeGreaterThan(22);
+    } finally {
+      await watcher.close();
+      vi.useRealTimers();
+    }
   });
 
   it("reports pending content when no peer has it and detaches without deleting", async () => {

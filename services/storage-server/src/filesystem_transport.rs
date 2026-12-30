@@ -33,12 +33,12 @@ use file_system::{
     OpenRequest, OrderedFrames, ScanPage, SessionRequest,
 };
 
-use crate::sync_limits::SESSION_TIMEOUT;
+use crate::{local_replication_authorizer::Access, sync_limits::SESSION_TIMEOUT};
 
 pub const FILESYSTEM_STREAM_KIND: u8 = 2;
 
-const IROH_FILE_PROTOCOL_VERSION: u8 = 5;
-const METADATA_ENVELOPE_BYTES: usize = 4;
+// Postcard variant and byte length, plus the Iroh stream length prefix.
+const METADATA_ENVELOPE_BYTES: usize = 4 + size_of::<u32>();
 
 const MAX_PENDING_RESPONSES: usize = 1;
 
@@ -55,7 +55,6 @@ pub struct IrohResourceDescriptor {
 #[serde(bound(serialize = "P: Serialize", deserialize = "P: Ord + Deserialize<'de>"))]
 enum WireMessage<P> {
     Hello {
-        version: u8,
         resource: IrohResourceDescriptor,
         deleted: bool,
     },
@@ -72,7 +71,7 @@ enum WireMessage<P> {
     Catalog(CatalogEntry),
 }
 
-type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Access> + Send>> + Send + Sync>;
 
 struct Inner {
     peer: EndpointId,
@@ -201,8 +200,10 @@ impl IrohFileTransport {
                 (Some(result), metadata.await)
             }
         };
-        if matches!(&metadata_result, Err(file_system::Error::Io(error)) if error.kind() == ErrorKind::TimedOut)
-        {
+        if metadata_result.as_ref().is_err_and(|error| {
+            let kind = crate::sync_limits::filesystem_error_kind(error);
+            kind == ErrorKind::TimedOut || crate::sync_limits::is_terminal_kind(kind)
+        }) {
             self.close();
             return metadata_result;
         }
@@ -245,6 +246,7 @@ impl IrohFileTransport {
             }
         };
         let rounds = async {
+            let mut checkpoint = fs.content_changes().await?;
             loop {
                 let first = if self.inner.initiator {
                     None
@@ -265,13 +267,14 @@ impl IrohFileTransport {
                 } else {
                     None
                 };
-                let exchange = file_system::exchange_ordered_metadata(
+                let exchange = file_system::exchange_ordered_metadata_selected(
                     fs,
                     self.inner.peer,
                     frames,
                     control.clone(),
                     role,
                     config,
+                    Some(&mut checkpoint),
                 );
                 tokio::pin!(exchange);
                 tokio::select! {
@@ -335,21 +338,15 @@ impl IrohFileTransport {
     ) -> Result<Self, Error>
     where
         F: Fn(IrohResourceDescriptor) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = bool> + Send + 'static,
+        Fut: Future<Output = Access> + Send + 'static,
     {
-        if !authorize(resource.clone()).await {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "filesystem resource is not authorized for sync",
-            ));
-        }
+        authorize(resource.clone())
+            .await
+            .require("filesystem resource")?;
         let (mut send, recv) = connection.open_bi().await.map_err(Error::other)?;
-        if !authorize(resource.clone()).await {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "filesystem resource authorization changed before stream write",
-            ));
-        }
+        authorize(resource.clone())
+            .await
+            .require("filesystem stream write")?;
         send.write_all(&[FILESYSTEM_STREAM_KIND]).await?;
         let authorize = Arc::new(authorize);
         let authorized_resource = resource.clone();
@@ -367,7 +364,6 @@ impl IrohFileTransport {
         );
         transport
             .enqueue(WireMessage::<EndpointId>::Hello {
-                version: IROH_FILE_PROTOCOL_VERSION,
                 resource,
                 deleted: false,
             })
@@ -382,46 +378,36 @@ impl IrohFileTransport {
     ) -> Result<(), Error>
     where
         F: Fn(IrohResourceDescriptor) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = bool> + Send + 'static,
+        Fut: Future<Output = Access> + Send + 'static,
     {
-        if !authorize(resource.clone()).await {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "filesystem tombstone denied",
-            ));
-        }
+        authorize(resource.clone())
+            .await
+            .require("filesystem tombstone")?;
         let (mut send, mut recv) = connection.open_bi().await.map_err(Error::other)?;
-        if !authorize(resource.clone()).await {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "filesystem tombstone authorization changed",
-            ));
-        }
+        authorize(resource.clone())
+            .await
+            .require("filesystem tombstone")?;
         send.write_all(&[FILESYSTEM_STREAM_KIND]).await?;
         write_frame(
             &mut send,
             &encode(&WireMessage::<EndpointId>::Hello {
-                version: IROH_FILE_PROTOCOL_VERSION,
                 resource: resource.clone(),
                 deleted: true,
             })?,
         )
         .await?;
         if !matches!(read_message::<EndpointId>(&mut recv).await?,
-            WireMessage::Hello { version, resource: acknowledged, deleted: true }
-                if version == IROH_FILE_PROTOCOL_VERSION && acknowledged == resource)
+            WireMessage::Hello { resource: acknowledged, deleted: true }
+                if acknowledged == resource)
         {
             return Err(Error::new(
                 ErrorKind::InvalidData,
                 "invalid filesystem tombstone acknowledgement",
             ));
         }
-        if !authorize(resource).await {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "filesystem tombstone acknowledgement denied",
-            ));
-        }
+        authorize(resource)
+            .await
+            .require("filesystem tombstone acknowledgement")?;
         Ok(())
     }
 
@@ -434,16 +420,12 @@ impl IrohFileTransport {
     ) -> Result<Option<(Self, IrohResourceDescriptor)>, Error>
     where
         F: Fn(IrohResourceDescriptor) -> Fut + Send + Sync + 'static,
-        Fut: Future<Output = bool> + Send + 'static,
+        Fut: Future<Output = Access> + Send + 'static,
         D: FnOnce(IrohResourceDescriptor) -> Deleted,
         Deleted: Future<Output = Result<(), Error>>,
     {
         let (resource, deleted) = match read_message::<EndpointId>(&mut recv).await? {
-            WireMessage::Hello {
-                version,
-                resource,
-                deleted,
-            } if version == IROH_FILE_PROTOCOL_VERSION => (resource, deleted),
+            WireMessage::Hello { resource, deleted } => (resource, deleted),
             _ => {
                 return Err(Error::new(
                     ErrorKind::InvalidData,
@@ -451,24 +433,17 @@ impl IrohFileTransport {
                 ));
             }
         };
-        if !authorize(resource.clone()).await {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "filesystem resource is not authorized for sync",
-            ));
-        }
+        authorize(resource.clone())
+            .await
+            .require("filesystem resource")?;
         if deleted {
             apply_tombstone(resource.clone()).await?;
-            if !authorize(resource.clone()).await {
-                return Err(Error::new(
-                    ErrorKind::PermissionDenied,
-                    "filesystem tombstone acknowledgement denied",
-                ));
-            }
+            authorize(resource.clone())
+                .await
+                .require("filesystem tombstone acknowledgement")?;
             write_frame(
                 &mut send,
                 &encode(&WireMessage::<EndpointId>::Hello {
-                    version: IROH_FILE_PROTOCOL_VERSION,
                     resource,
                     deleted: true,
                 })?,
@@ -494,7 +469,6 @@ impl IrohFileTransport {
         );
         transport
             .enqueue(WireMessage::<EndpointId>::Hello {
-                version: IROH_FILE_PROTOCOL_VERSION,
                 resource: resource.clone(),
                 deleted: false,
             })
@@ -670,13 +644,8 @@ impl IrohFileTransport {
     }
 
     async fn enqueue<P: Serialize>(&self, message: WireMessage<P>) -> Result<(), Error> {
-        if let Some(authorize_frame) = &self.inner.authorize_frame
-            && !authorize_frame().await
-        {
-            return Err(Error::new(
-                ErrorKind::PermissionDenied,
-                "filesystem sync access revoked",
-            ));
+        if let Some(authorize_frame) = &self.inner.authorize_frame {
+            authorize_frame().await.require("filesystem sync")?;
         }
         let frame = encode(&message)?;
         let outgoing = self
@@ -838,7 +807,7 @@ async fn read_loop(
     if let Some(expected) = expect_hello
         && !matches!(
             read_message_or_shutdown::<EndpointId>(&mut recv, &mut shutdown).await,
-            Ok(WireMessage::Hello { version, resource, deleted: false }) if version == IROH_FILE_PROTOCOL_VERSION && resource == expected
+            Ok(WireMessage::Hello { resource, deleted: false }) if resource == expected
         )
     {
         close_stream(&inner);
@@ -1014,14 +983,9 @@ async fn authorize_frame(inner: &Arc<Inner>) -> Result<(), Error> {
         }
         authorized = authorize() => authorized,
     };
-    if !authorized {
+    authorized.require("filesystem sync").inspect_err(|_| {
         close_stream(inner);
-        return Err(Error::new(
-            ErrorKind::PermissionDenied,
-            "filesystem sync access revoked",
-        ));
-    }
-    Ok(())
+    })
 }
 
 async fn send_wire<P: Serialize>(
@@ -1121,7 +1085,7 @@ mod authorization_tests {
 
     use tokio::sync::{Mutex as TokioMutex, broadcast, mpsc, oneshot, watch};
 
-    use super::{FrameAuthorizer, Inner, close_stream, send_response};
+    use super::{Access, FrameAuthorizer, Inner, close_stream, send_response};
     use file_system::{FileResponse, FileServiceError};
 
     #[tokio::test]
@@ -1216,7 +1180,7 @@ mod authorization_tests {
     async fn denied_policy_cannot_send_filesystem_response() {
         let (outgoing, mut received) = mpsc::channel(1);
         let (sessions, _) = broadcast::channel(1);
-        let authorize: FrameAuthorizer = Arc::new(|| Box::pin(async { false }));
+        let authorize: FrameAuthorizer = Arc::new(|| Box::pin(async { Access::Denied }));
         let peer = iroh::EndpointId::from_bytes(&[0; 32]).expect("valid fixed endpoint ID");
         let inner = Arc::new(Inner {
             peer,
@@ -1254,7 +1218,7 @@ mod authorization_tests {
             let second_check_tx = Arc::clone(&second_check_tx);
             Box::pin(async move {
                 if check_count.fetch_add(1, Ordering::SeqCst) == 0 {
-                    true
+                    Access::Granted
                 } else {
                     let sender = second_check_tx
                         .lock()
@@ -1263,7 +1227,7 @@ mod authorization_tests {
                     if let Some(sender) = sender {
                         let _ = sender.send(());
                     }
-                    core::future::pending::<bool>().await
+                    core::future::pending::<Access>().await
                 }
             })
         });

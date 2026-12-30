@@ -104,6 +104,8 @@ mod independent_create;
 mod independent_reset;
 #[cfg(feature = "network")]
 pub mod joined_replication;
+#[cfg(all(test, feature = "network"))]
+mod load_log_test_support;
 #[cfg(feature = "network")]
 mod local_replication_authorizer;
 #[cfg(feature = "network")]

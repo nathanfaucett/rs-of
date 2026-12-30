@@ -1,11 +1,16 @@
+mod bounded;
+mod discovery;
 mod exchange;
+mod frames;
 mod protocol;
-pub use exchange::{synchronize, synchronize_checked, synchronize_selected_checked};
+mod raw_history;
+mod resume;
+mod transfer;
 pub use protocol::{
-    Config, Error, KvChange, KvChanges, KvInventory, KvManifest, KvSnapshot, Message, SyncRole,
-    SyncTransport, decode_frame, encode_frame,
+    Config, Continuation, Error, KvChange, KvChanges, KvHeads, KvManifest, KvSnapshot,
+    MAX_SYNC_FRAME_BYTES, Message, Rejection, SyncRole, SyncTransport, decode_frame, encode_frame,
 };
 #[cfg(test)]
 mod session_tests;
 
-pub use exchange::{CandidateValidator, synchronize_selected_validated};
+pub use exchange::{CandidateValidator, LocalBindings, synchronize_selected_validated};

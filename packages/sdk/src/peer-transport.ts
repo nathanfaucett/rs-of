@@ -13,7 +13,7 @@ export interface PeerTransportOptions {
     protocol: string;
     kind: string;
     store: string;
-    version: number;
+    version?: number;
   }>;
   signal?: AbortSignal;
 }
@@ -24,7 +24,7 @@ const scopeBinding = ({ protocol, kind, store, version }: Scope) => [
   protocol,
   kind,
   store,
-  version,
+  ...(version === undefined ? [] : [version]),
 ];
 const transcript = (
   room: SignalingRoom,
@@ -148,8 +148,7 @@ async function connect(
     ![protocol, kind, store].every(
       (s) => typeof s === "string" && s.length > 0 && s.length <= 1024
     ) ||
-    !Number.isSafeInteger(version) ||
-    version < 1
+    (version !== undefined && (!Number.isSafeInteger(version) || version < 1))
   )
     throw new Error("Invalid Peer scope");
   const binding = scopeBinding(scope);

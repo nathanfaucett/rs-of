@@ -2,6 +2,59 @@ use futures::executor::block_on;
 use ofdb_kv::Database;
 use value::Value;
 
+#[cfg(feature = "sync")]
+#[test]
+fn concurrent_edits_to_distinct_list_items_merge() {
+    use value::JsonValue;
+
+    block_on(async {
+        let left = Database::in_memory();
+        let right = Database::in_memory();
+        let list = |a, b| {
+            Value::Json(JsonValue::Array(vec![
+                JsonValue::Bool(a),
+                JsonValue::Bool(b),
+            ]))
+        };
+        left.client()
+            .set("list", list(false, false), None)
+            .await
+            .expect("create shared list");
+        right
+            .import_snapshots(left.export_snapshots().await.expect("export base"))
+            .await
+            .expect("restore base");
+        left.client()
+            .set("list", list(true, false), None)
+            .await
+            .expect("edit first item");
+        right
+            .client()
+            .set("list", list(false, true), None)
+            .await
+            .expect("edit second item");
+        let left_snapshot = left.export_snapshots().await.expect("export first edit");
+        let right_snapshot = right.export_snapshots().await.expect("export second edit");
+        left.import_snapshots(right_snapshot)
+            .await
+            .expect("merge second edit");
+        right
+            .import_snapshots(left_snapshot)
+            .await
+            .expect("merge first edit");
+        for replica in [&left, &right] {
+            assert_eq!(
+                replica
+                    .client()
+                    .get("list")
+                    .await
+                    .expect("read merged list"),
+                Some(list(true, true))
+            );
+        }
+    });
+}
+
 #[test]
 #[ignore = "embedded client integration test"]
 fn embedded_client_owns_shared_storage_without_tokio() {

@@ -1,4 +1,4 @@
-import { KvSyncRole } from "../pkg/ofdb_kv_wasm.js";
+import { KvSyncRole, type KvSyncWork } from "../pkg/ofdb_kv_wasm.js";
 import { KvChangeSubscription } from "./change-subscription.js";
 import { Client } from "./client.js";
 import { KvError, wrapError } from "./error.js";
@@ -37,7 +37,11 @@ export class Database {
   }
 
   /** Exchange KV history with one authorized peer. The caller owns the connection. */
-  async synchronizeHistory(transport: SyncTransport, role: SyncRole): Promise<void> {
+  async synchronizeHistory(
+    transport: SyncTransport,
+    role: SyncRole,
+    work?: KvSyncWork
+  ): Promise<void> {
     try {
       if (typeof transport.canApply !== "function") {
         throw new KvError("internal", "canApply callback is required");
@@ -46,8 +50,11 @@ export class Database {
         throw new KvError("rejected", "Invalid sync role");
       }
       const wasmRole = role === "initiator" ? KvSyncRole.Initiator : KvSyncRole.Responder;
+      const canApply = () => transport.canApply();
       await this.handle.run((wasm) =>
-        wasm.synchronize_history(transport, wasmRole, () => transport.canApply())
+        work
+          ? wasm.synchronize_history_selected(transport, wasmRole, canApply, work)
+          : wasm.synchronize_history(transport, wasmRole, canApply)
       );
     } catch (error) {
       throw wrapError(error, KvError);

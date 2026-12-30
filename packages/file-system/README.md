@@ -71,9 +71,9 @@ local root, peer, and connection scopes. A `PeerConnection` satisfies
 The app owns connection lifetime. Close the connection after the pull, on failure,
 or if the content is already local and the pull needs no file session. Use a new
 connection for another pull. The file session permits reads of one selected path;
-it does not permit remote writes. Ordered metadata protocol v4 uses checked KV
-history v4 with bounded batches. Reconnect compares inventories and sends only
-missing history. It rejects older metadata protocols. File sessions and local metadata use the
+it does not permit remote writes. Ordered metadata uses checked KV history
+with bounded batches. Reconnect compares inventories and sends only missing
+history. File sessions and local metadata use the
 [Content Revision digest format](../../fs/file-system/README.md#content-integrity).
 A fetch with mismatched bytes fails before local publication. Metadata completion does not qualify Full Residency or
 FUSE.
@@ -117,4 +117,11 @@ offline reopen, and digest rejection and retry during sync.
 ## Error handling
 
 Use the error `kind` field to distinguish failures such as `validation`,
-`rejected`, `unsupported`, `limit-exceeded`, and `storage`. Do not parse messages.
+`rejected`, `denied`,
+`unsupported`, `limit-exceeded`, and `storage`. Do not parse messages.
+
+## Directory conflicts
+
+A directory and a regular file can arrive at the same path during metadata sync.
+If this happens, list the directory to find the regular file at `.offs-conflict`.
+You can read, edit, move, or delete the file there. The File System reserves this name.

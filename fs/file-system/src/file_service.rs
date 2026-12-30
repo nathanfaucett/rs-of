@@ -243,6 +243,7 @@ where
             if self.kind != FileKind::Directory {
                 return Err(Error::NotDirectory);
             }
+            let _execution = self.file_system.owner.execution.lock().await;
             access.scan(&self.path, cursor.as_deref(), limit).await
         })
     }

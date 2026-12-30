@@ -1,3 +1,5 @@
+use std::rc::Rc;
+
 use ofdb_kv::{Client as InnerKvClient, Database, Transaction as InnerKvTransaction};
 use serde_json::Value as Json;
 use wasm_bindgen::JsValue;
@@ -9,7 +11,7 @@ use crate::value::{parse_json, value_to_json, write_json};
 
 #[wasm_bindgen]
 pub struct KvDatabase {
-    database: Database,
+    database: Rc<Database>,
 }
 
 #[wasm_bindgen]
@@ -19,7 +21,9 @@ impl KvDatabase {
         let database = Database::open_indexeddb(&name)
             .await
             .map_err(facade_error)?;
-        Ok(Self { database })
+        Ok(Self {
+            database: Rc::new(database),
+        })
     }
 
     /// Create a query handle sharing this database's storage.
@@ -38,17 +42,33 @@ impl KvDatabase {
         role: crate::kv_sync::KvSyncRole,
         can_apply: js_sys::Function,
     ) -> Result<(), JsValue> {
-        crate::kv_sync::exchange_history(&self.database, transport, role, &can_apply).await
+        crate::kv_sync::exchange_history(
+            &self.database,
+            transport,
+            role,
+            &can_apply,
+            &[ofdb_kv::KvInvalidation::All],
+        )
+        .await
+    }
+
+    /// Exchanges the work captured for one peer.
+    #[cfg(feature = "sync")]
+    pub async fn synchronize_history_selected(
+        &self,
+        transport: &crate::kv_sync::KvSyncTransport,
+        role: crate::kv_sync::KvSyncRole,
+        can_apply: js_sys::Function,
+        work: &crate::kv_sync::KvSyncWork,
+    ) -> Result<(), JsValue> {
+        work.exchange(&self.database, transport, role, &can_apply)
+            .await
     }
 
     /// Observe committed changes for caller-owned synchronization.
     #[cfg(feature = "sync")]
     pub fn sync_changes(&self) -> Result<crate::kv_sync::KvChangeSubscription, JsValue> {
-        let subscription = self
-            .database
-            .sync_changes()
-            .map_err(|error| facade_error(error.into()))?;
-        Ok(crate::kv_sync::KvChangeSubscription::new(subscription))
+        crate::kv_sync::KvChangeSubscription::new(Rc::clone(&self.database))
     }
 }
 

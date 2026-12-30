@@ -13,6 +13,7 @@ pub enum ErrorKind {
     UnsupportedOperation = 6,
     Storage = 7,
     Internal = 8,
+    Capacity = 9,
 }
 
 impl TryFrom<u8> for ErrorKind {
@@ -28,6 +29,7 @@ impl TryFrom<u8> for ErrorKind {
             6 => Ok(Self::UnsupportedOperation),
             7 => Ok(Self::Storage),
             8 => Ok(Self::Internal),
+            9 => Ok(Self::Capacity),
             _ => Err(()),
         }
     }

@@ -8,6 +8,8 @@ mod json_value;
 mod value;
 #[cfg(feature = "serde_json")]
 mod value_codec;
+#[cfg(feature = "automerge")]
+mod value_document;
 
 #[cfg(all(test, feature = "std"))]
 mod tests;

@@ -12,7 +12,6 @@ export interface FileSystemSyncScope {
   readonly protocol: string;
   readonly kind: string;
   readonly store: string;
-  readonly version: number;
 }
 
 /**
@@ -90,7 +89,6 @@ export interface WatchFileSystemSyncOptions {
 }
 
 const METADATA_PROTOCOL = "of/filesystem/metadata";
-const METADATA_SCOPE_VERSION = 4;
 const DONE = Uint8Array.of(0);
 const READY = Uint8Array.of(1);
 const PATH = 2;
@@ -103,7 +101,8 @@ function isMarker(frame: Uint8Array, marker: Uint8Array): boolean {
 }
 
 async function receipt(connection: PeerConnection) {
-  if (!isMarker(await connection.receive(), DONE)) throw new Error("Invalid peer sync receipt");
+  if (!isMarker(await connection.receive(), DONE))
+    throw Object.assign(new Error("Invalid peer sync receipt"), { kind: "protocol" });
 }
 
 async function pullContent(
@@ -133,7 +132,8 @@ async function pullContent(
         missing++;
         continue;
       }
-      if (!isMarker(response, READY)) throw new Error("Invalid peer content response");
+      if (!isMarker(response, READY))
+        throw Object.assign(new Error("Invalid peer content response"), { kind: "protocol" });
       await fileSystem.fetchFileFrom(path, remote, connection);
       await connection.send(DONE);
     }
@@ -156,7 +156,8 @@ async function serveContent(
       await connection.send(DONE);
       return;
     }
-    if (frame[0] !== PATH) throw new Error("Invalid peer content request");
+    if (frame[0] !== PATH)
+      throw Object.assign(new Error("Invalid peer content request"), { kind: "protocol" });
     const path = decoder.decode(frame.subarray(1));
     if (!(await fileSystem.hasContent(path))) {
       await connection.send(DONE);
@@ -203,14 +204,16 @@ export function watchFileSystemSync(
     protocol: METADATA_PROTOCOL,
     kind: SCOPE_KIND,
     store,
-    version: METADATA_SCOPE_VERSION,
   };
   const events = ["online", "focus", "pageshow"];
   const document = globalThis.document;
   let closed = false;
   let pending = false;
+  let retries = 0;
+  let changes = 0;
   let running: Promise<void> | undefined;
   type Cursor = Awaited<ReturnType<FileSystem["openContentCursor"]>>;
+  const parked = new Set<string>();
   const checkpoints = new Map<string, { cursor: Cursor; verify: boolean }>();
   const active = () => !closed && !signal.aborted;
   const report = (status: FileSystemSyncStatus) => {
@@ -263,6 +266,18 @@ export function watchFileSystemSync(
         checkpoint.verify = false;
       }
       return missing;
+    } catch (cause) {
+      if (connection.failure) throw connection.failure;
+      if (
+        connection.closed.aborted &&
+        peer.peers().includes(remote) &&
+        cause instanceof Error &&
+        "kind" in cause &&
+        (cause.kind === "rejected" || cause.kind === "denied")
+      ) {
+        throw new Error("Peer transport closed", { cause });
+      }
+      throw cause;
     } finally {
       connection.close();
     }
@@ -274,12 +289,15 @@ export function watchFileSystemSync(
   }
 
   async function drain() {
-    let retries = 0;
+    retries = 0;
     try {
       while (pending && active()) {
         pending = false;
         try {
           const peers = peer.peers();
+          for (const remote of parked) {
+            if (!peers.includes(remote)) parked.delete(remote);
+          }
           for (const [remote, { cursor }] of checkpoints) {
             if (!peers.includes(remote)) {
               cursor.free();
@@ -290,10 +308,12 @@ export function watchFileSystemSync(
             report({ status: "idle" });
             continue;
           }
+          const ready = peers.filter((remote) => !parked.has(remote));
+          if (ready.length === 0) continue;
           report({ status: "connecting" });
           let missing = 0;
           let failure: { cause: unknown } | undefined;
-          for (const remote of peers) {
+          for (const remote of ready) {
             if (!active()) break;
             report({ status: "syncing" });
             const roundController = new AbortController();
@@ -302,11 +322,24 @@ export function watchFileSystemSync(
               roundController.signal,
               AbortSignal.timeout(300_000),
             ]);
+            const changesBefore = changes;
             try {
               round.throwIfAborted();
               missing += await syncPeer(remote, round);
             } catch (cause) {
-              failure ??= { cause };
+              if (
+                cause instanceof Error &&
+                "kind" in cause &&
+                ["limit-exceeded", "protocol", "validation", "denied"].includes(String(cause.kind))
+              ) {
+                if (changes === changesBefore) parked.add(remote);
+                report({
+                  status: "error",
+                  error: cause instanceof Error ? cause : new Error(String(cause)),
+                });
+              } else {
+                failure ??= { cause };
+              }
             } finally {
               roundController.abort();
             }
@@ -317,7 +350,7 @@ export function watchFileSystemSync(
               status: "error",
               error: new Error(`${missing} file(s) still pending content from a peer`),
             });
-          } else if (!pending) {
+          } else if (!pending && parked.size === 0) {
             report({ status: "synced" });
           }
           retries = 0;
@@ -352,8 +385,10 @@ export function watchFileSystemSync(
     }
   }
 
+  // An external event restores the retry budget, also while a retry waits.
   function wake() {
     if (!active()) return;
+    retries = 0;
     pending = true;
     running ??= Promise.resolve().then(drain);
   }
@@ -370,7 +405,11 @@ export function watchFileSystemSync(
     unwatchRequests = peer.watchRequests?.(metadataScope, () => {
       if (!running) wake();
     });
-    unwatchLocal = fileSystem.onMetadataChange(() => wake());
+    unwatchLocal = fileSystem.onMetadataChange(() => {
+      changes++;
+      parked.clear();
+      wake();
+    });
     for (const event of events) globalThis.addEventListener?.(event, wake);
     document?.addEventListener("visibilitychange", visible);
     signal.addEventListener("abort", stop, { once: true });

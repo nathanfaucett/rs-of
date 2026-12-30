@@ -18,7 +18,7 @@ cargo run -p file-system --example local
 
 ## Synchronization and development
 
-`file_sessions` and `exchange_ordered_metadata` require an explicit `OperationControl`; there is no default operation policy. In-memory transport is shared test support, not a production export. Browser synchronization uses ordered-frame methods and a required `canApply` callback.
+`file_sessions` and `exchange_ordered_metadata_selected` require an explicit `OperationControl`; there is no default operation policy. In-memory transport is shared test support, not a production export. Browser synchronization uses ordered-frame methods and a required `canApply` callback.
 
 ```bash
 cargo test -p file-system --all-targets
@@ -32,9 +32,37 @@ Storage opens each native filesystem Replica in its own `databases/<user-subject
 
 `LocalFileHandle` owns a cheap `FileSystem` clone and remains revision-bound. `FileSystem::local_content_len` queries only locally retained revision length through the native or browser content store; it does not fetch remote content or add persisted size metadata. `FileSystem::create_file` atomically creates an empty regular file with the existing default mode in the serialized mutation path. Native and browser stores use the same staged Content Revision boundary. Native content staging stays inside the owning filesystem Replica. The stage is not a File Entry and is not synchronized separately.
 
-`FileSystem::truncate` requires Full Residency and the current Content Revision. It preserves File Entry identity, shrinks or zero-fills extension, and returns the new Content Revision. `LocalFileHandle::truncate` advances the owned handle to that revision so subsequent writes use the new revision. Content is staged, synced, and published before metadata changes; failures before metadata commit preserve the prior visible revision and clean abandoned staging. Truncate reaches peers as an ordinary revision. Filesystem metadata protocol v4 uses checked KV history v4. Native Iroh stream protocol v5 carries the same exchange and live Resource catalog records; both reject old protocol versions. The initiator reconciles on first contact and on local changes or a responder wake. Content RPCs retain their revision-bound operations.
+`FileSystem::truncate` requires Full Residency and the current Content Revision. It preserves File Entry identity, shrinks or zero-fills extension, and returns the new Content Revision. `LocalFileHandle::truncate` advances the owned handle to that revision so subsequent writes use the new revision. Content is staged, synced, and published before metadata changes; failures before metadata commit preserve the prior visible revision and clean abandoned staging. Truncate reaches peers as an ordinary revision. File System metadata uses the checked KV history protocol. Native Iroh carries the same exchange and live Resource catalog records. The initiator reconciles on first contact and on local changes or a responder wake. Both peers retain their metadata checkpoints on the stream. A new stream starts a full comparison. Browser adapters keep independent metadata and content progress. Content RPCs retain their revision-bound operations.
 
-Before committing an incoming history batch, `offs` validates each touched path and its reconciled File Entry. Invalid paths, malformed metadata, nil identities or Content Revisions, invalid kinds or modes, and invalid provider IDs for the Replica's peer type reject that batch. Earlier batches stay committed. Direct access to a corrupt persisted entry reports its path. Listings and Replica-wide Residency and revision scans ignore corrupt entries; targeted Residency changes and directory renames fail if they would act on corrupt metadata. Invalid existing entries are not repaired or migrated. The retirement history check also rejects invalid incoming marker operations before KV import. It does not rewrite previously stored history.
+Before committing an incoming history batch, `offs` validates each touched path and its reconciled File Entry. Invalid paths, malformed metadata, nil identities or Content Revisions, invalid kinds or modes, and invalid provider IDs for the Replica's peer type reject that batch. Earlier batches stay committed. Direct access to a corrupt persisted entry reports its path. Listings and Replica-wide Residency and revision scans ignore corrupt entries; targeted Residency changes and directory renames fail if they would act on corrupt metadata. Invalid existing entries are not repaired or migrated. The retirement history check also rejects invalid incoming marker operations before KV import. It accepts only the creation operations in the current KV document layout. Recreate development Replicas that use the previous layout.
+
+## Directory conflicts and moves
+
+Directory and regular file entries use separate metadata keys. A live child keeps
+its ancestors navigable when an explicit directory entry has been deleted or has
+yet to arrive. All Replicas derive the same directory identity from the path when
+there is no explicit directory entry.
+
+A directory takes precedence at a path shared with a regular file. The regular
+file is available below it as `.offs-conflict`, with its original identity, Content
+Revision, and providers. The File System reserves this name. Users can read,
+edit, move, or delete the file there. A permanent retirement marker hides its
+path and the subtree below it, including any conflict file.
+
+During a rename, each source entry retains its old revision until the destination
+Generation arrives. A subsequent destination Generation or a destination
+Tombstone also completes the move at that entry. This keeps old children
+reachable if metadata exchange stops between commits. An offline move on a Replica
+with only metadata preserves the Content Revision and its provider binding.
+
+Listing uses bounded metadata ranges and checks retirement at candidate paths
+and their ancestors. Synchronized Content Revision digests also have a durable,
+Replica-local binding. This validates aliases across distinct paths and commits.
+Routine metadata apply can reuse successful byte verification for an immutable
+retained revision. Explicit integrity checks read the bytes again.
+
+Recreate development Replicas for this metadata layout. The ordered file byte
+session still uses a path and Content Revision.
 
 ## Content publication and recovery
 
@@ -44,7 +72,7 @@ On a fresh open, both stores hold the Replica's exclusive lease while removing a
 
 On Unix, a live native Replica keeps the identity of its directory. If the path points to a different directory, existing handles reject access, reopen fails, and retirement cannot remove the replacement. Restore the original directory before you retry removal.
 
-Native process-exit tests cover interruption before file sync and after publication but before metadata commit. Browser tests cover unpublished and unreferenced OPFS files on reopen and a failed publication move. These tests do not certify power-loss durability or guarantee recovery from storage corruption. The persisted metadata and wire formats are unchanged by publication and cleanup.
+Native process-exit tests cover interruption before file sync and after publication but before metadata commit. Browser tests cover unpublished and unreferenced OPFS files on reopen and a failed publication move. These tests do not certify power-loss durability or guarantee recovery from storage corruption. The file byte session format is unchanged by publication and cleanup.
 
 ## Content integrity
 

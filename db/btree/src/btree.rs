@@ -14,6 +14,9 @@ pub enum BTreeError {
     #[error("Invalid document")]
     InvalidDocument,
 
+    #[error("{item} exceeds the capacity limit of {max}")]
+    Capacity { item: &'static str, max: usize },
+
     #[error("Type mismatch")]
     TypeMismatch,
 
@@ -121,6 +124,11 @@ where
     V: BTreeValue + MaybeSend + MaybeSync,
 {
     type Transaction: BTreeTransaction<K, V>;
+
+    /// Opens a read view. Backends with native snapshots can avoid writer admission.
+    fn read_snapshot(&self) -> impl Future<Output = BTreeResult<impl BTreeRead<K, V>>> + MaybeSend {
+        self.transaction()
+    }
 
     fn transaction(&self) -> impl Future<Output = BTreeResult<Self::Transaction>> + MaybeSend;
 }

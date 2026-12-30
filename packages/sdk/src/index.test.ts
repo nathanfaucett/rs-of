@@ -976,7 +976,7 @@ it("reports a failed round and retries on browser and local-change wakeups", asy
   const attachment = sdk.attachFileSystem({ fileSystem, onStatus, onSync });
   try {
     await vi.waitFor(() => expect(BrowserSocket.instances).toHaveLength(1));
-    socket(0).frame(1);
+    socket(0).close();
     await vi.waitFor(() => expect(onSync).toHaveBeenCalledOnce());
     expect(onStatus).toHaveBeenLastCalledWith({
       status: "error",

@@ -5,19 +5,102 @@
 #![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
 use std::{
     collections::BTreeMap,
+    io,
     sync::{Arc, Mutex, Weak},
 };
 
 use iroh::EndpointId;
+use ofdb_kv::history::{self, Continuation, SyncRole};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::database_protocol::{DatabaseKind, DatabaseResourceDescriptor};
 
-type Key = (EndpointId, String, String, String, DatabaseKind);
+pub(crate) type Key = (EndpointId, String, String, String, DatabaseKind);
 
 #[derive(Default)]
-pub(crate) struct DatabaseSessions(Mutex<BTreeMap<Key, Weak<Session>>>);
+pub(crate) struct DatabaseSessions {
+    sessions: Mutex<BTreeMap<Key, Weak<Session>>>,
+    checkpoints: Mutex<BTreeMap<Key, Arc<KvCheckpoint>>>,
+}
+
+pub(crate) struct KvCheckpoint {
+    generation: u64,
+    replica: Weak<ofdb_kv::Database>,
+    progress: AsyncMutex<KvProgress>,
+}
+
+struct KvProgress {
+    changes: ofdb_sync::ChangeSubscription,
+    continuation: Continuation,
+    retry_full: bool,
+}
+
+impl KvCheckpoint {
+    /// Exchanges the work pending at this checkpoint. A failure makes the next
+    /// exchange broad, which resumes at the last verified range.
+    pub(crate) async fn exchange<T, Q, U>(
+        &self,
+        database: &ofdb_kv::Database,
+        transport: &mut T,
+        role: SyncRole,
+        config: ofdb_kv::SyncConfig,
+        check: Q,
+    ) -> Result<(), history::Error<io::Error>>
+    where
+        T: ofdb_sql::SyncTransport<Error = io::Error> + Send,
+        Q: Fn() -> U + Send,
+        U: Future<Output = Result<(), String>> + Send,
+    {
+        let mut progress = self.progress.lock().await;
+        let work = progress.changes.pending();
+        let invalidations = if progress.retry_full {
+            vec![ofdb_kv::KvInvalidation::All]
+        } else {
+            database.committed_invalidations(&work)
+        };
+        progress.retry_full = true;
+        database
+            .exchange_history_selected(
+                &mut Resumable {
+                    transport,
+                    continuation: &mut progress.continuation,
+                },
+                role,
+                config,
+                &invalidations,
+                check,
+            )
+            .await?;
+        progress.changes.acknowledge(&work);
+        progress.retry_full = false;
+        drop(progress);
+        Ok(())
+    }
+}
+
+struct Resumable<'a, T> {
+    transport: &'a mut T,
+    continuation: &'a mut Continuation,
+}
+
+impl<T: ofdb_sql::SyncTransport<Error = io::Error> + Send> history::SyncTransport
+    for Resumable<'_, T>
+{
+    type Error = io::Error;
+
+    fn continuation(&mut self) -> Option<&mut Continuation> {
+        Some(self.continuation)
+    }
+
+    async fn receive(&mut self) -> io::Result<Vec<u8>> {
+        self.transport.receive().await
+    }
+
+    async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
+        self.transport.send(frame).await
+    }
+}
 
 struct Session {
     serial: Arc<AsyncMutex<()>>,
@@ -41,16 +124,68 @@ pub(crate) struct SessionPermit {
 }
 
 impl DatabaseSessions {
-    fn session(&self, peer: EndpointId, resource: &DatabaseResourceDescriptor) -> Arc<Session> {
-        let mut sessions = self.0.lock().expect("database session map is unpoisoned");
-        sessions.retain(|_, session| session.strong_count() > 0);
-        let key = (
+    pub(crate) fn key(peer: EndpointId, resource: &DatabaseResourceDescriptor) -> Key {
+        (
             peer,
             resource.owner_subject.clone(),
             resource.application_id.clone(),
             resource.database_id.clone(),
             resource.kind,
-        );
+        )
+    }
+
+    pub(crate) fn checkpoint(
+        &self,
+        key: &Key,
+        generation: u64,
+        database: &Arc<ofdb_kv::Database>,
+    ) -> std::io::Result<Arc<KvCheckpoint>> {
+        const MAX_CHECKPOINTS: usize = 256;
+        let mut checkpoints = self
+            .checkpoints
+            .lock()
+            .expect("KV checkpoints are unpoisoned");
+        let replica = Arc::downgrade(database);
+        if let Some(checkpoint) = checkpoints.get(key)
+            && checkpoint.generation == generation
+            && checkpoint.replica.ptr_eq(&replica)
+        {
+            return Ok(Arc::clone(checkpoint));
+        }
+        checkpoints.remove(key);
+        checkpoints
+            .retain(|_, value| value.generation == generation && value.replica.strong_count() > 0);
+        if checkpoints.len() >= MAX_CHECKPOINTS {
+            checkpoints.pop_first();
+        }
+        let checkpoint = Arc::new(KvCheckpoint {
+            generation,
+            replica,
+            progress: AsyncMutex::new(KvProgress {
+                changes: database.sync_changes()?,
+                continuation: Continuation::default(),
+                retry_full: false,
+            }),
+        });
+        checkpoints.insert(key.clone(), Arc::clone(&checkpoint));
+        drop(checkpoints);
+        Ok(checkpoint)
+    }
+
+    pub(crate) fn discard_checkpoint(&self, key: &Key) {
+        self.checkpoints
+            .lock()
+            .expect("KV checkpoints are unpoisoned")
+            .remove(key);
+    }
+
+    fn session(&self, peer: EndpointId, resource: &DatabaseResourceDescriptor) -> Arc<Session> {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .expect("database session map is unpoisoned");
+        sessions.retain(|_, session| session.strong_count() > 0);
+        let key = Self::key(peer, resource);
         if let Some(session) = sessions.get(&key).and_then(Weak::upgrade) {
             return session;
         }
@@ -216,3 +351,6 @@ mod tests {
         drop(incoming.await);
     }
 }
+
+#[cfg(test)]
+mod checkpoint_tests;

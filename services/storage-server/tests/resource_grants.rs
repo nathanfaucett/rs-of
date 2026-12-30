@@ -8,7 +8,6 @@ use axum::{
     http::{Request, StatusCode},
 };
 use db::adapters::EmbeddedDatabase;
-use file_system::FILESYSTEM_SYNC_PROTOCOL_VERSION;
 use futures::{SinkExt as _, StreamExt as _};
 use iroh::SecretKey;
 use of_model::{
@@ -24,6 +23,7 @@ use of_model::{
     id::Id,
     idp::contract::introspection_response::IntrospectionResponse,
 };
+use ofdb_kv::history::{Message as KvMessage, encode_frame};
 use serde_json::{Value, json};
 use storage_server::{IdpClient, RouterState, resource_router};
 use storage_service::{
@@ -568,9 +568,17 @@ async fn kv_and_filesystem_member_access() {
             let (mut metadata_socket, _) = connect_async(metadata(&member))
                 .await
                 .expect("read-write member metadata socket");
-            let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 5];
+            let config = ofdb_kv::SyncConfig::default();
+            let hello = encode_frame(
+                &KvMessage::Selection {
+                    all: true,
+                    limits: config,
+                },
+                config,
+            )
+            .expect("encode selection");
             metadata_socket
-                .send(Message::Binary(hello.to_vec().into()))
+                .send(Message::Binary(hello.clone().into()))
                 .await
                 .expect("send metadata hello");
             assert_eq!(
@@ -605,7 +613,15 @@ async fn kv_and_filesystem_member_access() {
                 .expect("revoked session must stop");
             metadata_socket
                 .send(Message::Binary(
-                    vec![FILESYSTEM_SYNC_PROTOCOL_VERSION, 1, 0].into(),
+                    encode_frame(
+                        &KvMessage::Manifest {
+                            entries: Vec::new(),
+                            more: false,
+                        },
+                        config,
+                    )
+                    .expect("encode manifest")
+                    .into(),
                 ))
                 .await
                 .expect("metadata frame after revocation");

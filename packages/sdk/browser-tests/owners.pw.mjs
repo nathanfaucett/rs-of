@@ -244,3 +244,164 @@ test("direct filesystem sync completes both turns and reconciles later edits", a
     await Promise.all(pages.map((page) => page.evaluate(() => watcher.close())));
   }
 });
+
+// More keys than one 256-entry inventory page, so catch-up spans several ranges.
+const RANGE_KEYS = 300;
+
+test("direct filesystem sync converges after sustained offline edits and an interrupted catch-up", async ({
+  peers,
+}) => {
+  test.setTimeout(240_000);
+  const { pages } = peers;
+  const [source, target] = pages;
+  await join(peers);
+  await Promise.all(
+    pages.map((page) =>
+      page.evaluate(async () => {
+        const { FileSystem } = await import("/packages/file-system/esm/index.js");
+        const { fileSystemPeer, watchFileSystemSync } = await import(
+          "/packages/sdk/esm/fs-sync.js"
+        );
+        window.fs = await FileSystem.open("sustained", { peerId: identity.publicKey });
+        window.offline = false;
+        window.drops = 0;
+        window.dropAfter = undefined;
+        const peer = fileSystemPeer({ ...options, room: () => room });
+        const controller = new AbortController();
+        window.status = undefined;
+        window.watcher = watchFileSystemSync(
+          fs,
+          {
+            ...peer,
+            async connect(remote, scope, signal) {
+              if (window.offline) throw new Error("Test Device is offline");
+              const connection = await peer.connect(remote, scope, signal);
+              let sent = 0;
+              return {
+                ...connection,
+                get failure() {
+                  return connection.failure;
+                },
+                send(frame) {
+                  if (++sent === window.dropAfter) {
+                    window.dropAfter = undefined;
+                    window.drops++;
+                    connection.close();
+                  }
+                  return connection.send(frame);
+                },
+              };
+            },
+          },
+          {
+            store: "sustained",
+            signal: controller.signal,
+            onStatus: ({ status }) => {
+              window.status = status;
+            },
+          }
+        );
+      })
+    )
+  );
+
+  const tree = (page) =>
+    page.evaluate(async () => {
+      const found = [];
+      const pending = [""];
+      while (pending.length) {
+        for (const { path, meta } of await fs.list(pending.pop())) {
+          if (meta.kind === "Directory") {
+            // The bulk directories are empty. Walk only those that receive a file.
+            if (!/^(source|target)-(?!1$)/.test(path)) pending.push(path);
+            found.push([path, "directory"]);
+          } else {
+            const bytes = await fs.read(path);
+            found.push([path, new TextDecoder().decode(bytes)]);
+          }
+        }
+      }
+      return found.sort(([a], [b]) => (a < b ? -1 : 1));
+    });
+  const converged = async () => {
+    await expect
+      .poll(
+        async () => {
+          const [a, b] = await Promise.all(
+            pages.map((page) =>
+              tree(page).then(
+                (entries) => JSON.stringify(entries),
+                (error) => `${page === source ? "source" : "target"}: ${error}`
+              )
+            )
+          );
+          return a === b && (await Promise.all(pages.map((p) => p.evaluate(() => status))));
+        },
+        { timeout: 90_000, intervals: [500, 1000] }
+      )
+      .toEqual(["synced", "synced"]);
+    return tree(source);
+  };
+  const reconnect = async () => {
+    await Promise.all(pages.map((page) => page.evaluate(() => (window.offline = false))));
+    await Promise.all(pages.map((page) => page.evaluate(() => dispatchEvent(new Event("online")))));
+  };
+  const disconnect = () =>
+    Promise.all(pages.map((page) => page.evaluate(() => (window.offline = true))));
+
+  try {
+    await source.evaluate(async () => {
+      await fs.createDir("gone");
+      await fs.createDir("moving");
+      await fs.write("moving/a.txt", new TextEncoder().encode("a"));
+    });
+    await converged();
+
+    await disconnect();
+    for (const [index, page] of pages.entries()) {
+      await page.evaluate(
+        async ([side, count]) => {
+          for (let i = 0; i < count; i++) await fs.createDir(`${side}-${i}`);
+        },
+        [index === 0 ? "source" : "target", RANGE_KEYS]
+      );
+    }
+    await source.evaluate(async () => {
+      const text = (value) => new TextEncoder().encode(value);
+      await fs.delete("gone");
+      await fs.write("shape", text("file"));
+      await fs.rename("moving", "moved");
+    });
+    await target.evaluate(async () => {
+      const text = (value) => new TextEncoder().encode(value);
+      await fs.write("gone/kept.txt", text("kept"));
+      await fs.write("shape/child.txt", text("child"));
+      await fs.write("moving/b.txt", text("b"));
+    });
+    await source.evaluate(() => (window.dropAfter = 12));
+    await target.evaluate(() => (window.dropAfter = 12));
+    await reconnect();
+    const first = await converged();
+    expect(
+      (await source.evaluate(() => drops)) + (await target.evaluate(() => drops))
+    ).toBeGreaterThan(0);
+    expect(first.filter(([path]) => /^(source|target)-/.test(path))).toHaveLength(2 * RANGE_KEYS);
+    const files = first.filter(([, value]) => value !== "directory");
+    expect(files.map(([, value]) => value).sort()).toEqual(["a", "b", "child", "file", "kept"]);
+
+    // A second offline period starts from the retained checkpoints.
+    await disconnect();
+    await source.evaluate(() => fs.write("gone/kept.txt", new TextEncoder().encode("kept again")));
+    await target.evaluate(async () => {
+      await fs.delete("source-0");
+      await fs.write("source-1/late.txt", new TextEncoder().encode("late"));
+    });
+    await reconnect();
+    const second = await converged();
+    expect(second.map(([path]) => path)).not.toContain("source-0");
+    expect(second).toContainEqual(["gone/kept.txt", "kept again"]);
+    expect(second).toContainEqual(["source-1/late.txt", "late"]);
+  } finally {
+    await Promise.all(pages.map((page) => page.evaluate(() => watcher.close())));
+  }
+});

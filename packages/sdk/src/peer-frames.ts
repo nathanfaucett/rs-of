@@ -4,9 +4,11 @@ import type { SyncRole, SyncTransport } from "@ofsdk/file-system";
 const CHUNK = 16_384 - 4;
 const MAX_FRAME = 1_048_576;
 const MAX_QUEUE = 2 * MAX_FRAME;
+const SEND_LOW = MAX_FRAME / 2;
 export interface PeerConnection extends SyncTransport {
   readonly role: SyncRole;
   readonly closed: AbortSignal;
+  readonly failure?: Error | undefined;
   close(): void;
 }
 export function frameConnection(
@@ -21,7 +23,34 @@ export function frameConnection(
     partial: Uint8Array | undefined;
   let waiting: ((frame: Uint8Array) => void) | undefined,
     rejectRead: ((error: Error) => void) | undefined;
-  const fail = () => new Error("Peer transport closed");
+  let sending = false;
+  let failure: Error | undefined;
+  const fail = () => failure ?? new Error("Peer transport closed");
+  const rejectFrame = (kind: "protocol" | "limit-exceeded", message: string) => {
+    failure = Object.assign(new Error(message), { kind });
+    close();
+  };
+  channel.bufferedAmountLowThreshold = SEND_LOW;
+  function waitForSendCapacity() {
+    return new Promise<void>((resolve, reject) => {
+      const cleanup = () => {
+        channel.removeEventListener("bufferedamountlow", ready);
+        closed.removeEventListener("abort", abort);
+      };
+      const ready = () => {
+        cleanup();
+        resolve();
+      };
+      const abort = () => {
+        cleanup();
+        reject(fail());
+      };
+      channel.addEventListener("bufferedamountlow", ready);
+      closed.addEventListener("abort", abort, { once: true });
+      if (closed.aborted) abort();
+      else if (channel.bufferedAmount <= SEND_LOW) ready();
+    });
+  }
   closed.addEventListener(
     "abort",
     () => {
@@ -36,15 +65,18 @@ export function frameConnection(
   channel.onmessage = ({ data }) => {
     if (closed.aborted) return;
     if (!(data instanceof ArrayBuffer) || data.byteLength < 4 || data.byteLength > CHUNK + 4)
-      return close();
+      return rejectFrame("protocol", "Invalid peer frame chunk");
     const length = new DataView(data).getUint32(0);
-    if (length > MAX_FRAME || data.byteLength - 4 !== Math.min(CHUNK, length - offset))
-      return close();
+    if (length > MAX_FRAME) return rejectFrame("limit-exceeded", "Peer frame exceeds size limit");
+    if (data.byteLength - 4 !== Math.min(CHUNK, length - offset))
+      return rejectFrame("protocol", "Invalid peer frame chunk length");
     if (!partial) {
-      if (queue.length >= 128 || bytes + length > MAX_QUEUE) return close();
+      if (queue.length >= 128 || bytes + length > MAX_QUEUE)
+        return rejectFrame("limit-exceeded", "Peer frame queue exceeds capacity");
       partial = new Uint8Array(length);
     }
-    if (partial.length !== length) return close();
+    if (partial.length !== length)
+      return rejectFrame("protocol", "Peer frame size changed between chunks");
     partial.set(new Uint8Array(data, 4), offset);
     offset += data.byteLength - 4;
     if (offset === length) {
@@ -65,20 +97,24 @@ export function frameConnection(
   return {
     role,
     closed,
+    get failure() {
+      return failure;
+    },
     canApply: () => !closed.aborted,
     close,
     async send(frame) {
       const length = frame.byteLength;
-      if (
-        closed.aborted ||
-        !(frame instanceof Uint8Array) ||
-        length > MAX_FRAME ||
-        channel.bufferedAmount + length + 4 * Math.max(1, Math.ceil(length / CHUNK)) > MAX_QUEUE
-      ) {
+      if (!(frame instanceof Uint8Array) || length > MAX_FRAME) {
+        throw new Error("Invalid peer frame size");
+      }
+      if (closed.aborted || sending) {
         close();
         throw fail();
       }
+      sending = true;
       try {
+        if (channel.bufferedAmount > SEND_LOW) await waitForSendCapacity();
+        if (closed.aborted) throw fail();
         let i = 0;
         do {
           const part = frame.subarray(i, i + CHUNK);
@@ -91,6 +127,8 @@ export function frameConnection(
       } catch {
         close();
         throw fail();
+      } finally {
+        sending = false;
       }
     },
     async receive() {

@@ -22,7 +22,9 @@ use crate::{
     filesystem_transport::{
         FILESYSTEM_STREAM_KIND, IrohFileHandle, IrohFileTransport, IrohResourceDescriptor,
     },
-    local_replication_authorizer::{LocalReplicationAuthorizer, ReplicaResource},
+    local_replication_authorizer::{
+        Access, LocalReplicationAuthorizer, ReplicaResource, SessionAccess,
+    },
     replica_readiness::ExchangeTracker,
 };
 
@@ -186,6 +188,7 @@ impl StorageProtocolHandler {
         &self,
         peer: EndpointId,
         resource: IrohResourceDescriptor,
+        changes: &mut Option<broadcast::Receiver<()>>,
     ) -> std::io::Result<()> {
         let connection = match tokio::select! {
             () = self.cancellation_token.cancelled() => return Err(std::io::ErrorKind::Interrupted.into()),
@@ -211,10 +214,13 @@ impl StorageProtocolHandler {
             .map_err(std::io::Error::other)?;
         let handler = self.clone();
         let connection_for_guard = connection.clone();
+        let session = SessionAccess::default();
+        let record = session.clone();
         let authorize = move |resource| {
             let handler = handler.clone();
             let connection = connection_for_guard.clone();
-            async move { handler.authorize(&resource, &connection).await }
+            let record = record.clone();
+            async move { record.record(handler.authorize(&resource, &connection).await) }
         };
         if deleted {
             return tokio::select! {
@@ -255,7 +261,8 @@ impl StorageProtocolHandler {
             .open_resource(&namespace, filesystem_id)
             .await
             .map_err(std::io::Error::other)?;
-        self.run_sync(file_system, transport, resource, connection)
+        *changes = Some(file_system.subscribe_metadata_changes());
+        self.run_sync(file_system, transport, resource, connection, &session)
             .await
     }
 
@@ -265,11 +272,13 @@ impl StorageProtocolHandler {
         transport: IrohFileTransport,
         resource: IrohResourceDescriptor,
         connection: Connection,
+        session: &SessionAccess,
     ) -> std::io::Result<()> {
         let control = self.operation_control(
             resource.clone(),
             connection.clone(),
             Arc::clone(&file_system),
+            session.clone(),
         );
         let catalog = self.run_catalog(&transport, &resource, &connection);
         let on_verified = match (
@@ -297,8 +306,8 @@ impl StorageProtocolHandler {
                 .clone()
                 .run_sync_with_verified(&file_system, control.clone(), on_verified);
         tokio::pin!(run);
-        tokio::select! {
-            result = &mut run => result.map_err(std::io::Error::other),
+        let result = tokio::select! {
+            result = &mut run => result.map_err(crate::sync_limits::filesystem_sync_error),
             result = catalog => {
                 transport.close();
                 control.cancel();
@@ -307,9 +316,10 @@ impl StorageProtocolHandler {
             },
             () = self.cancellation_token.cancelled() => {
                 control.cancel();
-                run.await.map_err(std::io::Error::other)
+                run.await.map_err(crate::sync_limits::filesystem_sync_error)
             }
-        }
+        };
+        session.classify(result)
     }
 
     async fn run_catalog(
@@ -369,12 +379,15 @@ impl StorageProtocolHandler {
         let connection_for_guard = connection.clone();
         let deletion_handler = self.clone();
         let deletion_connection = connection.clone();
+        let session = SessionAccess::default();
+        let record = session.clone();
         let accepted = tokio::select! {
             () = self.cancellation_token.cancelled() => return,
             result = IrohFileTransport::accept_authorized_after_marker(&connection, send, recv, move |resource| {
                 let handler = handler.clone();
                 let connection = connection_for_guard.clone();
-                async move { handler.authorize(&resource, &connection).await }
+                let record = record.clone();
+                async move { record.record(handler.authorize(&resource, &connection).await) }
             }, move |resource| async move {
                 deletion_handler.require_authorized(&resource, &deletion_connection).await?;
                 let namespace = Namespace { owner_subject: resource.owner_subject.clone(), application_id: resource.application_id.parse().map_err(std::io::Error::other)? };
@@ -420,7 +433,8 @@ impl StorageProtocolHandler {
                 .open_resource(&namespace, filesystem_id)
                 .await
                 .map_err(std::io::Error::other)?;
-            self.run_sync(filesystem, transport, resource, connection).await
+            self.run_sync(filesystem, transport, resource, connection, &session)
+                .await
         }
         .await;
         if let Err(error) = result {
@@ -434,17 +448,27 @@ impl StorageProtocolHandler {
         resource: IrohResourceDescriptor,
         connection: Connection,
         filesystem: Arc<FileSystem<EndpointId>>,
+        session: SessionAccess,
     ) -> OperationControl<EndpointId> {
         let handler = self.clone();
+        let generation = self.admission.generation();
         OperationControl::new(move |peer, operation| {
             let handler = handler.clone();
             let resource = resource.clone();
             let connection = connection.clone();
             let filesystem = Arc::clone(&filesystem);
+            let session = session.clone();
             Box::pin(async move {
-                peer == connection.remote_id()
-                    && handler.authorize(&resource, &connection).await
+                if peer != connection.remote_id() {
+                    return false;
+                }
+                let access = handler.authorize(&resource, &connection).await;
+                // A policy change during the check makes its result stale.
+                let current = handler.admission.generation() == generation;
+                let access = if current { access } else { Access::Unavailable };
+                session.record(access) == Access::Granted
                     && filesystem_residency::allows(&filesystem, &operation).await
+                    && handler.admission.generation() == generation
             })
         })
     }
@@ -460,7 +484,7 @@ impl StorageProtocolHandler {
             let resource = resource.clone();
             let filesystem = Arc::clone(&filesystem);
             Box::pin(async move {
-                handler.authorize_peer(&resource, peer).await
+                handler.authorize_peer(&resource, peer).await == Access::Granted
                     && filesystem_residency::allows(&filesystem, &operation).await
             })
         })
@@ -470,22 +494,22 @@ impl StorageProtocolHandler {
         &self,
         resource: &IrohResourceDescriptor,
         connection: &Connection,
-    ) -> bool {
+    ) -> Access {
         self.authorize_peer(resource, connection.remote_id()).await
     }
 
-    async fn authorize_peer(&self, resource: &IrohResourceDescriptor, peer: EndpointId) -> bool {
-        if self.cancellation_token.is_cancelled()
-            || !self.admission.allows()
-            || !self.server.peers().contains(peer)
-        {
-            return false;
+    async fn authorize_peer(&self, resource: &IrohResourceDescriptor, peer: EndpointId) -> Access {
+        if self.cancellation_token.is_cancelled() || !self.admission.allows() {
+            return Access::Unavailable;
+        }
+        if !self.server.peers().contains(peer) {
+            return Access::Denied;
         }
         let (Ok(application_id), Ok(filesystem_id)) = (
             resource.application_id.parse(),
             FileSystemId::parse(&resource.filesystem_id),
         ) else {
-            return false;
+            return Access::Denied;
         };
         let scope = Namespace {
             owner_subject: resource.owner_subject.clone(),
@@ -496,9 +520,10 @@ impl StorageProtocolHandler {
             .require_local_copy(&scope, filesystem_id)
             .is_err()
         {
-            return false;
+            return Access::Unavailable;
         }
-        self.authorizer
+        let access = self
+            .authorizer
             .authorize(
                 self.server.endpoint().id(),
                 peer,
@@ -509,14 +534,23 @@ impl StorageProtocolHandler {
                     resource_id: resource.filesystem_id.clone(),
                 },
             )
-            .await
-            && !self.cancellation_token.is_cancelled()
-            && self.admission.allows()
-            && self.server.peers().contains(peer)
-            && self
+            .await;
+        if access != Access::Granted {
+            return access;
+        }
+        if self.cancellation_token.is_cancelled()
+            || !self.admission.allows()
+            || self
                 .file_systems
                 .require_local_copy(&scope, filesystem_id)
-                .is_ok()
+                .is_err()
+        {
+            Access::Unavailable
+        } else if self.server.peers().contains(peer) {
+            Access::Granted
+        } else {
+            Access::Denied
+        }
     }
 
     async fn require_authorized(
@@ -524,14 +558,9 @@ impl StorageProtocolHandler {
         resource: &IrohResourceDescriptor,
         connection: &Connection,
     ) -> std::io::Result<()> {
-        if self.authorize(resource, connection).await {
-            Ok(())
-        } else {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "filesystem resource is not locally authorized",
-            ))
-        }
+        self.authorize(resource, connection)
+            .await
+            .require("filesystem resource")
     }
 }
 

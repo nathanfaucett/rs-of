@@ -1,18 +1,18 @@
 #[cfg(not(target_arch = "wasm32"))]
 use std::sync::atomic::Ordering;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet},
     fmt::Debug,
     sync::{Arc, Weak},
 };
 
-use ofdb_kv::{ChangeSubscription, ChangeWork, Database, KvInvalidation};
+use ofdb_kv::{ChangeSubscription, ChangeWork, Database, KvInvalidation, history::Continuation};
 use ofdb_platform::{MaybeSend, MaybeSync};
 use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{Entry, Error, FileKind, FileSystem, managed_copy::ManagedCopy};
 
-use super::{RETIREMENT_PREFIX, is_retired, metadata_error, parse_metadata};
+use super::{RETIREMENT_PREFIX, entry_key, metadata_error};
 
 const PAGE_SIZE: usize = 64;
 
@@ -21,7 +21,8 @@ const PAGE_SIZE: usize = 64;
 pub struct ContentChanges {
     owner: Weak<ManagedCopy>,
     subscription: ChangeSubscription,
-    metadata_dirty: bool,
+    continuation: Continuation,
+    retry_full: bool,
 }
 
 /// Current files selected at one metadata checkpoint.
@@ -53,20 +54,24 @@ impl ContentChanges {
             return Err(Error::PermissionDenied);
         }
         let work = self.subscription.pending();
-        let invalidations = if self.metadata_dirty {
+        let invalidations = if self.retry_full {
             vec![KvInvalidation::All]
         } else {
             database.committed_invalidations(&work)
         };
-        // A cancelled commit may become visible without a published invalidation.
-        self.metadata_dirty = true;
+        self.retry_full = true;
         Ok((work, invalidations))
+    }
+
+    #[doc(hidden)]
+    pub const fn metadata_continuation(&mut self) -> &mut Continuation {
+        &mut self.continuation
     }
 
     /// Acknowledges a completed metadata exchange.
     pub fn finish_metadata(&mut self, work: &ChangeWork) {
         self.subscription.acknowledge(work);
-        self.metadata_dirty = false;
+        self.retry_full = false;
     }
 
     /// Advances progress through this checkpoint after content exchange succeeds.
@@ -113,11 +118,12 @@ where
     ///
     /// Returns an error if the Replica or committed change log is unavailable.
     pub async fn content_changes(&self) -> Result<ContentChanges, Error> {
-        let subscription = self.access().await?.database().sync_document_changes()?;
+        let subscription = self.access().await?.database().sync_changes()?;
         Ok(ContentChanges {
             owner: Arc::downgrade(&self.owner),
             subscription,
-            metadata_dirty: false,
+            continuation: Continuation::default(),
+            retry_full: false,
         })
     }
 
@@ -151,11 +157,16 @@ where
         }
         let access = self.access().await?;
         let execution = self.owner.execution.lock().await;
+        #[cfg(target_arch = "wasm32")]
+        access
+            .database()
+            .refresh_commit_hints()
+            .await
+            .map_err(metadata_error)?;
         let checkpoint = changes.subscription.pending();
         let invalidations = access.database().committed_invalidations(&checkpoint);
         let full = after.is_some() || verify || invalidations.contains(&KvInvalidation::All);
-        let metadata = access.metadata();
-        let mut entries = Vec::new();
+        let mut entries = BTreeMap::new();
         let (visited, next) = if full {
             let page = access
                 .database()
@@ -167,12 +178,12 @@ where
                 .last()
                 .filter(|_| visited == PAGE_SIZE)
                 .map(|(path, _)| path.clone());
-            for (path, value) in page {
-                if let Some(value) = value
-                    && !path.starts_with(RETIREMENT_PREFIX)
-                    && !is_retired(metadata, &path).await?
-                {
-                    entries.push((path, value));
+            for (key, value) in page {
+                let (path, kind) = entry_key(&key);
+                if value.is_some() && kind == FileKind::File && !key.starts_with('/') {
+                    for entry in access.affected_files(path, false).await? {
+                        entries.insert(entry.path.clone(), entry);
+                    }
                 }
             }
             (visited, next)
@@ -180,33 +191,25 @@ where
             let keys: BTreeSet<_> = invalidations
                 .into_iter()
                 .filter_map(|change| match change {
-                    KvInvalidation::Generation { key, .. }
-                        if !key.starts_with(RETIREMENT_PREFIX) =>
-                    {
-                        Some(key)
-                    }
-                    _ => None,
+                    KvInvalidation::Generation { key, .. } => Some(
+                        key.strip_prefix(RETIREMENT_PREFIX)
+                            .unwrap_or_else(|| entry_key(&key).0)
+                            .to_owned(),
+                    ),
+                    KvInvalidation::All => None,
                 })
                 .collect();
             let visited = keys.len();
-            for path in keys {
-                if !is_retired(metadata, &path).await?
-                    && let Some(value) = metadata.get(&path).await.map_err(metadata_error)?
-                {
-                    entries.push((path, value));
+            for key in keys {
+                for entry in access.affected_files(&key, true).await? {
+                    entries.insert(entry.path.clone(), entry);
                 }
             }
             (visited, None)
         };
         drop(execution);
         drop(access);
-        let files = entries
-            .into_iter()
-            .filter_map(|(path, value)| {
-                let meta = parse_metadata(&path, value, self.valid_provider).ok()?;
-                (meta.kind == FileKind::File).then_some(Entry { path, meta })
-            })
-            .collect();
+        let files = entries.into_values().collect();
         Ok(ContentWork {
             files,
             full,

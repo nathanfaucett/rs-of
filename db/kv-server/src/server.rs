@@ -326,6 +326,7 @@ pub fn status_from_error(error: impl Error + 'static) -> Status {
 pub const fn storage_error_kind(error: &BTreeError) -> proto::ErrorKind {
     match error {
         BTreeError::InvalidDocument => proto::ErrorKind::InvalidDocument,
+        BTreeError::Capacity { .. } => proto::ErrorKind::Capacity,
         BTreeError::TypeMismatch => proto::ErrorKind::TypeMismatch,
         BTreeError::Conflict => proto::ErrorKind::Conflict,
         BTreeError::CommitFailed => proto::ErrorKind::CommitFailed,

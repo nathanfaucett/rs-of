@@ -3,7 +3,7 @@ use std::{future::ready, marker::PhantomData, ops::RangeBounds, sync::Arc};
 use async_lock::Mutex;
 use async_stream::stream;
 use futures::Stream;
-use redb::{Database, ReadableDatabase, ReadableTableMetadata};
+use redb::{Database, ReadOnlyTable, ReadableDatabase, ReadableTableMetadata};
 
 use crate::btree_crate::{
     BTree, BTreeError, BTreeRead, BTreeResult, ChangeSignal, ChangeSubscription,
@@ -14,6 +14,7 @@ use crate::{
     key::Key,
     redb::{RedbKey, RedbValue, table_definition},
     transaction::NativeWriteTransaction,
+    value::Value,
 };
 
 #[derive(Clone, Debug)]
@@ -21,6 +22,7 @@ pub struct RedbBTree<K, V> {
     db: Arc<Database>,
     admission: Arc<Mutex<()>>,
     changes: ChangeSignal,
+    invalidation_filter: Option<fn(&[u8]) -> bool>,
     shared: bool,
     name: String,
     _marker: PhantomData<(K, V)>,
@@ -33,11 +35,25 @@ impl<K, V> RedbBTree<K, V> {
         self.changes.subscribe()
     }
 
+    /// Shares the commit signal for clones of this table handle.
+    #[must_use]
+    pub fn change_signal(&self) -> ChangeSignal {
+        self.changes.clone()
+    }
+
+    /// Keeps only physical keys that represent changes relevant to this table's consumers.
+    #[must_use]
+    pub fn with_invalidation_filter(mut self, filter: fn(&[u8]) -> bool) -> Self {
+        self.invalidation_filter = Some(filter);
+        self
+    }
+
     pub fn new(db: Arc<Database>, name: impl Into<String>) -> Self {
         Self {
             db,
             admission: Arc::new(Mutex::new(())),
             changes: ChangeSignal::default(),
+            invalidation_filter: None,
             shared: false,
             name: name.into(),
             _marker: PhantomData,
@@ -53,6 +69,7 @@ impl<K, V> RedbBTree<K, V> {
             db,
             admission,
             changes: ChangeSignal::default(),
+            invalidation_filter: None,
             shared: true,
             name: name.into(),
             _marker: PhantomData,
@@ -60,27 +77,53 @@ impl<K, V> RedbBTree<K, V> {
     }
 }
 
-impl<K, V> BTreeRead<K, V> for RedbBTree<K, V>
-where
-    K: RedbKey,
-    V: RedbValue,
-{
+impl<K: RedbKey, V: RedbValue> RedbBTree<K, V> {
+    fn snapshot(&self) -> BTreeResult<RedbSnapshot<K, V>> {
+        let db = self.db.begin_read().map_err(BTreeError::custom)?;
+        match db.open_table(table_definition::<K, V>(&self.name)) {
+            Ok(table) => Ok(RedbSnapshot(Some(table))),
+            Err(redb::TableError::TableDoesNotExist(_)) if self.shared => Ok(RedbSnapshot(None)),
+            Err(error) => Err(BTreeError::custom(error)),
+        }
+    }
+}
+
+impl<K: RedbKey, V: RedbValue> BTreeRead<K, V> for RedbBTree<K, V> {
+    async fn get(&self, key: &K) -> BTreeResult<Option<V>> {
+        self.snapshot()?.get(key).await
+    }
+
+    fn range<R>(&self, range: R) -> impl Stream<Item = BTreeResult<(K, V)>> + Send
+    where
+        R: RangeBounds<K> + Clone + Send,
+    {
+        stream! {
+            let snapshot = self.snapshot()?;
+            let entries = snapshot.range(range);
+            futures::pin_mut!(entries);
+            while let Some(entry) = futures::StreamExt::next(&mut entries).await {
+                yield entry;
+            }
+        }
+    }
+
+    async fn is_empty(&self) -> BTreeResult<bool> {
+        self.snapshot()?.is_empty().await
+    }
+}
+
+struct RedbSnapshot<K: RedbKey, V: RedbValue>(Option<ReadOnlyTable<Key<K>, Value<V>>>);
+
+impl<K: RedbKey, V: RedbValue> BTreeRead<K, V> for RedbSnapshot<K, V> {
     fn get(&self, key: &K) -> impl Future<Output = BTreeResult<Option<V>>> {
         ready((|| {
-            let db = self.db.begin_read().map_err(BTreeError::custom)?;
-            let table = match db.open_table(table_definition::<K, V>(&self.name)) {
-                Ok(table) => table,
-                Err(redb::TableError::TableDoesNotExist(_)) if self.shared => return Ok(None),
-                Err(error) => return Err(BTreeError::custom(error)),
-            };
-            let Some(guard) = table
-                .get(Key::new(key.clone()))
-                .map_err(BTreeError::custom)?
-            else {
+            let Some(table) = &self.0 else {
                 return Ok(None);
             };
-            let value: V = guard.value().into_inner();
-            Ok(Some(value))
+            let guard = table
+                .get(Key::new(key.clone()))
+                .map_err(BTreeError::custom)?;
+            Ok(guard.map(|guard| guard.value().into_inner()))
         })())
     }
 
@@ -88,39 +131,22 @@ where
     where
         R: RangeBounds<K> + Send,
     {
-        stream!({
-            let db = self.db.begin_read().map_err(BTreeError::custom)?;
-            let table = match db.open_table(table_definition::<K, V>(&self.name)) {
-                Ok(table) => table,
-                Err(redb::TableError::TableDoesNotExist(_)) if self.shared => return,
-                Err(error) => {
-                    yield Err(BTreeError::custom(error));
-                    return;
-                }
+        stream! {
+            let Some(table) = &self.0 else {
+                return;
             };
-
-            let mapped_range = Key::range(range);
-            let results = table.range(mapped_range).map_err(BTreeError::custom)?;
-
+            let results = table.range(Key::range(range)).map_err(BTreeError::custom)?;
             for result in results {
-                let (guard_key, guard_value) = result.map_err(BTreeError::custom)?;
-                let key: K = guard_key.value().into_inner();
-                let value: V = guard_value.value().into_inner();
-                yield Ok((key, value));
+                let (key, value) = result.map_err(BTreeError::custom)?;
+                yield Ok((key.value().into_inner(), value.value().into_inner()));
             }
-        })
+        }
     }
 
     fn is_empty(&self) -> impl Future<Output = BTreeResult<bool>> {
-        ready((|| {
-            let db = self.db.begin_read().map_err(BTreeError::custom)?;
-            let table = match db.open_table(table_definition::<K, V>(&self.name)) {
-                Ok(table) => table,
-                Err(redb::TableError::TableDoesNotExist(_)) if self.shared => return Ok(true),
-                Err(error) => return Err(BTreeError::custom(error)),
-            };
+        ready(self.0.as_ref().map_or(Ok(true), |table| {
             table.is_empty().map_err(BTreeError::custom)
-        })())
+        }))
     }
 }
 
@@ -131,6 +157,10 @@ where
 {
     type Transaction = RedbBTreeTransaction<K, V>;
 
+    fn read_snapshot(&self) -> impl Future<Output = BTreeResult<impl BTreeRead<K, V>>> {
+        ready(self.snapshot())
+    }
+
     async fn transaction(&self) -> BTreeResult<Self::Transaction> {
         if self.shared {
             let transaction = NativeWriteTransaction::new_shared(
@@ -138,13 +168,19 @@ where
                 Arc::clone(&self.admission),
                 self.changes.clone(),
             )?;
-            return Ok(RedbBTreeTransaction::new(transaction, &self.name));
+            return Ok(RedbBTreeTransaction::new(
+                transaction.with_invalidation_filter(self.invalidation_filter),
+                &self.name,
+            ));
         }
         let admission = self.admission.lock_arc().await;
         let tx = self.db.begin_write().map_err(BTreeError::custom)?;
 
         let tx = NativeWriteTransaction::new(tx, admission, self.changes.clone());
-        Ok(RedbBTreeTransaction::new(tx, &self.name))
+        Ok(RedbBTreeTransaction::new(
+            tx.with_invalidation_filter(self.invalidation_filter),
+            &self.name,
+        ))
     }
 }
 

@@ -14,6 +14,7 @@ pub struct ReconstructedDocument {
 }
 
 impl ReconstructedDocument {
+    #[must_use]
     pub const fn new(id: DocumentId) -> Self {
         Self {
             id,
@@ -23,15 +24,19 @@ impl ReconstructedDocument {
         }
     }
 
+    #[must_use]
     pub fn same_id(&self, key: &DocumentChangeKey) -> bool {
         &self.id == key.id()
     }
 
+    /// Applies one physical record.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid Automerge data or a missing base snapshot.
     pub fn apply(&mut self, key: &DocumentChangeKey, data: &[u8]) -> BTreeResult<()> {
         if key.r#type().is_metadata() {
             self.doc = None;
-            self.deltas += 1;
-            self.bytes_size += data.len();
             return Ok(());
         }
         if let Some(doc) = self.doc.as_mut() {
@@ -49,8 +54,10 @@ impl ReconstructedDocument {
             )));
         }
 
-        self.deltas += 1;
-        self.bytes_size += data.len();
+        if !key.r#type().is_snapshot() {
+            self.deltas += 1;
+            self.bytes_size += data.len();
+        }
 
         Ok(())
     }
@@ -156,6 +163,11 @@ where
     })
 }
 
+/// Loads one document and its retained incremental record cost.
+///
+/// # Errors
+///
+/// Returns an error for storage or reconstruction failure.
 pub async fn reconstruct_document<T>(
     tx: &T,
     key: &DocumentId,

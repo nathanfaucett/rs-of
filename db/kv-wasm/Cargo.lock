@@ -539,6 +539,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "log"
+version = "0.4.35"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
+
+[[package]]
 name = "memchr"
 version = "2.8.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -596,6 +602,7 @@ dependencies = [
  "ofdb-value",
  "postcard",
  "serde",
+ "sha2 0.10.9",
  "uuid",
 ]
 
@@ -603,9 +610,12 @@ dependencies = [
 name = "ofdb-kv-store"
 version = "0.1.0"
 dependencies = [
+ "async-stream",
  "automerge",
  "autosurgeon",
  "futures",
+ "leb128",
+ "log",
  "ofdb-btree",
  "ofdb-btree-automerge",
  "ofdb-value",

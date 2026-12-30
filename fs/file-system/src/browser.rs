@@ -479,7 +479,7 @@ pub(crate) async fn open(root: String) -> Result<Arc<ManagedCopy>, Error> {
             .map_err(metadata_error)?;
         let client = database.client();
         let content_root = child_directory(&origin_root().await?, &root, true).await?;
-        let retained = current_revisions(&client)
+        let retained = current_revisions(&database, &client)
             .await?
             .into_iter()
             .map(|(file_id, revision)| {

@@ -48,7 +48,9 @@ pub use client::Client;
 pub use database::Database;
 pub use error::{Error, ErrorKind};
 #[cfg(feature = "sync")]
-pub use history::{Config as SyncConfig, Error as SyncError, SyncRole, SyncTransport};
+pub use history::{
+    Config as SyncConfig, Error as SyncError, MAX_SYNC_FRAME_BYTES, SyncRole, SyncTransport,
+};
 #[cfg(any(
     feature = "in-memory",
     feature = "indexeddb",

@@ -165,8 +165,12 @@ impl NativeContent {
     }
 }
 
-async fn reap_content(root: &Path, client: &ofdb_kv::Client) -> Result<(), Error> {
-    let retained = current_revisions(client).await?;
+async fn reap_content(
+    root: &Path,
+    database: &Database,
+    client: &ofdb_kv::Client,
+) -> Result<(), Error> {
+    let retained = current_revisions(database, client).await?;
     for directory in fs::read_dir(root)? {
         let directory = directory?;
         let Ok(file_id) = Uuid::try_parse(directory.file_name().to_str().unwrap_or_default())
@@ -321,7 +325,7 @@ async fn open_inner(
         let database = Database::open_with_table(metadata, "metadata")
             .map_err(|error| Error::Metadata(error.to_string()))?;
         let client = database.client();
-        reap_content(&content_root, &client).await?;
+        reap_content(&content_root, &database, &client).await?;
         // Persist the .data and metadata.redb entries and the Replica root itself.
         File::open(&root)?.sync_all()?;
         File::open(root.parent().expect("root parent"))?.sync_all()?;

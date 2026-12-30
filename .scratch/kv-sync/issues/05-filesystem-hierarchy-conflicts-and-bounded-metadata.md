@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 Blocked by: [02. Stream bounded KV continuations and enforce transport backpressure](02-bounded-continuations-and-transport-backpressure.md), [03. Cut discovery replay, unblock writers, and compact physical history](03-discovery-summaries-read-snapshots-and-compaction.md), [04. Unify durable commit signals and browser KV selective sync](04-unified-commit-signals-and-browser-kv-sync.md)
 
 Milestone: [Additional resource and client support](../../../docs/goal.md#m4--additional-resource-and-client-support)
