@@ -265,9 +265,9 @@ pub struct SqlClient {
 
 #[wasm_bindgen]
 impl SqlClient {
-    /// Apply the complete application migration history through the Rust runner.
-    pub async fn migrate(&self, migrations: String) -> Result<String, JsValue> {
-        crate::sql_migration::migrate(&self.client, &migrations).await
+    /// Apply SQL files, supplied as a JSON object from path to SQL.
+    pub async fn migrate(&self, files: String) -> Result<String, JsValue> {
+        crate::sql_migration::migrate(&self.client, &files).await
     }
 
     /// Execute SQL text with optional bound parameters and return results as JSON.
@@ -332,6 +332,11 @@ impl SqlTransaction {
             .await
             .map_err(facade_error)?;
         write_json(&results_to_json(&results))
+    }
+
+    /// Apply SQL files in this transaction without committing it.
+    pub async fn migrate(&mut self, files: String) -> Result<String, JsValue> {
+        crate::sql_migration::migrate_transaction(&mut self.tx, &files).await
     }
 
     pub async fn commit(self) -> Result<(), JsValue> {

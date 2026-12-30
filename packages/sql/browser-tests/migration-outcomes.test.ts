@@ -13,23 +13,20 @@ test("concurrent migration rejects stale IndexedDB history before writing", asyn
     const otherDb = await Database.open("migration-race");
     const loser = otherDb.client();
     const initial = {
-      version: 1,
-      description: "m1",
-      sql: "CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER, pending INTEGER); INSERT INTO items VALUES (1,10,11)",
+      "1_m1.sql":
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER, pending INTEGER); INSERT INTO items VALUES (1,10,11)",
     };
     const upgrade = {
-      version: 2,
-      description: "m2",
-      sql: "UPDATE items SET amount = pending; UPDATE items SET pending = 0; CREATE TABLE upgraded (id INTEGER PRIMARY KEY)",
+      "2_m2.sql":
+        "UPDATE items SET amount = pending; UPDATE items SET pending = 0; CREATE TABLE upgraded (id INTEGER PRIMARY KEY)",
     };
     try {
-      await winner.migrate([initial]);
+      await winner.migrate(initial);
       const hold = window.faults.holdNextCompletion("readonly");
       const losingUpgrade = {
-        ...upgrade,
-        sql: `${upgrade.sql}; CREATE TABLE discarded (id INTEGER PRIMARY KEY)`,
+        "2_m2.sql": `${upgrade["2_m2.sql"]}; CREATE TABLE discarded (id INTEGER PRIMARY KEY)`,
       };
-      const pending = loser.migrate([initial, losingUpgrade]).then(
+      const pending = loser.migrate({ ...initial, ...losingUpgrade }).then(
         () => undefined,
         (error) => {
           if (!(error instanceof MigrationError)) throw error;
@@ -44,7 +41,7 @@ test("concurrent migration rejects stale IndexedDB history before writing", asyn
       );
       try {
         await hold.completed;
-        const applied = await winner.migrate([initial, upgrade]);
+        const applied = await winner.migrate({ ...initial, ...upgrade });
         hold.release();
         const failure = await pending;
         const rows = await winner.executeRaw("SELECT amount FROM items");
@@ -54,7 +51,7 @@ test("concurrent migration rejects stale IndexedDB history before writing", asyn
         const discarded = await winner.executeRaw(
           "SELECT name FROM tables WHERE name = 'discarded'"
         );
-        const repeated = await loser.migrate([initial, upgrade]);
+        const repeated = await loser.migrate({ ...initial, ...upgrade });
         await loser.executeRaw("INSERT INTO upgraded VALUES (1)");
         return { applied, failure, rows, history, discarded, repeated };
       } finally {
@@ -93,25 +90,18 @@ for (const mode of ["throw", "abort"]) {
       const { Database, MigrationError } = window.sql;
       const db = await Database.open(`migration-${mode}`);
       const client = db.client();
-      const plan = [
-        {
-          version: 1,
-          description: "m1",
-          sql: "CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER, pending INTEGER); INSERT INTO items VALUES (1,10,11)",
-        },
-        {
-          version: 2,
-          description: "m2",
-          sql: "UPDATE items SET amount = pending; UPDATE items SET pending = 0; CREATE TABLE staged (id INTEGER PRIMARY KEY)",
-        },
-        {
-          version: 3,
-          description: "m3",
-          sql: "CREATE TABLE later (id INTEGER PRIMARY KEY)",
-        },
-      ];
+      const initial = {
+        "1_m1.sql":
+          "CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER, pending INTEGER); INSERT INTO items VALUES (1,10,11)",
+      };
+      const plan = {
+        ...initial,
+        "2_m2.sql":
+          "UPDATE items SET amount = pending; UPDATE items SET pending = 0; CREATE TABLE staged (id INTEGER PRIMARY KEY)",
+        "3_m3.sql": "CREATE TABLE later (id INTEGER PRIMARY KEY)",
+      };
       try {
-        await client.migrate(plan.slice(0, 1));
+        await client.migrate(initial);
         window.faults.failNextCommit(mode);
         const failure = await client.migrate(plan).then(
           () => undefined,
@@ -171,26 +161,18 @@ for (const stage of ["readonly", "readwrite"]) {
       const db = await Database.open(`migration-deadline-${stage}`);
       const client = db.client();
       const timed = client.withDeadline(500n);
-      const plan = [
-        {
-          version: 1,
-          description: "m1",
-          sql: "CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER, pending INTEGER); INSERT INTO items VALUES (1,10,11)",
-        },
-        {
-          version: 2,
-          description: "m2",
-          sql: "UPDATE items SET amount = pending; UPDATE items SET pending = 0",
-        },
-        {
-          version: 3,
-          description: "m3",
-          sql: "CREATE TABLE later (id INTEGER PRIMARY KEY)",
-        },
-      ];
+      const initial = {
+        "1_m1.sql":
+          "CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER, pending INTEGER); INSERT INTO items VALUES (1,10,11)",
+      };
+      const plan = {
+        ...initial,
+        "2_m2.sql": "UPDATE items SET amount = pending; UPDATE items SET pending = 0",
+        "3_m3.sql": "CREATE TABLE later (id INTEGER PRIMARY KEY)",
+      };
       let hold: ReturnType<Window["faults"]["holdNextCompletion"]> | undefined;
       try {
-        await client.migrate(plan.slice(0, 1));
+        await client.migrate(initial);
         hold = window.faults.holdNextCompletion(stage);
         const pending = timed.migrate(plan).then(
           () => undefined,

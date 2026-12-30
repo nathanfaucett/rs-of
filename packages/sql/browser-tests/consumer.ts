@@ -28,13 +28,9 @@ export async function contract(): Promise<Result[]> {
   const timed = clone.withDeadline(1000n);
   const value: SqlValue = { type: "integer", value: "9223372036854775807" };
   const params: QueryParams = { id: value };
-  const migration = await timed.migrate([
-    {
-      version: 1,
-      description: "m1",
-      sql: "CREATE TABLE items (id INTEGER PRIMARY KEY)",
-    },
-  ]);
+  const migration = await timed.migrate({
+    "1_m1.sql": "CREATE TABLE items (id INTEGER PRIMARY KEY)",
+  });
   const version: number = migration.currentVersion;
   const applied: number[] = migration.appliedVersions;
   console.log(version, applied);
