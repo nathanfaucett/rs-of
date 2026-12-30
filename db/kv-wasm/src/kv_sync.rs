@@ -1,11 +1,18 @@
-use core::{future::ready, time::Duration};
-use std::collections::VecDeque;
+use core::{cell::Cell, future::ready};
+use std::{
+    collections::{BTreeSet, VecDeque},
+    rc::{Rc, Weak},
+};
 
-use futures_util::FutureExt;
-use ofdb_kv::{Database, SyncConfig, SyncError, SyncRole, SyncTransport};
-use ofdb_sync::{ChangeSubscription, StorageInvalidation};
+use futures_util::future::{Either, select};
+use ofdb_kv::{
+    ChangeSubscription, ChangeWork, Database, KvInvalidation, SyncConfig, SyncError, SyncRole,
+    SyncTransport, history::Rejection,
+};
 use wasm_bindgen::prelude::*;
+use wasm_bindgen_futures::JsFuture;
 
+use crate::error::{facade_error, js_error};
 use crate::frame::{FrameError, check_active, receive_bytes, send_bytes};
 
 #[wasm_bindgen(typescript_custom_section)]
@@ -64,6 +71,7 @@ pub async fn exchange_history(
     transport: &KvSyncTransport,
     role: KvSyncRole,
     can_apply: &js_sys::Function,
+    invalidations: &[KvInvalidation],
 ) -> Result<(), JsValue> {
     let config = SyncConfig::default();
     let mut channel = Channel {
@@ -76,137 +84,202 @@ pub async fn exchange_history(
         KvSyncRole::Responder => SyncRole::Responder,
     };
     database
-        .exchange_history(&mut channel, role, config, || {
+        .exchange_history_selected(&mut channel, role, config, invalidations, || {
             ready(require_active(can_apply))
         })
         .await
         .map_err(|error| {
             let kind = match &error {
                 SyncError::PreApply(_) => "rejected",
-                SyncError::Transport(error) => error.kind,
+                SyncError::Transport(error) | SyncError::BatchRejected(error) => error.kind,
                 SyncError::Codec(_) | SyncError::InvalidFrame | SyncError::UnexpectedMessage => {
                     "protocol"
                 }
-                SyncError::FrameTooLarge | SyncError::SessionTooLarge { .. } => "limit-exceeded",
-                SyncError::UnsupportedVersion(_) => "unsupported",
+                SyncError::FrameTooLarge
+                | SyncError::Capacity { .. }
+                | SyncError::SessionTooLarge { .. }
+                | SyncError::Rejected(Rejection::Capacity) => "limit-exceeded",
+                SyncError::Validation(_) | SyncError::Rejected(Rejection::Validation) => {
+                    "validation"
+                }
+                SyncError::Rejected(Rejection::Access) => "rejected",
+                SyncError::Interrupted | SyncError::Rejected(Rejection::Interrupted) => "transport",
+                SyncError::Rejected(Rejection::Protocol) => "protocol",
+                SyncError::Rejected(Rejection::Storage) => "storage",
                 SyncError::Storage(_) => "storage",
             };
-            crate::error::js_error(kind, &error.to_string())
+            js_error(kind, &error.to_string())
         })
 }
 
-/// A wakeup identifying a key to reread after a local commit.
+/// A reread hint. A missing key requests a broad reread.
 #[wasm_bindgen]
-#[derive(Clone)]
 pub struct JsChangeEvent {
-    table: String,
-    key: Vec<u8>,
-    generation: u64,
+    key: Option<String>,
 }
 
 #[wasm_bindgen]
 impl JsChangeEvent {
     #[wasm_bindgen(getter)]
-    pub fn table(&self) -> String {
-        self.table.clone()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn key(&self) -> Vec<u8> {
+    pub fn key(&self) -> Option<String> {
         self.key.clone()
     }
+}
 
-    #[wasm_bindgen(getter)]
-    pub fn generation(&self) -> u64 {
-        self.generation
+/// The captured work and acknowledgement watermark for one peer.
+#[wasm_bindgen]
+pub struct KvSyncWork {
+    database: Weak<Database>,
+    checkpoint: ChangeWork,
+    invalidations: Vec<KvInvalidation>,
+    completed: Cell<bool>,
+}
+
+impl KvSyncWork {
+    pub(crate) async fn exchange(
+        &self,
+        database: &Rc<Database>,
+        transport: &KvSyncTransport,
+        role: KvSyncRole,
+        can_apply: &js_sys::Function,
+    ) -> Result<(), JsValue> {
+        if !self.database.ptr_eq(&Rc::downgrade(database)) {
+            return Err(js_error(
+                "rejected",
+                "KV sync work belongs to another database handle",
+            ));
+        }
+        exchange_history(database, transport, role, can_apply, &self.invalidations).await?;
+        require_active(can_apply).map_err(|error| js_error("rejected", &error))?;
+        self.completed.set(true);
+        Ok(())
     }
 }
 
-/// Committed-change observation for caller-owned synchronization.
+#[wasm_bindgen]
+impl KvSyncWork {
+    /// Whether either side must compare the whole database.
+    #[wasm_bindgen(getter)]
+    pub fn all(&self) -> bool {
+        self.invalidations.contains(&KvInvalidation::All)
+    }
+
+    /// Logical keys selected on this side.
+    #[wasm_bindgen(getter)]
+    pub fn keys(&self) -> Vec<String> {
+        logical_keys(&self.invalidations)
+    }
+}
+
+fn logical_keys(invalidations: &[KvInvalidation]) -> Vec<String> {
+    invalidations
+        .iter()
+        .filter_map(|change| match change {
+            KvInvalidation::Generation { key, .. } => Some(key),
+            KvInvalidation::All => None,
+        })
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .cloned()
+        .collect()
+}
+
+/// Committed-change observation and acknowledgement for one peer.
 #[wasm_bindgen]
 pub struct KvChangeSubscription {
-    inner: Option<ChangeSubscription>,
-    queued: VecDeque<JsChangeEvent>,
+    database: Rc<Database>,
+    checkpoint: ChangeSubscription,
+    reader: ChangeSubscription,
+    events: VecDeque<JsChangeEvent>,
 }
 
 impl KvChangeSubscription {
-    pub(crate) fn new(mut inner: ChangeSubscription) -> Self {
-        let initial = inner.pending();
-        inner.acknowledge(&initial);
-        Self {
-            inner: Some(inner),
-            queued: VecDeque::new(),
+    pub(crate) fn new(database: Rc<Database>) -> Result<Self, JsValue> {
+        let checkpoint = database
+            .sync_changes()
+            .map_err(|error| facade_error(error.into()))?;
+        let mut reader = checkpoint.clone();
+        let initial = reader.pending();
+        reader.acknowledge(&initial);
+        Ok(Self {
+            database,
+            checkpoint,
+            reader,
+            events: VecDeque::new(),
+        })
+    }
+
+    fn read_events(&mut self) {
+        if !self.events.is_empty() {
+            return;
+        }
+        let work = self.reader.pending();
+        let invalidations = self.database.committed_invalidations(&work);
+        self.reader.acknowledge(&work);
+        if invalidations.contains(&KvInvalidation::All) {
+            self.events.push_back(JsChangeEvent { key: None });
+        } else {
+            self.events.extend(
+                logical_keys(&invalidations)
+                    .into_iter()
+                    .map(|key| JsChangeEvent { key: Some(key) }),
+            );
         }
     }
 
-    fn drain_pending(&mut self) {
-        let Some(inner) = self.inner.as_mut() else {
-            return;
-        };
-        let work = inner.pending();
-        if work.invalidations().is_empty() {
-            return;
+    async fn wait(&mut self) -> bool {
+        loop {
+            self.read_events();
+            if !self.events.is_empty() {
+                return true;
+            }
+            if !self.reader.changed().await {
+                return false;
+            }
         }
-        let generation = work.revision();
-        for invalidation in work.invalidations() {
-            let (table, key) = match invalidation {
-                StorageInvalidation::All => (String::new(), Vec::new()),
-                StorageInvalidation::Table(table) => (table.clone(), Vec::new()),
-                StorageInvalidation::Key { table, key } => (table.clone(), key.clone()),
-            };
-            self.queued.push_back(JsChangeEvent {
-                table,
-                key,
-                generation,
-            });
-        }
-        inner.acknowledge(&work);
     }
 }
 
 #[wasm_bindgen]
 impl KvChangeSubscription {
-    /// Returns the next committed event currently available, or `null` when none is ready.
+    /// Returns the next available reread hint.
     #[wasm_bindgen(js_name = nextEvent)]
     pub async fn next_event(&mut self) -> Option<JsChangeEvent> {
-        self.drain_pending();
-        self.queued.pop_front()
+        self.read_events();
+        self.events.pop_front()
     }
 
-    /// Waits for a committed event and queues it for `nextEvent`.
+    /// Waits for a reread hint or a cancellation without polling.
     #[wasm_bindgen(js_name = waitForChanges)]
-    pub async fn wait_for_changes(&mut self, active: js_sys::Function) -> bool {
-        while check_active(&active) {
-            self.drain_pending();
-            if !self.queued.is_empty() {
-                return true;
-            }
-            let Some(inner) = self.inner.as_mut() else {
-                return false;
-            };
-            let changed = inner.changed();
-            futures_util::pin_mut!(changed);
-            while check_active(&active) {
-                match changed.as_mut().now_or_never() {
-                    Some(true) => break,
-                    Some(false) => return false,
-                    None => platform::sleep(Duration::ZERO).await,
-                }
-            }
-        }
-        false
+    pub async fn wait_for_changes(&mut self, cancel: js_sys::Promise) -> bool {
+        let cancel = JsFuture::from(cancel);
+        let wait = self.wait();
+        futures_util::pin_mut!(wait, cancel);
+        matches!(select(cancel, wait).await, Either::Right((true, _)))
     }
 
-    /// Combines committed-change observation for several stores.
-    pub fn merge(&mut self, mut other: KvChangeSubscription) {
-        self.drain_pending();
-        other.drain_pending();
-        self.queued.extend(other.queued);
-        self.inner = match (self.inner.take(), other.inner.take()) {
-            (Some(left), Some(right)) => Some(left.merge(right)),
-            (Some(left), None) => Some(left),
-            (None, Some(right)) => Some(right),
-            (None, None) => None,
+    /// Captures work after checking the durable IndexedDB revision.
+    pub async fn pending(&mut self, all: bool) -> Result<KvSyncWork, JsValue> {
+        self.database
+            .refresh_commit_hints()
+            .await
+            .map_err(facade_error)?;
+        let checkpoint = self.checkpoint.pending();
+        let invalidations = if all {
+            vec![KvInvalidation::All]
+        } else {
+            self.database.committed_invalidations(&checkpoint)
         };
+        Ok(KvSyncWork {
+            database: Rc::downgrade(&self.database),
+            checkpoint,
+            invalidations,
+            completed: Cell::new(false),
+        })
+    }
+
+    /// Advances this peer only after its captured work completed an exchange.
+    pub fn acknowledge(&mut self, work: &KvSyncWork) -> bool {
+        work.completed.get() && self.checkpoint.acknowledge(&work.checkpoint)
     }
 }

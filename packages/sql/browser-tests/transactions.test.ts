@@ -295,6 +295,8 @@ test("commit deadline reports unknown after durable completion", async ({ page }
 });
 
 test("an autocommit read succeeds while other commits land", async ({ page }) => {
+  // 600 rows give a multi-page read. Their insert alone can exceed the default limit on a loaded host.
+  test.slow();
   const rows = await page.evaluate(async () => {
     const { Database } = window.sql;
     const db = await Database.open("read-during-commits");

@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "ios-autofill"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+crate-type = ["staticlib"]
+
+[dependencies]
+autofill = { path = "../autofill", default-features = false }
+
+[dev-dependencies]
+serde_json = { version = "1.0", default-features = false, features = ["std"] }

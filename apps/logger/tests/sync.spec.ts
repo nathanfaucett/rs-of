@@ -858,6 +858,10 @@ test("Logger restores a photo after the source browser closes and merges offline
     try {
       await expect(photoProfile.page.getByText("Waiting for image sync")).toBeVisible();
       await expect.poll(() => downloadBlocked).toBe(true);
+      await photoProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
+      await expect(photoProfile.page.getByText("Images: Syncing…")).toBeVisible();
+      await expect(photoProfile.page.getByText("Cloud sync: Synced")).toHaveCount(0);
+      await photoProfile.page.getByRole("link", { name: /^Meals/ }).click();
       await expect(
         photoProfile.page.getByRole("status", { name: "Cloud sync: Syncing…", exact: true }).first()
       ).toBeVisible();
@@ -1374,12 +1378,16 @@ test("signed-in File System selects incremental revisions and recovers interrupt
       (url) => url.pathname.endsWith("/sync") && url.searchParams.get("path") === "in-flight.jpg",
       (route) => {
         const server = route.connectToServer();
+        let held = false;
         route.onMessage(async (message) => {
+          // Frames after the held one must not overtake it.
+          if (held) return;
           if (interrupted || Buffer.byteLength(message) < 1024) {
             server.send(message);
             return;
           }
           interrupted = true;
+          held = true;
           try {
             await page.evaluate(async () => {
               await window.fs.write("in-flight.jpg", Uint8Array.of(6, 7));
@@ -2165,6 +2173,12 @@ test("Logger isolates synced photos and offline edits between two accounts in on
         await cleanPage.evaluate(({ key, value }) => localStorage.setItem(key, value), clientEntry);
       }
     );
+    await expect(cleanB.page.getByText("Records: Synced", { exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(cleanB.page.getByText("Images: Synced", { exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
     await cleanB.page.goto(loggerOrigin);
     await cleanB.page.getByRole("link", { name: "Meals", exact: true }).click();
     await expect(
@@ -2223,6 +2237,70 @@ test("Logger isolates synced photos and offline edits between two accounts in on
     await expectStoredPhotoAbsent(sharedPage, identityB, photoA1Path);
     await expectStoredPhotoAbsent(sharedPage, identityB, photoA2Path as string);
     expect(selectionRequests).toEqual([]);
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});
+
+test("Logger resumes signed-in File System sync after a lost metadata socket", async ({
+  browser,
+}) => {
+  const contexts: BrowserContext[] = [];
+  /** The checkpoint that each File System metadata socket supplied. */
+  const checkpoints: (string | null)[] = [];
+  let loseNext = false;
+  let lost: string | undefined;
+  try {
+    const source = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      [],
+      contexts,
+      (page) =>
+        page.routeWebSocket(/\/storage\/filesystems\/[^/]+\/sync/, (socket) => {
+          const url = new URL(socket.url());
+          const server = socket.connectToServer();
+          if (url.searchParams.get("mode") !== "metadata") return;
+          const checkpoint = url.searchParams.get("checkpoint");
+          checkpoints.push(checkpoint);
+          if (!loseNext || !checkpoint) return;
+          loseNext = false;
+          lost = checkpoint;
+          // Lose the first server frame and the connection with it.
+          server.onMessage(() => {
+            void socket.close({ code: 4000 });
+            void server.close();
+          });
+        })
+    );
+    const { page } = source;
+    await page.goto(loggerOrigin);
+    await page.getByRole("button", { name: "New Log" }).click();
+    await page.getByRole("button", { name: /^Meals/ }).click();
+    const first = `before-loss-${randomUUID()}`;
+    await addOfflineMealPhoto(page, "red", first);
+    await expect
+      .poll(() => checkpoints.some((value) => value !== null), { timeout: 60_000 })
+      .toBe(true);
+
+    loseNext = true;
+    const second = `after-loss-${randomUUID()}`;
+    await addOfflineMealPhoto(page, "blue", second);
+    await expect
+      .poll(() => lost && checkpoints.filter((value) => value === lost).length, {
+        timeout: 60_000,
+      })
+      .toBeGreaterThan(1);
+
+    const restored = await createSignedInProfile(browser, adminName, adminPassword, [], contexts);
+    await restored.page.goto(loggerOrigin);
+    await restored.page.getByRole("main").getByRole("link", { name: /Meals/ }).first().click();
+    for (const caption of [first, second]) {
+      await expect(restored.page.getByRole("img", { name: caption, exact: true })).toBeVisible({
+        timeout: 90_000,
+      });
+    }
   } finally {
     await Promise.all(contexts.map((context) => context.close().catch(() => {})));
   }

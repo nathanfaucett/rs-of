@@ -56,11 +56,13 @@
 				<XIcon class="size-5" aria-hidden="true" />
 			</DialogClose>
 		</div>
-		{#if description}
-			<DialogDescription class={cn(dialogDescriptionVariants())}>
-				{description}
-			</DialogDescription>
-		{/if}
-		<div class={cn(dialogBodyVariants())}>{@render children()}</div>
+		<div class={cn(dialogBodyVariants())}>
+			{#if description}
+				<DialogDescription class={cn(dialogDescriptionVariants())}>
+					{description}
+				</DialogDescription>
+			{/if}
+			{@render children()}
+		</div>
 	</DialogContent>
 </SDKDialog>

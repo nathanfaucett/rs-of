@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { Alert, Card, Page, PageHeader } from "@ofsdk/ui";
+    import { SigninCallback } from "@ofsdk/ui";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
@@ -45,24 +45,8 @@
     });
 </script>
 
-<Page>
-    <PageHeader title="Callback" />
-    {#if callbackError}
-        <Card title="Callback failed">
-            <Alert tone="danger">{callbackError}</Alert>
-            {#if callbackErrorDescription}
-                <p class="mt-2 text-sm break-words text-muted-foreground">
-                    {callbackErrorDescription}
-                </p>
-            {/if}
-        </Card>
-    {:else if callbackComplete && popupCallback}
-        <Card title="Sign in complete" tone="subtle">
-            <p>You can close this window and return to the app.</p>
-        </Card>
-    {:else}
-        <Card tone="subtle">
-            <p>Processing callback...</p>
-        </Card>
-    {/if}
-</Page>
+<SigninCallback
+    error={[callbackError, callbackErrorDescription].filter(Boolean).join(": ")}
+    complete={callbackComplete && popupCallback ? "Sign in complete. You can close this window and return to the app." : ""}
+    retryHref={resolve("/signin")}
+/>

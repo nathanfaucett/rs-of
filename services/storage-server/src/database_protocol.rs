@@ -35,12 +35,16 @@ use of_model::storage::resource_catalog::ResourceKind;
 use ofdb_sql::{SessionConfig, SyncRole, SyncTransport};
 use serde::{Deserialize, Serialize};
 use storage_service::database_runtime::DatabaseRuntime;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
 use db::database_transport::DatabaseTransport;
 
-use crate::local_replication_authorizer::{LocalReplicationAuthorizer, ReplicaResource};
+use crate::database_sessions::DatabaseSessions;
+use crate::local_replication_authorizer::{
+    Access, LocalReplicationAuthorizer, ReplicaResource, SessionAccess,
+};
 use crate::peer_checkpoint::PeerCheckpoint;
 
 use crate::{
@@ -49,8 +53,9 @@ use crate::{
     sync_limits::SESSION_TIMEOUT,
 };
 
-type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = bool> + Send>> + Send + Sync>;
+type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Access> + Send>> + Send + Sync>;
 const MAX_HANDSHAKE_BYTES: usize = 4096;
+const KV_STREAM_FRAME_BYTES: usize = ofdb_kv::MAX_SYNC_FRAME_BYTES - size_of::<u32>();
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -80,7 +85,7 @@ pub(crate) struct DatabaseProtocolHandler {
     server: Server,
     authorizer: LocalReplicationAuthorizer,
     databases: Arc<DatabaseRuntime>,
-    sessions: Arc<crate::database_sessions::DatabaseSessions>,
+    sessions: Arc<DatabaseSessions>,
     pub(crate) peer_connections: PeerConnections,
     pub(crate) readiness: ExchangeTracker,
     pub(crate) admission: crate::replication_admission::ReplicationAdmission,
@@ -119,21 +124,17 @@ impl DatabaseProtocolHandler {
             biased;
             () = self.cancellation_token.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "database sync cancelled")),
             result = async {
-                let mut permit = self.sessions.outbound(peer, &resource).await;
+                let permit = self.sessions.outbound(peer, &resource).await;
                 let cancellation = permit.cancellation.clone();
                 tokio::select! {
                     biased;
                     () = cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "simultaneous database session yielded to lower-ID initiator")),
-                    result = timeout(SESSION_TIMEOUT, self.synchronize_peer_active(peer, resource, permit.checkpoint())) => {
+                    result = timeout(SESSION_TIMEOUT, self.synchronize_peer_active(peer, resource)) => {
                         result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "database sync deadline expired"))?
                     },
                 }
             } => result,
         }
-    }
-
-    pub(crate) fn forget_checkpoints(&self) {
-        self.sessions.forget();
     }
 
     /// Wakeups for outbound sync. Applying a peer's changes must not send them back,
@@ -167,7 +168,6 @@ impl DatabaseProtocolHandler {
         &self,
         peer: EndpointId,
         resource: DatabaseResourceDescriptor,
-        checkpoint: &mut PeerCheckpoint,
     ) -> io::Result<bool> {
         let connection = self
             .peer_connections
@@ -217,33 +217,26 @@ impl DatabaseProtocolHandler {
         if deleted {
             return Ok(true);
         }
-        self.exchange(
-            connection,
-            resource,
-            send,
-            recv,
-            SyncRole::Initiator,
-            checkpoint,
-        )
-        .await
+        self.exchange(connection, resource, send, recv, SyncRole::Initiator)
+            .await
     }
 
     async fn authorize(
         &self,
         resource: &DatabaseResourceDescriptor,
         connection: &Connection,
-    ) -> bool {
-        if self.cancellation_token.is_cancelled()
-            || !self.admission.allows()
-            || !self.server.peers().contains(connection.remote_id())
-        {
-            return false;
+    ) -> Access {
+        if self.cancellation_token.is_cancelled() || !self.admission.allows() {
+            return Access::Unavailable;
+        }
+        if !self.server.peers().contains(connection.remote_id()) {
+            return Access::Denied;
         }
         let (Ok(application_id), Ok(database_id)) = (
             resource.application_id.parse(),
             resource.database_id.parse(),
         ) else {
-            return false;
+            return Access::Denied;
         };
         let scope = Namespace {
             owner_subject: resource.owner_subject.clone(),
@@ -254,9 +247,10 @@ impl DatabaseProtocolHandler {
             DatabaseKind::Kv => self.databases.require_kv_local_copy(&scope, database_id),
         };
         if require_copy().is_err() {
-            return false;
+            return Access::Unavailable;
         }
-        self.authorizer
+        let access = self
+            .authorizer
             .authorize(
                 self.server.endpoint().id(),
                 connection.remote_id(),
@@ -271,11 +265,20 @@ impl DatabaseProtocolHandler {
                     resource_id: resource.database_id.clone(),
                 },
             )
-            .await
-            && !self.cancellation_token.is_cancelled()
-            && self.admission.allows()
-            && self.server.peers().contains(connection.remote_id())
-            && require_copy().is_ok()
+            .await;
+        if access != Access::Granted {
+            return access;
+        }
+        if self.cancellation_token.is_cancelled()
+            || !self.admission.allows()
+            || require_copy().is_err()
+        {
+            Access::Unavailable
+        } else if self.server.peers().contains(connection.remote_id()) {
+            Access::Granted
+        } else {
+            Access::Denied
+        }
     }
 
     async fn require_authorized(
@@ -283,14 +286,9 @@ impl DatabaseProtocolHandler {
         resource: &DatabaseResourceDescriptor,
         connection: &Connection,
     ) -> io::Result<()> {
-        if self.authorize(resource, connection).await {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "database resource is not locally authorized",
-            ))
-        }
+        self.authorize(resource, connection)
+            .await
+            .require("database resource")
     }
 
     pub(crate) async fn accept_stream(
@@ -307,7 +305,7 @@ impl DatabaseProtocolHandler {
             result = async {
                 let handshake: DatabaseSyncHandshake = serde_json::from_slice(&read_frame(&mut recv, MAX_HANDSHAKE_BYTES).await?).map_err(io::Error::other)?;
                 self.require_authorized(&handshake.resource, &connection).await?;
-                let mut permit = self.sessions.inbound(self.server.endpoint().id(), connection.remote_id(), &handshake.resource).await;
+                let _permit = self.sessions.inbound(self.server.endpoint().id(), connection.remote_id(), &handshake.resource).await;
                 let database_id = handshake.resource.database_id.parse::<DatabaseId>().map_err(io::Error::other)?;
                 let namespace = Namespace { owner_subject: handshake.resource.owner_subject.clone(), application_id: handshake.resource.application_id.parse().map_err(io::Error::other)? };
                 if handshake.deleted {
@@ -337,7 +335,7 @@ impl DatabaseProtocolHandler {
                 }
                 self.require_authorized(&handshake.resource, &connection).await?;
                 write_frame(&mut send, b"OK").await?;
-                self.exchange(connection, handshake.resource, send, recv, SyncRole::Responder, permit.checkpoint()).await.map(|_| ())
+                self.exchange(connection, handshake.resource, send, recv, SyncRole::Responder).await.map(|_| ())
             } => result,
         };
         if let Err(error) = result {
@@ -353,7 +351,6 @@ impl DatabaseProtocolHandler {
         send: iroh::endpoint::SendStream,
         recv: iroh::endpoint::RecvStream,
         role: SyncRole,
-        checkpoint: &mut PeerCheckpoint,
     ) -> io::Result<bool> {
         self.require_authorized(&resource, &connection).await?;
         let peer = connection.remote_id().to_string();
@@ -364,15 +361,30 @@ impl DatabaseProtocolHandler {
             application_id: resource.application_id.parse().map_err(io::Error::other)?,
         };
         let kind = resource.kind;
+        let checkpoint_key = DatabaseSessions::key(connection.remote_id(), &resource);
+        let generation = self.admission.generation();
         let handler = self.clone();
+        let session = SessionAccess::default();
+        let record = session.clone();
         let authorize: FrameAuthorizer = Arc::new(move || {
+            let record = record.clone();
             let handler = handler.clone();
             let resource = resource.clone();
             let connection = connection.clone();
-            Box::pin(async move { handler.authorize(&resource, &connection).await })
+            Box::pin(async move {
+                let access = handler.authorize(&resource, &connection).await;
+                // A policy change during the check makes its result stale.
+                let current = handler.admission.generation() == generation;
+                let access = if current { access } else { Access::Unavailable };
+                record.record(access)
+            })
         });
+        let mut database_transport = DatabaseTransport::new(send, recv);
+        if kind == DatabaseKind::Kv {
+            database_transport = database_transport.with_frame_limit(KV_STREAM_FRAME_BYTES);
+        }
         let mut transport = AuthorizedTransport {
-            transport: DatabaseTransport::new(send, recv),
+            transport: database_transport,
             authorize: authorize.clone(),
         };
         match kind {
@@ -385,6 +397,12 @@ impl DatabaseProtocolHandler {
                 let mut local = sql.subscribe_local_commits()?;
                 let baseline = local.pending();
                 local.acknowledge(&baseline);
+                let checkpoint =
+                    self.sessions
+                        .checkpoint(&checkpoint_key, generation, &sql, || {
+                            Ok(AsyncMutex::new(PeerCheckpoint::default()))
+                        })?;
+                let mut checkpoint = checkpoint.lock().await;
                 let (selection, cursor) = checkpoint.begin(&sql, &resource_id, &peer).await?;
                 let result = sql
                     .history_session()
@@ -397,11 +415,13 @@ impl DatabaseProtocolHandler {
                         || check_apply(authorize.clone(), self.cancellation_token.clone()),
                     )
                     .await
-                    .map_err(sql_sync_error)?;
+                    .map_err(sql_sync_error);
+                let result = session.classify(result)?;
                 if !result.completed {
                     return Ok(false);
                 }
                 checkpoint.complete();
+                drop(checkpoint);
                 if let Some(after) = sql.change_watermark().ok().flatten()
                     && local.pending().invalidations().is_empty()
                 {
@@ -420,33 +440,32 @@ impl DatabaseProtocolHandler {
                     .databases
                     .open_kv_selected(&scope, id)?
                     .ok_or_else(|| io::Error::other("selected KV resource missing"))?;
-                let subscription = &mut checkpoint.kv_changes;
-                if subscription.is_none() {
-                    *subscription = kv.sync_changes().ok();
-                }
                 let before = kv.change_watermark();
-                let work = subscription
-                    .as_mut()
-                    .map(ofdb_sync::ChangeSubscription::pending);
-                let invalidations = work.as_ref().map_or_else(
-                    || vec![ofdb_kv::KvInvalidation::All],
-                    |work| kv.committed_invalidations(work),
-                );
+                let checkpoint = self
+                    .sessions
+                    .kv_checkpoint(&checkpoint_key, generation, &kv)?;
                 let role = match role {
                     SyncRole::Initiator => ofdb_kv::history::SyncRole::Initiator,
                     SyncRole::Responder => ofdb_kv::history::SyncRole::Responder,
                 };
-                kv.exchange_history_selected(
-                    &mut KvAuthorizedTransport {
-                        transport: &mut transport,
-                    },
-                    role,
-                    crate::sync_limits::kv_sync_config(),
-                    &invalidations,
-                    || check_apply(authorize.clone(), self.cancellation_token.clone()),
-                )
-                .await
-                .map_err(kv_sync_error)?;
+                let result = checkpoint
+                    .exchange(
+                        &kv,
+                        &mut transport,
+                        role,
+                        ofdb_kv::SyncConfig {
+                            max_frame_bytes: KV_STREAM_FRAME_BYTES,
+                            ..crate::sync_limits::kv_sync_config()
+                        },
+                        || check_apply(authorize.clone(), self.cancellation_token.clone()),
+                    )
+                    .await
+                    .map_err(kv_sync_error);
+                let result = session.classify(result);
+                if result.as_ref().is_err_and(crate::sync_limits::is_terminal) {
+                    self.sessions.discard_checkpoint(&checkpoint_key);
+                }
+                result?;
                 if let Some(after) = kv.change_watermark()
                     && before.as_deref() == Some(after.as_str())
                 {
@@ -457,9 +476,6 @@ impl DatabaseProtocolHandler {
                         id,
                         after,
                     );
-                }
-                if let (Some(subscription), Some(work)) = (subscription.as_mut(), work.as_ref()) {
-                    subscription.acknowledge(work);
                 }
                 Ok(true)
             }
@@ -524,27 +540,8 @@ impl<T: SyncTransport<Error = io::Error> + Send> SyncTransport for AuthorizedTra
         self.transport.send(frame).await
     }
 }
-struct KvAuthorizedTransport<'a> {
-    transport: &'a mut AuthorizedTransport,
-}
-impl ofdb_kv::history::SyncTransport for KvAuthorizedTransport<'_> {
-    type Error = io::Error;
-    async fn receive(&mut self) -> io::Result<Vec<u8>> {
-        self.transport.receive().await
-    }
-    async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
-        self.transport.send(frame).await
-    }
-}
 async fn require_frame(authorize: &FrameAuthorizer) -> io::Result<()> {
-    if authorize().await {
-        Ok(())
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            "database sync access revoked",
-        ))
-    }
+    authorize().await.require("database sync")
 }
 async fn check_apply(
     authorize: FrameAuthorizer,
@@ -556,7 +553,7 @@ async fn check_apply(
     };
     if cancellation.is_cancelled() {
         Err("database sync cancelled".into())
-    } else if permitted {
+    } else if permitted == Access::Granted {
         Ok(())
     } else {
         Err("database sync access revoked before apply".into())
@@ -572,13 +569,23 @@ fn sql_sync_error(error: ofdb_sql::history::SyncError<io::Error>) -> io::Error {
     }
 }
 fn kv_sync_error(error: ofdb_kv::history::Error<io::Error>) -> io::Error {
-    match error {
-        ofdb_kv::history::Error::PreApply(reason) => {
-            io::Error::new(io::ErrorKind::PermissionDenied, reason)
+    use ofdb_kv::history::{Error, Rejection};
+
+    let kind = match error {
+        Error::Transport(error) | Error::BatchRejected(error) => return error,
+        Error::PreApply(_) | Error::Rejected(Rejection::Access) => io::ErrorKind::PermissionDenied,
+        Error::Interrupted | Error::Rejected(Rejection::Interrupted) => io::ErrorKind::Interrupted,
+        Error::Storage(_) | Error::Rejected(Rejection::Storage) => io::ErrorKind::Other,
+        Error::FrameTooLarge
+        | Error::SessionTooLarge { .. }
+        | Error::Capacity { .. }
+        | Error::Rejected(Rejection::Capacity) => io::ErrorKind::FileTooLarge,
+        Error::Validation(_) | Error::Rejected(Rejection::Validation) => {
+            io::ErrorKind::InvalidInput
         }
-        ofdb_kv::history::Error::Transport(error) => error,
-        error => io::Error::other(error.to_string()),
-    }
+        _ => io::ErrorKind::InvalidData,
+    };
+    io::Error::new(kind, error.to_string())
 }
 async fn read_frame(recv: &mut iroh::endpoint::RecvStream, max: usize) -> io::Result<Vec<u8>> {
     let mut length = [0; 4];

@@ -4,30 +4,112 @@
 )]
 #![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
 use std::{
+    any::Any,
     collections::BTreeMap,
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicU64, Ordering},
-    },
+    io,
+    sync::{Arc, Mutex, Weak},
 };
 
 use iroh::EndpointId;
+use ofdb_kv::history::{self, Continuation, SyncRole};
 use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::database_protocol::{DatabaseKind, DatabaseResourceDescriptor};
-use crate::peer_checkpoint::PeerCheckpoint;
 
-type Key = (EndpointId, String, String, String, DatabaseKind);
+pub(crate) type Key = (EndpointId, String, String, String, DatabaseKind);
 
 #[derive(Default)]
 pub(crate) struct DatabaseSessions {
-    sessions: Mutex<BTreeMap<Key, Arc<Session>>>,
-    epoch: AtomicU64,
+    sessions: Mutex<BTreeMap<Key, Weak<Session>>>,
+    checkpoints: Mutex<BTreeMap<Key, Retained>>,
+}
+
+/// What one peer still needs from one opened Replica, under one admission generation.
+struct Retained {
+    generation: u64,
+    replica: Weak<dyn Any + Send + Sync>,
+    checkpoint: Arc<dyn Any + Send + Sync>,
+}
+
+pub(crate) struct KvCheckpoint {
+    progress: AsyncMutex<KvProgress>,
+}
+
+struct KvProgress {
+    changes: ofdb_sync::ChangeSubscription,
+    continuation: Continuation,
+    retry_full: bool,
+}
+
+impl KvCheckpoint {
+    /// Exchanges the work pending at this checkpoint. A failure makes the next
+    /// exchange broad, which resumes at the last verified range.
+    pub(crate) async fn exchange<T, Q, U>(
+        &self,
+        database: &ofdb_kv::Database,
+        transport: &mut T,
+        role: SyncRole,
+        config: ofdb_kv::SyncConfig,
+        check: Q,
+    ) -> Result<(), history::Error<io::Error>>
+    where
+        T: ofdb_sql::SyncTransport<Error = io::Error> + Send,
+        Q: Fn() -> U + Send,
+        U: Future<Output = Result<(), String>> + Send,
+    {
+        let mut progress = self.progress.lock().await;
+        let work = progress.changes.pending();
+        let invalidations = if progress.retry_full {
+            vec![ofdb_kv::KvInvalidation::All]
+        } else {
+            database.committed_invalidations(&work)
+        };
+        progress.retry_full = true;
+        database
+            .exchange_history_selected(
+                &mut Resumable {
+                    transport,
+                    continuation: &mut progress.continuation,
+                },
+                role,
+                config,
+                &invalidations,
+                check,
+            )
+            .await?;
+        progress.changes.acknowledge(&work);
+        progress.retry_full = false;
+        drop(progress);
+        Ok(())
+    }
+}
+
+struct Resumable<'a, T> {
+    transport: &'a mut T,
+    continuation: &'a mut Continuation,
+}
+
+impl<T: ofdb_sql::SyncTransport<Error = io::Error> + Send> history::SyncTransport
+    for Resumable<'_, T>
+{
+    type Error = io::Error;
+
+    fn continuation(&mut self) -> Option<&mut Continuation> {
+        Some(self.continuation)
+    }
+
+    async fn receive(&mut self) -> io::Result<Vec<u8>> {
+        self.transport.receive().await
+    }
+
+    async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
+        self.transport.send(frame).await
+    }
 }
 
 struct Session {
-    serial: Arc<AsyncMutex<Checkpoint>>,
+    serial: Arc<AsyncMutex<()>>,
     outbound: watch::Sender<Option<CancellationToken>>,
 }
 
@@ -40,53 +122,107 @@ impl Default for Session {
     }
 }
 
-#[derive(Default)]
-struct Checkpoint {
-    epoch: u64,
-    peer: PeerCheckpoint,
-}
-
 pub(crate) struct SessionPermit {
     session: Arc<Session>,
-    guard: OwnedMutexGuard<Checkpoint>,
+    _guard: OwnedMutexGuard<()>,
     pub(crate) cancellation: CancellationToken,
     outbound: bool,
 }
 
 impl DatabaseSessions {
-    fn session(&self, peer: EndpointId, resource: &DatabaseResourceDescriptor) -> Arc<Session> {
-        let mut sessions = self
-            .sessions
-            .lock()
-            .expect("database session map is unpoisoned");
-        let key = (
+    pub(crate) fn key(peer: EndpointId, resource: &DatabaseResourceDescriptor) -> Key {
+        (
             peer,
             resource.owner_subject.clone(),
             resource.application_id.clone(),
             resource.database_id.clone(),
             resource.kind,
-        );
-        sessions.entry(key).or_default().clone()
+        )
     }
 
-    /// Drops every retained checkpoint, so the next session of each peer compares in full.
-    pub(crate) fn forget(&self) {
-        self.epoch.fetch_add(1, Ordering::SeqCst);
-        self.sessions
+    /// Returns the retained checkpoint of this key, or a new one if the admission
+    /// generation or the opened Replica changed.
+    pub(crate) fn checkpoint<R, C>(
+        &self,
+        key: &Key,
+        generation: u64,
+        replica: &Arc<R>,
+        create: impl FnOnce() -> io::Result<C>,
+    ) -> io::Result<Arc<C>>
+    where
+        R: Any + Send + Sync,
+        C: Any + Send + Sync,
+    {
+        const MAX_CHECKPOINTS: usize = 256;
+        let mut checkpoints = self
+            .checkpoints
             .lock()
-            .expect("database session map is unpoisoned")
-            .retain(|_, session| Arc::strong_count(session) > 1);
+            .expect("sync checkpoints are unpoisoned");
+        let replica: Weak<dyn Any + Send + Sync> = Arc::<R>::downgrade(replica);
+        if let Some(retained) = checkpoints.get(key)
+            && retained.generation == generation
+            && retained.replica.ptr_eq(&replica)
+            && let Ok(checkpoint) = Arc::clone(&retained.checkpoint).downcast()
+        {
+            return Ok(checkpoint);
+        }
+        checkpoints.remove(key);
+        checkpoints.retain(|_, retained| {
+            retained.generation == generation && retained.replica.strong_count() > 0
+        });
+        if checkpoints.len() >= MAX_CHECKPOINTS {
+            checkpoints.pop_first();
+        }
+        let checkpoint = Arc::new(create()?);
+        checkpoints.insert(
+            key.clone(),
+            Retained {
+                generation,
+                replica,
+                checkpoint: Arc::<C>::clone(&checkpoint),
+            },
+        );
+        drop(checkpoints);
+        Ok(checkpoint)
     }
 
-    fn current(&self, mut guard: OwnedMutexGuard<Checkpoint>) -> OwnedMutexGuard<Checkpoint> {
-        let epoch = self.epoch.load(Ordering::SeqCst);
-        if guard.epoch != epoch {
-            *guard = Checkpoint {
-                epoch,
-                peer: PeerCheckpoint::default(),
-            };
+    pub(crate) fn kv_checkpoint(
+        &self,
+        key: &Key,
+        generation: u64,
+        database: &Arc<ofdb_kv::Database>,
+    ) -> io::Result<Arc<KvCheckpoint>> {
+        self.checkpoint(key, generation, database, || {
+            Ok(KvCheckpoint {
+                progress: AsyncMutex::new(KvProgress {
+                    changes: database.sync_changes()?,
+                    continuation: Continuation::default(),
+                    retry_full: false,
+                }),
+            })
+        })
+    }
+
+    pub(crate) fn discard_checkpoint(&self, key: &Key) {
+        self.checkpoints
+            .lock()
+            .expect("sync checkpoints are unpoisoned")
+            .remove(key);
+    }
+
+    fn session(&self, peer: EndpointId, resource: &DatabaseResourceDescriptor) -> Arc<Session> {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .expect("database session map is unpoisoned");
+        sessions.retain(|_, session| session.strong_count() > 0);
+        let key = Self::key(peer, resource);
+        if let Some(session) = sessions.get(&key).and_then(Weak::upgrade) {
+            return session;
         }
-        guard
+        let session = Arc::new(Session::default());
+        sessions.insert(key, Arc::downgrade(&session));
+        session
     }
 
     pub(crate) async fn outbound(
@@ -100,7 +236,7 @@ impl DatabaseSessions {
         session.outbound.send_replace(Some(cancellation.clone()));
         SessionPermit {
             session,
-            guard: self.current(guard),
+            _guard: guard,
             cancellation,
             outbound: true,
         }
@@ -131,16 +267,10 @@ impl DatabaseSessions {
         };
         SessionPermit {
             session,
-            guard: self.current(guard),
+            _guard: guard,
             cancellation: CancellationToken::new(),
             outbound: false,
         }
-    }
-}
-
-impl SessionPermit {
-    pub(crate) fn checkpoint(&mut self) -> &mut PeerCheckpoint {
-        &mut self.guard.peer
     }
 }
 
@@ -182,7 +312,7 @@ mod tests {
         let higher_inbound = higher.inbound(ids[1], ids[0], &resource);
         let higher_outbound = SessionPermit {
             session: session.clone(),
-            guard: session.serial.clone().lock_owned().await,
+            _guard: session.serial.clone().lock_owned().await,
             cancellation: CancellationToken::new(),
             outbound: true,
         };
@@ -252,3 +382,6 @@ mod tests {
         drop(incoming.await);
     }
 }
+
+#[cfg(test)]
+mod checkpoint_tests;

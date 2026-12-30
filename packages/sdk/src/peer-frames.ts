@@ -10,6 +10,7 @@ const READ = 0xffffffff;
 export interface PeerConnection extends SyncTransport {
   readonly role: SyncRole;
   readonly closed: AbortSignal;
+  readonly failure?: Error | undefined;
   close(): void;
 }
 export function frameConnection(
@@ -28,7 +29,12 @@ export function frameConnection(
   let unreadBytes = 0,
     wake: (() => void) | undefined,
     sending = Promise.resolve();
-  const fail = () => new Error("Peer transport closed");
+  let failure: Error | undefined;
+  const fail = () => failure ?? new Error("Peer transport closed");
+  const rejectFrame = (kind: "protocol" | "limit-exceeded", message: string) => {
+    failure = Object.assign(new Error(message), { kind });
+    close();
+  };
   closed.addEventListener(
     "abort",
     () => {
@@ -75,22 +81,26 @@ export function frameConnection(
   channel.onmessage = ({ data }) => {
     if (closed.aborted) return;
     if (!(data instanceof ArrayBuffer) || data.byteLength < 4 || data.byteLength > CHUNK + 4)
-      return close();
+      return rejectFrame("protocol", "Invalid peer frame chunk");
     const length = new DataView(data).getUint32(0);
     if (length === READ) {
       const read = unread.shift();
-      if (read === undefined || data.byteLength !== 4) return close();
+      if (read === undefined || data.byteLength !== 4)
+        return rejectFrame("protocol", "Unexpected peer frame acknowledgement");
       unreadBytes -= read;
       wake?.();
       return;
     }
-    if (length > MAX_FRAME || data.byteLength - 4 !== Math.min(CHUNK, length - offset))
-      return close();
+    if (length > MAX_FRAME) return rejectFrame("limit-exceeded", "Peer frame exceeds size limit");
+    if (data.byteLength - 4 !== Math.min(CHUNK, length - offset))
+      return rejectFrame("protocol", "Invalid peer frame chunk length");
     if (!partial) {
-      if (queue.length >= MAX_FRAMES || bytes + length > MAX_QUEUE) return close();
+      if (queue.length >= MAX_FRAMES || bytes + length > MAX_QUEUE)
+        return rejectFrame("limit-exceeded", "Peer frame queue exceeds capacity");
       partial = new Uint8Array(length);
     }
-    if (partial.length !== length) return close();
+    if (partial.length !== length)
+      return rejectFrame("protocol", "Peer frame size changed between chunks");
     partial.set(new Uint8Array(data, 4), offset);
     offset += data.byteLength - 4;
     if (offset === length) {
@@ -112,13 +122,15 @@ export function frameConnection(
   return {
     role,
     closed,
+    get failure() {
+      return failure;
+    },
     canApply: () => !closed.aborted,
     close,
     send(frame) {
-      if (closed.aborted || !(frame instanceof Uint8Array) || frame.byteLength > MAX_FRAME) {
-        close();
-        return Promise.reject(fail());
-      }
+      if (!(frame instanceof Uint8Array) || frame.byteLength > MAX_FRAME)
+        return Promise.reject(new Error("Invalid peer frame size"));
+      if (closed.aborted) return Promise.reject(fail());
       // The caller can reuse its buffer while this frame waits for the reader.
       const copy = frame.slice();
       // One frame at a time, so chunks of concurrent sends do not interleave.

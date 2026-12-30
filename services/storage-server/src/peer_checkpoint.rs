@@ -13,7 +13,6 @@ use ofdb_sync::{ChangeSubscription, ChangeWork};
 #[derive(Default)]
 pub struct PeerCheckpoint {
     sql: Option<SqlCheckpoint>,
-    pub kv_changes: Option<ChangeSubscription>,
 }
 
 struct SqlCheckpoint {

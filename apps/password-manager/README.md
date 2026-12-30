@@ -180,7 +180,7 @@ Open **Settings → Devices**. No account or unlocked vault is required. Use the
 
 - Select **Add a device**. On your other device, scan the QR code or open the invite link. On the first device, check the device code, keep or edit the suggested name, and select **Confirm device**. Pairing shares a short device label, such as Linux desktop or Android phone, not the full browser identifier. Keep the invite private. It expires after 5 minutes. The link does not contain the 12-word sync code. The inviting device sends it encrypted after you confirm the other device. If the other browser uses a different code, it asks before switching sync chains. The app host can still see any connection server credentials in the link.
 - To enter a code without an invitation, open **Use a sync code instead**. Joining by code does not approve devices. The invitation handles both setup and approval.
-- Sync status is a small icon with a short title. The sidebar and Settings show the same icon status; the vault selector has no manual connect, restore, merge, attach, or sync controls.
+- The sidebar shows sync icons. Settings names the Room vault and shows sync results and recovery steps. A completed exchange does not confirm that every device has the latest changes. The vault selector has no manual connect, restore, merge, attach, or sync controls.
 - To approve a device on this browser only, open **Advanced connection settings → Manual device approval**, paste its public key, review the fingerprint, and confirm. Labels and approvals stay local. You can remove an offline device. If a removal cannot be saved, the current tab blocks that key and asks you to retry. Reopen other tabs to pick up saved changes.
 - Open **Device options** to see its device code, rename it on this device, or remove it. Presence is an unverified hint, not a connection or an approval. Approved devices exchange encrypted vault history on their own; there is no sync button.
 - If the signaling server is missing or does not answer, **Advanced connection settings** opens. Save a working **Signaling URL** to start device sync, or join with an invitation that supplies its own URL. If you join by typing a sync code instead of using an invitation, save the same URL on the second device. Enter the server's base URL, including its mount path if present, for example `wss://signal.example.com` for standalone or `wss://node.example.com/signaling` for Unified; the client appends the WebSocket path itself. If the server requires credentials, enter them in the **Username** and **Password** fields; they are saved in this browser profile. Saved URLs are checked with a test join before they are saved. A build that names a Unified Node suggests that Node's origin with `/signaling`; a build without a configured Node origin suggests nothing and asks for your own. You can also use your own [signaling service](../../services/signaling-server/README.md). While the signaling server does not answer, the Devices page says so, because Rooms cannot meet without it.
@@ -214,6 +214,93 @@ Create new vault always starts as a local operation. When signed in, the same au
 Run `pnpm --filter @ofsdk/password-manager test:offline` after preparing workspace dependencies and installing Playwright Chromium. It serves the production build on loopback and checks signed-out notices and offline vault reopen with a real service worker. No Sync Server is required.
 
 The browser must allow IndexedDB, Web Crypto, and the relevant service-worker/cache APIs for offline delivery. SQL synchronization does not require Web Locks. Use HTTPS or a secure loopback development context.
+
+## Supported platforms
+
+| Platform            | Support                                                           |
+| ------------------- | ----------------------------------------------------------------- |
+| Web, Chrome         | Supported. See the sections above and [below](#chrome-extension). |
+| Linux x86_64        | Supported. CI builds a Debian package and an AppImage.            |
+| Android 7 or later  | Supported. CI builds one APK for ARM64 and x86_64.                |
+| macOS, Windows, iOS | Not supported. No builds or tests.                                |
+
+Get the current builds from the project's [GitHub Pages index](../../docs/pages.md). Pull requests keep test builds as workflow artifacts.
+
+### Limitations
+
+- The apps have no store release and no automatic updates. Linux packages are not signed.
+- Without a repository signing key, each Android build has a different temporary key. Android then refuses an update. You must uninstall the app first, which deletes its local vaults. Do not keep your only copy of a secret in the app. See [signing](../../docs/pages.md#password-manager-apps).
+- Each app uses its own storage. It does not import vaults from the browser. Use sync or [Bitwarden transfer](#bitwarden-transfer).
+- Published builds use the published web app's Application URI. They sync only with web and app builds that use the same URI.
+- Linux: tests used Ubuntu 26.04 only. Vault use and sync were tested with a debug build. The release packages passed a start check. ARM64 is not built.
+- Android: 32-bit devices are not supported. Tests used an Android 14 x86_64 emulator only. Physical and ARM64 devices, sign-in, and sync are not tested.
+- Android password filling covers only the last opened vault and cannot save logins. Filling native apps passed on the emulator. Filling Chrome websites is not tested.
+
+## Linux app
+
+Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Run the frontend setup through `pnpm frontend:prepare`. Then run from the repository root:
+
+```sh
+pnpm --filter @ofsdk/password-manager desktop
+pnpm --filter @ofsdk/password-manager desktop:build --bundles deb,appimage
+```
+
+The first command starts Vite on loopback port 1420 and opens the development window. The second bundles the static app. Close the development window before you build. Find the packages under `apps/password-manager/src-tauri/target/release/bundle`.
+
+- Debian or Ubuntu: run `sudo apt install ./password-manager-linux-amd64.deb`.
+- AppImage: run `chmod +x password-manager-linux-amd64.AppImage`, then start the file.
+
+Linux sign-in requires a Management web build that distinguishes its own native host from other Tauri apps.
+
+For sign-in, set `PUBLIC_OIDC_APPLICATION_URI` at build time to the same Application URI as the web deployment. The packaged default is `https://password-manager.localhost:1355`. Keep the callback on the packaged origin.
+
+## Android app
+
+To install a published build, open the APK on the device and permit installation from that source.
+
+To build a debug APK, prepare the frontend as above. Install JDK 21, Android SDK Platform 36, Build Tools 36, Platform Tools, and the NDK. Set `JAVA_HOME` and `ANDROID_HOME` to the JDK and SDK directories. Start an x86_64 emulator. Run from the repository root.
+
+```sh
+export NDK_HOME="$ANDROID_HOME/ndk/29.0.13599879"
+rustup target add x86_64-linux-android
+cd apps/password-manager
+pnpm exec tauri android build --debug --apk --target x86_64
+"$ANDROID_HOME/platform-tools/adb" install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+```
+
+For an ARM64 phone, use `aarch64-linux-android` and `--target aarch64`. Open **Password Manager** from the launcher. The APK includes the static app and uses private WebView storage. It does not need a development server. Use test data only. Copy writes to the Android clipboard. The app does not clear it automatically.
+
+### Android password filling
+
+Use Android 9 or later for Autofill and Android 14 or later for Credential Manager. In Android Settings, search for **Autofill** or **Passwords, passkeys & accounts** and enable Password Manager as the preferred service. Disable it there to stop filling.
+
+Open the vault to use for filling. Save a login with a username, password, and HTTPS website. Matching uses the exact origin in signed Google Chrome. Use Chrome 135 or later. In Chrome, open **Settings → Autofill Services** and select **Autofill using another service**. For a native app, add a website of the form `androidapp://com.example.app/<sha256>`. Replace the package and use the lowercase SHA-256 signing certificate digest without separators. Use a trusted app publisher's certificate. Package name alone does not qualify.
+
+Close Password Manager. Choose **Unlock Password Manager** in a login form or password request. Check the target, enter your master password, and select a username. Cancel to return without filling. The provider cannot save logins. An encrypted copy covers only the last opened vault. Reopen that vault after account changes or changes received while locked.
+
+## iOS sources
+
+iOS is not supported. The sources are kept for later work. Nobody has compiled or run them on macOS.
+
+Use macOS with Xcode, the iOS SDK, an iOS simulator runtime, XcodeGen, CocoaPods, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Open Xcode once to finish setup. Install the workspace dependencies with the frozen lockfile and run `pnpm frontend:prepare` at the repository root.
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+pnpm --filter @ofsdk/password-manager ios:init
+pnpm --filter @ofsdk/password-manager ios:build
+```
+
+Install the Ruby gem with `gem install xcodeproj` before initialization. Run `ios:init` once per checkout. It generates the Xcode project under `src-tauri/gen/apple` and applies the app icon. It also embeds the AutoFill extension. Keep changes outside this generated directory. To regenerate, close Xcode, move the directory aside, and run `ios:init` again.
+
+`ios:build` builds the static frontend and opens Xcode. Keep the command running. Select the iOS app scheme and a simulator or connected iPhone. For a device, select your team under Signing & Capabilities and enable Developer Mode on the phone. Use Edit Scheme to set Run to Release. Select Product → Run. Stop the app, disconnect the network, and launch it from the Home Screen. No Vite server is required.
+
+The app uses installation-local WebView storage. Installed iOS behavior and sync are unverified.
+
+### iOS AutoFill
+
+Use the same Apple Developer team for the app and AutoFill targets. Register `group.com.aicacia.passwordmanager` for both App IDs. Check that both provisioning profiles permit App Groups and AutoFill Credential Provider. The group holds the encrypted login snapshot. The extension has no sync or editing controls.
+
+Enable Password Manager in iOS AutoFill settings. Open a login page in Safari or an app with a matching associated domain. Choose Password Manager, check the displayed HTTPS origin, enter the master password, and select a username. The extension requires one service identifier from iOS and rejects ambiguous requests. Device behavior is unverified.
 
 ## Chrome extension
 

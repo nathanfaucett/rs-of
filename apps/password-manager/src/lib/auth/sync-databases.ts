@@ -4,11 +4,15 @@ import {
   userIdentityHistoryRecords,
 } from "$lib/user-identity";
 import { accountVault } from "$lib/vault/storage/account-vaults";
-import { localVaultDatabaseNames } from "$lib/vault/storage/local-databases";
+import {
+  isIdentityDatabaseName,
+  localVaultDatabaseNames,
+} from "$lib/vault/storage/local-databases";
 import {
   LOCAL_IDENTITY_SUBJECT,
   readSharedVaultBinding,
 } from "$lib/vault/storage/local-shared-vaults";
+import { autofillVault, invalidateMergedAutofill } from "$lib/vault/storage/mobile";
 import { openIdentityDatabase, openVaultDatabase } from "$lib/vault/storage/shared-database";
 import {
   PRIMARY_VAULT_DATABASE_NAME,
@@ -29,11 +33,12 @@ export async function syncDatabaseNames(): Promise<string[]> {
 }
 
 export async function openSyncDatabase(name: string) {
-  if (name.startsWith("password-manager-user-identity-")) {
+  if (isIdentityDatabaseName(name)) {
+    const database = await openIdentityDatabase(name);
     return {
-      database: await openIdentityDatabase(name),
+      database,
       records: userIdentityHistoryRecords,
-      validate: validateIdentityDatabase,
+      validate: (stage: typeof database) => validateIdentityDatabase(database, stage),
     };
   }
   const binding = await readSharedVaultBinding(name);
@@ -50,6 +55,9 @@ export async function openSyncDatabase(name: string) {
         if (!id || (expected && id !== expected)) {
           throw new Error("The replica must contain exactly the bound vault.");
         }
+        if (autofillVault() === name) {
+          await invalidateMergedAutofill(database, stage, vaultHistoryRecords);
+        }
       },
     };
   } catch (error) {
@@ -59,10 +67,14 @@ export async function openSyncDatabase(name: string) {
 }
 
 async function validateIdentityDatabase(
-  database: Awaited<ReturnType<typeof openIdentityDatabase>>
+  database: Awaited<ReturnType<typeof openIdentityDatabase>>,
+  stage: Awaited<ReturnType<typeof openIdentityDatabase>>
 ) {
-  if (!(await database.isSchemaInitialized(USER_IDENTITY_SCHEMA))) {
+  if (!(await stage.isSchemaInitialized(USER_IDENTITY_SCHEMA))) {
     throw new Error("This database is not a Password Manager User identity.");
+  }
+  if (await database.isSchemaInitialized(USER_IDENTITY_SCHEMA)) {
+    await invalidateMergedAutofill(database, stage, userIdentityHistoryRecords);
   }
 }
 

@@ -3,6 +3,7 @@
 
     export interface FormFieldProps {
         id?: string;
+        group?: boolean;
         name?: string;
         disabled?: boolean;
         invalid?: boolean;
@@ -28,9 +29,11 @@
     import FormLabel from "./FormLabel.svelte";
     import FormMessage from "./FormMessage.svelte";
     import { FORM_FIELD_KEY } from "./field-context";
-    import { fieldVariants } from "./field-variants";
+    import { fieldLabelVariants, fieldRequiredVariants, fieldVariants } from "./field-variants";
 
     let {
+        id,
+        group = false,
         name,
         disabled = false,
         invalid = false,
@@ -41,9 +44,10 @@
         children,
     }: FormFieldProps = $props();
 
-    const fieldId = $props.id();
-    const descriptionId = `${fieldId}-description`;
-    const messageId = `${fieldId}-message`;
+    const generatedId = $props.id();
+    const fieldId = $derived(id ?? generatedId);
+    const descriptionId = $derived(`${fieldId}-description`);
+    const messageId = $derived(`${fieldId}-message`);
     const showInvalid = $derived(invalid || issues.length > 0);
     const context = $derived<FormFieldContext>({
         id: fieldId,
@@ -73,12 +77,28 @@
     data-invalid={showInvalid || undefined}
 >
     {#if label}
-        <FormLabel {required}>{label}</FormLabel>
+        {#if group}
+            <span id="{fieldId}-label" class={fieldLabelVariants()}>
+                {label}{#if required}<span class={fieldRequiredVariants()} aria-hidden="true"></span>{/if}
+            </span>
+        {:else}
+            <FormLabel {required}>{label}</FormLabel>
+        {/if}
     {/if}
     {#if description}
         <FormDescription id={descriptionId}>{description}</FormDescription>
     {/if}
-    {@render children?.(context)}
+    {#if group}
+        <fieldset id={fieldId} tabindex="-1"
+            class="rounded-md focus:ring-2 focus:ring-ring"
+            aria-labelledby={label ? `${fieldId}-label` : undefined}
+            aria-describedby={context["aria-describedby"]}
+            data-invalid-group={showInvalid || undefined}>
+            {@render children({ disabled })}
+        </fieldset>
+    {:else}
+        {@render children(context)}
+    {/if}
     {#if issues.length > 0}
         <FormMessage id={messageId}>
             {#each issues as issue, index (index)}

@@ -1212,7 +1212,7 @@ pub async fn list_storage_inventory(
     }
 }
 
-/// One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata returns a UTF-8 UUID checkpoint in a binary frame after server publication. Supply it on the next metadata exchange for the same Replica. A missing or unavailable checkpoint triggers full reconciliation. Upload returns binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.
+/// One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata returns a UTF-8 UUID checkpoint in a binary frame after server publication. Supply it on the next metadata exchange for the same Replica. A missing or unavailable checkpoint triggers full reconciliation. Upload returns binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. Terminal failures close the socket with code 1002 for malformed frames, 1007 for validation or digest mismatch, 1008 for denied access, or 1009 for capacity limits. Generated HTTP clients do not implement the exchange.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 /// Builds the WebSocket upgrade request without executing it.

@@ -54,6 +54,24 @@ it("reports the Storage upload integrity error while waiting for a receipt", asy
   expect(frames.canApply()).toBe(false);
 });
 
+it.each([
+  [1002, 400],
+  [1007, 422],
+  [1008, 403],
+  [1009, 413],
+])(
+  "preserves terminal File System close code %i while waiting for a receipt",
+  async (code, status) => {
+    const socket = new TestSocket("wss://storage.example/storage");
+    const frames = fileSystemFrames(socket as unknown as WebSocket, new AbortController().signal);
+    const receipt = frames.receive();
+    socket.readyState = 3;
+    socket.dispatchEvent(Object.assign(new Event("close"), { code, reason: "exchange rejected" }));
+    await expect(receipt).rejects.toMatchObject({ status });
+    expect(frames.canApply()).toBe(false);
+  }
+);
+
 describe("StorageClient", () => {
   it("reuses only a live SQL capability on an outage and forgets it after denial", async () => {
     const now = vi.spyOn(Date, "now").mockReturnValue(10_000);

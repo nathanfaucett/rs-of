@@ -4,6 +4,9 @@ import { onMount, type Snippet } from "svelte";
 import Alert from "./Alert.svelte";
 import Button from "./Button.svelte";
 import Card from "./Card.svelte";
+import FormField from "./Field.svelte";
+import { focusFirstInvalid } from "./focus-invalid";
+import Input from "./Input.svelte";
 
 let {
   account,
@@ -31,7 +34,6 @@ let {
   children: Snippet;
 } = $props();
 
-const originId = $props.id();
 let origin = $state("");
 let overridden = $state(false);
 let ready = $state(false);
@@ -68,6 +70,7 @@ onMount(() => {
 
 async function saveOrigin(event: SubmitEvent) {
   event.preventDefault();
+  const form = event.currentTarget;
   if (busy || accountBusy || locked) return;
   busy = true;
   saveError = "";
@@ -85,6 +88,7 @@ async function saveOrigin(event: SubmitEvent) {
     saveError = cause instanceof Error ? cause.message : "Could not save the sync server URL.";
   } finally {
     busy = false;
+    if (saveError && form instanceof HTMLFormElement) await focusFirstInvalid(form);
   }
 }
 
@@ -133,24 +137,27 @@ async function signOut() {
     <details bind:open={advanced}>
       <summary class="cursor-pointer text-sm font-medium">Advanced server settings</summary>
       <form class="mt-2 grid gap-1 text-sm" onsubmit={saveOrigin}>
-        <label for={originId} class="font-medium">Sync Server URL</label>
-        <input
-          id={originId}
-          class="w-full rounded-md border border-border bg-background p-2 font-mono"
-          inputmode="url"
-          name="node-origin"
-          autocomplete="off"
-          spellcheck="false"
-          placeholder="https://unified.localhost:1355"
-          bind:value={origin}
+        <FormField
+          label="Sync Server URL"
+          description={locked ? "Sign out to change the sync server." : "Enter and save the URL of the server you want to sign in to."}
+          issues={saveError ? [{ message: saveError }] : []}
           disabled={locked || busy || accountBusy}
-          oninput={() => { saved = false; saveError = ""; }}
           required
-        />
-        <p class="text-xs text-muted-foreground">
-          {locked ? "Sign out to change the sync server." : "Enter and save the URL of the server you want to sign in to."}
-        </p>
-        {#if saveError}<p role="alert" class="text-xs text-destructive">{saveError}</p>{/if}
+        >
+          {#snippet children(control)}
+            <Input
+              {...control}
+              class="font-mono"
+              inputmode="url"
+              name="node-origin"
+              autocomplete="off"
+              spellcheck="false"
+              placeholder="https://unified.localhost:1355"
+              bind:value={origin}
+              oninput={() => { saved = false; saveError = ""; }}
+            />
+          {/snippet}
+        </FormField>
         {#if saved}<p role="status" class="text-xs text-muted-foreground">Sync Server URL saved.</p>{/if}
         <div class="flex flex-wrap gap-2 pt-1">
           <Button variant="secondary" size="sm" type="submit" disabled={locked || busy || accountBusy}>

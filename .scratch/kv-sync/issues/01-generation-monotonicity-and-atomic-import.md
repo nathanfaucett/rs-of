@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 Blocked by: None (can start immediately)
 
 Milestone: [Additional resource and client support](../../../docs/goal.md#m4--additional-resource-and-client-support)

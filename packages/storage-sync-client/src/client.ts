@@ -48,7 +48,10 @@ export class SyncClient {
   private readonly url: string;
   private readonly options: SyncClientOptions;
   constructor(options: SyncClientOptions) {
-    this.options = { storageApiUrl: options.storageApiUrl, tokenProvider: options.tokenProvider };
+    this.options = {
+      storageApiUrl: options.storageApiUrl,
+      tokenProvider: options.tokenProvider,
+    };
     let url: URL;
     try {
       url = new URL(options.storageApiUrl);
@@ -80,7 +83,10 @@ export class SyncClient {
     return this.connect(
       {
         ...options,
-        identity: { ...identity, schemaFingerprint: new Uint8Array(identity.schemaFingerprint) },
+        identity: {
+          ...identity,
+          schemaFingerprint: new Uint8Array(identity.schemaFingerprint),
+        },
         direction: "Bidirectional",
       },
       7
@@ -96,7 +102,9 @@ export class SyncClient {
 
   /** Send only a disposable SQL candidate, never a live database. */
   async attachComparePublish(
-    options: Omit<AttachOptions, "direction"> & { publication: HistoryPublication }
+    options: Omit<AttachOptions, "direction"> & {
+      publication: HistoryPublication;
+    }
   ): Promise<ComparePublishSession> {
     return this.connect(
       { ...options, direction: "Bidirectional" },
@@ -107,20 +115,26 @@ export class SyncClient {
 
   /** Check the exact operation after an ambiguous outcome. This cannot publish. */
   async checkPublication(
-    options: Omit<AttachOptions, "direction"> & { publication: HistoryPublication }
+    options: Omit<AttachOptions, "direction"> & {
+      publication: HistoryPublication;
+    }
   ): Promise<boolean> {
     return this.publicationOutcome(options, 13);
   }
 
   /** Returns true if published, or false after permanently cancelling this operation. */
   async resolvePublication(
-    options: Omit<AttachOptions, "direction"> & { publication: HistoryPublication }
+    options: Omit<AttachOptions, "direction"> & {
+      publication: HistoryPublication;
+    }
   ): Promise<boolean> {
     return this.publicationOutcome(options, 15);
   }
 
   private async publicationOutcome(
-    options: Omit<AttachOptions, "direction"> & { publication: HistoryPublication },
+    options: Omit<AttachOptions, "direction"> & {
+      publication: HistoryPublication;
+    },
     intent: 13 | 15
   ): Promise<boolean> {
     const session = await this.connect(

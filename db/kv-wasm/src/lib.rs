@@ -18,4 +18,4 @@ pub async fn init() {
 
 pub use kv::{KvClient, KvDatabase, KvTransaction};
 #[cfg(feature = "sync")]
-pub use kv_sync::{JsChangeEvent, KvChangeSubscription, KvSyncRole, KvSyncTransport};
+pub use kv_sync::{JsChangeEvent, KvChangeSubscription, KvSyncRole, KvSyncTransport, KvSyncWork};

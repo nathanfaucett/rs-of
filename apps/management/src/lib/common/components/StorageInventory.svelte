@@ -9,9 +9,9 @@
         SelectionsApi,
         type StorageInventoryResponse,
     } from "@ofsdk/storage-client/generated";
-    import { Button, Card, FormField, Select } from "@ofsdk/ui";
+    import { Alert, Button, Card, FormField, Select } from "@ofsdk/ui";
 
-    import { invoke, isTauri } from "@tauri-apps/api/core";
+    import { invoke } from "@tauri-apps/api/core";
     import { onMount } from "svelte";
     import { listDevices } from "$lib/common/state/devices.svelte";
     import {
@@ -31,6 +31,7 @@
     import { readNodeDescriptor } from "$lib/common/state/serviceApi";
     import { setupBase } from "$lib/common/state/setupApi";
     import { getStorageApiUrl } from "$lib/common/state/storageApiUrl.svelte";
+    import { isManagementHost } from "$lib/common/util/managementHost";
     import ResourceResidency from "./ResourceResidency.svelte";
 
     let users = $state<
@@ -53,6 +54,7 @@
     let selections = $state.raw<Selection[]>([]);
     let readinessByKey = $state.raw<Map<string, ReplicaReadiness>>(new Map());
     let selectionLoading = $state(false);
+    let selectionNotice = $state("");
     let selectionError = $state("");
     let selectionBusyId = $state("");
     let offset = $state(0);
@@ -88,7 +90,7 @@
     }));
 
     async function findLocalStorage() {
-        if (!isTauri()) return;
+        if (!isManagementHost()) return;
         const origin = setupBase(await invoke<string>("get_localhost_server_base_url"));
         const descriptor = await readNodeDescriptor(origin);
         if (
@@ -152,6 +154,7 @@
 
     async function loadInventory() {
         const requestGeneration = ++generation;
+        selectionNotice = "";
         items = [];
         hasMore = false;
         unauthorized = false;
@@ -195,7 +198,8 @@
         if (requestGeneration === generation) void loadSelections();
     }
 
-    async function loadSelections() {
+    async function loadSelections(notice = "") {
+        selectionNotice = notice;
         const requestGeneration = ++selectionGeneration;
         selections = [];
         readinessByKey = new Map();
@@ -230,7 +234,7 @@
                     ? "Storage rejected the Management token. Sign in again."
                     : status === 403
                       ? "Access denied. Your Management policy does not allow Storage Selection."
-                      : "Storage could not read desired Selections. Try again later.";
+                      : "Cannot read Selections. Check the connection and select Refresh readiness.";
         } finally {
             if (requestGeneration === selectionGeneration)
                 selectionLoading = false;
@@ -258,6 +262,7 @@
         ) {
             return;
         }
+        selectionNotice = "";
         selectionBusyId = item.id;
         selectionError = "";
         try {
@@ -280,10 +285,14 @@
                     },
                 });
             }
-            await loadSelections();
+            await loadSelections(
+                deselect
+                    ? "Selection removed. This does not delete the Resource."
+                    : "Selection saved. This does not grant Resource access or confirm Replica readiness.",
+            );
         } catch {
             selectionError =
-                "Storage could not update this Selection. Try again later.";
+                "Selection update not confirmed. Select Refresh readiness before you retry.";
         } finally {
             selectionBusyId = "";
         }
@@ -291,6 +300,7 @@
 
     async function changePage(nextOffset: number) {
         const requestGeneration = ++generation;
+        selectionNotice = "";
         items = [];
         loading = true;
         offset = nextOffset;
@@ -386,7 +396,7 @@
                     class="min-w-0 max-w-full"
                     aria-label="Storage Device"
                     bind:value={deviceId}
-                    onchange={loadSelections}
+                    onchange={() => void loadSelections()}
                     disabled={selectionBusyId !== ""}
                     {...control}
                 >
@@ -404,7 +414,14 @@
         <p role="status">No approved Devices are available for Selection.</p>
     {/if}
     {#if selectionError}
-        <p role="alert">{selectionError}</p>
+        <Alert tone="danger">{selectionError}</Alert>
+    {/if}
+    {#if selectionNotice}
+        <Alert tone="success">{selectionNotice}</Alert>
+    {:else if selectionBusyId}
+        <Alert tone="info">Saving Selection…</Alert>
+    {:else if selectionLoading}
+        <Alert tone="info">Checking Selection and Replica readiness…</Alert>
     {/if}
     {#if loading}
         <p role="status">Loading Storage inventory…</p>
@@ -487,7 +504,7 @@
                                 {:else if selectionLoading}
                                     Loading…
                                 {:else if selectionError}
-                                    Unavailable
+                                    Unknown
                                 {:else if isSelected(item)}
                                     {@const display = formatReplicaReadiness(
                                         readinessByKey.get(
@@ -533,7 +550,7 @@
                 variant="secondary"
                 size="sm"
                 type="button"
-                disabled={offset === 0 || loading}
+                disabled={offset === 0 || loading || selectionBusyId !== ""}
                 onclick={() => void changePage(Math.max(0, offset - pageSize))}
             >
                 Previous
@@ -552,7 +569,7 @@
                 variant="secondary"
                 size="sm"
                 type="button"
-                disabled={!hasMore || loading}
+                disabled={!hasMore || loading || selectionBusyId !== ""}
                 onclick={() => void changePage(offset + pageSize)}
             >
                 Next

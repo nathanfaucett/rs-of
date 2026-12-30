@@ -24,12 +24,15 @@ value = { version = "0.1", path = "../value", package = "ofdb-value", default-fe
 ] }
 
 # External dependencies
+async-stream = { version = "0.3", default-features = false, features = [] }
 automerge = { version = "0.12", default-features = false, features = [] }
 autosurgeon = { version = "0.14", default-features = false, features = [] }
 futures = { version = "0.3", default-features = false, features = [
     "async-await",
     "std",
 ] }
+leb128 = { version = "0.2", default-features = false }
+log = { version = "0.4", default-features = false }
 uuid = { version = "1.29", default-features = false, features = ["v7", "std"] }
 
 [dev-dependencies]
@@ -42,13 +45,13 @@ btree-redb = { version = "0.1", path = "../btree-redb", package = "ofdb-btree-re
 ] }
 
 # External dependencies
-async-stream = { version = "0.3", default-features = false, features = [] }
 futures = { version = "0.3", default-features = false, features = [
     "async-await",
     "executor",
     "std",
 ] }
 redb = { version = "4.3", default-features = false, features = ["uuid"] }
+sha2 = { version = "0.10", default-features = false }
 
 [lints]
 workspace = true

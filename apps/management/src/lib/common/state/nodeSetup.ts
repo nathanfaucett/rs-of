@@ -1,7 +1,7 @@
 import { createStorage } from "@ofsdk/svelte-headless";
-import { isTauri } from "@tauri-apps/api/core";
 import * as v from "valibot";
 import { env } from "$env/dynamic/public";
+import { isManagementHost } from "$lib/common/util/managementHost";
 import { getIdpApiUrl } from "./idpClient.svelte";
 import { normalizeOrigin, readNodeDescriptor } from "./serviceApi";
 
@@ -58,7 +58,7 @@ export function setUnifiedNode(origin: string | null): void {
 
 export function unifiedNode(): string | undefined {
   const configured = nodeOrigin.item;
-  if (!configured || isTauri()) return undefined;
+  if (!configured || isManagementHost()) return undefined;
   let base: string;
   try {
     base = normalizeOrigin(configured);
@@ -197,9 +197,9 @@ function requireStatus(response: Response, expected: number, fallback: string): 
   throw new NodeSetupError(
     response.status,
     response.status === 401
-      ? "The Node setup code was not accepted."
+      ? "The Node setup code was not accepted. Enter the code from the file shown in the server terminal."
       : response.status === 403
-        ? "The Node does not allow setup from this app origin."
+        ? "The Node does not allow setup from this app origin. Open the Management URL configured for this Node."
         : response.status === 503
           ? "Node setup is unavailable. Check Node status and try again."
           : fallback

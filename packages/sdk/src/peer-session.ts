@@ -66,8 +66,7 @@ function scope(value: unknown): value is DirectSyncScope {
     [protocol, kind, store].every(
       (text) => typeof text === "string" && text.length > 0 && text.length <= 1024
     ) &&
-    Number.isSafeInteger(version) &&
-    version >= 1
+    (version === undefined || (Number.isSafeInteger(version) && version >= 1))
   );
 }
 

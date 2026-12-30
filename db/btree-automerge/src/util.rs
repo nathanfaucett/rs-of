@@ -29,7 +29,7 @@ where
     };
 
     let compacted = allow_compaction
-        && reconstructed_document.deltas > 1
+        && reconstructed_document.deltas > 0
         && if policy.should_compact(
             reconstructed_document.deltas,
             reconstructed_document.bytes_size,
@@ -119,7 +119,7 @@ where
         let delta = current_doc.save_incremental();
         let next_deltas = prev_deltas.saturating_add(1);
         let next_bytes = prev_bytes.saturating_add(delta.len());
-        if next_deltas > 1 && policy.should_compact(next_deltas, next_bytes) {
+        if policy.should_compact(next_deltas, next_bytes) {
             run_compaction(tx, &doc_id, &mut current_doc).await?;
         } else {
             let key = DocumentChangeKey::new_incremental(doc_id, hash_heads(heads));

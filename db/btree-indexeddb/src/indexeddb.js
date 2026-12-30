@@ -295,6 +295,29 @@ export function inspectLogicalRevision(db, inspect, localOnly) {
   });
 }
 
+export function watchCommitHints(name, listener) {
+  try {
+    const channel = new BroadcastChannel(name);
+    channel.onmessage = listener;
+    return channel;
+  } catch {
+    // A fresh revision read remains available if delivery is unavailable.
+    return null;
+  }
+}
+
+export function postCommitHint(channel) {
+  try {
+    channel?.postMessage(null);
+  } catch {
+    // Delivery is advisory. It cannot change a durable commit outcome.
+  }
+}
+
+export function closeCommitHints(channel) {
+  channel?.close();
+}
+
 function wakeSqlReaders(db) {
   if (connections.get(db).kind !== "sql") return;
   // Delivery is advisory. A channel failure must not change the commit outcome.
@@ -346,8 +369,8 @@ function sameRecordValue(existing, desired) {
  * @param {boolean} emitTableInvalidations Whether net table changes are returned.
  * @param {boolean} [emitLogical=true] Whether logical invalidations, logical_revision, and reader wakeups run.
  * @param {boolean} [local=true] Whether this commit is a local client write.
- * @returns {Promise<[string[], [string, Uint8Array][]]>} Net changed table names and record keys
- * after transaction completion. Rejects with 'ofdb-revision-conflict' on mismatch, or a
+ * @returns {Promise<[string[], [string, Uint8Array][], boolean]>} Net changed table names, record
+ * keys, and whether the revision advanced, after transaction completion. Rejects with 'ofdb-revision-conflict' on mismatch, or a
  * normalized storage error on failure; an aborted transaction commits none of its changes.
  */
 export function commit(
@@ -364,6 +387,7 @@ export function commit(
     const tx = db.transaction(stores, "readwrite");
     let commitFailure;
     let logicalMutated = false;
+    let mutated = false;
     const changedTables = [];
     const changedRecords = [];
     observe(
@@ -372,7 +396,7 @@ export function commit(
       (error) => reject(commitFailure || error),
       () => {
         if (logicalMutated) wakeSqlReaders(db);
-        return [changedTables, changedRecords];
+        return [changedTables, changedRecords, mutated];
       }
     );
     const meta = tx.objectStore("meta");
@@ -426,6 +450,7 @@ export function commit(
           else bytes.put(value, id);
         }
         meta.put((BigInt(expected) + 1n).toString(), "revision");
+        mutated = true;
         if (emitLogical && (changedTables.length > 0 || changedRecords.length > 0)) {
           const next = (stored) => {
             const current = stored === undefined ? "0" : stored;
@@ -454,27 +479,73 @@ export function commit(
 
 /** Read a bounded page from one logical table at a fixed commit revision. */
 export function rangePage(db, table, lower, upper, lowerOpen, upperOpen, expected) {
+  const maxRecords = 128;
   return new Promise((resolve, reject) => {
     ensureOpen(db);
+    // Only KV enforces a written-record size contract at this storage boundary.
+    const maxBytes = connections.get(db).kind === "kv" ? 16 * 1024 * 1024 : Infinity;
     const tx = db.transaction(["meta", "records"], "readonly");
     const [marker, revision, kind] = metadata(tx.objectStore("meta"));
     const start = lower === undefined ? [table] : [table, lower];
     // Binary keys sort before arrays in IndexedDB.
     const end = upper === undefined ? [table, []] : [table, upper];
     const bounds = IDBKeyRange.bound(start, end, lowerOpen, upperOpen);
-    const records = tx.objectStore("records");
-    const keys = records.getAllKeys(bounds, 128);
-    const values = records.getAll(bounds, 128);
-    observe(tx, resolve, reject, () => {
+    let keys = [];
+    let values = [];
+    let pageBytes = 0;
+    let more = false;
+    let readFailure;
+    revision.onsuccess = () => {
       try {
         valid(marker.result, revision.result, kind.result, connections.get(db).kind);
         if (expected !== undefined && revision.result !== expected) {
           throw "ofdb-revision-conflict";
         }
-        return [revision.result, keys.result, values.result];
+        const records = tx.objectStore("records");
+        // Without a byte limit, read the page in two requests instead of one per record.
+        if (maxBytes === Infinity) {
+          const keyRequest = records.getAllKeys(bounds, maxRecords);
+          const valueRequest = records.getAll(bounds, maxRecords);
+          valueRequest.onsuccess = () => {
+            keys = keyRequest.result;
+            values = valueRequest.result;
+            more = keys.length === maxRecords;
+          };
+          return;
+        }
+        const request = records.openCursor(bounds);
+        request.onsuccess = () => {
+          const cursor = request.result;
+          if (!cursor) return;
+          // Check the count before materializing the next value.
+          if (keys.length === maxRecords) {
+            more = true;
+            return;
+          }
+          const key = cursor.key;
+          const value = cursor.value;
+          const bytes = key[1].byteLength + value.byteLength;
+          if (pageBytes + bytes > maxBytes) {
+            if (!keys.length) {
+              readFailure = failure("IndexedDB range record exceeds the page byte limit");
+            }
+            more = true;
+            return;
+          }
+          pageBytes += bytes;
+          keys.push(key);
+          values.push(value);
+          cursor.continue();
+        };
       } catch (error) {
-        reject(error);
+        readFailure = error;
       }
+    };
+    observe(tx, resolve, reject, () => {
+      if (readFailure) {
+        reject(readFailure);
+      }
+      return [revision.result, keys, values, more];
     });
   }).catch((error) => {
     throw storageError(error, "range");

@@ -243,7 +243,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::local_replication_authorizer::LocalReplicationAuthorizer;
+    use crate::local_replication_authorizer::{LocalReplicationAuthorizer, PolicyError};
 
     #[tokio::test]
     async fn stalled_handshake_does_not_block_other_streams_and_shutdown_cleans_tasks() {
@@ -284,7 +284,9 @@ mod tests {
         let accepted_connection = accepted_connection.expect("Storage accepts peer");
         let cancellation_token = CancellationToken::new();
         let authorizer = LocalReplicationAuthorizer::new(|_| async {
-            Err("local policy unavailable".to_owned())
+            Err(PolicyError::Unavailable(
+                "local policy unavailable".to_owned(),
+            ))
         });
         let root = std::env::temp_dir().join(format!(
             "storage-active-shutdown-{}",

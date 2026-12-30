@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     ops::{Bound, RangeBounds},
+    sync::{Arc, Mutex},
 };
 
 use btree::{BTree, BTreeRead, BTreeResult, BTreeTransaction};
@@ -14,6 +15,7 @@ use crate::Database;
 pub struct ByteBTree {
     database: Database,
     table: String,
+    invalidation_filter: Option<fn(&[u8]) -> bool>,
 }
 
 impl ByteBTree {
@@ -22,7 +24,20 @@ impl ByteBTree {
         Self {
             database,
             table: table.into(),
+            invalidation_filter: None,
         }
+    }
+
+    /// Keeps only physical keys that represent changes relevant to this table's consumers.
+    #[must_use]
+    pub fn with_invalidation_filter(mut self, filter: fn(&[u8]) -> bool) -> Self {
+        self.invalidation_filter = Some(filter);
+        self
+    }
+
+    /// Returns this table's physical database.
+    pub const fn database(&self) -> &Database {
+        &self.database
     }
 
     pub(crate) fn pages<R>(
@@ -33,45 +48,8 @@ impl ByteBTree {
     where
         R: RangeBounds<Vec<u8>> + Clone,
     {
-        let tree = self.clone();
-        stream::try_unfold(Some((range, None, revision)), move |state| {
-            let tree = tree.clone();
-            async move {
-                let Some((range, last, revision)) = state else {
-                    return Ok(None);
-                };
-                let lower = last
-                    .as_ref()
-                    .map_or_else(|| range.start_bound(), Bound::Excluded);
-                let upper = range.end_bound();
-                if let (
-                    Bound::Included(start) | Bound::Excluded(start),
-                    Bound::Included(end) | Bound::Excluded(end),
-                ) = (lower, upper)
-                    && (start > end
-                        || (start == end
-                            && !matches!((lower, upper), (Bound::Included(_), Bound::Included(_)))))
-                {
-                    return Ok(None);
-                }
-                let (revision, page) = tree
-                    .database
-                    .range_page(&tree.table, lower, upper, revision)
-                    .await?;
-                if page.is_empty() {
-                    return Ok(None);
-                }
-                // The JS reader also uses this record limit.
-                let next = if page.len() == 128 {
-                    let (last, _) = page.last_key_value().expect("full range page");
-                    Some((range, Some(last.clone()), Some(revision)))
-                } else {
-                    None
-                };
-                Ok(Some((stream::iter(page.into_iter().map(Ok)), next)))
-            }
-        })
-        .try_flatten()
+        self.database
+            .pages(self.table.clone(), range, Arc::new(Mutex::new(revision)))
     }
 
     pub(crate) async fn read(
@@ -79,7 +57,7 @@ impl ByteBTree {
         key: &Vec<u8>,
         revision: Option<u64>,
     ) -> BTreeResult<Option<Vec<u8>>> {
-        let (_, page) = self
+        let (_, page, _) = self
             .database
             .range_page(
                 &self.table,
@@ -108,12 +86,41 @@ impl BTreeRead<Vec<u8>, Vec<u8>> for ByteBTree {
 impl BTree<Vec<u8>, Vec<u8>> for ByteBTree {
     type Transaction = Transaction;
 
+    async fn read_snapshot(&self) -> BTreeResult<impl BTreeRead<Vec<u8>, Vec<u8>>> {
+        let revision = self
+            .database
+            .inspect_revision(core::convert::identity)
+            .await?;
+        Ok(ReadSnapshot {
+            tree: self.clone(),
+            revision,
+        })
+    }
+
     async fn transaction(&self) -> BTreeResult<Transaction> {
         let revision = self
             .database
             .inspect_revision(core::convert::identity)
             .await?;
         Ok(Transaction::at_revision(self.clone(), revision))
+    }
+}
+
+struct ReadSnapshot {
+    tree: ByteBTree,
+    revision: u64,
+}
+
+impl BTreeRead<Vec<u8>, Vec<u8>> for ReadSnapshot {
+    async fn get(&self, key: &Vec<u8>) -> BTreeResult<Option<Vec<u8>>> {
+        self.tree.read(key, Some(self.revision)).await
+    }
+
+    fn range<R>(&self, range: R) -> impl Stream<Item = BTreeResult<(Vec<u8>, Vec<u8>)>>
+    where
+        R: RangeBounds<Vec<u8>> + Clone,
+    {
+        self.tree.pages(range, Some(self.revision))
     }
 }
 
@@ -156,7 +163,8 @@ impl Transaction {
             {
                 continue;
             }
-            let logical = is_logical(&self.tree.table, &key);
+            let logical = self.tree.invalidation_filter.is_none_or(|keep| keep(&key))
+                && is_logical(&self.tree.table, &key);
             let record = Array::new();
             record.push(&self.tree.table.as_str().into());
             record.push(&Uint8Array::from(key.as_slice()));

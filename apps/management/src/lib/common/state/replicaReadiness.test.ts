@@ -40,3 +40,10 @@ describe("replicaReadiness", () => {
     expect(formatReplicaReadiness(undefined).label).toBe("Unknown");
   });
 });
+
+it("keeps a saved Selection with no observation Unknown and offers a refresh", () => {
+  const readiness = indexSelectionReadiness(undefined);
+  expect(
+    formatReplicaReadiness(readiness.get(selectionReadinessKey(ResourceKind.Sql, "sql-1")))
+  ).toMatchObject({ label: "Unknown", detail: expect.stringContaining("Refresh readiness") });
+});

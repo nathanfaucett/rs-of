@@ -54,7 +54,8 @@ export function formatReplicaReadiness(readiness: ReplicaReadiness | undefined):
     default:
       return {
         label: "Unknown",
-        detail: "This Node cannot verify the selected Device.",
+        detail:
+          "This Node cannot verify this Replica. Open Management on that Device and select Refresh readiness.",
       };
   }
 }

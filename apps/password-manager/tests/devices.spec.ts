@@ -31,6 +31,11 @@ test("invalid endpoints open advanced settings and block sync", async ({ page })
   await expect(add).toBeDisabled();
   await expect(page.getByRole("button", { name: "Scan invitation" })).toBeEnabled();
 
+  await node.fill("https://example.test/path");
+  await page.getByRole("button", { name: "Save Sync Server URL" }).click();
+  await expect(node).toBeFocused();
+  await expect(node).toHaveAttribute("aria-invalid", "true");
+  await expect(node).toHaveAccessibleDescription(/Enter and save.*Enter the Node origin only/);
   await node.fill(replacement);
   await page.getByRole("button", { name: "Save Sync Server URL" }).click();
   await expect(signIn).toBeEnabled();
@@ -203,7 +208,11 @@ test("the sync code survives reload and a new sync chain replaces it", async ({ 
   await expect(page.getByText("Device sync is on.")).toBeVisible();
   await openOptions(page, "Sync code and reset options");
   await page.getByRole("button", { name: "Start a new sync chain" }).click();
-  await page.getByRole("button", { name: "Start the new sync chain" }).click();
+  await page.setViewportSize({ width: 320, height: 225 });
+  const startNew = page.getByRole("button", { name: "Start the new sync chain" });
+  await startNew.scrollIntoViewIfNeeded();
+  await expect(startNew).toBeInViewport({ ratio: 1 });
+  await startNew.click();
   const code = page.getByLabel("Sync code");
   await expect(code).not.toHaveValue(oldCode);
   await expect(code).not.toHaveValue("");
@@ -585,12 +594,16 @@ devices(
     // The lock control lives in the navigation sidebar, outside the route navigation.
     await first.getByRole("button", { name: "Lock vault", exact: true }).click();
     await expect(first.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
-    const roomSockets = [observeRooms(first), observeRooms(second)];
+    const firstSockets = observeRooms(first);
     await settings(first);
+    await expect(first.getByText(/Direct vault.*Storage sync stays active/)).toBeVisible();
     await settings(second);
     const code = await start(first);
     await useCode(second, code);
-    await request(first, second, await invite(first));
+    // Opening the invitation replaces the joining page. Observe its new document's sockets.
+    const invitation = await invite(first);
+    const roomSockets = [firstSockets, observeRooms(second)];
+    await request(first, second, invitation);
     await confirm(first).click();
     await expect(first.getByText("Pairing complete")).toBeVisible();
     await expect

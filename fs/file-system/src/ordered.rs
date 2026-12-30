@@ -11,13 +11,12 @@ use core::{
     fmt::{Debug, Display},
 };
 
-use std::collections::{BTreeMap, btree_map::Entry as Binding};
-
 use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc};
 
 use ofdb_kv::{
-    KvInvalidation, SyncConfig, SyncError, SyncRole, SyncTransport, Value, history::Message,
+    KvInvalidation, MAX_SYNC_FRAME_BYTES, SyncConfig, SyncError, SyncRole, SyncTransport, Value,
+    history::{CandidateValidator, Continuation, LocalBindings, Message, Rejection},
 };
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 
@@ -25,7 +24,10 @@ use crate::{
     ContentChanges, Entry, Error, FileFuture, FileHandle, FileHandleId, FileMeta, FileOperation,
     FileResponse, FileServiceError, FileSessionService, FileSystem, OpenRequest, OperationControl,
     RemoteOperation, ScanPage, SessionRequest,
-    file_system::{RETIREMENT_MARKER, RETIREMENT_PREFIX, parse_metadata},
+    file_system::{
+        FileSystemAccess, RETIREMENT_MARKER, RETIREMENT_PREFIX, entry_key, parse_entry,
+        revision_key,
+    },
     managed_copy::ManagedCopy,
     path::file,
     retirement_history::validate_retirement_history,
@@ -205,8 +207,7 @@ const fn check_frame_size(frame: &[u8]) -> Result<(), Error> {
     Ok(())
 }
 
-pub const FILESYSTEM_SYNC_PROTOCOL_VERSION: u8 = 4;
-pub const MAX_FILESYSTEM_SYNC_FRAME_SIZE: usize = 1024 * 1024;
+pub const MAX_FILESYSTEM_SYNC_FRAME_SIZE: usize = MAX_SYNC_FRAME_BYTES;
 
 struct MetadataFrames<'a, PeerId, F> {
     config: SyncConfig,
@@ -214,6 +215,7 @@ struct MetadataFrames<'a, PeerId, F> {
     peer: PeerId,
     frames: F,
     control: &'a OperationControl<PeerId>,
+    continuation: Option<&'a mut Continuation>,
 }
 
 impl<PeerId, F> SyncTransport for MetadataFrames<'_, PeerId, F>
@@ -223,66 +225,89 @@ where
 {
     type Error = Error;
 
+    fn continuation(&mut self) -> Option<&mut Continuation> {
+        self.continuation.as_deref_mut()
+    }
+
     async fn send(&mut self, frame: Vec<u8>) -> Result<(), Error> {
         self.owner
             .wait(self.control.wait(async {
                 self.control
                     .admit(self.peer.clone(), RemoteOperation::ExportSnapshots)
                     .await?;
-                let mut envelope = Vec::with_capacity(frame.len() + 1);
-                envelope.push(FILESYSTEM_SYNC_PROTOCOL_VERSION);
-                envelope.extend(frame);
-                CheckedFrames(self.frames.clone()).send(envelope).await
+                CheckedFrames(self.frames.clone()).send(frame).await
             }))
             .await??
     }
 
     async fn receive(&mut self) -> Result<Vec<u8>, Error> {
-        let frame =
-            self.owner
-                .wait(self.control.wait(
-                    CheckedFrames(self.frames.clone()).receive(self.config.max_frame_bytes + 1),
-                ))
-                .await???;
-        let mut frame = frame;
-        match frame.first() {
-            Some(&FILESYSTEM_SYNC_PROTOCOL_VERSION) => {
-                frame.remove(0);
-                Ok(frame)
-            }
-            Some(&version) => Err(Error::UnsupportedSyncProtocolVersion(version)),
-            None => Err(invalid_frame()),
-        }
+        self.owner
+            .wait(
+                self.control
+                    .wait(CheckedFrames(self.frames.clone()).receive(self.config.max_frame_bytes)),
+            )
+            .await??
     }
 
-    fn validate_message(&self, message: &Message) -> Result<(), Error> {
+    fn validate_batch(&self, message: &Message) -> Result<(), Error> {
         validate_retirement_history(message)
     }
 }
 
-/// Exchanges metadata through the checked KV history protocol on a dedicated connection.
-/// The frame limit includes the filesystem version byte. Discard the connection on failure.
-///
-/// # Errors
-///
-/// Returns an error for denied operations, cancellation, incompatible frames, or storage failure.
-pub async fn exchange_ordered_metadata<PeerId, F>(
-    fs: &FileSystem<PeerId>,
-    peer: PeerId,
-    frames: F,
-    control: OperationControl<PeerId>,
-    role: SyncRole,
-    config: SyncConfig,
-) -> Result<(), Error>
+struct ValidateMetadata<'a, 'fs, PeerId>(&'a FileSystemAccess<'fs, PeerId>)
+where
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + 'static;
+
+impl<PeerId> CandidateValidator for ValidateMetadata<'_, '_, PeerId>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
-    F: OrderedFrames,
 {
-    exchange_ordered_metadata_selected(fs, peer, frames, control, role, config, None).await
+    fn validate<'a>(
+        &'a self,
+        candidates: Vec<(String, Option<Value>)>,
+        bindings: &'a mut dyn LocalBindings,
+    ) -> BoxFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            for (key, candidate) in candidates {
+                if let Some(retired) = key.strip_prefix(RETIREMENT_PREFIX) {
+                    file(retired).map_err(|error| format!("{key}: {error}"))?;
+                    if retired.ends_with("/.offs-conflict") || candidate != Some(RETIREMENT_MARKER)
+                    {
+                        return Err(format!("{key}: retirement marker must be permanent"));
+                    }
+                    continue;
+                }
+                file(entry_key(&key).0).map_err(|error| format!("{key}: {error}"))?;
+                let Some(value) = candidate else { continue };
+                let meta = parse_entry(&key, value, self.0.valid_provider)
+                    .map_err(|error| error.to_string())?
+                    .meta;
+                if let Some(digest) = meta.content_digest {
+                    let revision = revision_key(meta.file_id, meta.revision);
+                    if !bindings
+                        .bind(&revision, &digest)
+                        .await
+                        .map_err(|error| error.to_string())?
+                    {
+                        return Err(format!("{key}: conflicting Content Revision digest"));
+                    }
+                    self.0
+                        .verify_metadata_content(meta.file_id, meta.revision, digest)
+                        .await
+                        .map_err(|error| format!("{key}: {error}"))?;
+                }
+            }
+            Ok(())
+        })
+    }
 }
 
-/// Reconciles both peers' pending metadata changes. A missing checkpoint, gap,
-/// or failed exchange requires full reconciliation. Use a separate checkpoint
+/// Reconciles both peers' pending metadata changes through the checked KV history protocol on a
+/// dedicated connection. Discard the connection on failure.
+///
+/// Without `changes`, the comparison is broad.
+/// A missing checkpoint, gap, or failed exchange requires broad reconciliation.
+/// A retained checkpoint can resume at a verified range. Use a separate checkpoint
 /// for content selection.
 ///
 /// # Errors
@@ -303,12 +328,15 @@ where
     F: OrderedFrames,
 {
     frames.check()?;
-    config.max_frame_bytes = config
-        .max_frame_bytes
-        .min(MAX_FILESYSTEM_SYNC_FRAME_SIZE)
-        .saturating_sub(1);
+    config.max_frame_bytes = config.max_frame_bytes.min(MAX_FILESYSTEM_SYNC_FRAME_SIZE);
     let access = fs.owner.wait(control.wait(fs.access())).await???;
-    let (checkpoint, invalidations) = if let Some(changes) = changes {
+    let (mut checkpoint, invalidations) = if let Some(changes) = changes {
+        #[cfg(target_arch = "wasm32")]
+        access
+            .database()
+            .refresh_commit_hints()
+            .await
+            .map_err(|error| Error::Metadata(error.to_string()))?;
         let (work, invalidations) = changes.begin_metadata(fs, access.database())?;
         (Some((changes, work)), invalidations)
     } else {
@@ -320,58 +348,11 @@ where
         peer: peer.clone(),
         frames: frames.clone(),
         control: &control,
+        continuation: checkpoint
+            .as_mut()
+            .map(|(changes, _)| changes.metadata_continuation()),
     };
-    let valid_provider = fs.valid_provider;
-    let access_ref = &access;
-    let validate = |candidates: Vec<(String, Option<Value>)>,
-                    previous: Vec<(String, Value)>|
-     -> BoxFuture<'_, Result<(), String>> {
-        Box::pin(async move {
-            let mut bindings = BTreeMap::new();
-            for (path, value) in previous {
-                if let Ok(meta) = parse_metadata(&path, value, valid_provider)
-                    && let Some(digest) = meta.content_digest
-                {
-                    let binding = bindings
-                        .entry((meta.file_id, meta.revision))
-                        .or_insert(Some(digest));
-                    if *binding != Some(digest) {
-                        *binding = None;
-                    }
-                }
-            }
-            for (path, candidate) in candidates {
-                if let Some(retired) = path.strip_prefix(RETIREMENT_PREFIX) {
-                    file(retired).map_err(|error| format!("{path}: {error}"))?;
-                    if candidate != Some(RETIREMENT_MARKER) {
-                        return Err(format!("{path}: retirement marker must be permanent"));
-                    }
-                    continue;
-                }
-                file(&path).map_err(|error| format!("{path}: {error}"))?;
-                let Some(value) = candidate else { continue };
-                let meta = parse_metadata(&path, value, valid_provider)
-                    .map_err(|error| error.to_string())?;
-                let Some(digest) = meta.content_digest else {
-                    continue;
-                };
-                match bindings.entry((meta.file_id, meta.revision)) {
-                    Binding::Occupied(binding) if *binding.get() != Some(digest) => {
-                        return Err(format!("{path}: conflicting Content Revision digest"));
-                    }
-                    Binding::Occupied(_) => {}
-                    Binding::Vacant(binding) => {
-                        access_ref
-                            .verify_retained_digest(meta.file_id, meta.revision, digest)
-                            .await
-                            .map_err(|error| format!("{path}: {error}"))?;
-                        binding.insert(Some(digest));
-                    }
-                }
-            }
-            Ok(())
-        })
-    };
+    let validate = ValidateMetadata(&access);
     access
         .database()
         .exchange_history_validated(
@@ -398,11 +379,23 @@ where
         )
         .await
         .map_err(|error| match error {
-            SyncError::Transport(error) => error,
+            SyncError::Transport(error) | SyncError::BatchRejected(error) => error,
             SyncError::FrameTooLarge => Error::SyncFrameTooLarge,
+            // The peer does not say which limit it reached.
+            SyncError::Rejected(Rejection::Capacity) => Error::SyncCapacity {
+                item: "peer capacity",
+                max: 0,
+            },
             SyncError::SessionTooLarge { size, max } => Error::SyncSessionTooLarge { size, max },
             SyncError::PreApply(_) if control.is_cancelled() => Error::Cancelled,
-            SyncError::PreApply(_) => Error::PermissionDenied,
+            SyncError::PreApply(_) | SyncError::Rejected(Rejection::Access) => {
+                Error::PermissionDenied
+            }
+            SyncError::Capacity { item, max } => Error::SyncCapacity { item, max },
+            SyncError::Interrupted | SyncError::Rejected(Rejection::Interrupted) => Error::Offline,
+            SyncError::Rejected(Rejection::Validation) => Error::SyncValidation(error.to_string()),
+            SyncError::Rejected(Rejection::Storage) => Error::Metadata(error.to_string()),
+            SyncError::Validation(reason) => Error::SyncValidation(reason),
             SyncError::Storage(reason) => Error::Metadata(reason),
             _ => Error::InvalidSyncFrame(error.to_string()),
         })?;

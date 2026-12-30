@@ -109,3 +109,16 @@ describe("prepareOffline", () => {
     ).resolves.toEqual({ status: "unsupported" });
   });
 });
+
+it("checks the active worker's offline assets by default", async () => {
+  const active = {
+    postMessage(message: string, [port]: MessagePort[]) {
+      port?.postMessage({ complete: message === "offline-status" });
+      port?.close();
+    },
+  } as ServiceWorker;
+  vi.stubGlobal("navigator", {
+    serviceWorker: { register: async () => registration({ active }) },
+  });
+  await expect(prepareOffline("/service-worker.js", {})).resolves.toEqual({ status: "ready" });
+});

@@ -10,7 +10,8 @@
 	{compact}
 	direct={application.directStatus}
 	cloud={application.syncStatus}
-	cloudError={application.syncError}
+	cloudError={compact ? application.syncError : undefined}
+	parts={compact ? undefined : application.syncParts}
 	directActive={direct}
 	cloudActive={!direct && application.isAuthenticated}
 />

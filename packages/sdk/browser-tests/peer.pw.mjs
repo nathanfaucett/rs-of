@@ -592,3 +592,26 @@ test("direct replica sync over WebRTC sends the database once, then only changes
   );
   expect(revisions[0]).toBe(revisions[1]);
 });
+
+test("an active receiver gets a 5.4 MB burst in order over WebRTC", async ({ peers }) => {
+  const [sender, receiver] = peers;
+  await attempt(peers);
+  expect(await Promise.all(peers.map((page) => page.evaluate(() => result)))).toEqual([true, true]);
+
+  const [sent, received] = await Promise.all([
+    sender.evaluate(async () => {
+      for (let index = 0; index < 6; index++) {
+        await conn.send(new Uint8Array(900_000).fill(index));
+      }
+      return !conn.closed.aborted;
+    }),
+    receiver.evaluate(async () => {
+      for (let index = 0; index < 6; index++) {
+        const frame = await conn.receive();
+        if (frame.length !== 900_000 || !frame.every((byte) => byte === index)) return false;
+      }
+      return !conn.closed.aborted;
+    }),
+  ]);
+  expect([sent, received]).toEqual([true, true]);
+});

@@ -17,7 +17,7 @@ Password Manager is a development reference app, not a production password manag
 
 - **Web:** Chromium is the reference test platform for signed-in Storage sync and sharing. The offline file-transfer check also runs in desktop Firefox and WebKit. That check does not qualify sync, sharing, or mobile browsers.
 - **Extension:** Keep the existing unpacked Chromium Manifest V3 target and its separate [extension checks](README.md#chrome-extension). It has its own local vault and signed-in Storage sync. Shared-vault grants are managed on the web. Do not extend this scope to store distribution, other browsers, or extension sharing.
-- **Native desktop:** Do not add a native Password Manager app. The [Linux native replication scenario](README.md#signed-in-storage-synchronization) uses the web client with Unified Nodes. It is not qualification of a desktop Password Manager build.
-- **Mobile:** Do not add iOS or Android apps, OS autofill, or a mobile support claim. Qualify each platform separately before naming it as supported.
+- **Desktop:** Package the shared app with Tauri for Linux only. macOS and Windows are not supported. Keep vault logic and sync in the shared app. The [Linux native replication scenario](README.md#signed-in-storage-synchronization) tests the web client with Unified Nodes.
+- **Mobile:** Android is supported with these [limitations](README.md#limitations), including system password filling. iOS is not supported.
 
 Focused tests do not replace a passing named platform workflow. Use the [existing app checks](README.md#checks) and CI results to assess qualification.

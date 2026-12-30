@@ -94,6 +94,8 @@
       "!**/.tmp",
       "!**/.data",
       "!**/target",
+      "!**/src-tauri/gen/schemas",
+      "!**/src-tauri/gen/android/app/src/main/assets/tauri.conf.json",
       "!**/esm",
       "!**/types",
       "!**/pkg",

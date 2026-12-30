@@ -31,6 +31,7 @@ pub struct ManagedCopy {
     retired: watch::Sender<bool>,
     root: RwLock<Box<dyn RootObject>>,
     storage: RwLock<Option<Storage>>,
+    pub(crate) verified: Mutex<BTreeMap<[u8; 32], [u8; 32]>>,
     pub(crate) execution: AsyncMutex<()>,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) change_epoch: uuid::Uuid,
@@ -68,6 +69,7 @@ impl ManagedCopy {
             retired: watch::channel(false).0,
             root: RwLock::new(root),
             storage: RwLock::new(None),
+            verified: Mutex::default(),
             execution: AsyncMutex::new(()),
             #[cfg(not(target_arch = "wasm32"))]
             change_epoch: uuid::Uuid::now_v7(),

@@ -204,13 +204,14 @@ test("an issued commit can persist and notify after the caller's deadline", asyn
         (error) => error instanceof KvError && error.kind === "rejected"
       );
       hold.release();
+      const woke = await subscription.waitForChanges();
+      const event = await subscription.nextEvent();
+      const notified = woke && event?.key === "key";
+      event?.free();
       const reopened = await Database.open("issued-commit");
       const reader = reopened.client();
       try {
         const value = await reader.get("key");
-        const event = await subscription.nextEvent();
-        const notified = event !== undefined;
-        event?.free();
         return { errorKind, notifiedBeforeCompletion, consumed, notified, value };
       } finally {
         reader.close();

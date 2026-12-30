@@ -36,15 +36,21 @@ export default defineConfig(({ command, mode, isPreview }) => {
   }
 
   const base = process.env["VITE_BASE_PATH"] ?? "/";
+  const tauri = Boolean(process.env["TAURI_ENV_PLATFORM"]);
 
   return {
     ...(envDir === undefined ? {} : { envDir }),
     base,
+    define: {
+      "import.meta.env.TAURI": tauri,
+      "import.meta.env.TAURI_ANDROID": process.env["TAURI_ENV_PLATFORM"] === "android",
+    },
     plugins: [
       tailwindcss(),
       sveltekit(),
       devtoolsJson(),
       VitePWA({
+        disable: tauri,
         registerType: "autoUpdate",
         includeAssets: ["favicon.svg"],
         devOptions: {

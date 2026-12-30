@@ -14,13 +14,17 @@ function indexedDatabaseNames(): Promise<string[]> {
 
 const IDENTITY_PREFIX = "password-manager-user-identity-";
 
+export function isIdentityDatabaseName(name: string): boolean {
+  return name.startsWith(IDENTITY_PREFIX);
+}
+
 /** Every local User identity database, without opening it. */
 export function localIdentityDatabaseNames(): Promise<string[]> {
   return indexedDatabaseNames().then((names) =>
     names
       .filter((name) => name.startsWith(SQL_PREFIX))
       .map((name) => name.slice(SQL_PREFIX.length))
-      .filter((name) => name.startsWith(IDENTITY_PREFIX))
+      .filter(isIdentityDatabaseName)
   );
 }
 

@@ -53,8 +53,10 @@ impl ReconstructedDocument {
             )));
         }
 
-        self.deltas += 1;
-        self.bytes_size += data.len();
+        if !key.r#type().is_snapshot() {
+            self.deltas += 1;
+            self.bytes_size += data.len();
+        }
 
         Ok(())
     }
@@ -160,7 +162,7 @@ where
     })
 }
 
-/// Reconstructs one document (and optional summary) from its ordered key range.
+/// Reconstructs one document (and optional summary) with its retained incremental record cost.
 ///
 /// # Errors
 ///

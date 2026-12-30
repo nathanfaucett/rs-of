@@ -12,6 +12,7 @@ import { type LockSettings, loadLockPolicy, saveLockPolicy } from "./lock";
 import { type Secret, SecretSchema } from "./secrets/secret";
 import { decrypt, encrypt, normalizeVaultName, toBase64 } from "./storage/crypto";
 import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
+import { invalidateAutofill } from "./storage/mobile";
 import {
   createVaultKey,
   openVaultKey,
@@ -215,7 +216,7 @@ export class VaultHandle implements VaultHandleLike {
 
   private async write(generation: number, action: () => Promise<void>): Promise<void> {
     this.assertUnlocked(generation);
-    const pending = Promise.resolve().then(() => {
+    const pending = invalidateAutofill().then(() => {
       this.assertUnlocked(generation);
       return action();
     });

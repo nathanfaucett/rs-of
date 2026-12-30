@@ -4,6 +4,10 @@
   "private": true,
   "type": "module",
   "exports": {
+    "./node-origin": {
+      "types": "./types/node-origin.d.ts",
+      "default": "./esm/node-origin.js"
+    },
     ".": {
       "types": "./types/index.d.ts",
       "default": "./esm/index.js"

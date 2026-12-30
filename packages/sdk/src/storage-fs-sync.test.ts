@@ -336,3 +336,145 @@ it.each(["", "   ", " logger-attachments", "logger-attachments ", 123 as unknown
     ).toThrow("File System name");
   }
 );
+
+it("parks a terminal metadata failure until a local edit and drops the used checkpoint", async () => {
+  const controller = new AbortController();
+  const fileSystem = new FakeFileSystem();
+  const open = vi.fn(async (_id: string, target: FileSystemSyncTarget) => fakeConnection(target));
+  const statuses = vi.fn();
+  try {
+    const watcher = watchStorageFileSystem(
+      { fileSystem: fileSystem as unknown as FileSystem, onStatus: statuses },
+      {
+        ensureFileSystem: async () => ({ id: "resource" }),
+        getFileSystemWatermark: async () => "initial",
+        openFileSystemSync: open,
+      } as unknown as StorageClient,
+      controller.signal,
+      () => {},
+      new StorageFreshness()
+    );
+    await watcher.finished();
+    open.mockRejectedValueOnce(new StorageOperationError(413, "metadata capacity"));
+    fileSystem.listener?.();
+    await watcher.finished();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open.mock.calls[1]?.[1]).toEqual({ mode: "metadata", checkpoint });
+    expect(statuses).toHaveBeenLastCalledWith({
+      status: "error",
+      error: expect.objectContaining({ status: 413 }),
+    });
+
+    fileSystem.listener?.();
+    await watcher.finished();
+    expect(open.mock.calls[2]?.[1]).toEqual({ mode: "metadata" });
+    expect(statuses).toHaveBeenLastCalledWith({ status: "synced" });
+  } finally {
+    controller.abort();
+  }
+});
+
+it("restores the retry budget on a local edit that arrives between retries", async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const fileSystem = new FakeFileSystem();
+  let attempts = 0;
+  const open = vi.fn(async (_id: string, target: FileSystemSyncTarget) => {
+    if (++attempts <= 10) throw new StorageOperationError(503, "unavailable");
+    return fakeConnection(target);
+  });
+  const statuses = vi.fn();
+  try {
+    watchStorageFileSystem(
+      { fileSystem: fileSystem as unknown as FileSystem, onStatus: statuses },
+      {
+        ensureFileSystem: async () => ({ id: "resource" }),
+        getFileSystemWatermark: async () => "initial",
+        openFileSystemSync: open,
+      } as unknown as StorageClient,
+      controller.signal,
+      () => {},
+      new StorageFreshness()
+    );
+    // Seven of eight retries are spent.
+    while (attempts < 7) await vi.advanceTimersByTimeAsync(50);
+    fileSystem.listener?.();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(statuses).toHaveBeenLastCalledWith({ status: "synced" });
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+  }
+});
+
+it.each([
+  ["rejected", 2],
+  ["denied", 1],
+])("handles a %s File System failure", async (kind, attempts) => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  try {
+    const open = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error(kind), { kind }))
+      .mockImplementation(async (_id: string, target: FileSystemSyncTarget) =>
+        fakeConnection(target)
+      );
+    const watcher = watchStorageFileSystem(
+      { fileSystem: new FakeFileSystem() as unknown as FileSystem },
+      {
+        ensureFileSystem: async () => ({ id: "resource" }),
+        getFileSystemWatermark: async () => "initial",
+        openFileSystemSync: open,
+      } as unknown as StorageClient,
+      controller.signal,
+      () => {},
+      new StorageFreshness()
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    await watcher.finished();
+    expect(open).toHaveBeenCalledTimes(attempts);
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+  }
+});
+
+it("watches freshness again after a round succeeds behind a terminal failure", async () => {
+  const controller = new AbortController();
+  const fileSystem = new FakeFileSystem();
+  let watched: (() => string | undefined) | undefined;
+  const open = vi
+    .fn()
+    .mockImplementationOnce(async () => {
+      fileSystem.listener?.();
+      throw new StorageOperationError(413, "metadata capacity");
+    })
+    .mockImplementation(async (_id: string, target: FileSystemSyncTarget) =>
+      fakeConnection(target)
+    );
+  try {
+    const watcher = watchStorageFileSystem(
+      { fileSystem: fileSystem as unknown as FileSystem },
+      {
+        ensureFileSystem: async () => ({ id: "resource" }),
+        getFileSystemWatermark: async () => "initial",
+        openFileSystemSync: open,
+      } as unknown as StorageClient,
+      controller.signal,
+      () => {},
+      {
+        watch(interest: { id: () => string | undefined }) {
+          watched = interest.id;
+          return () => {};
+        },
+        check() {},
+      } as unknown as StorageFreshness
+    );
+    await watcher.finished();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(watched?.()).toBe("resource");
+  } finally {
+    controller.abort();
+  }
+});

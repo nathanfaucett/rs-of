@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 Blocked by: [01. Guarantee monotonic Generations and atomic delta imports](01-generation-monotonicity-and-atomic-import.md)
 
 Milestone: [Additional resource and client support](../../../docs/goal.md#m4--additional-resource-and-client-support)

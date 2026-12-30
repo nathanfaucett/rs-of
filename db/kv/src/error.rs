@@ -3,6 +3,7 @@ use core::fmt;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ErrorKind {
     InvalidDocument,
+    Capacity,
     TypeMismatch,
     Conflict,
     CommitFailed,
@@ -24,6 +25,7 @@ impl From<kv_proto::ErrorKind> for ErrorKind {
             kv_proto::ErrorKind::UnsupportedOperation => Self::UnsupportedOperation,
             kv_proto::ErrorKind::Storage => Self::Storage,
             kv_proto::ErrorKind::Internal => Self::Internal,
+            kv_proto::ErrorKind::Capacity => Self::Capacity,
         }
     }
 }
@@ -121,6 +123,7 @@ impl From<btree::BTreeError> for Error {
 
         let kind = match &error {
             BTreeError::InvalidDocument => ErrorKind::InvalidDocument,
+            BTreeError::Capacity { .. } => ErrorKind::Capacity,
             BTreeError::TypeMismatch => ErrorKind::TypeMismatch,
             BTreeError::Conflict => ErrorKind::Conflict,
             BTreeError::CommitFailed => ErrorKind::CommitFailed,

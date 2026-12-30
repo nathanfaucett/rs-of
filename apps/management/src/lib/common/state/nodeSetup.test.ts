@@ -246,3 +246,16 @@ it("uses only the Node descriptor to verify local readiness and selected bases",
   expect(fetchSetupHosts).not.toHaveBeenCalled();
   expect(fetch.mock.calls.map(([url]) => url)).toEqual(Array(3).fill(`${origin}/setup/node`));
 });
+
+it("directs the operator to the Node terminal after Create admission fails", async () => {
+  const { readNodeCreateIntent } = await import("./nodeSetup");
+  fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  await expect(readNodeCreateIntent(code)).rejects.toThrow(/terminal/);
+});
+
+it("explains how to resume Join after a lost response", async () => {
+  vi.stubGlobal("location", window.location);
+  const { joinAction } = await import("../../../routes/setup/join/joinApi");
+  fetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
+  await expect(joinAction(origin, code, { action: "resume" })).rejects.toThrow(/Resume join/);
+});

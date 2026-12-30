@@ -1,39 +1,85 @@
-use core::fmt;
-use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
-    ops::{Bound, Range},
-    sync::{
-        Arc,
-        atomic::{AtomicU64, Ordering},
-    },
-};
+use core::{fmt, time::Duration};
+use std::{collections::BTreeSet, ops::Range};
 
-use automerge::{ActorId, AutoCommit, ChangeHash, ROOT, ReadDoc};
+use automerge::{ActorId, AutoCommit, Change, ChangeHash, ROOT, ReadDoc};
 use btree::{
-    BTree, BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeSignal, StorageInvalidation,
+    BTree, BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeWork, StorageInvalidation,
 };
 use btree_automerge::{
-    AutomergeBTreeTransaction, AutomergeChangeStore, DocumentChangeKey, ThresholdPolicy,
-    hash_heads, reconstruct_document_values,
+    AutomergeChangeStore, CompactionPolicy, DocumentChangeKey, ThresholdPolicy, hash_heads,
+    run_compaction,
 };
 use futures::{StreamExt, pin_mut};
-use uuid::Uuid;
+use uuid::{Timestamp, Uuid};
 
 use value::Value;
 
 use crate::{
-    ChangeApply, ChangeSummary, KvHistory, KvHistoryInventory, NativeChange, decode_document_id,
-    encode_document_id,
+    ChangeApply, KvReadSnapshot, NativeChange,
+    capacity::{
+        Admission, HistorySize, MAX_CHANGE_BYTES, MAX_MERGED_HISTORY_BYTES, MAX_MERGED_HISTORY_OPS,
+        limit, validate_key, validate_value,
+    },
+    change_chunk::declared_operations,
+    decode_document_id, encode_document_id,
+    read_snapshot::{
+        StoredSummary, snapshot_parts, summary_document_id, summary_key, visible_value,
+    },
     value_document::{new_document, read_document, write_live, write_tombstone},
 };
 
-pub type TimestampProvider = fn() -> uuid::Timestamp;
+pub type TimestampProvider = fn() -> Timestamp;
+
+// A zero prefix disjoint from encoded document IDs and summary keys.
+const LOCAL_PREFIX: &[u8] = &[0, 1, 0];
 
 /// A generation change also invalidates latest-generation selection for its key.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum KvInvalidation {
     All,
     Generation { key: String, generation: Uuid },
+}
+
+/// History records can be rewritten without changing the document. Logical changes
+/// always update the summary in the same transaction. Keep unknown keys for fallback.
+#[must_use]
+pub fn tracks_commit_key(key: &[u8]) -> bool {
+    !key.starts_with(LOCAL_PREFIX)
+        && (summary_document_id(key).is_some()
+            || DocumentChangeKey::decode_ordered(key)
+                .and_then(|change| decode_document_id(&change.id))
+                .is_err())
+}
+
+/// Decodes physical changes for the owned table. A gap or unknown key requires full comparison.
+#[must_use]
+pub fn committed_invalidations(storage_table: &str, work: &ChangeWork) -> Vec<KvInvalidation> {
+    let mut result = BTreeSet::new();
+    for invalidation in work.invalidations() {
+        let key = match invalidation {
+            StorageInvalidation::All => return vec![KvInvalidation::All],
+            StorageInvalidation::Table(table) if table == storage_table => {
+                return vec![KvInvalidation::All];
+            }
+            StorageInvalidation::Key { table, key } if table == storage_table => key,
+            _ => continue,
+        };
+        if key.starts_with(LOCAL_PREFIX) {
+            continue;
+        }
+        let decoded = summary_document_id(key).map_or_else(
+            || {
+                DocumentChangeKey::decode_ordered(key)
+                    .and_then(|change| decode_document_id(&change.id))
+            },
+            decode_document_id,
+        );
+        let Ok((key, generation)) = decoded else {
+            return vec![KvInvalidation::All];
+        };
+        result.insert(KvInvalidation::Generation { key, generation });
+    }
+    result.into_iter().collect()
 }
 
 #[derive(Clone)]
@@ -43,9 +89,7 @@ where
 {
     inner: B,
     timestamp_provider: TimestampProvider,
-    actor_prefix: [u8; 16],
-    actor_seq: Arc<AtomicU64>,
-    change_signal: ChangeSignal,
+    actor: ActorId,
 }
 
 impl<B> fmt::Debug for KvStore<B>
@@ -56,7 +100,6 @@ where
         f.debug_struct("KvStore")
             .field("inner", &self.inner)
             .field("timestamp_provider", &self.timestamp_provider)
-            .field("change_signal", &self.change_signal)
             .finish_non_exhaustive()
     }
 }
@@ -69,49 +112,24 @@ where
         Self {
             inner,
             timestamp_provider,
-            actor_prefix: *Uuid::new_v7(timestamp_provider()).as_bytes(),
-            actor_seq: Arc::new(AtomicU64::new(0)),
-            change_signal: ChangeSignal::default(),
+            actor: ActorId::random(),
         }
     }
 
-    fn next_actor(&self) -> ActorId {
-        let mut bytes = [0u8; 24];
-        bytes[..16].copy_from_slice(&self.actor_prefix);
-        bytes[16..].copy_from_slice(&self.actor_seq.fetch_add(1, Ordering::Relaxed).to_be_bytes());
-        ActorId::from(bytes.as_slice())
+    /// Returns the physical tree owned by this store.
+    pub const fn backend(&self) -> &B {
+        &self.inner
     }
 
-    pub const fn change_signal(&self) -> &ChangeSignal {
-        &self.change_signal
-    }
-
-    /// Interpret work from this backend's subscription using its physical table name.
-    /// Unknown tables/keys and gaps require full comparison, never skipped work.
-    #[allow(
-        clippy::unused_self,
-        reason = "the backend instance anchors subscription interpretation"
-    )]
-    pub fn committed_invalidations(
+    /// Opens a consistent view for discovery, export, or queries.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the backend cannot open a read snapshot.
+    pub async fn read_snapshot(
         &self,
-        storage_table: &str,
-        work: &btree::ChangeWork,
-    ) -> Vec<KvInvalidation> {
-        let mut result = BTreeSet::new();
-        for invalidation in work.invalidations() {
-            let btree::StorageInvalidation::Key { table, key } = invalidation else {
-                return vec![KvInvalidation::All];
-            };
-            if table != storage_table {
-                return vec![KvInvalidation::All];
-            }
-            let decoded = decode_document_id(key);
-            let Ok((key, generation)) = decoded else {
-                return vec![KvInvalidation::All];
-            };
-            result.insert(KvInvalidation::Generation { key, generation });
-        }
-        result.into_iter().collect()
+    ) -> BTreeResult<KvReadSnapshot<impl BTreeRead<Vec<u8>, Vec<u8>>>> {
+        self.inner.read_snapshot().await.map(KvReadSnapshot::new)
     }
 
     /// Reads a single key without opening a write transaction.
@@ -120,20 +138,7 @@ where
     ///
     /// Returns an error for storage or document decoding failure.
     pub async fn read_key(&self, key: &str, now: i64) -> BTreeResult<Option<Value>> {
-        let changes = AutomergeChangeStore::new(&self.inner);
-        let documents =
-            reconstruct_document_values(changes.range(DocumentChangeKey::map_document_id_range((
-                Bound::Included(lower_id(key)),
-                Bound::Included(upper_id(key)),
-            ))));
-        pin_mut!(documents);
-        let mut value = None;
-        while let Some(document) = documents.next().await {
-            let (id, document) = document?;
-            decode_document_id(&id)?;
-            value = visible_value(&document, now)?;
-        }
-        Ok(value)
+        self.read_snapshot().await?.get(key, now).await
     }
 
     /// Visits up to `limit` logical keys after the continuation, including tombstones.
@@ -147,28 +152,33 @@ where
         limit: usize,
         now: i64,
     ) -> BTreeResult<Vec<(String, Option<Value>)>> {
-        let start = after.map_or(Bound::Unbounded, |key| Bound::Excluded(upper_id(key)));
-        let changes = AutomergeChangeStore::new(&self.inner);
-        let documents = reconstruct_document_values(changes.range(
-            DocumentChangeKey::map_document_id_range((start, Bound::Unbounded)),
-        ));
-        pin_mut!(documents);
-        let mut page: Vec<(String, Option<Value>)> = Vec::new();
-        while let Some(document) = documents.next().await {
-            let (id, document) = document?;
-            let (key, _) = decode_document_id(&id)?;
-            if let Some((previous, value)) = page.last_mut()
-                && key == *previous
-            {
-                *value = visible_value(&document, now)?;
-                continue;
-            }
-            if page.len() == limit {
-                break;
-            }
-            page.push((key, visible_value(&document, now)?));
-        }
-        Ok(page)
+        self.read_snapshot()
+            .await?
+            .read_page(after, limit, now)
+            .await
+    }
+
+    /// Reads one page inside inclusive lower and exclusive upper key bounds.
+    /// # Errors
+    /// Returns an error for storage or document decoding failure.
+    pub async fn read_range_page(
+        &self,
+        lower: &str,
+        upper: Option<&str>,
+        limit: usize,
+        now: i64,
+    ) -> BTreeResult<Vec<(String, Option<Value>)>> {
+        self.read_snapshot()
+            .await?
+            .read_range_page(lower, upper, limit, now)
+            .await
+    }
+
+    /// Reads the latest Generation, including a Tombstone.
+    /// # Errors
+    /// Returns an error if the summary cannot be read.
+    pub async fn generation(&self, key: &str) -> BTreeResult<Option<Uuid>> {
+        self.read_snapshot().await?.generation(key).await
     }
 
     /// Starts a KV transaction.
@@ -192,14 +202,9 @@ where
         let mut inner = self.inner.transaction().await?;
         configure(&mut inner)?;
         Ok(KvTransaction {
-            inner: AutomergeBTreeTransaction::new(
-                AutomergeChangeStore::new(inner),
-                self.next_actor(),
-                ThresholdPolicy::default(),
-            ),
+            inner: AutomergeChangeStore::new(inner),
+            actor: self.actor.clone(),
             timestamp_provider: self.timestamp_provider,
-            change_signal: self.change_signal.clone(),
-            modified_keys: BTreeSet::new(),
         })
     }
 }
@@ -208,10 +213,9 @@ pub struct KvTransaction<T>
 where
     T: BTreeTransaction<Vec<u8>, Vec<u8>>,
 {
-    inner: AutomergeBTreeTransaction<AutomergeChangeStore<T>>,
+    inner: AutomergeChangeStore<T>,
+    actor: ActorId,
     timestamp_provider: TimestampProvider,
-    change_signal: ChangeSignal,
-    modified_keys: BTreeSet<Vec<u8>>,
 }
 
 impl<T> fmt::Debug for KvTransaction<T>
@@ -220,11 +224,9 @@ where
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("KvTransaction")
-            .field("inner", &"AutomergeBTreeTransaction")
+            .field("inner", &self.inner)
             .field("timestamp_provider", &self.timestamp_provider)
-            .field("change_signal", &self.change_signal)
-            .field("modified_keys", &self.modified_keys)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -232,16 +234,37 @@ impl<T> KvTransaction<T>
 where
     T: BTreeTransaction<Vec<u8>, Vec<u8>>,
 {
+    const fn read(&self) -> KvReadSnapshot<&T> {
+        KvReadSnapshot::new(self.inner.backend())
+    }
+
+    /// Reads the latest Generation, including a Tombstone.
+    /// # Errors
+    /// Returns an error if the summary cannot be read.
+    pub async fn generation(&self, key: &str) -> BTreeResult<Option<Uuid>> {
+        self.read().generation(key).await
+    }
+
+    /// Records an immutable local binding in the same transaction as logical writes.
+    /// Returns false if this key already has a different value.
+    /// # Errors
+    /// Returns an error if the local record cannot be read or written.
+    pub async fn bind_local(&mut self, key: &[u8], value: &[u8]) -> BTreeResult<bool> {
+        let key = [LOCAL_PREFIX, key].concat();
+        if let Some(previous) = self.inner.backend().get(&key).await? {
+            return Ok(previous == value);
+        }
+        self.inner.backend_mut().insert(key, value.to_vec()).await?;
+        Ok(true)
+    }
+
     /// Gets the latest visible value for a key.
     ///
     /// # Errors
     ///
     /// Returns an error for storage or document decoding failure.
     pub async fn get(&self, key: &str, now: i64) -> BTreeResult<Option<Value>> {
-        let Some((_, document)) = self.latest(key).await? else {
-            return Ok(None);
-        };
-        visible_value(&document, now)
+        self.read().get(key, now).await
     }
 
     /// Returns the resulting live value without applying expiry, for owner validation.
@@ -263,17 +286,7 @@ where
     ///
     /// Returns an error for storage or document decoding failure.
     pub async fn scan(&self, range: Range<String>, now: i64) -> BTreeResult<Vec<(String, Value)>> {
-        if range.start >= range.end {
-            return Ok(Vec::new());
-        }
-        self.scan_bounds(
-            (
-                Bound::Included(lower_id(&range.start)),
-                Bound::Excluded(logical_prefix(&range.end)),
-            ),
-            now,
-        )
-        .await
+        self.read().scan(range, now).await
     }
 
     /// Scans visible values whose keys start with a prefix.
@@ -282,33 +295,7 @@ where
     ///
     /// Returns an error for storage or document decoding failure.
     pub async fn scan_prefix(&self, prefix: &str, now: i64) -> BTreeResult<Vec<(String, Value)>> {
-        let start = encoded_key_prefix(prefix);
-        let end = prefix_end(start.clone());
-        let bounds = match end {
-            Some(end) => (Bound::Included(start), Bound::Excluded(end)),
-            None => (Bound::Included(start), Bound::Unbounded),
-        };
-        self.scan_bounds(bounds, now).await
-    }
-
-    async fn scan_bounds(
-        &self,
-        bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
-        now: i64,
-    ) -> BTreeResult<Vec<(String, Value)>> {
-        let latest = self
-            .latest_documents(bounds, usize::MAX)
-            .await?
-            .expect("an unlimited scan cannot exceed usize::MAX");
-        latest
-            .into_iter()
-            .try_fold(Vec::new(), |mut visible, (key, document)| {
-                let state = read_document(&document)?;
-                if !state.tombstone && state.expires_at.is_none_or(|expiry| now < expiry) {
-                    visible.push((key, state.value.ok_or(BTreeError::InvalidDocument)?));
-                }
-                Ok(visible)
-            })
+        self.read().scan_prefix(prefix, now).await
     }
 
     /// Scans every visible value.
@@ -317,8 +304,7 @@ where
     ///
     /// Returns an error for storage or document decoding failure.
     pub async fn scan_all(&self, now: i64) -> BTreeResult<Vec<(String, Value)>> {
-        self.scan_bounds((Bound::Unbounded, Bound::Unbounded), now)
-            .await
+        self.read().scan_all(now).await
     }
 
     /// Lists visible keys, or returns None if the scan exceeds its generation budget.
@@ -331,41 +317,22 @@ where
         now: i64,
         max_generations: usize,
     ) -> BTreeResult<Option<Vec<String>>> {
-        let Some(latest) = self
-            .latest_documents((Bound::Unbounded, Bound::Unbounded), max_generations)
-            .await?
-        else {
-            return Ok(None);
-        };
-        let mut keys = Vec::new();
-        for (key, document) in latest {
-            let state = read_document(&document)?;
-            if !state.tombstone && state.expires_at.is_none_or(|expiry| now < expiry) {
-                keys.push(key);
-            }
-        }
-        Ok(Some(keys))
-    }
-
-    async fn latest_documents(
-        &self,
-        bounds: (Bound<Vec<u8>>, Bound<Vec<u8>>),
-        max_generations: usize,
-    ) -> BTreeResult<Option<BTreeMap<String, AutoCommit>>> {
-        let documents = self.inner.range(bounds);
-        pin_mut!(documents);
+        let read = self.read();
+        let summaries = read.all_summaries();
+        pin_mut!(summaries);
         let mut remaining = max_generations;
-        let mut latest = BTreeMap::new();
-        while let Some(item) = documents.next().await {
-            let (id, document) = item?;
+        let mut keys = Vec::new();
+        while let Some(summary) = summaries.next().await {
             let Some(next) = remaining.checked_sub(1) else {
                 return Ok(None);
             };
             remaining = next;
-            let (key, _) = decode_document_id(&id)?;
-            latest.insert(key, document);
+            let summary = summary?;
+            if visible_value(&read.load(&summary).await?.0, now)?.is_some() {
+                keys.push(decode_document_id(&summary.id)?.0);
+            }
         }
-        Ok(Some(latest))
+        Ok(Some(keys))
     }
 
     /// Sets a value with an optional expiry.
@@ -379,37 +346,34 @@ where
         value: Value,
         expires_at: Option<i64>,
     ) -> BTreeResult<()> {
-        let latest = self.latest(key).await?;
-        let id = if let Some((id, document)) = latest {
-            let state = read_document(&document)?;
-            if !state.tombstone {
-                self.modified_keys.insert(id.clone());
-                self.inner
-                    .update(id, move |doc| write_live(doc, value, expires_at))
-                    .await?;
-                return Ok(());
+        validate_key(key)?;
+        validate_value(&value)?;
+        let read = self.read();
+        let current = read.summary(key).await?;
+        let previous = if let Some(summary) = &current {
+            let (mut document, deltas, bytes) = read.load(summary).await?;
+            if !read_document(&document)?.tombstone {
+                document.set_actor(self.actor.clone());
+                write_live(&mut document, value, expires_at)?;
+                let id = summary.id.clone();
+                return self
+                    .persist(id, document, current, (deltas, bytes), Admission::Edit)
+                    .await;
             }
-            let next = Uuid::new_v7((self.timestamp_provider)());
-            validate_generation(next)?;
-            let (_, previous) = decode_document_id(&id)?;
-            if next <= previous {
-                return Err(BTreeError::custom(
-                    "Generated UUIDv7 does not exceed the current generation",
-                ));
-            }
-            self.remove_key_generations(key).await?;
-            next
+            Some(decode_document_id(&summary.id)?.1)
         } else {
-            let next = Uuid::new_v7((self.timestamp_provider)());
-            validate_generation(next)?;
-            next
+            None
         };
-        let document_id = encode_document_id(key, id);
-        self.inner
-            .insert(document_id.clone(), new_document(value, expires_at)?)
-            .await?;
-        self.modified_keys.insert(document_id);
-        Ok(())
+        let generation = next_generation((self.timestamp_provider)(), previous)?;
+        let document = new_document(self.actor.clone(), value, expires_at)?;
+        self.persist(
+            encode_document_id(key, generation),
+            document,
+            current,
+            (0, 0),
+            Admission::Edit,
+        )
+        .await
     }
 
     /// Deletes a key by writing a tombstone.
@@ -418,27 +382,24 @@ where
     ///
     /// Returns an error for storage or document failure.
     pub async fn delete(&mut self, key: &str) -> BTreeResult<()> {
-        let Some((id, document)) = self.latest(key).await? else {
+        let read = self.read();
+        let Some(summary) = read.summary(key).await? else {
             return Ok(());
         };
+        let (mut document, deltas, bytes) = read.load(&summary).await?;
         if read_document(&document)?.tombstone {
             return Ok(());
         }
-        self.modified_keys.insert(id.clone());
-        self.inner.update(id, write_tombstone).await?;
-        Ok(())
-    }
-
-    /// Inspect only the latest generation of this logical key, without saving a snapshot.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for storage or document decoding failure.
-    pub async fn history(&self, key: &str) -> BTreeResult<Option<KvHistory>> {
-        self.latest(key)
-            .await?
-            .map(|(id, document)| history_parts(id, document))
-            .transpose()
+        document.set_actor(self.actor.clone());
+        write_tombstone(&mut document)?;
+        self.persist(
+            summary.id.clone(),
+            document,
+            Some(summary),
+            (deltas, bytes),
+            Admission::Merge,
+        )
+        .await
     }
 
     /// Checks whether a generation contains the requested native changes.
@@ -452,89 +413,20 @@ where
         generation: Uuid,
         hashes: &[[u8; 32]],
     ) -> BTreeResult<bool> {
-        let Some((id, document)) = self.latest(key).await? else {
+        let read = self.read();
+        let Some(summary) = read.summary(key).await? else {
             return Ok(false);
         };
-        let (_, current_generation) = decode_document_id(&id)?;
-        Ok(current_generation > generation
-            || (current_generation == generation
-                && hashes
-                    .iter()
-                    .all(|hash| document.get_change_by_hash(&ChangeHash(*hash)).is_some())))
-    }
-
-    /// Returns histories for the latest generation of every key.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for storage or document decoding failure.
-    pub async fn histories(&self) -> BTreeResult<Vec<KvHistory>> {
-        let documents = self.inner.range(..);
-        pin_mut!(documents);
-        let mut latest = BTreeMap::new();
-        while let Some(item) = documents.next().await {
-            let (id, document) = item?;
-            let (key, _) = decode_document_id(&id)?;
-            latest.insert(key, history_parts(id, document));
+        let (_, current_generation) = decode_document_id(&summary.id)?;
+        if current_generation != generation {
+            return Ok(current_generation > generation);
         }
-        latest.into_values().collect()
-    }
-
-    /// Returns the latest key inventories without decoding values or allocating dependencies.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for invalid identifiers or storage failure.
-    pub async fn inventories(
-        &self,
-        keys: Option<&[String]>,
-    ) -> BTreeResult<Vec<KvHistoryInventory>> {
-        if let Some(keys) = keys {
-            let mut inventories = Vec::new();
-            for key in keys {
-                if let Some((id, document)) = self.latest(key).await? {
-                    inventories.push(history_inventory(id, document));
-                }
-            }
-            return Ok(inventories);
-        }
-        let documents = self.inner.range(..);
-        pin_mut!(documents);
-        let mut latest = BTreeMap::new();
-        while let Some(item) = documents.next().await {
-            let (id, document) = item?;
-            let (key, _) = decode_document_id(&id)?;
-            latest.insert(key, history_inventory(id, document));
-        }
-        Ok(latest.into_values().collect())
-    }
-
-    /// Export native changes even when their only physical representation is a snapshot.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for invalid identifiers, storage failure, or document decoding failure.
-    pub async fn export_changes(
-        &self,
-        id: &[u8],
-        known: &[[u8; 32]],
-    ) -> BTreeResult<Vec<NativeChange>> {
-        decode_document_id(id)?;
-        let Some(mut document) = self.inner.get(&id.to_vec()).await? else {
-            return Ok(Vec::new());
-        };
-        read_document(&document)?;
-        let known = known.iter().collect::<BTreeSet<_>>();
-        Ok(document
-            .get_changes(&[])
-            .into_iter()
-            .filter(|change| !known.contains(&change.hash().0))
-            .map(|change| NativeChange {
-                hash: change.hash().0,
-                deps: change.deps().iter().map(|hash| hash.0).collect(),
-                payload: change.raw_bytes().to_vec(),
-            })
-            .collect())
+        let (mut document, _, _) = read.load(&summary).await?;
+        Ok(hashes.iter().all(|hash| {
+            document
+                .get_change_meta_by_hash(&ChangeHash(*hash))
+                .is_some()
+        }))
     }
 
     /// Validate the entire candidate before writing. A gap leaves this transaction untouched.
@@ -548,74 +440,58 @@ where
         id: &[u8],
         changes: &[NativeChange],
     ) -> BTreeResult<ChangeApply> {
-        let (key, generation) = decode_document_id(id)?;
+        let (key, _) = decode_document_id(id)?;
+        validate_key(&key)?;
+        let read = self.read();
+        let current = read.summary(&key).await?;
+        if current
+            .as_ref()
+            .is_some_and(|summary| summary.id.as_slice() > id)
+        {
+            return Ok(ChangeApply::Applied);
+        }
+        let (mut document, deltas, bytes) = match &current {
+            Some(summary) if summary.id == id => read.load(summary).await?,
+            _ => (AutoCommit::new(), 0, 0),
+        };
         let parsed = changes
             .iter()
             .map(|claimed| {
-                let change = automerge::Change::from_bytes(claimed.payload.clone())
-                    .map_err(BTreeError::custom)?;
+                limit("change bytes", claimed.payload.len(), MAX_CHANGE_BYTES)?;
+                declared_operations(&claimed.payload, MAX_MERGED_HISTORY_OPS)?;
+                let change = Change::from_bytes(claimed.payload.clone())
+                    .map_err(|_error| BTreeError::InvalidDocument)?;
                 if change.hash().0 != claimed.hash
-                    || change.deps().iter().map(|hash| hash.0).collect::<Vec<_>>() != claimed.deps
+                    || !change
+                        .deps()
+                        .iter()
+                        .map(|hash| hash.0)
+                        .eq(claimed.deps.iter().copied())
                 {
                     return Err(BTreeError::InvalidDocument);
                 }
                 Ok(change)
             })
             .collect::<BTreeResult<Vec<_>>>()?;
-        let current = self.latest(&key).await?;
-        let (mut document, previous_heads, replace_generation) = match current {
-            Some((current_id, document)) => {
-                let (_, current_generation) = decode_document_id(&current_id)?;
-                if generation < current_generation {
-                    return Ok(ChangeApply::Applied);
-                }
-                if generation == current_generation {
-                    let mut document_for_heads = document.clone();
-                    let heads = head_hashes(&mut document_for_heads);
-                    (document, Some(heads), false)
-                } else {
-                    (AutoCommit::new(), None, true)
-                }
-            }
-            None => (AutoCommit::new(), None, false),
-        };
-        if replace_generation {
-            self.remove_key_generations(&key).await?;
-        }
-        let mut available = document
-            .get_changes(&[])
-            .into_iter()
-            .map(|change| change.hash())
-            .collect::<BTreeSet<_>>();
-        let mut pending = VecDeque::from(parsed);
-        let mut ordered = Vec::with_capacity(pending.len());
-        let mut deferred = 0;
-        while let Some(change) = pending.pop_front() {
-            if change.deps().iter().all(|dep| available.contains(dep)) {
-                available.insert(change.hash());
-                ordered.push(change);
-                deferred = 0;
-            } else {
-                deferred += 1;
-                pending.push_back(change);
-                if deferred == pending.len() {
-                    return Ok(ChangeApply::MissingDependencies);
-                }
-            }
-        }
-        document
-            .apply_changes(ordered)
-            .map_err(BTreeError::custom)?;
-        if document
-            .get(ROOT, "value")
-            .map_err(BTreeError::custom)?
-            .is_none()
+        let hashes: Vec<_> = parsed.iter().map(Change::hash).collect();
+        document.apply_changes(parsed).map_err(BTreeError::custom)?;
+        if !document.get_missing_deps(&hashes).is_empty()
+            || document
+                .get(ROOT, "value")
+                .map_err(BTreeError::custom)?
+                .is_none()
         {
             return Ok(ChangeApply::MissingDependencies);
         }
         read_document(&document)?;
-        self.store_imported_document(id.to_vec(), document, previous_heads)
-            .await?;
+        self.persist(
+            id.to_vec(),
+            document,
+            current,
+            (deltas, bytes),
+            Admission::Merge,
+        )
+        .await?;
         Ok(ChangeApply::Applied)
     }
 
@@ -625,16 +501,7 @@ where
     ///
     /// Returns an error for storage or document decoding failure.
     pub async fn export_snapshots(&self) -> BTreeResult<Vec<(DocumentChangeKey, Vec<u8>)>> {
-        let documents = self.inner.range(..);
-        pin_mut!(documents);
-        let mut latest = BTreeMap::new();
-        while let Some(item) = documents.next().await {
-            let (id, document) = item?;
-            let (key, _) = decode_document_id(&id)?;
-            let snapshot = read_document(&document).map(|_| snapshot_parts(id, document));
-            latest.insert(key, snapshot);
-        }
-        latest.into_values().collect()
+        self.read().export_snapshots().await
     }
 
     /// Exports the latest snapshot for one key.
@@ -665,64 +532,80 @@ where
         snapshot: (DocumentChangeKey, Vec<u8>),
     ) -> BTreeResult<()> {
         let (key, payload) = snapshot;
-        let (logical_key, generation) = decode_document_id(&key.id)?;
-        let mut incoming = validate_snapshot(&key, &payload)?;
-        let current = self.latest(&logical_key).await?;
-        if let Some((id, mut current)) = current {
-            let (_, current_generation) = decode_document_id(&id)?;
-            if generation < current_generation {
-                return Ok(());
-            }
-            if generation == current_generation {
-                read_document(&current)?;
-                let current_heads = head_hashes(&mut current.clone());
-                let incoming_heads = incoming.get_heads();
-                if incoming_heads
-                    .iter()
-                    .all(|head| current.get_change_by_hash(head).is_some())
-                {
-                    return Ok(());
-                }
-                let previous_heads = Some(current_heads.clone());
-                let document = if current_heads
-                    .iter()
-                    .all(|head| incoming.get_change_by_hash(&ChangeHash(*head)).is_some())
-                {
-                    incoming
-                } else {
-                    current.merge(&mut incoming).map_err(BTreeError::custom)?;
-                    read_document(&current)?;
-                    current
-                };
-                return self
-                    .store_imported_document(id, document, previous_heads)
-                    .await;
-            }
-            self.remove_key_generations(&logical_key).await?;
-        }
-        self.store_imported_document(key.id, incoming, None).await
+        let parsed = || validate_snapshot(&key, &payload);
+        self.reconcile_snapshot(&key, parsed).await
     }
 
-    /// Commits the transaction and publishes committed events.
+    /// Reconciles a snapshot already reconstructed from bounded wire history.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identity, history, capacity, or storage failure.
+    pub async fn import_snapshot_document(
+        &mut self,
+        key: &DocumentChangeKey,
+        mut document: AutoCommit,
+    ) -> BTreeResult<()> {
+        self.reconcile_snapshot(key, || {
+            if key.r#type != btree_automerge::DocumentType::Snapshot
+                || key.change_hash != hash_heads(document.get_heads())
+            {
+                return Err(BTreeError::InvalidDocument);
+            }
+            read_document(&document)?;
+            Ok(document)
+        })
+        .await
+    }
+
+    async fn reconcile_snapshot(
+        &mut self,
+        key: &DocumentChangeKey,
+        parse: impl FnOnce() -> BTreeResult<AutoCommit> + Send,
+    ) -> BTreeResult<()> {
+        let (logical_key, _) = decode_document_id(&key.id)?;
+        validate_key(&logical_key)?;
+        let read = self.read();
+        let current = read.summary(&logical_key).await?;
+        if current.as_ref().is_some_and(|summary| summary.id > key.id) {
+            return Ok(());
+        }
+        let mut incoming = parse()?;
+        if let Some(summary) = &current
+            && summary.id == key.id
+        {
+            let incoming_heads = incoming.get_heads();
+            if incoming_heads == summary.heads {
+                return Ok(());
+            }
+            let (mut document, deltas, bytes) = read.load(summary).await?;
+            if document.get_missing_deps(&incoming_heads).is_empty() {
+                return Ok(());
+            }
+            document.merge(&mut incoming).map_err(BTreeError::custom)?;
+            read_document(&document)?;
+            return self
+                .persist(
+                    key.id.clone(),
+                    document,
+                    current,
+                    (deltas, bytes),
+                    Admission::Merge,
+                )
+                .await;
+        }
+        read_document(&incoming)?;
+        self.persist(key.id.clone(), incoming, current, (0, 0), Admission::Merge)
+            .await
+    }
+
+    /// Commits the transaction through its storage backend.
     ///
     /// # Errors
     ///
     /// Returns an error for document decoding or persistence failure.
     pub async fn commit(self) -> BTreeResult<()> {
-        let invalidations = self
-            .modified_keys
-            .iter()
-            .filter_map(|id| decode_document_id(id).ok())
-            .map(|(key, generation)| StorageInvalidation::Key {
-                table: String::new(),
-                key: encode_document_id(&key, generation),
-            })
-            .collect::<Vec<_>>();
-        self.inner.commit().await?;
-        if !invalidations.is_empty() {
-            self.change_signal.committed_with(invalidations);
-        }
-        Ok(())
+        self.inner.commit().await
     }
 
     /// Rolls back the transaction.
@@ -735,89 +618,83 @@ where
     }
 
     async fn latest(&self, key: &str) -> BTreeResult<Option<(Vec<u8>, AutoCommit)>> {
-        let documents = self.inner.range((
-            Bound::Included(lower_id(key)),
-            Bound::Included(upper_id(key)),
-        ));
-        pin_mut!(documents);
-        let mut latest = None;
-        while let Some(item) = documents.next().await {
-            let (id, document) = item?;
-            decode_document_id(&id)?;
-            latest = Some((id, document));
-        }
-        Ok(latest)
+        let read = self.read();
+        let Some(summary) = read.summary(key).await? else {
+            return Ok(None);
+        };
+        let (document, _, _) = read.load(&summary).await?;
+        Ok(Some((summary.id, document)))
     }
 
-    async fn store_imported_document(
+    async fn persist(
         &mut self,
         id: Vec<u8>,
-        document: AutoCommit,
-        previous_heads: Option<Vec<[u8; 32]>>,
+        mut document: AutoCommit,
+        current: Option<StoredSummary>,
+        (deltas, bytes): (usize, usize),
+        admission: Admission,
     ) -> BTreeResult<()> {
-        let mut document_for_heads = document.clone();
-        if previous_heads.as_ref() != Some(&head_hashes(&mut document_for_heads)) {
-            self.modified_keys.insert(id.clone());
-        }
-        self.inner.insert(id, document).await
-    }
-
-    async fn remove_key_generations(&mut self, key: &str) -> BTreeResult<()> {
-        let entries = self.inner.remove_range((
-            Bound::Included(lower_id(key)),
-            Bound::Included(upper_id(key)),
-        ));
-        pin_mut!(entries);
-        while let Some(entry) = entries.next().await {
-            entry?;
-        }
+        let heads = document.get_heads();
+        let retained = current.as_ref().filter(|summary| summary.id == id);
+        let size = if let Some(summary) = retained {
+            if heads == summary.heads {
+                return Ok(());
+            }
+            let changes = document.get_changes(&summary.heads);
+            let size = summary
+                .size
+                .with_changes(&changes, heads.len(), admission)?;
+            let delta = changes
+                .iter()
+                .flat_map(|change| change.raw_bytes().iter().copied())
+                .collect::<Vec<_>>();
+            if ThresholdPolicy::default().should_compact(deltas + 1, bytes + delta.len()) {
+                run_compaction(&mut self.inner, &id, &mut document).await?;
+            } else {
+                let key = DocumentChangeKey::new_incremental(
+                    id.clone(),
+                    hash_heads(heads.iter().copied()),
+                );
+                self.inner.insert(key, delta).await?;
+            }
+            size
+        } else {
+            let size = HistorySize::default().with_changes(
+                &document.get_changes(&[]),
+                heads.len(),
+                admission,
+            )?;
+            if let Some(current) = current {
+                self.remove_generation(&current.id).await?;
+            }
+            let key =
+                DocumentChangeKey::new_snapshot(id.clone(), hash_heads(heads.iter().copied()));
+            self.inner.insert(key, document.save()).await?;
+            size
+        };
+        self.inner
+            .backend_mut()
+            .insert(
+                summary_key(&id),
+                size.encode()
+                    .chain(heads.into_iter().flat_map(|head| head.0))
+                    .collect(),
+            )
+            .await?;
         Ok(())
     }
-}
 
-fn history_parts(id: Vec<u8>, mut document: AutoCommit) -> BTreeResult<KvHistory> {
-    read_document(&document)?;
-    Ok(KvHistory {
-        id,
-        heads: document
-            .get_heads()
-            .into_iter()
-            .map(|hash| hash.0)
-            .collect(),
-        changes: document
-            .get_changes(&[])
-            .into_iter()
-            .map(|change| ChangeSummary {
-                hash: change.hash().0,
-                deps: change.deps().iter().map(|hash| hash.0).collect(),
-            })
-            .collect(),
-    })
-}
-
-fn head_hashes(document: &mut AutoCommit) -> Vec<[u8; 32]> {
-    document
-        .get_heads()
-        .into_iter()
-        .map(|hash| hash.0)
-        .collect()
-}
-
-fn history_inventory(id: Vec<u8>, mut document: AutoCommit) -> KvHistoryInventory {
-    KvHistoryInventory {
-        id,
-        head_digest: hash_heads(document.get_heads()),
-        hashes: document
-            .get_changes(&[])
-            .into_iter()
-            .map(|change| change.hash().0)
-            .collect(),
+    async fn remove_generation(&mut self, id: &Vec<u8>) -> BTreeResult<()> {
+        {
+            let entries = self.inner.remove_range(DocumentChangeKey::range_for(id));
+            pin_mut!(entries);
+            while let Some(entry) = entries.next().await {
+                entry?;
+            }
+        }
+        self.inner.backend_mut().remove(&summary_key(id)).await?;
+        Ok(())
     }
-}
-
-fn snapshot_parts(id: Vec<u8>, mut document: AutoCommit) -> (DocumentChangeKey, Vec<u8>) {
-    let key = DocumentChangeKey::new_snapshot(id, hash_heads(document.get_heads()));
-    (key, document.save())
 }
 
 fn validate_snapshot(key: &DocumentChangeKey, payload: &[u8]) -> BTreeResult<AutoCommit> {
@@ -825,6 +702,7 @@ fn validate_snapshot(key: &DocumentChangeKey, payload: &[u8]) -> BTreeResult<Aut
     if key.r#type != btree_automerge::DocumentType::Snapshot {
         return Err(BTreeError::InvalidDocument);
     }
+    limit("snapshot bytes", payload.len(), MAX_MERGED_HISTORY_BYTES)?;
     let mut document = AutoCommit::load(payload).map_err(BTreeError::custom)?;
     if document.save() != payload || key.change_hash != hash_heads(document.get_heads()) {
         return Err(BTreeError::InvalidDocument);
@@ -833,62 +711,29 @@ fn validate_snapshot(key: &DocumentChangeKey, payload: &[u8]) -> BTreeResult<Aut
     Ok(document)
 }
 
-fn visible_value(document: &AutoCommit, now: i64) -> BTreeResult<Option<Value>> {
-    let state = read_document(document)?;
-    Ok(
-        if state.tombstone || state.expires_at.is_some_and(|expiry| now >= expiry) {
-            None
-        } else {
-            state.value
-        },
-    )
-}
-
-fn validate_generation(generation: Uuid) -> BTreeResult<()> {
-    if generation.get_version_num() != 7 {
-        return Err(BTreeError::custom("Generation UUID must use version 7"));
+fn next_generation(timestamp: Timestamp, previous: Option<Uuid>) -> BTreeResult<Uuid> {
+    let candidate = Uuid::new_v7(timestamp);
+    let Some(previous) = previous.filter(|previous| candidate <= *previous) else {
+        return Ok(candidate);
+    };
+    let (seconds, nanos) = previous
+        .get_timestamp()
+        .expect("decoded UUIDv7 generation has a timestamp")
+        .to_unix();
+    let next = Duration::new(seconds, nanos) + Duration::from_millis(1);
+    // Advance the time field and leave the entire payload random for independent peers.
+    let candidate = Uuid::new_v7(Timestamp::from_unix_time(
+        next.as_secs(),
+        next.subsec_nanos(),
+        0,
+        0,
+    ));
+    if candidate <= previous {
+        return Err(BTreeError::custom(
+            "UUIDv7 generation timestamp is exhausted",
+        ));
     }
-    Ok(())
-}
-
-fn logical_prefix(key: &str) -> Vec<u8> {
-    let mut bytes = encoded_key_prefix(key);
-    bytes.extend_from_slice(&[0, 0]);
-    bytes
-}
-
-fn encoded_key_prefix(key: &str) -> Vec<u8> {
-    let mut bytes = Vec::with_capacity(key.len());
-    for byte in key.bytes() {
-        if byte == 0 {
-            bytes.extend_from_slice(&[0, 255]);
-        } else {
-            bytes.push(byte);
-        }
-    }
-    bytes
-}
-
-fn prefix_end(mut prefix: Vec<u8>) -> Option<Vec<u8>> {
-    let last_incrementable = prefix.iter().rposition(|byte| *byte < u8::MAX)?;
-    prefix[last_incrementable] += 1;
-    prefix.truncate(last_incrementable + 1);
-    Some(prefix)
-}
-
-fn lower_id(key: &str) -> Vec<u8> {
-    let mut id = logical_prefix(key);
-    id.extend_from_slice(&[0; 16]);
-    id
-}
-
-fn upper_id(key: &str) -> Vec<u8> {
-    let mut id = logical_prefix(key);
-    let mut generation = [255; 16];
-    generation[6] = 0x7f;
-    generation[8] = 0xbf;
-    id.extend_from_slice(&generation);
-    id
+    Ok(candidate)
 }
 
 #[cfg(test)]

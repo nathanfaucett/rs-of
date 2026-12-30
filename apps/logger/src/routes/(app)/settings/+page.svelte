@@ -27,7 +27,13 @@ async function toggleReminders() {
   <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
     <PageHeader title="Settings" description="Manage sync, notifications, and local storage for this browser." />
 
-    <Card><DeviceSettings /></Card>
+    <Card>
+      {#if application.workspaceReady}
+        <DeviceSettings />
+      {:else}
+        <p role="status">Checking the local workspace…</p>
+      {/if}
+    </Card>
     <SyncServerSettings account={application} normalizeOrigin={normalizeNodeOrigin} signedIn={application.isAuthenticated} signInBlocked={application.syncMode?.kind === "direct"}>
       <SyncStatus />
       {#if application.isAuthenticated && application.activeAccountLabel}
@@ -38,7 +44,7 @@ async function toggleReminders() {
         </p>
       {:else if application.workspaceReady}
         <p class="text-sm text-muted-foreground">
-          Local logs and images in this browser are not linked to an account yet. The first account that signs in syncs them.
+          The first account you sign in with will own this workspace and sync its local logs and images.
         </p>
       {/if}
       {#if application.accountSwitchNotice}
@@ -46,6 +52,10 @@ async function toggleReminders() {
       {/if}
       {#if application.syncError}
         <Alert tone="warning">{application.syncError}</Alert>
+      {/if}
+      {#if application.syncError || application.directStatus === "error" || application.directStatus === "signaling"}
+        <p>Keep editing locally. Check your connection, then retry.</p>
+        <Button variant="secondary" onclick={application.retryRoom}>Retry sync</Button>
       {/if}
     </SyncServerSettings>
 

@@ -716,7 +716,7 @@ async fn fetch_write_sync_and_publish_faults_keep_metadata_and_earlier_files() {
         let previous_files = files(&target_root.join(".data"));
         *target.content_fault.lock().expect("fault lock") = Some(step);
         assert!(matches!(
-            drive(client.fetch("file"), &mut server).await,
+            Box::pin(drive(client.fetch("file"), &mut server)).await,
             Err(Error::Io(_))
         ));
         assert_eq!(files(&target_root.join(".data")), previous_files);
@@ -739,7 +739,7 @@ async fn fetch_write_sync_and_publish_faults_keep_metadata_and_earlier_files() {
                 .expect("watermark after failure"),
             watermark
         );
-        drive(client.fetch("file"), &mut server)
+        Box::pin(drive(client.fetch("file"), &mut server))
             .await
             .expect("fetch retries");
         assert_ne!(

@@ -5,7 +5,7 @@
  * draft is handed to the store.
  */
 import X from "@lucide/svelte/icons/x";
-import { Alert, Button, Checkbox, FormField, Input, Select, Textarea } from "@ofsdk/ui";
+import { Alert, Button, Checkbox, FormField, focusFirstInvalid, Input, Select, Textarea } from "@ofsdk/ui";
 import { untrack } from "svelte";
 import {
   type Attachment,
@@ -92,7 +92,7 @@ function fieldIssues(field: FieldDef): { message: string }[] {
   return (issues[field.id] ?? []).map((message) => ({ message }));
 }
 
-async function submit() {
+async function submit(form: HTMLFormElement) {
   if (busy) return;
   formError = "";
   issues = {};
@@ -108,6 +108,7 @@ async function submit() {
   const found = validateEntry(fields, values, attachmentCounts, initialValues);
   if (Object.keys(found).length > 0) {
     issues = found;
+    await focusFirstInvalid(form);
     return;
   }
   busy = true;
@@ -121,7 +122,7 @@ async function submit() {
 }
 </script>
 
-<form class="flex flex-col gap-6" onsubmit={(event) => { event.preventDefault(); void submit(); }}>
+<form class="flex flex-col gap-6" onsubmit={(event) => { event.preventDefault(); void submit(event.currentTarget); }}>
   {#if formError}<Alert tone="danger">{formError}</Alert>{/if}
 
   <FormField id="occurred-at" label="Date & Time" description="When this happened, shown in the log’s time zone." required>
@@ -132,7 +133,7 @@ async function submit() {
 
   {#each fields as field (field.id)}
     {@const value = values[field.id]}
-    <FormField id="field-{field.id}" label={field.label} description={field.helpText || undefined} required={field.required} issues={fieldIssues(field)}>
+    <FormField group={field.kind === "multiSelect" || field.kind === "image" || field.kind === "timeLabel"} id="field-{field.id}" label={field.label} description={field.helpText || undefined} required={field.required} issues={fieldIssues(field)}>
       {#snippet children(control)}
         {#if field.kind === "shortText" && value?.kind === "shortText"}
           <Input {...control} name={field.id} autocomplete="off" required={undefined} value={value.text} type="text" disabled={busy}
@@ -161,7 +162,7 @@ async function submit() {
             {/if}
           </div>
         {:else if field.kind === "boolean" && value?.kind === "boolean"}
-          <Checkbox checked={value.value} disabled={busy} aria-label={field.label}
+          <Checkbox {...control} required={undefined} checked={value.value} disabled={busy} aria-label={field.label}
             onCheckedChange={(checked) => setValue(field.id, { kind: "boolean", value: checked === true })} />
         {:else if field.kind === "singleSelect" && value?.kind === "singleSelect"}
           {@const options = field.config.kind === "singleSelect" ? field.config.options : []}
@@ -176,8 +177,8 @@ async function submit() {
           {@const options = field.config.kind === "multiSelect" ? field.config.options : []}
           <div class="flex flex-col gap-1">
             {#each options as option (option.id)}
-              <label class="flex items-center gap-2 text-sm" for="ms-option-{option.id}">
-                <Checkbox id="ms-option-{option.id}" checked={value.optionIds.includes(option.id)} disabled={busy || option.archived}
+              <label class="flex items-center gap-2 text-sm" for="ms-option-{field.id}-{option.id}">
+                <Checkbox id="ms-option-{field.id}-{option.id}" checked={value.optionIds.includes(option.id)} disabled={busy || option.archived}
                   onCheckedChange={(checked) => toggleMultiSelect(field, option.id, checked === true)} />
                 {option.label}{option.archived ? " (archived)" : ""}
               </label>

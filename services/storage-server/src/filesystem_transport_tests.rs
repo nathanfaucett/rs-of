@@ -14,7 +14,8 @@ use file_system::{
 use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets};
 use uuid::Uuid;
 
-use super::{FILESYSTEM_STREAM_KIND, IrohFileTransport, IrohResourceDescriptor};
+use super::{Access, FILESYSTEM_STREAM_KIND, IrohFileTransport, IrohResourceDescriptor};
+use crate::load_log_test_support::{record_loads, take_loads};
 
 fn allow_all<PeerId>() -> OperationControl<PeerId> {
     OperationControl::new(|_, _| Box::pin(async { true }))
@@ -32,7 +33,7 @@ async fn accept_transport<F, Fut>(
 ) -> Result<(IrohFileTransport, IrohResourceDescriptor), std::io::Error>
 where
     F: Fn(IrohResourceDescriptor) -> Fut + Send + Sync + 'static,
-    Fut: std::future::Future<Output = bool> + Send + 'static,
+    Fut: std::future::Future<Output = Access> + Send + 'static,
 {
     let mut marker = [0];
     recv.read_exact(&mut marker)
@@ -84,9 +85,11 @@ async fn forged_acknowledgement_cannot_deliver_resource_responses() {
             filesystem_id: Uuid::now_v7().to_string(),
         };
         let transport =
-            IrohFileTransport::open_authorized(&outgoing, resource.clone(), |_| async { true })
-                .await
-                .expect("authorized resource");
+            IrohFileTransport::open_authorized(&outgoing, resource.clone(), |_| async {
+                Access::Granted
+            })
+            .await
+            .expect("authorized resource");
         let request = tokio::spawn(async move {
             transport
                 .rpc(file_system::FileOperation::Open(OpenRequest {
@@ -105,7 +108,6 @@ async fn forged_acknowledgement_cannot_deliver_resource_responses() {
         super::write_frame(
             &mut send,
             &super::encode(&super::WireMessage::<iroh::EndpointId>::Hello {
-                version: super::IROH_FILE_PROTOCOL_VERSION,
                 resource: forged,
                 deleted: false,
             })
@@ -170,9 +172,11 @@ async fn delivered_read_chunk_then_channel_closure_is_not_successful_eof() {
             filesystem_id: Uuid::now_v7().to_string(),
         };
         let transport =
-            IrohFileTransport::open_authorized(&outgoing, resource.clone(), |_| async { true })
-                .await
-                .expect("open file transport");
+            IrohFileTransport::open_authorized(&outgoing, resource.clone(), |_| async {
+                Access::Granted
+            })
+            .await
+            .expect("open file transport");
         let (mut send, mut recv) = incoming.accept_bi().await.expect("accept file stream");
         let mut marker = [0];
         recv.read_exact(&mut marker)
@@ -211,7 +215,6 @@ async fn delivered_read_chunk_then_channel_closure_is_not_successful_eof() {
             send_message(
                 &mut send,
                 super::WireMessage::Hello {
-                    version: super::IROH_FILE_PROTOCOL_VERSION,
                     resource,
                     deleted: false,
                 },
@@ -372,13 +375,16 @@ async fn cancelled_sync_closes_its_peer_stream_and_releases_local_filesystem() {
             filesystem_id: "cancel-files".to_owned(),
         };
         let initiator_transport =
-            IrohFileTransport::open_authorized(&connection, resource.clone(), |_| async { true })
-                .await
-                .expect("open authorized stream");
-        let (send, recv) = incoming.accept_bi().await.expect("accept stream");
-        let (responder_transport, _) = accept_transport(&incoming, send, recv, |_| async { true })
+            IrohFileTransport::open_authorized(&connection, resource.clone(), |_| async {
+                Access::Granted
+            })
             .await
-            .expect("accept authorized stream");
+            .expect("open authorized stream");
+        let (send, recv) = incoming.accept_bi().await.expect("accept stream");
+        let (responder_transport, _) =
+            accept_transport(&incoming, send, recv, |_| async { Access::Granted })
+                .await
+                .expect("accept authorized stream");
 
         let initiator_root = root();
         let responder_root = root();
@@ -460,6 +466,24 @@ async fn cancelled_sync_closes_its_peer_stream_and_releases_local_filesystem() {
     .expect("sync cancellation cleanup test timed out");
 }
 
+/// Total connection bytes after the exchange stops sending.
+async fn quiet_bytes(connection: &iroh::endpoint::Connection) -> u64 {
+    let total = || {
+        let stats = connection.stats();
+        stats.udp_tx.bytes + stats.udp_rx.bytes
+    };
+    let mut last = total();
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let next = total();
+        // Acknowledgements and keep-alives are small.
+        if next - last < 512 {
+            return next;
+        }
+        last = next;
+    }
+}
+
 #[tokio::test]
 async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -501,7 +525,7 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
                 let checks = Arc::clone(&initiator_checks);
                 async move {
                     checks.fetch_add(1, Ordering::SeqCst);
-                    true
+                    Access::Granted
                 }
             })
             .await
@@ -517,7 +541,11 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
                 let authorized = Arc::clone(&authorized);
                 async move {
                     checks.fetch_add(1, Ordering::SeqCst);
-                    authorized.load(Ordering::SeqCst)
+                    if authorized.load(Ordering::SeqCst) {
+                        Access::Granted
+                    } else {
+                        Access::Denied
+                    }
                 }
             })
             .await
@@ -630,6 +658,32 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
         .await
         .expect("responder wakes an idle checked exchange");
 
+        // The 1 MiB of unrelated keys dominates any broad comparison.
+        record_loads();
+        let mut before = quiet_bytes(&connection).await;
+        for (writer, reader, path) in [
+            (&left, &right, "one-initiator-edit"),
+            (&right, &left, "one-responder-edit"),
+        ] {
+            take_loads();
+            writer.create_dir(path).await.expect("one edit");
+            while reader.entry(path).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let after = quiet_bytes(&connection).await;
+            assert!(
+                after - before < 64 * 1024,
+                "{path} moved {} bytes",
+                after - before
+            );
+            before = after;
+            let loads = take_loads();
+            assert!(
+                !loads.is_empty() && loads.iter().all(|load| load.contains(path)),
+                "{path} loaded {loads:?}"
+            );
+        }
+
         let checks_before_revocation = authorization_checks.load(Ordering::SeqCst);
         allowed.store(false, Ordering::SeqCst);
         let denied_write = handle
@@ -676,14 +730,22 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
             .expect("write without a sync session");
         allowed.store(true, Ordering::SeqCst);
         let retry_left =
-            IrohFileTransport::open_authorized(&connection, resource.clone(), |_| async { true })
-                .await
-                .expect("open fresh stream on the same authenticated connection");
+            IrohFileTransport::open_authorized(&connection, resource.clone(), |_| async {
+                Access::Granted
+            })
+            .await
+            .expect("open fresh stream on the same authenticated connection");
         let (send, recv) = incoming.accept_bi().await.expect("accept fresh stream");
         let (retry_right, accepted_resource) =
             accept_transport(&incoming, send, recv, move |candidate| {
                 let expected = resource.clone();
-                async move { candidate == expected }
+                async move {
+                    if candidate == expected {
+                        Access::Granted
+                    } else {
+                        Access::Denied
+                    }
+                }
             })
             .await
             .expect("authorize exact resource on retry");
@@ -809,15 +871,16 @@ async fn shutdown_during_live_multichunk_file_read_closes_stream() {
                         }
                         core::future::pending::<()>().await;
                     }
-                    true
+                    Access::Granted
                 }
             })
             .await
             .expect("open initiator transport");
         let (send, recv) = incoming.accept_bi().await.expect("accept stream");
-        let (responder_transport, _) = accept_transport(&incoming, send, recv, |_| async { true })
-            .await
-            .expect("accept responder transport");
+        let (responder_transport, _) =
+            accept_transport(&incoming, send, recv, |_| async { Access::Granted })
+                .await
+                .expect("accept responder transport");
 
         let initiator_root = root();
         let responder_root = root();
@@ -920,8 +983,9 @@ async fn shutdown_during_live_multichunk_file_read_closes_stream() {
 
 #[tokio::test]
 async fn filesystem_iroh_round_deadline_closes_stalled_streams() {
-    use file_system::{Error, FILESYSTEM_SYNC_PROTOCOL_VERSION, OrderedFrames};
+    use file_system::{Error, OrderedFrames};
     use iroh::endpoint::QuicTransportConfig;
+    use ofdb_kv::history::{Message as KvMessage, encode_frame};
     use tokio::time::{advance, pause, resume, timeout};
 
     const ALPN: &[u8] = b"filesystem-round-deadline";
@@ -966,14 +1030,16 @@ async fn filesystem_iroh_round_deadline_closes_stalled_streams() {
             application_id: "deadline-app".into(),
             filesystem_id: Uuid::now_v7().to_string(),
         };
-        let outbound =
-            IrohFileTransport::open_authorized(&client_link, resource, |_| async { true })
-                .await
-                .expect("open authorized stream");
+        let outbound = IrohFileTransport::open_authorized(&client_link, resource, |_| async {
+            Access::Granted
+        })
+        .await
+        .expect("open authorized stream");
         let (send, recv) = server_link.accept_bi().await.expect("accept stream");
-        let (inbound, _) = accept_transport(&server_link, send, recv, |_| async { true })
-            .await
-            .expect("accept authorized stream");
+        let (inbound, _) =
+            accept_transport(&server_link, send, recv, |_| async { Access::Granted })
+                .await
+                .expect("accept authorized stream");
         let (active, stalled_peer, active_id) = if initiator {
             (outbound, inbound, client.id())
         } else {
@@ -985,7 +1051,18 @@ async fn filesystem_iroh_round_deadline_closes_stalled_streams() {
             .expect("open replica");
         let observed = active.clone();
         let session = tokio::spawn(async move { active.run_sync(&fs, allow_all()).await });
-        let hello = [FILESYSTEM_SYNC_PROTOCOL_VERSION, 0, 5];
+        let config = ofdb_kv::SyncConfig {
+            max_frame_bytes: ofdb_kv::MAX_SYNC_FRAME_BYTES - super::METADATA_ENVELOPE_BYTES,
+            ..ofdb_kv::SyncConfig::default()
+        };
+        let hello = encode_frame(
+            &KvMessage::Selection {
+                all: true,
+                limits: config,
+            },
+            config,
+        )
+        .expect("encode selection");
 
         if !initiator {
             tokio::task::yield_now().await;
@@ -994,7 +1071,7 @@ async fn filesystem_iroh_round_deadline_closes_stalled_streams() {
             resume();
             assert!(!session.is_finished(), "idle responder keeps its stream");
             stalled_peer
-                .send(hello.to_vec())
+                .send(hello.clone())
                 .await
                 .expect("start responder round");
         }

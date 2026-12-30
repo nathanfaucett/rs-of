@@ -127,7 +127,6 @@ async function createBlank() {
     : mode === "configure"
       ? "Choose the configuration and review the fields before creating your log."
       : "Name your log. You can add fields after it is created."}
-  class="max-h-[90dvh] max-w-lg overflow-hidden"
 >
   {#if open}
     {#if error}<Alert tone="danger">{error}</Alert>{/if}

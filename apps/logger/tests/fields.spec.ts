@@ -548,3 +548,43 @@ test("basic fields provide defaults, validation, history, editing, and offline p
   await deleteOpenEntry(page);
   await expect(page.getByText("No Entries Yet", { exact: true })).toBeVisible();
 });
+
+test("required choice group announces help and focuses its error", async ({ page }) => {
+  await createBlankLog(page, "Checklist");
+  const field = await addField(page, "Multiple choice", "Activities");
+  await field.getByLabel("Help text").fill("Select an activity");
+  await field.getByRole("checkbox", { name: "Required" }).click();
+  await field.getByLabel("Option label").first().fill("Walk");
+  await page.getByRole("button", { name: "Save Fields" }).click();
+  await expect(page.getByText("Fields saved.")).toBeVisible();
+  await page.getByRole("link", { name: "Back to History" }).click();
+  await page.getByRole("button", { name: "Add Entry" }).click();
+  await page.getByRole("button", { name: "Save Entry" }).click();
+  const group = page.getByRole("group", { name: "Activities" });
+  await expect(group).toBeFocused();
+  await expect(group).toHaveAccessibleDescription("Select an activity Activities is required.");
+  await expect(page.getByLabel("Date & Time")).toHaveId("occurred-at");
+});
+
+test("collapsed rail keeps names and returns focus after a short dialog", async ({ page }) => {
+  const skip = page.getByRole("link", { name: /Skip to/ });
+  await expect(skip).toHaveCount(1);
+  await skip.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  const rail = page.getByRole("complementary");
+  await expect(rail.getByRole("link", { name: /Logger/ })).toBeVisible();
+  const create = rail.getByRole("button", { name: "New Log" });
+  await create.press("Enter");
+  await page.setViewportSize({ width: 1100, height: 340 });
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toBeInViewport({ ratio: 1 });
+  await dialog.getByRole("button", { name: /Start from blank/ }).click();
+  await page.keyboard.press("Escape");
+  await expect(create).toBeFocused();
+  await page.setViewportSize({ width: 375, height: 600 });
+  await expect(page.getByRole("link", { name: "Logs", exact: true })).toHaveAttribute(
+    "aria-current",
+    "page"
+  );
+});

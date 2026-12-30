@@ -19,6 +19,14 @@ impl<T> AutomergeChangeStore<T> {
     pub const fn new(inner: T) -> Self {
         Self { inner }
     }
+
+    pub const fn backend(&self) -> &T {
+        &self.inner
+    }
+
+    pub const fn backend_mut(&mut self) -> &mut T {
+        &mut self.inner
+    }
 }
 
 impl<T> fmt::Debug for AutomergeChangeStore<T> {

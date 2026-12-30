@@ -1,7 +1,7 @@
 use std::collections::BTreeSet;
 
 use bytes::Bytes;
-use ofdb_kv::{Client, Value};
+use ofdb_kv::{Client, Database, Value};
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 use uuid::Uuid;
 
@@ -13,8 +13,11 @@ struct ContentReference {
     revision: Uuid,
 }
 
-pub async fn current_revisions(client: &Client) -> Result<BTreeSet<(Uuid, Uuid)>, Error> {
-    let entries = visible_metadata(client).await?;
+pub async fn current_revisions(
+    database: &Database,
+    client: &Client,
+) -> Result<BTreeSet<(Uuid, Uuid)>, Error> {
+    let entries = visible_metadata(database, client).await?;
     // Keep recognizable references even if other File Entry fields cannot be decoded.
     Ok(entries
         .into_iter()

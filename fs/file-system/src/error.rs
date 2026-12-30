@@ -24,8 +24,9 @@ pub enum Error {
     Cancelled,
     NoPeers,
     NoReachableProvider,
-    UnsupportedSyncProtocolVersion(u8),
     SyncFrameTooLarge,
+    SyncCapacity { item: &'static str, max: usize },
+    SyncValidation(String),
     SyncSessionTooLarge { size: usize, max: usize },
     InvalidSyncFrame(String),
     Io(io::Error),
@@ -61,8 +62,10 @@ impl fmt::Display for Error {
             Self::NoReachableProvider => {
                 f.write_str("no reachable provider advertises the content")
             }
-            Self::UnsupportedSyncProtocolVersion(version) => {
-                write!(f, "unsupported filesystem sync protocol version: {version}")
+            Self::SyncCapacity { item, max: 0 } => write!(f, "filesystem sync {item} exceeded"),
+            Self::SyncCapacity { item, max } => write!(f, "filesystem sync {item} exceeds {max}"),
+            Self::SyncValidation(reason) => {
+                write!(f, "filesystem sync validation failed: {reason}")
             }
             Self::SyncFrameTooLarge => f.write_str("filesystem sync frame exceeds size limit"),
             Self::SyncSessionTooLarge { size, max } => {

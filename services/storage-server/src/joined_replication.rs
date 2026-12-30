@@ -29,7 +29,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     local_replication_authorizer::{
-        DeviceReplicationPolicy, LocalReplicationAuthorizer, ReplicaResource,
+        DeviceReplicationPolicy, LocalReplicationAuthorizer, PolicyError, ReplicaResource,
     },
     replication_runtime::StorageReplicationRuntime,
 };
@@ -99,9 +99,10 @@ impl JoinedReplication {
                     .read()
                     .expect("joined policy lock is unpoisoned")
                     .as_ref()
-                    .and_then(|policy| policy.get(&endpoint))
-                    .cloned()
-                    .ok_or_else(|| "joined Device policy unavailable".to_owned());
+                    .ok_or_else(|| {
+                        PolicyError::Unavailable("joined Device policy unavailable".to_owned())
+                    })
+                    .and_then(|policy| policy.get(&endpoint).cloned().ok_or(PolicyError::Denied));
                 async move { result }
             }
         });

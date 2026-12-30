@@ -53,6 +53,7 @@ export default defineConfig(({ command, mode, isPreview }) => {
   return {
     ...(envDir === undefined ? {} : { envDir }),
     base,
+    define: { "import.meta.env.TAURI_MANAGEMENT": Boolean(process.env["TAURI_ENV_PLATFORM"]) },
     plugins: [
       tailwindcss(),
       sveltekit(),

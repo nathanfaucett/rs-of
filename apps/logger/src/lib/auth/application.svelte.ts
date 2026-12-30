@@ -82,6 +82,8 @@ const activeAccountLabel = $derived(
     : undefined
 );
 type CloudStatus = SqlNamedSyncStatus["status"];
+let roomRecords = $state<CloudStatus>("idle");
+let roomImages = $state<CloudStatus>("idle");
 let recordStatus = $state<CloudStatus>("idle");
 let imageStatus = $state<CloudStatus>("idle");
 const syncError = $derived(
@@ -430,12 +432,14 @@ async function runRoom(signal: AbortSignal, settleWorkspace: WorkspaceSettlement
   function publishDirectStatus() {
     if (signal.aborted || direct !== session) return;
     const { signaling, state } = session.status;
+    roomRecords = running.size > 0 ? "syncing" : records;
+    roomImages = imageRound;
     directStatus =
       signaling === "unreachable"
         ? "signaling"
         : state === "joining"
           ? "connecting"
-          : combineStatus(running.size > 0 ? "syncing" : records, imageRound);
+          : combineStatus(roomRecords, roomImages);
   }
   const imagesStop = new AbortController();
   const session = startDirectSyncSession({
@@ -513,6 +517,7 @@ async function runRoom(signal: AbortSignal, settleWorkspace: WorkspaceSettlement
     imagesStop.abort();
     await Promise.allSettled([images?.close(), ...running]);
     direct = undefined;
+    roomRecords = roomImages = "idle";
     directStatus = "idle";
   }
 }
@@ -596,6 +601,10 @@ export const application = {
   },
   get accountSwitchNotice() {
     return accountSwitchNotice;
+  },
+  get syncParts() {
+    if (mode) return { Records: roomRecords, Images: roomImages };
+    return authenticated ? { Records: recordStatus, Images: imageStatus } : undefined;
   },
   get syncStatus() {
     return syncStatus;

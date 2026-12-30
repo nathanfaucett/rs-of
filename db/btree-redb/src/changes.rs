@@ -47,7 +47,7 @@ impl Mutations {
         }
     }
 
-    pub fn invalidations(&self) -> Vec<StorageInvalidation> {
+    pub fn invalidations(&self, filter: Option<fn(&[u8]) -> bool>) -> Vec<StorageInvalidation> {
         let dropped = self.dropped.lock().expect("transaction dropped table lock");
         let mut result = self
             .tables
@@ -62,7 +62,7 @@ impl Mutations {
                 .lock()
                 .expect("transaction mutation lock")
                 .iter()
-                .filter(|(_, (old, new))| old != new)
+                .filter(|((_, key), (old, new))| old != new && filter.is_none_or(|keep| keep(key)))
                 .map(|((table, key), _)| StorageInvalidation::Key {
                     table: table.clone(),
                     key: key.clone(),

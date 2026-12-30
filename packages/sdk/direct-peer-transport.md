@@ -1,6 +1,6 @@
 # Direct peer transport
 
-Use `openPeerTransport(options)` to request one connection. On the other endpoint, call `acceptPeerTransport(options)` **before** the request. Both take `{ room, identity, approvals, peer, scope, signal? }`. `peer` is the expected remote public key. Both apps must choose the same `{ protocol, kind, store, version }`. The SDK neither selects nor opens a store. Do not derive permission from Room presence.
+Use `openPeerTransport(options)` to request one connection. On the other endpoint, call `acceptPeerTransport(options)` **before** the request. Both take `{ room, identity, approvals, peer, scope, signal? }`. `peer` is the expected remote public key. Both apps must choose the same scope fields `protocol`, `kind`, and `store`. SQL also binds its protocol version. The SDK neither selects nor opens a store. Do not derive permission from Room presence.
 
 Both calls return a `Promise<PeerConnection>`. The connection exposes ordered `send(frame)` and `receive()`, a `closed` signal, a synchronous `canApply()` guard, `role`, and `close()`. Choose the owner **after** admission. For example, on a responder with an already bound SQL database:
 
@@ -23,7 +23,7 @@ Use one attempt at a time per approved peer and scope. Different scopes for the 
 
 ## Direct-sync session
 
-Use `startDirectSyncSession(options)` to stop orchestrating the Room from application code. The caller gives a signaling URL, Room ID, Peer identity and approvals, the caller-supplied `{ protocol, kind, store, version }` scope, and an `onTransport(transport, peer)` owner callback. The SDK joins the Room, reconnects with backoff after room loss, wakes on browser `online` events, runs at most one attempt per approved Peer (opener when the local public key is lower, listener otherwise), cancels obsolete opens, and reports a status surface: `watch(listener)` receives the current state (`joining`, `joined`, `stopped`) plus per-Peer presence and attempt state, and `stop()` closes the session.
+Use `startDirectSyncSession(options)` to stop orchestrating the Room from application code. The caller gives a signaling URL, Room ID, Peer identity and approvals, the caller-supplied scope, and an `onTransport(transport, peer)` owner callback. The SDK joins the Room, reconnects with backoff after room loss, wakes on browser `online` events, runs at most one attempt per approved Peer (opener when the local public key is lower, listener otherwise), cancels obsolete opens, and reports a status surface: `watch(listener)` receives the current state (`joining`, `joined`, `stopped`) plus per-Peer presence and attempt state, and `stop()` closes the session.
 
 One-shot owners can pass `watchChanges` to subscribe to local changes. In this mode either device can start an exchange, and an approved request wakes an idle peer. Room changes and browser reconnect also trigger exchanges; closing a successful exchange does not trigger another one.
 

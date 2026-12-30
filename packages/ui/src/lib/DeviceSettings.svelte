@@ -916,6 +916,8 @@
         needed.
     </p>
     {#if store}
+        {#if serverSyncNotice}<p class="text-sm">{serverSyncNotice}</p>{/if}
+        <p class="text-sm text-muted-foreground">Pairing approves a device. A Room connects data for sync. Pairing alone does not transfer data.</p>
         {#if !settings.roomId}
             <div class="flex flex-wrap gap-2">
                 <Button
@@ -933,7 +935,6 @@
                 </Button>
                 {@render scanButton()}
             </div>
-            {#if serverSyncNotice}<p class="text-sm">{serverSyncNotice}</p>{/if}
         {/if}
         {#if starting || pairing}
             <Button

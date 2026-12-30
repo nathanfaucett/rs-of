@@ -1,13 +1,16 @@
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
-use crate::local_replication_authorizer::ReplicaResource;
+use crate::local_replication_authorizer::{Access, ReplicaResource};
 use iroh::EndpointId;
 use iroh::protocol::Router as ProtocolRouter;
 use iroh_chain::Server;
 use storage_service::{
     database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
 };
-use tokio::{sync::watch, task::JoinHandle};
+use tokio::{
+    sync::{broadcast::error::RecvError, watch},
+    task::JoinHandle,
+};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -51,6 +54,13 @@ type AuthorizationKey = (EndpointId, String, String, String, String);
 enum Job {
     Running(JoinHandle<bool>),
     TombstoneDelivered,
+}
+
+struct Configured {
+    authorization_cache: BTreeMap<AuthorizationKey, bool>,
+    desired: BTreeMap<JobKey, ReplicaResource>,
+    /// Some decision is unknown. Configure again.
+    unavailable: bool,
 }
 
 #[derive(Default)]
@@ -281,7 +291,6 @@ impl StorageReplicationRuntime {
                 if changes.has_changed().unwrap_or(true) {
                     jobs.cancel().await;
                     authorization_cache.clear();
-                    host.database.forget_checkpoints();
                     let _ = changes.borrow_and_update();
                 }
                 if !*changes.borrow() {
@@ -300,7 +309,6 @@ impl StorageReplicationRuntime {
                         result = changes.changed() => {
                             jobs.cancel().await;
                             authorization_cache.clear();
-                            host.database.forget_checkpoints();
                             let result: Result<(), _> = result;
                             if result.is_err() || !*changes.borrow() { should_exit_outer = true; should_break = true; }
                             invalidated = true;
@@ -326,20 +334,28 @@ impl StorageReplicationRuntime {
                 if invalidated || generation != admission.generation() {
                     continue;
                 }
-                let failed = configured.is_err();
+                let failed = configured
+                    .as_ref()
+                    .map_or(true, |configured| configured.unavailable);
                 match configured {
                     Err(error) => {
                         log::warn!("Storage replication configuration pending: {error}");
                         admission.fence();
                         jobs.cancel().await;
                     }
-                    Ok((updated_cache, desired)) => {
+                    Ok(Configured {
+                        authorization_cache: updated_cache,
+                        desired,
+                        unavailable,
+                    }) => {
                         authorization_cache = updated_cache;
                         if !admission.open(generation) {
                             continue;
                         }
                         host.configure_jobs(&mut jobs, desired).await;
-                        retry = Duration::from_millis(250);
+                        if !unavailable {
+                            retry = Duration::from_millis(250);
+                        }
                     }
                 }
                 let mut should_exit = false;
@@ -349,7 +365,6 @@ impl StorageReplicationRuntime {
                     result = changes.changed() => {
                         jobs.cancel().await;
                         authorization_cache.clear();
-                        host.database.forget_checkpoints();
                         let result: Result<(), _> = result;
                         if result.is_err() || !*changes.borrow() { should_exit = true; }
                     }
@@ -450,10 +465,7 @@ impl ReplicationHost {
     async fn configure(
         &self,
         mut authorization_cache: BTreeMap<AuthorizationKey, bool>,
-    ) -> io::Result<(
-        BTreeMap<AuthorizationKey, bool>,
-        BTreeMap<JobKey, ReplicaResource>,
-    )> {
+    ) -> io::Result<Configured> {
         let local = self.server.endpoint().id();
 
         let selected = self
@@ -495,6 +507,7 @@ impl ReplicationHost {
             .await
             .map_err(io::Error::other)?;
         let mut desired = BTreeMap::new();
+        let mut unavailable = false;
         let mut authorization_keys = std::collections::BTreeSet::new();
         for peer in self.server.peers().ids() {
             if peer == local {
@@ -512,9 +525,17 @@ impl ReplicationHost {
                 let authorized = if let Some(authorized) = authorization_cache.get(&key) {
                     *authorized
                 } else {
-                    let authorized = self.authorizer.authorize(local, peer, resource).await;
-                    authorization_cache.insert(key, authorized);
-                    authorized
+                    match self.authorizer.authorize(local, peer, resource).await {
+                        Access::Unavailable => {
+                            unavailable = true;
+                            false
+                        }
+                        access => {
+                            let authorized = access == Access::Granted;
+                            authorization_cache.insert(key, authorized);
+                            authorized
+                        }
+                    }
                 };
                 if !authorized {
                     continue;
@@ -558,7 +579,11 @@ impl ReplicationHost {
             }
         }
         authorization_cache.retain(|key, _| authorization_keys.contains(key));
-        Ok((authorization_cache, desired))
+        Ok(Configured {
+            authorization_cache,
+            desired,
+            unavailable,
+        })
     }
 
     async fn configure_jobs(&self, jobs: &mut Jobs, desired: BTreeMap<JobKey, ReplicaResource>) {
@@ -643,6 +668,7 @@ impl ReplicationHost {
             .filter(|_| !deleted)
             .and_then(|descriptor| self.database.wake_changes(descriptor).ok().flatten());
         retry = Duration::from_millis(250);
+        let mut file_changes = None;
         loop {
             let result = if let Some(descriptor) = &database {
                 match self
@@ -658,7 +684,11 @@ impl ReplicationHost {
                 }
             } else if resource.kind == "filesystem" {
                 self.file_system
-                    .synchronize_peer(peer, crate::storage_protocol::descriptor(&resource))
+                    .synchronize_peer(
+                        peer,
+                        crate::storage_protocol::descriptor(&resource),
+                        &mut file_changes,
+                    )
                     .await
             } else {
                 return false;
@@ -696,6 +726,22 @@ impl ReplicationHost {
                     "Storage {} sync with {peer} pending: {error}",
                     resource.kind
                 );
+                // Park until local data changes. Policy and Selection changes restart the job.
+                if resource.kind != "sql" && crate::sync_limits::is_terminal(&error) {
+                    if let Some(changes) = subscription.as_mut() {
+                        if !changes.changed().await {
+                            return false;
+                        }
+                    } else if let Some(changes) = file_changes.as_mut() {
+                        if matches!(changes.recv().await, Err(RecvError::Closed)) {
+                            return false;
+                        }
+                    } else {
+                        core::future::pending::<()>().await;
+                    }
+                    retry = Duration::from_millis(250);
+                    continue;
+                }
             }
             tokio::time::sleep(jittered(retry)).await;
             retry = (retry * 2).min(Duration::from_secs(30));

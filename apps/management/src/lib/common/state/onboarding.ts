@@ -1,6 +1,7 @@
 import { Configuration, DefaultApi } from "@ofsdk/idp-client";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
 import { env } from "$env/dynamic/public";
+import { isManagementHost } from "$lib/common/util/managementHost";
 import { getDeviceApiUrl } from "./deviceClient.svelte";
 import { getIdpApiUrl, usesRemoteApis } from "./idpClient.svelte";
 import { type NodeSetupStatus, nodeSetupStatus } from "./nodeSetup";
@@ -45,7 +46,7 @@ type NativeHostObservation = {
 
 function selection(): OnboardingTarget {
   return {
-    kind: isTauri() && !usesRemoteApis() ? "bundled" : "remote",
+    kind: isManagementHost() && !usesRemoteApis() ? "bundled" : "remote",
     idp: getIdpApiUrl()?.replace(/\/$/, "") ?? "",
     device: getDeviceApiUrl() ?? null,
     storage: getStorageApiUrl(),
@@ -135,7 +136,7 @@ export async function observeOnboarding(
         return { target, hosts: [], state: "needs_setup", action: "choose" };
       return blocked(target, node.state === "blocked" ? "repair" : "retry");
     }
-    const clientId = configuredWebLoginClient(env, selected.idp, isTauri());
+    const clientId = configuredWebLoginClient(env, selected.idp, isManagementHost());
     if (clientId) {
       const { PUBLIC_REQUIRE_SEEDED_FIXTURE_HEADER: requireFixtureHeader } = env;
       const fixtureOnly = requireFixtureHeader === "1";

@@ -4,7 +4,7 @@
   import { vaultStateModule } from "$lib/shared/state/vault.svelte";
   import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 
-  let { subject }: { subject?: string } = $props();
+  let { subject, label }: { subject?: string; label: string | null | undefined } = $props();
   let password = $state("");
   let newPassword = $state("");
   let confirmation = $state("");
@@ -39,6 +39,7 @@
 {#if subject === LOCAL_IDENTITY_SUBJECT && application.isAuthenticated}
   <Card title="Link this vault" description="Link this vault to your signed-in account to sync its encrypted history. Sign-in alone does not sync local vaults.">
     <form class="grid gap-3" onsubmit={(event) => { event.preventDefault(); void submit(true); }}>
+      {#if label}<p class="break-words">Vault to link: {label}</p>{/if}
       {#if error}<Alert tone="danger">{error}</Alert>{/if}
       {#if application.accountRestore !== "ready"}
         <p>Complete account restore before linking this vault.</p>

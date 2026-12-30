@@ -1,7 +1,8 @@
 use std::collections::BTreeMap;
 
 use automerge::{
-    AutoCommit, ObjId, ROOT, ReadDoc, ScalarValue, Value as AmValue, transaction::Transactable,
+    ActorId, AutoCommit, ObjId, ROOT, ReadDoc, ScalarValue, Value as AmValue,
+    transaction::Transactable,
 };
 use autosurgeon::{Hydrate, HydrateError};
 use btree::BTreeError;
@@ -78,11 +79,12 @@ impl Hydrate for DocumentJson {
     }
 }
 
-pub fn new_document(value: Value, expires_at: Option<i64>) -> Result<AutoCommit, BTreeError> {
-    let mut document = AutoCommit::new();
-    document
-        .put(ROOT, "format_version", 2_u64)
-        .map_err(BTreeError::custom)?;
+pub fn new_document(
+    actor: ActorId,
+    value: Value,
+    expires_at: Option<i64>,
+) -> Result<AutoCommit, BTreeError> {
+    let mut document = AutoCommit::new().with_actor(actor);
     document
         .put(ROOT, "tombstone", false)
         .map_err(BTreeError::custom)?;
@@ -95,16 +97,6 @@ pub fn new_document(value: Value, expires_at: Option<i64>) -> Result<AutoCommit,
     reason = "all hydration failures map to the stable invalid-document error"
 )]
 pub fn read_document(document: &AutoCommit) -> Result<ValueState, BTreeError> {
-    let versions = document
-        .get_all(ROOT, "format_version")
-        .map_err(BTreeError::custom)?;
-    if versions.is_empty()
-        || versions
-            .iter()
-            .any(|(value, _)| !matches!(value, AmValue::Scalar(value) if value.as_ref() == &ScalarValue::Uint(2)))
-    {
-        return Err(BTreeError::InvalidDocument);
-    }
     let markers = document
         .get_all(ROOT, "tombstone")
         .map_err(BTreeError::custom)?;
@@ -155,7 +147,6 @@ pub fn write_live(
     value: Value,
     expires_at: Option<i64>,
 ) -> Result<(), BTreeError> {
-    document.set_actor(AutoCommit::new().get_actor().clone());
     autosurgeon::reconcile_prop(document, ROOT, "value", value).map_err(BTreeError::custom)?;
     match expires_at {
         Some(timestamp) => {
@@ -181,7 +172,6 @@ pub fn write_live(
 }
 
 pub fn write_tombstone(document: &mut AutoCommit) -> Result<(), BTreeError> {
-    document.set_actor(AutoCommit::new().get_actor().clone());
     document
         .put(ROOT, "tombstone", true)
         .map_err(BTreeError::custom)?;
@@ -198,7 +188,7 @@ fn scalar(document: &AutoCommit, key: &str) -> Result<Option<ScalarValue>, BTree
 
 #[cfg(test)]
 mod tests {
-    use automerge::{AutoCommit, ROOT, transaction::Transactable};
+    use automerge::{ActorId, AutoCommit, ROOT, transaction::Transactable};
     use value::{JsonValue, Value};
 
     use super::{new_document, read_document, write_live, write_tombstone};
@@ -221,7 +211,8 @@ mod tests {
                 JsonValue::Object([("nested".into(), JsonValue::Null)].into()),
             ])),
         ] {
-            let document = new_document(value.clone(), Some(0)).expect("create value document");
+            let document = new_document(ActorId::random(), value.clone(), Some(0))
+                .expect("create value document");
             let state = read_document(&document).expect("hydrate property");
             assert_eq!(state.value, Some(value));
             assert_eq!(state.expires_at, Some(0));
@@ -239,7 +230,8 @@ mod tests {
                 .into(),
             ))
         };
-        let mut left = new_document(map(false, false), None).expect("create map");
+        let mut left =
+            new_document(ActorId::random(), map(false, false), None).expect("create map");
         let mut right = left.fork();
         write_live(&mut left, map(true, false), Some(10)).expect("edit a");
         write_live(&mut right, map(false, true), Some(20)).expect("edit b");
@@ -260,7 +252,7 @@ mod tests {
 
     #[test]
     fn concurrent_type_changes_have_a_valid_deterministic_value() {
-        let mut base = new_document(Value::Null, None).expect("create seed");
+        let mut base = new_document(ActorId::random(), Value::Null, None).expect("create seed");
         let mut left = base.fork();
         let mut right = base.fork();
         write_live(&mut left, Value::Integer(42), None).expect("write integer");
@@ -281,13 +273,17 @@ mod tests {
     }
 
     #[test]
-    fn rejects_old_format_and_invalid_metadata() {
-        let mut old = AutoCommit::new();
-        old.put(ROOT, "value", vec![1_u8]).expect("write old bytes");
-        old.put(ROOT, "tombstone", false)
-            .expect("write old metadata");
-        read_document(&old).unwrap_err();
-        let mut invalid = new_document(Value::Null, None).expect("create document");
+    fn rejects_invalid_values_and_metadata() {
+        let mut invalid_value = AutoCommit::new();
+        invalid_value
+            .put(ROOT, "value", vec![1_u8])
+            .expect("write invalid value");
+        invalid_value
+            .put(ROOT, "tombstone", false)
+            .expect("write live marker");
+        read_document(&invalid_value).unwrap_err();
+        let mut invalid =
+            new_document(ActorId::random(), Value::Null, None).expect("create document");
         invalid
             .put(ROOT, "expires_at", "invalid")
             .expect("corrupt timestamp");

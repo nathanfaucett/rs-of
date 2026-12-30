@@ -1,4 +1,4 @@
-export type { JsChangeEvent } from "../pkg/ofdb_kv_wasm.js";
+export type { JsChangeEvent, KvSyncWork } from "../pkg/ofdb_kv_wasm.js";
 export type { KvChangeSubscription } from "./change-subscription.js";
 export type { Entry } from "./client.js";
 export { Client } from "./client.js";

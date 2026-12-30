@@ -16,6 +16,7 @@
         cloudActive?: boolean;
         /** Tighter spacing for navigation bars and sidebars. */
         compact?: boolean;
+        parts?: Record<string, SyncChannelStatus>;
     }
 </script>
 
@@ -33,6 +34,7 @@
         directActive = false,
         cloudActive = false,
         compact = false,
+        parts,
     }: SyncStatusProps = $props();
 
     /** One text per state. The idle text names what the channel does instead. */
@@ -74,14 +76,14 @@
 </script>
 
 <fieldset
-    class="m-0 flex items-center border-0 p-0"
+    class={compact ? "m-0 flex items-center border-0 p-0" : "m-0 grid min-w-0 border-0 p-0 text-sm"}
     class:gap-3={!compact}
     class:gap-2={compact}
     aria-label="Sync status"
 >
     {#each channels as channel (channel.label)}
         <span
-            class="flex size-6 items-center justify-center rounded-full"
+            class={compact ? "flex size-6 items-center justify-center rounded-full" : "flex items-center gap-2"}
             class:text-destructive={stopped(channel.status)}
             class:text-primary={channel.status === "synced"}
             class:text-muted-foreground={!stopped(channel.status) &&
@@ -94,7 +96,7 @@
         >
             {#if channel.status === "connecting" || channel.status === "syncing"}
                 <LoaderCircle
-                    class="size-4 shrink-0 animate-spin"
+                    class="size-4 shrink-0 motion-safe:animate-spin"
                     aria-hidden="true"
                 />
             {:else if stopped(channel.status)}
@@ -108,6 +110,13 @@
                     aria-hidden="true"
                 />
             {/if}
+            {#if !compact}{channel.title}{/if}
         </span>
     {/each}
+    {#if !compact}
+        {#each Object.entries(parts ?? {}) as [label, status] (label)}
+            <span role="status">{label}: {text(status, "Waiting")}</span>
+        {/each}
+        <p class="text-muted-foreground">Synced means the last exchange finished. Other devices may still need updates.</p>
+    {/if}
 </fieldset>

@@ -23,28 +23,29 @@ impl From<Error> for JsValue {
             Error::InvalidPath
             | Error::InvalidResourceId
             | Error::InvalidChunkSize
-            | Error::InvalidScanCursor => "validation",
+            | Error::InvalidScanCursor
+            | Error::ContentIntegrity
+            | Error::SyncValidation(_) => "validation",
             Error::NotFound
             | Error::NotDirectory
             | Error::IsDirectory
             | Error::DirectoryNotEmpty
             | Error::TypeConflict
             | Error::AlreadyExists
-            | Error::StaleRevision
-            | Error::PermissionDenied
-            | Error::Cancelled => "rejected",
-            Error::PassthroughWrite | Error::UnsupportedSyncProtocolVersion(_) => "unsupported",
+            | Error::StaleRevision => "rejected",
+            Error::PermissionDenied => "denied",
+            Error::PassthroughWrite => "unsupported",
             Error::InvalidReadLength
             | Error::InvalidScanLimit
             | Error::SyncSessionTooLarge { .. }
             | Error::SyncFrameTooLarge
+            | Error::SyncCapacity { .. }
             | Error::ContentTooLarge => "limit-exceeded",
-            Error::Offline | Error::NoPeers | Error::NoReachableProvider => "connect",
+            Error::Offline | Error::Cancelled | Error::NoPeers | Error::NoReachableProvider => {
+                "connect"
+            }
             Error::InvalidSyncFrame(_) => "protocol",
-            Error::ContentUnavailable
-            | Error::ContentIntegrity
-            | Error::Io(_)
-            | Error::Metadata(_) => "storage",
+            Error::ContentUnavailable | Error::Io(_) | Error::Metadata(_) => "storage",
         };
         let value = js_error(kind, &error.to_string());
         if matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock) {
@@ -82,7 +83,7 @@ pub type PeerId = String;
 
 #[wasm_bindgen(typescript_custom_section)]
 const FILE_SYSTEM_TYPES: &str = r#"
-export type FileSystemErrorKind = "validation" | "rejected" | "unsupported" | "limit-exceeded"
+export type FileSystemErrorKind = "validation" | "rejected" | "denied" | "unsupported" | "limit-exceeded"
   | "storage" | "timeout" | "connect" | "transport" | "protocol" | "internal";
 
 export interface FileSystemError extends Error {
