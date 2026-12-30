@@ -150,7 +150,9 @@ function getSdk() {
     PUBLIC_STORAGE_BASE_URL,
     PUBLIC_STORAGE_URL = PUBLIC_STORAGE_BASE_URL,
     PUBLIC_OIDC_CLIENT_ID: clientId,
-    PUBLIC_OIDC_APPLICATION_URI: applicationUri,
+    PUBLIC_OIDC_APPLICATION_URI: applicationUri = import.meta.env["TAURI"]
+      ? "https://password-manager.localhost:1355"
+      : undefined,
     PUBLIC_OIDC_REDIRECT_URI: redirectUri = new URL(resolve("/callback"), location.origin).href,
     PUBLIC_OIDC_SCOPES: scopes,
   } = env;
