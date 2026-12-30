@@ -13,7 +13,7 @@ Cut over native Storage replication, Storage WebSocket SQL sync, `@ofsdk/storage
 ## Acceptance checks
 
 - [x] Cut over `services/storage-server` (native Iroh database streams and `/storage/sync/ws`), `packages/storage-sync-client`, `packages/sql` (`directReplica`), and `packages/sdk` (`watchSqlSync`) to the new SQL sync framing and protocol, rejecting legacy peers explicitly and consuming only the public `ofdb-sql` `Database` and `Client` facades.
-- [ ] Wire `Database::committed_invalidations` and retain per-peer `ChangeSubscription` / frontier checkpoints across sessions for **both** Initiator and Responder roles in native Storage replication, signed-in WebSocket sync (persisting replica/frontier bindings across browser reloads), and `directReplica` sessions. Map zero-change pending work to an empty selection so established idle rounds read 0 Automerge documents and transfer minimal control bytes.
+- [x] Wire `Database::committed_invalidations` and retain per-peer `ChangeSubscription` / frontier checkpoints across sessions for **both** Initiator and Responder roles in native Storage replication, signed-in WebSocket sync (persisting replica/frontier bindings across browser reloads), and `directReplica` sessions. Map zero-change pending work to an empty selection so established idle rounds read 0 Automerge documents and transfer minimal control bytes.
 - [x] Suppress outbound sync wakeups on `RemoteSync` and `LocalMetadata` commits in both `StorageReplicationRuntime` and `watchSqlSync`, and return/store the post-publication remote watermark on browser uploads so neither local uploads nor incoming remote changes schedule a redundant bounce-back sync session.
 - [ ] Qualify end-to-end workflows with real-backend tests: two-Device native offline edit and convergence under exact Device Selection and revocation; Password Manager and Logger Chromium upload, cold restore, rolling migration upgrade, concurrent editing during sync, and split-envelope protection; and direct WebRTC browser peer sync without double full-DB transfers.
 - [x] Update `db/design.md`, `services/storage-service/docs/sync-architecture.md`, `services/storage-server/REPLICATION.md`, `README.md`, and `openapi/storage.json` (plus generated Rust and TypeScript clients if HTTP/WS contracts changed) to reflect implemented behavior, with zero links to `.scratch` or `.tmp`.
@@ -49,3 +49,23 @@ Tests that fail the same way at base `9c4fbae7`:
 
 CRAP on the four changed crates exceeds the threshold in existing functions. `reconcile_replica` and `attach_and_sync`, which this ticket changes, are above 30 by complexity alone.
 
+### 2026-12-30: checkpoints and browser qualification
+
+Check 2 is met:
+
+- Signed-in WebSocket sync and `directReplica` keep a checkpoint for each peer in IndexedDB. The WebSocket envelope is now version 3.
+- A paged browser session moves a replica above 64 MiB. A peer sender waits for its reader, so a direct sync above a few MiB no longer closes the transport.
+- Rows from direct sync count as local commits, so Storage sync uploads them with no manual step.
+
+Limits:
+
+- Native and Storage watermarks are in memory. After a restart, one full compare runs.
+- `directReplica` compares persisted row digests, not a change log. An idle round loads no Automerge document.
+- A multipart upload is not atomic. An interrupted upload leaves the earlier parts on the peer.
+
+Check 4 stays open:
+
+- Rolling migration upgrade and split-envelope protection now have Chromium tests in `@ofsdk/sql`, not in the apps. The apps have no migrations.
+- WebRTC transfer is measured for 8,192,000 data bytes: 8,310,430 bytes on the first round, about 390 idle, about 44,700 for one edited row.
+- Password Manager `test:devices` fails 6 of 15, the same count as at base. Logger `test:sync` fails the File System test for many small files.
+- `storage_selection` and the `idp-service` feature build still fail, as at base.
