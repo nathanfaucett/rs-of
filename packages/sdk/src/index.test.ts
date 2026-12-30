@@ -1428,6 +1428,11 @@ it.each(["explicit ID", "creation key", "token failure"] as const)(
       }
       send(frame: Uint8Array) {
         sent(frame);
+        if (sent.mock.calls.length === 1) {
+          // Storage echoes the Hello before it accepts a revisioned pull.
+          const data = Uint8Array.from(frame).buffer;
+          queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data })));
+        }
         if (sent.mock.calls.length === 2) {
           // Storage sync protocol v1: Abort(Unauthorized).
           const data = Uint8Array.from(Buffer.from("0100020000000400fbd7b525", "hex")).buffer;
