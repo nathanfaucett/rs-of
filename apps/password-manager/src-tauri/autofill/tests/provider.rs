@@ -17,3 +17,23 @@ fn app_login_requires_unlock_and_selection() {
         "test secret"
     );
 }
+
+#[test]
+fn rejects_wrong_password_unrelated_site_and_stale_selection() {
+    let path = Path::new("tests/vault.json");
+    let origin = "https://example.org";
+    assert!(query(path, "wrong", origin, None).is_none());
+    assert_eq!(
+        query(path, "test master", "https://example.org.invalid", None).as_deref(),
+        Some("[]")
+    );
+    assert!(
+        query(
+            path,
+            "test master",
+            origin,
+            Some("old:0:https://example.org")
+        )
+        .is_none()
+    );
+}

@@ -1,4 +1,3 @@
-import { invalidateAutofill, refreshAutofill } from "./storage/mobile";
 import {
   exportIdentityResumeKey,
   IdentityPasswordError,
@@ -14,6 +13,7 @@ import { accountVault, bindAccountVault } from "./storage/account-vaults";
 import { importPassword, normalizeVaultName } from "./storage/crypto";
 import { localVaultDatabaseNames } from "./storage/local-databases";
 import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
+import { invalidateAutofill, refreshAutofill } from "./storage/mobile";
 import { openWrappedVaultKey } from "./storage/protected-vault-key";
 import { openVaultDatabase } from "./storage/shared-database";
 import type { VaultIdentity } from "./storage/VaultRegistry";
@@ -471,9 +471,10 @@ export class VaultSession {
       await this.openCommitDatabases();
       this.requireGeneration(request);
       this.requireProfile();
+      await refreshAutofill(handle, this.profile?.password);
+      this.requireGeneration(request);
       beforeActivate?.();
       this.activate(handle);
-      await refreshAutofill(handle, this.profile?.password);
       activated = true;
     } finally {
       if (!activated) await handle.close();

@@ -1,4 +1,3 @@
-import { invalidateAutofill } from "$lib/vault/storage/mobile";
 import {
   USER_IDENTITY_SCHEMA,
   userIdentityDatabaseName,
@@ -13,6 +12,7 @@ import {
   LOCAL_IDENTITY_SUBJECT,
   readSharedVaultBinding,
 } from "$lib/vault/storage/local-shared-vaults";
+import { invalidateAutofill } from "$lib/vault/storage/mobile";
 import { openIdentityDatabase, openVaultDatabase } from "$lib/vault/storage/shared-database";
 import {
   PRIMARY_VAULT_DATABASE_NAME,

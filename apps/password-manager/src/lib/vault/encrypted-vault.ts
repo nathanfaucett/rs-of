@@ -1,4 +1,3 @@
-import { invalidateAutofill } from "./storage/mobile";
 import type { RowParser } from "@ofsdk/sql";
 import * as v from "valibot";
 import { changeUserIdentityPassword, openUserIdentity, type UserIdentity } from "../user-identity";
@@ -13,6 +12,7 @@ import { type LockSettings, loadLockPolicy, saveLockPolicy } from "./lock";
 import { type Secret, SecretSchema } from "./secrets/secret";
 import { decrypt, encrypt, normalizeVaultName, toBase64 } from "./storage/crypto";
 import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
+import { invalidateAutofill } from "./storage/mobile";
 import {
   createVaultKey,
   openVaultKey,

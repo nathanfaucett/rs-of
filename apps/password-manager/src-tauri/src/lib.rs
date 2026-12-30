@@ -6,7 +6,13 @@ mod mobile;
 pub fn run() {
     let builder = tauri::Builder::default();
     #[cfg(mobile)]
-    let builder = builder.plugin(tauri::plugin::Builder::new("mobile-autofill").js_init_script("window.updateAutofill = (revision, encrypted) => window.__TAURI_INTERNALS__.invoke('update_autofill', { revision, encrypted });".to_owned()).build()).invoke_handler(tauri::generate_handler![mobile::update_autofill]);
+    let builder = builder
+        .plugin(
+            tauri::plugin::Builder::new("mobile-autofill")
+                .js_init_script(include_str!("mobile.js").to_owned())
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![mobile::update_autofill]);
     builder
         .run(tauri::generate_context!())
         .expect("Password Manager must start");

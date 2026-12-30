@@ -22,5 +22,5 @@ export async function refreshAutofill(handle: VaultHandle, password?: CryptoKey)
   const items = await handle.loadSecrets();
   if (revision !== next) return;
   const encrypted = await snapshot(password, items);
-  if (revision === next) await bridge(next, encrypted);
+  if (revision === next) return bridge(next, encrypted);
 }
