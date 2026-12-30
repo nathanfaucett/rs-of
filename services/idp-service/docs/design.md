@@ -46,4 +46,4 @@ Only the issuer can consume grants or issue replacements. A relying Node can con
 
 ## Current migration boundary
 
-Current Device contracts use Installation-level records without User ownership or transfer. Storage-owned Resource Selection is pending, so the ability to place shared Resource replicas on Devices is not qualified.
+Device owns Installation-level Device records. Storage owns Resource Selection and drives native replication for approved Devices. See the [native replication lifecycle](../../storage-server/REPLICATION.md).

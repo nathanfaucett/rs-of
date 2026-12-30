@@ -8,7 +8,7 @@ The accepted `rs-of` target assigns ownership as follows:
 
 - Device owns Device records, endpoint identity, approval/revocation, and configuration.
 - Management owns roles and permissions and authorizes administration. It does not own Device records.
-- Storage owns Resource catalogs, Resource namespaces, Resource Grants, and Resource access.
+- Storage owns Resource catalogs, Resource namespaces, Resource Grants, Resource access, Selection, and native replication.
 - IdP owns User identity, OAuth/OIDC grants, and Node Signer trust.
 
 A Device is an Installation-level approved endpoint. With permission, it may hold replicas for multiple Users and Applications. Selection maps a Resource to a Device as desired replication state. It does not change Resource ownership or grant access by itself.

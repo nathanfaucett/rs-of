@@ -4,7 +4,7 @@
 
 A User must be able to keep application data on their Devices, work without a network, and synchronize through infrastructure they control. Identity and authorization must not require a permanent connection to a central authority.
 
-The first product path is deliberately small: one encrypted password vault, one User, one Application, and two Devices. SQL synchronization and Device administration must work for this path before the platform expands into more resource types and SDKs.
+The first product path is deliberately small: one encrypted password vault, one User, one Application, and two Devices. This path covers signed-in SQL synchronization and native Device administration.
 
 This file contains target outcomes. [README](../README.md#current-status) records current support.
 
@@ -13,15 +13,16 @@ This file contains target outcomes. [README](../README.md#current-status) record
 1. A User creates an encrypted vault on Device A.
 2. The password-manager reference application reads and writes that vault without an account or network.
 3. The User signs in to their Sync Server with OIDC.
-4. The Sync Server authenticates the User and Application. Password Manager automatically synchronizes encrypted history through Storage. The server does not receive the vault master password.
+4. The User unlocks the local vault and selects **Settings → Link vault to account**. Linking authorizes upload for that vault. Password Manager then automatically synchronizes encrypted history through Storage. The vault master password stays on the Device.
 5. The User signs in from another browser and can unlock the restored vault with its existing password.
 6. For native replication, an authorized User approves Devices and selects the vault Resource for placement. Native replicas converge after reconnect.
-7. Revoking a Device prevents later native replication when the revocation is learned. Revocation does not transfer Resource ownership or promise remote erasure.
-8. The owner shares the encrypted vault with another User in the same Application through a Storage Resource Grant. The member signs in to access the shared vault and can write only if their member role permits it. Revoking the grant blocks later access when Storage learns of it.
+7. Revoking a Device prevents later native replication when the revocation is learned.
 
-A Sync Server is a Node that exposes HTTPS identity, policy, Device, and Storage APIs. It is an operational role, not a separate authority in the domain model.
+## Share a vault in a later workflow
 
-Storage supports cross-User grants for SQL. The [Password Manager README](../apps/password-manager/README.md#shared-vaults) describes the application flow and its qualification limits. The Storage process scenario does not qualify the application flow.
+The owner grants another User in the same Application access to the encrypted vault. The owner supplies a protected vault key for the member. The member signs in and unlocks the vault with their own master password. Their member role controls write access. Revoking the grant blocks later access when Storage learns of it.
+
+See the [shared vault guide](../apps/password-manager/README.md#shared-vaults) for the current application flow and its limits.
 
 ## Domain rules
 
@@ -47,7 +48,7 @@ See [architecture](architecture.md).
 
 - The reference application performs local encrypted CRUD without identity.
 - OIDC sign-in and Storage SQL work against the local backend.
-- Password Manager can synchronize its encrypted vault automatically to the Sync Server.
+- After explicit linking, Password Manager can synchronize the encrypted vault automatically to the Sync Server. The same User can restore it in a clean browser and unlock it with the vault master password.
 - Restart retains local and server state.
 - Real-backend tests inspect remote ciphertext and prove that plaintext vault secrets are not stored there.
 
