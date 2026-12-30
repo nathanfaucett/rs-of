@@ -8,7 +8,7 @@ Milestone: [Additional resource and client support](../../docs/goal.md#m4--addit
 
 ## Goal
 
-Write Password Manager once. Run the [current SvelteKit app](../../apps/password-manager/README.md) in the browser and ship it with Tauri on Linux, macOS, Windows, Android, and iOS. On Android and iOS, let Users fill saved logins in other apps and websites.
+Write Password Manager once. Run the [current SvelteKit app](../../apps/password-manager/README.md) in the browser and ship it with Tauri on Linux and Android. On Android, let Users fill saved logins in other apps and websites.
 
 ## Design
 
@@ -38,12 +38,10 @@ No separate native clients, vault rewrite, desktop autofill, saving from other a
 
 1. [Shared Tauri project and desktop builds](issues/01-tauri-desktop.md)
 2. [Android build](issues/02-android.md)
-3. [iOS build](issues/03-ios.md)
-4. [Android autofill and shared login access](issues/04-android-autofill.md)
-5. [iOS AutoFill](issues/05-ios-autofill.md)
+3. [Android autofill and shared login access](issues/04-android-autofill.md)
 
-The mobile builds can proceed independently after the shared project runs. iOS reuses the Rust interface from ticket 04.
+The [iOS spec](../password-manager-ios/spec.md) covers iOS.
 
 ## Comments
 
-Closed on 2026-12-30. Support is limited to Linux and Android for now. macOS, Windows and iOS are out of scope. GitHub Actions builds the Linux and Android apps. The [app README](../../apps/password-manager/README.md#supported-platforms) lists the limitations.
+Closed on 2026-12-30. Support is limited to Linux and Android for now. macOS and Windows are out of scope. iOS moved to the [iOS spec](../password-manager-ios/spec.md). GitHub Actions builds the Linux and Android apps. The [app README](../../apps/password-manager/README.md#supported-platforms) lists the limitations.
