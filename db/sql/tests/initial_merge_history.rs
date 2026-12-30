@@ -972,7 +972,11 @@ fn upgraded_plan() -> [Migration; 3] {
     [
         Migration::new(1, "create items", ITEM_MIGRATION_SQL),
         Migration::new(2, "add note", "ALTER TABLE items ADD COLUMN note TEXT"),
-        Migration::new(3, "create tags", "CREATE TABLE tags (id TEXT PRIMARY KEY, label TEXT)"),
+        Migration::new(
+            3,
+            "create tags",
+            "CREATE TABLE tags (id TEXT PRIMARY KEY, label TEXT)",
+        ),
     ]
 }
 

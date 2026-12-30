@@ -320,7 +320,10 @@ impl HistorySession<'_> {
             )
             .await?;
         }
-        rebase_publication(database, peer, candidate, local, revision, records, validate).await?;
+        rebase_publication(
+            database, peer, candidate, local, revision, records, validate,
+        )
+        .await?;
         if journal.remove(&scope).is_some() {
             save_journal(database, peer, previous, &journal).await?;
         }

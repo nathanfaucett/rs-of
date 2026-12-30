@@ -4831,9 +4831,8 @@ where
             .into_iter()
             .collect::<BTreeMap<_, _>>();
         let staged_entries = sync_manifest_via_digests(staged).await?;
-        if history_revision_from_digests(
-            staged_entries.iter().map(|(key, digest)| (key, *digest)),
-        ) != candidate
+        if history_revision_from_digests(staged_entries.iter().map(|(key, digest)| (key, *digest)))
+            != candidate
         {
             return Err(EngineError::InvalidQuery("invalid publication candidate revision").into());
         }

@@ -118,7 +118,11 @@ async fn scoped_exchange_validates_only_touched_rows_and_tables() {
     for db in [&left, &right] {
         create_tables(db).await;
     }
-    execute(&left, "INSERT INTO items VALUES ('a', 'one', 'x'), ('b', 'one', 'x')").await;
+    execute(
+        &left,
+        "INSERT INTO items VALUES ('a', 'one', 'x'), ('b', 'one', 'x')",
+    )
+    .await;
     execute(&left, "INSERT INTO other VALUES ('o')").await;
     exchange(&left, &right).await;
     assert_eq!(exchange(&left, &right).await, []);

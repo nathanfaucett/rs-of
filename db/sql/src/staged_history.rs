@@ -965,12 +965,20 @@ mod tests {
     #[tokio::test]
     async fn publication_budget_covers_only_the_mutated_rows() {
         let destination = Database::in_memory();
-        execute(&destination, "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)").await;
+        execute(
+            &destination,
+            "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)",
+        )
+        .await;
         for id in 0..32 {
             let body = (0..128)
                 .map(|_| uuid::Uuid::new_v4().simple().to_string())
                 .collect::<String>();
-            execute(&destination, &format!("INSERT INTO items VALUES ('{id}', '{body}')")).await;
+            execute(
+                &destination,
+                &format!("INSERT INTO items VALUES ('{id}', '{body}')"),
+            )
+            .await;
         }
         let staged = destination
             .pin_history()
@@ -985,7 +993,10 @@ mod tests {
             expected: destination.history_revision().await.expect("expected"),
             candidate: staged.history_revision().await.expect("candidate"),
         };
-        #[allow(irrefutable_let_patterns, reason = "backend variants depend on features")]
+        #[allow(
+            irrefutable_let_patterns,
+            reason = "backend variants depend on features"
+        )]
         let (DatabaseBackend::InMemory(engine), DatabaseBackend::InMemory(stage)) =
             (&destination.backend, &staged.backend)
         else {
