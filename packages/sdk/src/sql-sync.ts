@@ -81,13 +81,6 @@ export function storageSqlPeer(
       const { result, attempt } = await connect(id, intent === "pull", async (client, options) => {
         const session = await (async () => {
           switch (intent) {
-            case "sync": {
-              const session = await client.attach({
-                ...options,
-                direction: "Bidirectional",
-              });
-              return { session, receipt: async () => {} };
-            }
             case "pull": {
               const session = await client.attachRevisionedPull(options);
               return {

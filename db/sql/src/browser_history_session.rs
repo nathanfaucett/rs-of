@@ -78,7 +78,6 @@ async fn exchange<P: HistoryReplicaPeer>(
 /// The exchange and acknowledgment requested from the transport adapter.
 #[derive(Debug)]
 pub enum ReplicaIntent {
-    Sync,
     Pull,
     Upload,
     Publish {
@@ -216,17 +215,15 @@ impl HistorySession<'_> {
             .map_err(ReplicaError::Journal)?
             .unwrap_or_default();
         let pending = journal.get(&scope);
-        if pending.is_none()
-            && let Some(id) = established
-        {
-            exchange(database, peer, &id, ReplicaIntent::Sync).await?;
-            return Ok(Some(id));
-        }
         let pristine = database.initial_restore_is_eligible().await?;
-        let id = peer
-            .locate(!pristine && pending.is_none())
-            .await
-            .map_err(ReplicaError::Peer)?;
+        // Every round stages and validates, including one with an established destination.
+        let id = match established {
+            Some(id) if pending.is_none() => Some(id),
+            _ => peer
+                .locate(!pristine && pending.is_none())
+                .await
+                .map_err(ReplicaError::Peer)?,
+        };
         check(peer)?;
         let Some(id) = id else {
             if pending.is_some() {

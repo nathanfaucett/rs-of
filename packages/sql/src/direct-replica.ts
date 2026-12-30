@@ -95,7 +95,6 @@ export async function directReplica(
             return value;
           },
           async open(_id, intent, pub) {
-            if (intent === "sync") throw invalid();
             await control(intent, pub && tuple(pub));
             return {
               send,

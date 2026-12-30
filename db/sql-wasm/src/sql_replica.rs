@@ -12,7 +12,7 @@ use crate::sync::JsSqlHistoryTransportError;
 #[wasm_bindgen(typescript_custom_section)]
 const PEER_TYPES: &str = r#"
 export type SqlPublication = { operation: string; expected: Uint8Array; candidate: Uint8Array };
-export type SqlReplicaIntent = "sync" | "pull" | "upload" | "publish";
+export type SqlReplicaIntent = "pull" | "upload" | "publish";
 export interface SqlReplicaSession {
   send(frame: Uint8Array): void;
   receive(): Promise<Uint8Array>;
@@ -153,7 +153,6 @@ impl HistoryReplicaPeer for PeerAdapter<'_> {
 
     async fn open(&self, id: &str, intent: ReplicaIntent) -> Result<Channel, JsValue> {
         let (intent, publication) = match intent {
-            ReplicaIntent::Sync => ("sync", JsValue::UNDEFINED),
             ReplicaIntent::Pull => ("pull", JsValue::UNDEFINED),
             ReplicaIntent::Upload => ("upload", JsValue::UNDEFINED),
             ReplicaIntent::Publish {
