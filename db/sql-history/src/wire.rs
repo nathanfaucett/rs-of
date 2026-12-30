@@ -142,6 +142,15 @@ impl TableDictWriter {
         Ok(id)
     }
 
+    /// The table that `id` was interned for, or an empty name.
+    #[must_use]
+    pub fn name(&self, id: u32) -> &str {
+        self.by_name
+            .iter()
+            .find_map(|(name, interned)| (*interned == id).then_some(name.as_str()))
+            .unwrap_or_default()
+    }
+
     #[must_use]
     pub fn take_pending(&mut self) -> Vec<TableDictionaryEntry> {
         take(&mut self.pending)

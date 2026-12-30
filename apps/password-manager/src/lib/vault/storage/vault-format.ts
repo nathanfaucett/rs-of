@@ -1,4 +1,4 @@
-import { Database, type HistoryRecord, type SqlValue } from "@ofsdk/sql";
+import type { Database, HistoryRecord, SqlValue } from "@ofsdk/sql";
 import * as v from "valibot";
 import { fromBase64, toBase64 } from "./crypto";
 

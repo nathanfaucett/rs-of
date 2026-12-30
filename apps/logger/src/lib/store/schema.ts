@@ -1,4 +1,4 @@
-import { Database, type HistoryRecord, type Row, type SqlValue } from "@ofsdk/sql";
+import type { Database, HistoryRecord, Row, SqlValue } from "@ofsdk/sql";
 import { type Attachment, attachmentPath, validateAttachment } from "$lib/domain/attachment";
 import { type Entry, isValidOccurredAt } from "$lib/domain/entry";
 import { type Field, fieldKinds, validateFieldDefinition } from "$lib/domain/fields";

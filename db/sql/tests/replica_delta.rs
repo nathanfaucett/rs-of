@@ -285,7 +285,13 @@ async fn a_pristine_restore_enforces_the_record_policy() {
             let error = reconcile(&pristine, &peer).await.expect_err("reject");
 
             assert!(error.contains("record policy"), "{error}");
-            assert!(pristine.client().execute_sql("SELECT * FROM items", None).await.is_err());
+            assert!(
+                pristine
+                    .client()
+                    .execute_sql("SELECT * FROM items", None)
+                    .await
+                    .is_err()
+            );
         })
         .await;
 }

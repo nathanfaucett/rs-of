@@ -230,6 +230,7 @@ export class SyncClient {
             sessionId: message.sessionId,
             maxFrameBytes: Math.min(message.maxFrameBytes + OWNER_FRAME_OVERHEAD, MAX_FRAME_BYTES),
             maxSessionBytes:
+              // biome-ignore lint/complexity/useMathMinMax: `Math.min` does not accept bigint
               message.maxSessionBytes < MAX_SESSION_BYTES
                 ? message.maxSessionBytes
                 : MAX_SESSION_BYTES,

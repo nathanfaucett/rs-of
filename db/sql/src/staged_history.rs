@@ -1179,7 +1179,11 @@ mod tests {
         let other = Database::in_memory();
         for (database, body) in [(&local, "kept"), (&other, "impostor")] {
             execute(database, schema).await;
-            execute(database, &format!("INSERT INTO items VALUES ('a', '{body}')")).await;
+            execute(
+                database,
+                &format!("INSERT INTO items VALUES ('a', '{body}')"),
+            )
+            .await;
         }
         let impostor = other
             .export_history()

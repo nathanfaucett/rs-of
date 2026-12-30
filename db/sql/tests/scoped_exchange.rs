@@ -132,3 +132,31 @@ async fn scoped_exchange_validates_only_touched_rows_and_tables() {
         assert_eq!(view, (vec!["items".to_string()], 1));
     }
 }
+
+#[tokio::test]
+async fn changed_rows_of_large_and_small_tables_are_sent_in_key_order() {
+    let left = Database::in_memory();
+    let right = Database::in_memory();
+    for db in [&left, &right] {
+        create_tables(db).await;
+    }
+    // `items` is large enough to be compared by range buckets and sorts before `other`.
+    for id in 0..40 {
+        execute(
+            &left,
+            &format!("INSERT INTO items VALUES ('{id}', 'one', 'x')"),
+        )
+        .await;
+    }
+    execute(&left, "INSERT INTO other VALUES ('o')").await;
+    exchange(&left, &right).await;
+    execute(&left, "UPDATE items SET body = 'two' WHERE id = '1'").await;
+    execute(&left, "INSERT INTO other VALUES ('p')").await;
+
+    exchange(&left, &right).await;
+
+    assert_eq!(
+        execute(&right, "SELECT id FROM other ORDER BY id").await,
+        [vec![Value::from("o")], vec![Value::from("p")]]
+    );
+}

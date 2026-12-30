@@ -2625,6 +2625,11 @@ where
         }
 
         let _ = matched_tables;
+        // The receiver requires one canonical order across whole and bucketed tables.
+        local_summaries_to_send.sort_by_cached_key(|summary| {
+            let table = local_dict.name(summary.table_id);
+            (catalog_order(table), String::from(table), summary.row)
+        });
         let dict_for_summaries = local_dict.take_pending();
         let remote_summaries = if discovery.narrow_exact
             && local_summaries_to_send.is_empty()
