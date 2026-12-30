@@ -61,11 +61,13 @@ Do not duplicate route tables, method inventories, or implementation-status tabl
 | Change               | Required focused checks                                           | Broader checks when behavior or risk requires                                |
 | -------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------- |
 | Documentation only   | `git diff --check`                                                | Render or execute changed examples where practical                           |
-| Rust crate           | Focused crate tests, `cargo fmt --all -- --check`, focused Clippy | `just test` (workspace plus curated feature sets), `just crap`               |
+| Rust crate           | Focused crate tests, `cargo fmt --all -- --check`, focused Clippy | `just test` (workspace plus curated feature sets)               |
 | TypeScript package   | Filtered build, test, lint, and type check                        | `pnpm check`, `pnpm lint`, `pnpm test`, dependent package checks             |
 | Public HTTP contract | OpenAPI export, generation, and SDK builds                        | Local unified composition and owner process tests                            |
 | Browser/WASM         | Filtered WASM build and package browser tests                     | `pnpm test:browser` (package suites run in CI), supported browser matrix     |
 | Deployment/lifecycle | Focused process tests                                             | Independent Create, restart, and Device admission and platform qualification |
+
+Validate new code with tests that run it. The CI pipeline runs the CRAP check, so you do not need a local CRAP run. It fails when the score of a function rises above the last result from `main`.
 
 Do not claim a check passed unless you ran it or can link to a specific CI result. Record unrun or failed qualification explicitly.
 
@@ -82,7 +84,6 @@ Useful commands:
 just build
 just test
 just clippy
-just crap
 pnpm check
 pnpm lint
 pnpm test
