@@ -69,6 +69,10 @@ fn invalid_file_names_are_rejected() {
         assert_eq!(error.version, None, "{path}");
         assert_eq!(error.phase, MigrationPhase::Plan, "{path}");
         assert_eq!(error.source.kind, ErrorKind::Validation, "{path}");
+        assert_eq!(
+            error.source.to_string(),
+            format!("invalid migration file name: {path}")
+        );
     }
 }
 

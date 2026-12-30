@@ -1,5 +1,5 @@
 #[cfg(not(feature = "std"))]
-use alloc::vec::Vec;
+use alloc::{format, string::String, vec::Vec};
 
 use crate::{Error, ErrorKind, Migration, MigrationError, MigrationPhase};
 
@@ -30,8 +30,9 @@ impl Migration {
         let mut migrations = files
             .into_iter()
             .map(|(path, sql)| {
-                let (version, description) = parse_name(path)
-                    .ok_or_else(|| plan_error(None, "invalid migration file name"))?;
+                let (version, description) = parse_name(path).ok_or_else(|| {
+                    plan_error(None, format!("invalid migration file name: {path}"))
+                })?;
                 Ok(Self::new(version, description, sql))
             })
             .collect::<Result<Vec<_>, MigrationError>>()?;
@@ -64,7 +65,7 @@ fn parse_name(path: &str) -> Option<(u32, &str)> {
     Some((version, description))
 }
 
-fn plan_error(version: Option<u32>, message: &str) -> MigrationError {
+fn plan_error(version: Option<u32>, message: impl Into<String>) -> MigrationError {
     MigrationError {
         version,
         phase: MigrationPhase::Plan,
