@@ -1,7 +1,6 @@
 use core::convert::Infallible;
 use std::collections::BTreeMap;
 
-use engine::Kernel;
 use history::{
     HistoryRevision, RemoteDelta, SessionConfig, SyncError, SyncKey, SyncRole, SyncStateUnit,
     SyncTransport,
@@ -430,7 +429,7 @@ impl HistorySession<'_> {
 }
 
 impl HistorySession<'_> {
-    /// Delivers the rows of one snapshot that a direct replica does not have.
+    /// Delivers the rows that a direct replica does not have.
     /// # Errors
     /// Returns errors from local history, the transport, or the caller's admission check.
     pub async fn serve_replica_snapshot<T, Q, E>(
@@ -445,29 +444,24 @@ impl HistorySession<'_> {
         Q: Fn() -> Result<(), String>,
     {
         check().map_err(ReplicaError::Ended)?;
+        // IndexedDB cannot hold one snapshot across a session while the replica is written.
+        // Each discovery page reads its own snapshot, and the revision follows the export, so
+        // the initiator rejects a session that a concurrent write made inconsistent.
+        let config = SessionConfig::default();
+        let factory = history::MemorySyncStageFactory::new(config.max_session_bytes);
         macro_rules! serve {
-            ($engine:expr) => {{
-                let pinned = $engine
-                    .kernel()
-                    .read_transaction()
-                    .await
-                    .map_err(crate::error::from_engine)?;
-                let revision = history::history_revision_in_tx($engine.reconciler(), &pinned)
-                    .await
-                    .map_err(crate::error::from_engine)?;
-                history::synchronize_pull_pinned(
+            ($engine:expr) => {
+                history::synchronize_pull_with_stage_factory(
                     $engine,
-                    &pinned,
                     transport,
-                    &SessionConfig::default(),
-                    None,
+                    &config,
+                    SyncRole::Responder,
+                    &factory,
                 )
                 .await
-                .map_err(|error| ReplicaError::Peer(exchange_error(error)))?;
-                revision
-            }};
+            };
         }
-        let revision = match &self.database.backend {
+        match &self.database.backend {
             DatabaseBackend::InMemory(engine) => serve!(engine),
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             DatabaseBackend::IndexedDb(engine) => serve!(engine),
@@ -478,7 +472,9 @@ impl HistorySession<'_> {
                 ))
                 .into());
             }
-        };
+        }
+        .map_err(|error| ReplicaError::Peer(exchange_error(error)))?;
+        let revision = self.database.history_revision().await?;
         check().map_err(ReplicaError::Ended)?;
         Ok(revision)
     }

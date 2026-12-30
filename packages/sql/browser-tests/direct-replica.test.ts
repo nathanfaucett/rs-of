@@ -175,7 +175,7 @@ test("validated direct publication survives loss of its receipt and reopen", asy
     retry: ["ok", "ok"],
     resolved: true,
     count: 6,
-    pinnedCount: 1,
+    pinnedCount: 2,
     sourceRace: "ok",
     afterSourceRace: 4,
     changedStage: true,
