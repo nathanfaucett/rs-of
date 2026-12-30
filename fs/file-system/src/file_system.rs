@@ -298,7 +298,9 @@ where
     ///
     /// Returns an error for an invalid or missing path or a storage failure.
     pub async fn entry(&self, path: &str) -> Result<Entry<PeerId>, Error> {
-        self.access().await?.entry(path).await
+        let access = self.access().await?;
+        let _execution = self.owner.execution.lock().await;
+        access.entry(path).await
     }
 
     /// Checks whether the current file revision's content is stored locally without reading it.
@@ -485,7 +487,9 @@ where
     ///
     /// Returns an error for an invalid path, wrong file type, or storage failure.
     pub async fn list(&self, path: &str) -> Result<Vec<Entry<PeerId>>, Error> {
-        self.access().await?.list(path).await
+        let access = self.access().await?;
+        let _execution = self.owner.execution.lock().await;
+        access.list(path).await
     }
 
     /// Scans one page of directory entries.
@@ -499,7 +503,9 @@ where
         cursor: Option<&str>,
         limit: u32,
     ) -> Result<ScanPage<PeerId>, Error> {
-        self.access().await?.scan(path, cursor, limit).await
+        let access = self.access().await?;
+        let _execution = self.owner.execution.lock().await;
+        access.scan(path, cursor, limit).await
     }
 
     /// Deletes a file or an empty directory.

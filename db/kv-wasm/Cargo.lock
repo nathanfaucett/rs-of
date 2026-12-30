@@ -614,6 +614,7 @@ dependencies = [
  "automerge",
  "autosurgeon",
  "futures",
+ "leb128",
  "log",
  "ofdb-btree",
  "ofdb-btree-automerge",

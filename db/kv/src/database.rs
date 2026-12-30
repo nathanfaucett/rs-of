@@ -360,7 +360,7 @@ impl Database {
         let now = current_time_millis();
         match &self.storage {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            Storage::IndexedDb(store) => read_get(store, key, now).await,
+            Storage::IndexedDb(store) => Ok(retry_read(async || store.read_key(key, now).await).await?),
             #[cfg(feature = "in-memory")]
             Storage::Memory(store) => Box::pin(read_get(store, key, now)).await,
             #[cfg(feature = "redb")]
@@ -381,7 +381,7 @@ impl Database {
     pub async fn generation(&self, key: &str) -> Result<Option<Uuid>, Error> {
         Ok(match &self.storage {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            Storage::IndexedDb(store) => store.generation(key).await?,
+            Storage::IndexedDb(store) => retry_read(async || store.generation(key).await).await?,
             #[cfg(feature = "in-memory")]
             Storage::Memory(store) => Box::pin(store.generation(key)).await?,
             #[cfg(feature = "redb")]
@@ -405,7 +405,9 @@ impl Database {
         let now = current_time_millis();
         Ok(match &self.storage {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            Storage::IndexedDb(store) => store.read_page(after, limit, now).await?,
+            Storage::IndexedDb(store) => {
+                retry_read(async || store.read_page(after, limit, now).await).await?
+            }
             #[cfg(feature = "in-memory")]
             Storage::Memory(store) => Box::pin(store.read_page(after, limit, now)).await?,
             #[cfg(feature = "redb")]
@@ -428,7 +430,9 @@ impl Database {
         let now = current_time_millis();
         Ok(match &self.storage {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            Storage::IndexedDb(store) => store.read_range_page(lower, upper, limit, now).await?,
+            Storage::IndexedDb(store) => {
+                retry_read(async || store.read_range_page(lower, upper, limit, now).await).await?
+            }
             #[cfg(feature = "in-memory")]
             Storage::Memory(store) => {
                 Box::pin(store.read_range_page(lower, upper, limit, now)).await?
@@ -488,7 +492,14 @@ impl Database {
         let now = current_time_millis();
         match &self.storage {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            Storage::IndexedDb(store) => read_scan(store, start, end, now).await,
+            Storage::IndexedDb(store) => Ok(retry_read(async || {
+                store
+                    .read_snapshot()
+                    .await?
+                    .scan(start.to_owned()..end.to_owned(), now)
+                    .await
+            })
+            .await?),
             #[cfg(feature = "in-memory")]
             Storage::Memory(store) => Box::pin(read_scan(store, start, end, now)).await,
             #[cfg(feature = "redb")]
@@ -509,7 +520,10 @@ impl Database {
         let now = current_time_millis();
         match &self.storage {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            Storage::IndexedDb(store) => read_prefix(store, prefix, now).await,
+            Storage::IndexedDb(store) => Ok(retry_read(async || {
+                store.read_snapshot().await?.scan_prefix(prefix, now).await
+            })
+            .await?),
             #[cfg(feature = "in-memory")]
             Storage::Memory(store) => Box::pin(read_prefix(store, prefix, now)).await,
             #[cfg(feature = "redb")]
@@ -527,7 +541,10 @@ impl Database {
         let now = current_time_millis();
         match &self.storage {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            Storage::IndexedDb(store) => read_all(store, now).await,
+            Storage::IndexedDb(store) => Ok(retry_read(async || {
+                store.read_snapshot().await?.scan_all(now).await
+            })
+            .await?),
             #[cfg(feature = "in-memory")]
             Storage::Memory(store) => Box::pin(read_all(store, now)).await,
             #[cfg(feature = "redb")]
@@ -719,6 +736,20 @@ impl Database {
             }
         }
     }
+}
+
+/// Repeats a read whose IndexedDB snapshot a concurrent commit invalidated. Any commit
+/// in the database does so, also one for another key.
+#[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+async fn retry_read<T>(read: impl AsyncFn() -> btree::BTreeResult<T>) -> btree::BTreeResult<T> {
+    const ATTEMPTS: usize = 32;
+    for _ in 1..ATTEMPTS {
+        match read().await {
+            Err(btree::BTreeError::Conflict) => {}
+            result => return result,
+        }
+    }
+    read().await
 }
 
 async fn read_get<B: BTree<Vec<u8>, Vec<u8>>>(

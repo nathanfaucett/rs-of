@@ -256,3 +256,29 @@ for (const source of ["tab", "worker"] as const) {
     expect(result).toEqual({ value: true, woke: true, key: null });
   });
 }
+
+test("KV reads complete while other writes commit", async ({ page }, testInfo) => {
+  const result = await page.evaluate(async (entry) => {
+    const { Database } = (await import(entry)) as typeof import("../src/index.js");
+    const database = await Database.open("kv-concurrent-reads");
+    const client = database.client();
+    try {
+      for (let index = 0; index < 64; index++) await client.set(`row/${index}`, index);
+      const sizes: number[] = [];
+      for (let round = 0; round < 20; round++) {
+        const [rows, row] = await Promise.all([
+          client.scanAll(),
+          client.get("row/7"),
+          client.set("other", round),
+        ]);
+        sizes.push(rows.filter(({ key }) => key.startsWith("row/")).length);
+        if (row !== 7) throw new Error(`read ${String(row)}`);
+      }
+      return sizes;
+    } finally {
+      client.close();
+      database.close();
+    }
+  }, testInfo.project.metadata.entry);
+  expect(result).toEqual(Array(20).fill(64));
+});
