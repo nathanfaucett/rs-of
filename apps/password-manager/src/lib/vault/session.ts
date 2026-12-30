@@ -1,3 +1,4 @@
+import { invalidateAutofill, refreshAutofill } from "./storage/mobile";
 import {
   exportIdentityResumeKey,
   IdentityPasswordError,
@@ -170,8 +171,10 @@ export class VaultSession {
     return (await readUserIdentity(LOCAL_IDENTITY_SUBJECT)) ? [LOCAL_IDENTITY_SUBJECT] : [];
   }
 
-  setAccountScope(scope?: string) {
+  async setAccountScope(scope?: string) {
+    const changed = this.accountScope !== scope;
     this.accountScope = scope;
+    if (changed) await invalidateAutofill();
   }
 
   async setupMasterPassword(password: string, request: string = this.generation) {
@@ -430,6 +433,8 @@ export class VaultSession {
         })
       );
       guard();
+      await invalidateAutofill();
+      guard();
       // Commit the profile anchor last so a retry can finish with the same two passwords.
       try {
         for (const change of changes) await change?.(guard);
@@ -447,6 +452,7 @@ export class VaultSession {
         guard();
       } else {
         profile.password = newPassword;
+        if (this.unlocked) await refreshAutofill(this.unlocked.handle, newPassword);
       }
       profile.conflictingAccounts.clear();
       return this.activationStatus();
@@ -467,6 +473,7 @@ export class VaultSession {
       this.requireProfile();
       beforeActivate?.();
       this.activate(handle);
+      await refreshAutofill(handle, this.profile?.password);
       activated = true;
     } finally {
       if (!activated) await handle.close();
@@ -566,6 +573,7 @@ export class VaultSession {
     const { unlocked } = this;
     if (unlocked !== null && unlocked.identity.databaseName === databaseName) {
       unlocked.handle.invalidateItemsCache();
+      void refreshAutofill(unlocked.handle, this.profile?.password).catch(() => {});
     }
     for (const listener of this.commitListeners) listener();
   }

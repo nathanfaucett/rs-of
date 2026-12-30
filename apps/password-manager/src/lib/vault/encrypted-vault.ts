@@ -1,3 +1,4 @@
+import { invalidateAutofill } from "./storage/mobile";
 import type { RowParser } from "@ofsdk/sql";
 import * as v from "valibot";
 import { changeUserIdentityPassword, openUserIdentity, type UserIdentity } from "../user-identity";
@@ -215,7 +216,7 @@ export class VaultHandle implements VaultHandleLike {
 
   private async write(generation: number, action: () => Promise<void>): Promise<void> {
     this.assertUnlocked(generation);
-    const pending = Promise.resolve().then(() => {
+    const pending = invalidateAutofill().then(() => {
       this.assertUnlocked(generation);
       return action();
     });

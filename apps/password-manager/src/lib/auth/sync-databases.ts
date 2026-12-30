@@ -1,3 +1,4 @@
+import { invalidateAutofill } from "$lib/vault/storage/mobile";
 import {
   USER_IDENTITY_SCHEMA,
   userIdentityDatabaseName,
@@ -48,6 +49,7 @@ export async function openSyncDatabase(name: string) {
       records: vaultHistoryRecords,
       async validate(stage: typeof database) {
         await validateVaultDatabase(stage);
+        await invalidateAutofill();
         const id = await readVaultId(stage);
         expected ??= await readVaultId(database);
         if (!id || (expected && id !== expected)) {
@@ -67,6 +69,7 @@ async function validateIdentityDatabase(
   if (!(await database.isSchemaInitialized(USER_IDENTITY_SCHEMA))) {
     throw new Error("This database is not a Password Manager User identity.");
   }
+  await invalidateAutofill();
 }
 
 async function readVaultId(database: Awaited<ReturnType<typeof openVaultDatabase>>) {

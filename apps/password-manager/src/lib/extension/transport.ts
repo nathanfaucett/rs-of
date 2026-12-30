@@ -23,7 +23,7 @@ export interface VaultTransport {
   status(): VaultSessionStatus;
   refreshVaults(): Promise<VaultIdentity[]>;
   refreshStatus(): Promise<VaultSessionStatus>;
-  setAccountScope?(scope?: string): void;
+  setAccountScope?(scope?: string): Promise<void>;
   setupMasterPassword(password: string): Promise<VaultSessionStatus>;
   unlockProfile(password: string): Promise<VaultSessionStatus>;
   createVault(name: string): Promise<VaultSessionStatus>;
