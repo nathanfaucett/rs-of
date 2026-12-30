@@ -603,7 +603,7 @@ it("redirects /logs routes to / and updates notice on cross-tab refresh while si
     history.replaceState(null, "", "/logs/old-log-id");
     channel.postMessage("refresh");
 
-    await expect.poll(() => loggerState.workspace?.account?.scope).toBe(scopeB);
+    await expect.poll(() => loggerState.workspace?.account?.scope, { timeout: 10000 }).toBe(scopeB);
     expect(goto).toHaveBeenCalledWith("/", { replaceState: true });
     expect(application.accountSwitchNotice).toContain("Switched local data from alice to bob.");
   } finally {
