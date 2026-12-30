@@ -2,13 +2,13 @@
 
 Use these packages to build apps from this checkout. Follow [Development](../README.md#development) for tools, install, and preparation.
 
-| Need | Entry point |
-| --- | --- |
-| Local data | [SQL](sql/README.md), [KV](kv/README.md), [File System](file-system/README.md) |
-| Signed-in sync | [Application SDK](sdk/README.md), [Storage client](storage-client/README.md), [Storage SQL transport](storage-sync-client/README.md), [Storage collections](storage-db-collection/README.md) |
-| Identity and administration | [OIDC](oidc-client/README.md), [IdP](idp-client/README.md), [Management](management-client/README.md), [Device](device-client/README.md) |
-| Peer transport | [Signaling](signaling-client/README.md), [Browser networking](net/README.md) |
-| App integration | [UI](ui/README.md), [Svelte utilities](svelte-headless/README.md), [Native fetch](native-fetch/README.md) |
+| Need                        | Entry point                                                                                                                                                                                  |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local data                  | [SQL](sql/README.md), [KV](kv/README.md), [File System](file-system/README.md)                                                                                                               |
+| Signed-in sync              | [Application SDK](sdk/README.md), [Storage client](storage-client/README.md), [Storage SQL transport](storage-sync-client/README.md), [Storage collections](storage-db-collection/README.md) |
+| Identity and administration | [OIDC](oidc-client/README.md), [IdP](idp-client/README.md), [Management](management-client/README.md), [Device](device-client/README.md)                                                     |
+| Peer transport              | [Signaling](signaling-client/README.md), [Browser networking](net/README.md)                                                                                                                 |
+| App integration             | [UI](ui/README.md), [Svelte utilities](svelte-headless/README.md), [Native fetch](native-fetch/README.md)                                                                                    |
 
 Follow the [SQL example](sql/example/README.md) to try browser persistence. The [persistence guide](../docs/persistence-sync.md) helps you choose a sync interface.
 

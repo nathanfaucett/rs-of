@@ -45,15 +45,15 @@ GitHub Actions records current and historical check results.
 
 ## Repository map
 
-| Start here | Use it for |
-| --- | --- |
-| [Management](apps/management/README.md), [Password Manager](apps/password-manager/README.md), [Logger](apps/logger/README.md) | Application workflows |
-| [Services](services/README.md) and [OpenAPI](openapi/) | Service owners and HTTP contracts |
-| [Databases](db/README.md), [File System](fs/README.md), [Networking](net/README.md) | Rust interfaces |
-| [TypeScript packages](packages/README.md) and [persistence synchronization](docs/persistence-sync.md) | Application integration |
-| [Configuration](config/README.md) and [container deployment](docs/deployment.md) | Node and service operation |
-| [System tests](tests/system/README.md) and [Contributing](CONTRIBUTING.md) | Local checks and validation |
-| [Goal](docs/goal.md), [target architecture](docs/architecture.md), and [glossaries](GLOSSARY-MAP.md) | Product scope and ownership |
+| Start here                                                                                                                    | Use it for                        |
+| ----------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| [Management](apps/management/README.md), [Password Manager](apps/password-manager/README.md), [Logger](apps/logger/README.md) | Application workflows             |
+| [Services](services/README.md) and [OpenAPI](openapi/)                                                                        | Service owners and HTTP contracts |
+| [Databases](db/README.md), [File System](fs/README.md), [Networking](net/README.md)                                           | Rust interfaces                   |
+| [TypeScript packages](packages/README.md) and [persistence synchronization](docs/persistence-sync.md)                         | Application integration           |
+| [Configuration](config/README.md) and [container deployment](docs/deployment.md)                                              | Node and service operation        |
+| [System tests](tests/system/README.md) and [Contributing](CONTRIBUTING.md)                                                    | Local checks and validation       |
+| [Goal](docs/goal.md), [target architecture](docs/architecture.md), and [glossaries](GLOSSARY-MAP.md)                          | Product scope and ownership       |
 
 The [signaling server](services/signaling-server/README.md) supplies Room presence for [direct browser sync](packages/sdk/direct-peer-transport.md). It can run alone or [in Unified](services/unified-server/README.md#peer-signaling).
 

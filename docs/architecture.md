@@ -84,11 +84,11 @@ Applications own their local data handles, data format, application validation, 
 
 The architecture supports these synchronization paths.
 
-| Path | Authorization and transport |
-| --- | --- |
-| Signed-in browser sync | The User signs in with OIDC. The SDK obtains scoped Storage access. Password Manager attaches a vault after the User links it to the account. |
-| Direct browser sync | The application supplies a sync scope and mutual peer approval. Signaling introduces the peers, then the SDK opens a WebRTC transport. |
-| Native Device replication | The Storage runtime admits approved Installation Devices with exact Selections and exchanges Resource history over native transports. |
+| Path                      | Authorization and transport                                                                                                                   |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| Signed-in browser sync    | The User signs in with OIDC. The SDK obtains scoped Storage access. Password Manager attaches a vault after the User links it to the account. |
+| Direct browser sync       | The application supplies a sync scope and mutual peer approval. Signaling introduces the peers, then the SDK opens a WebRTC transport.        |
+| Native Device replication | The Storage runtime admits approved Installation Devices with exact Selections and exchanges Resource history over native transports.         |
 
 For signed-in browser SQL, the SQL WASM facade owns reconciliation, staged validation, guarded publication, and recovery of uncertain publications. `ApplicationSdk` schedules exchanges on browser wakeups and local commits. Its Storage adapter uses a known Resource ID or resolves a creation key in the verified User/Application namespace, obtains scoped authorization, and supplies framed WebSocket connections and publication receipts. SQL does not acquire credentials or interpret Resource authorization. Password Manager owns vault encryption, validation, and consent; it does not pass passwords or decrypted records to the SDK.
 

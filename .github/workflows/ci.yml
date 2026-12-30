@@ -151,6 +151,9 @@ jobs:
       - name: Check TypeScript, Svelte, Biome, and formatting
         run: pnpm check && pnpm lint
 
+      - name: Check documentation
+        run: pnpm check:docs
+
   apps:
     name: Apps
     runs-on: ubuntu-latest

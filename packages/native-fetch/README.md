@@ -128,14 +128,14 @@ Both sides can override the channel name via `channelName` in `NativeFetchInit` 
 
 ### Native request
 
-| Field         | Type                     | Description                                                           |
-| ------------- | ------------------------ | --------------------------------------------------------------------- |
+| Field         | Type                     | Description                                                |
+| ------------- | ------------------------ | ---------------------------------------------------------- |
 | `url`         | `string`                 | Absolute request URL, before mapping to the native handler |
-| `headers`     | `Record<string, string>` | Request headers                                                       |
-| `method`      | `string`                 | HTTP method (default `GET`)                                           |
-| `body`        | `string \| null`         | Request body as UTF-8 text, or `null`                                 |
-| `state`       | `string`                 | Opaque correlation token; must be echoed in the response              |
-| `callbackUrl` | `string`                 | Absolute HTTPS (or HTTP dev) URL for the callback page                |
+| `headers`     | `Record<string, string>` | Request headers                                            |
+| `method`      | `string`                 | HTTP method (default `GET`)                                |
+| `body`        | `string \| null`         | Request body as UTF-8 text, or `null`                      |
+| `state`       | `string`                 | Opaque correlation token; must be echoed in the response   |
+| `callbackUrl` | `string`                 | Absolute HTTPS (or HTTP dev) URL for the callback page     |
 
 ### Native response
 
@@ -271,7 +271,7 @@ These helpers work in Node and are suitable for unit tests or native-side toolin
 
 | Export                           | Environment | Role                                                  |
 | -------------------------------- | ----------- | ----------------------------------------------------- |
-| `createNativeFetch`              | Browser     | Create a fetch function for the native URL           |
+| `createNativeFetch`              | Browser     | Create a fetch function for the native URL            |
 | `handleNativeFetchCallback`      | Browser     | Callback page → `BroadcastChannel`                    |
 | `handleNativeCallbackRequest`    | Any         | Build callback URL from request JSON                  |
 | `handleNativeCallbackRequestUrl` | Any         | Parse deep link, then build callback URL              |

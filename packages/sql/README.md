@@ -50,7 +50,7 @@ a build: retain its checksum. No database format migration is provided.
 
 ## Public interface
 
-```ts
+```text
 Database.open(name: string): Promise<Database>
 Database.inMemory(): Promise<Database>
 database.client(): Client

@@ -11,9 +11,7 @@ Build from the repository root with `pnpm --filter @ofsdk/idp-client build`. Sta
 ```ts
 import { Configuration, DefaultApi } from "@ofsdk/idp-client";
 
-const api = new DefaultApi(
-  new Configuration({ basePath: "https://unified.localhost:1355/idp" })
-);
+const api = new DefaultApi(new Configuration({ basePath: "https://unified.localhost:1355/idp" }));
 const health = await api.healthRaw();
 console.log(health.raw.status); // 200 when the service is healthy
 ```
