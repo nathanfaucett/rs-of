@@ -1,6 +1,6 @@
 <script lang="ts">
 import { Eye, EyeOff, Vault, WandSparkles } from "@lucide/svelte";
-import { Alert, Button, buttonVariants, Card, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
+import { Alert, Button, buttonVariants, Card, FormField, focusFirstInvalid, Input, Page, PageHeader } from "@ofsdk/ui";
 import { isRedirect } from "@sveltejs/kit";
 import { onMount } from "svelte";
 import { resolve } from "$app/paths";
@@ -14,6 +14,7 @@ import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 import type { VaultIdentity } from "$lib/vault/vault";
 
 let password = $state("");
+let mismatch = $state(false);
 let confirmation = $state("");
 let showPassword = $state(false);
 let showConfirmation = $state(false);
@@ -71,9 +72,14 @@ async function run(action: () => Promise<void>, failure: string) {
     }
 }
 
-function submitPassword(setup: boolean) {
+function submitPassword(setup: boolean, form: HTMLFormElement) {
+    mismatch = setup && password !== confirmation;
+    if (mismatch) {
+        error = "";
+        void focusFirstInvalid(form);
+        return;
+    }
     void run(async () => {
-        if (setup && password !== confirmation) throw new Error("The passwords do not match.");
         if (setup) await vaultStateModule.setupMasterPassword(password);
         else await vaultStateModule.unlockProfile(password);
         password = confirmation = "";
@@ -108,14 +114,14 @@ function generateMasterPassword() {
 <svelte:head><title>{title === "Password Manager" ? title : `${title} | Password Manager`}</title></svelte:head>
 
 {#snippet passwordInput(id: string, label: string, setup: boolean, confirm: boolean)}
-    <FormField {id} {label} description={setup && !confirm ? `Use at least ${MINIMUM_MASTER_PASSWORD_LENGTH} characters.` : undefined} required>
+    <FormField {id} {label} issues={confirm && mismatch ? [{ message: "The passwords do not match." }] : []} description={setup && !confirm ? `Use at least ${MINIMUM_MASTER_PASSWORD_LENGTH} characters.` : undefined} required>
         {#snippet children(control)}
             {@const visible = confirm ? showConfirmation : showPassword}
             <div class="flex gap-2">
                 {#if confirm}
                     <Input {...control} bind:value={confirmation} type={visible ? "text" : "password"} autocomplete="new-password" disabled={busy} class="flex-1" />
                 {:else}
-                    <Input {...control} {@attach (element) => element.focus()} bind:value={password} type={visible ? "text" : "password"} autocomplete={setup ? "new-password" : "current-password"} disabled={busy} class="flex-1" />
+                    <Input {...control} {@attach (element) => element.focus()} bind:value={password} minlength={setup ? MINIMUM_MASTER_PASSWORD_LENGTH : undefined} type={visible ? "text" : "password"} autocomplete={setup ? "new-password" : "current-password"} disabled={busy} class="flex-1" />
                 {/if}
                 <Button
                     variant="ghost" size="md" class="self-end" type="button" disabled={busy}
@@ -129,7 +135,8 @@ function generateMasterPassword() {
     </FormField>
 {/snippet}
 
-<main class="min-h-0 grow overflow-auto px-2 py-6 sm:py-10">
+<a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-card focus:p-3">Skip to content</a>
+<main id="main-content" tabindex="-1" class="min-h-0 grow overflow-auto px-2 py-6 sm:py-10">
     <Page width="narrow">
         {#if view.status === "loading"}
             <p role="status">Loading…</p>
@@ -162,7 +169,7 @@ function generateMasterPassword() {
             {#if (view.status === "setup" && !setupPending) || view.status === "locked"}
                 {@const setup = view.status === "setup"}
                 <Card>
-                    <form class="flex flex-col gap-4" onsubmit={(event) => { event.preventDefault(); submitPassword(setup); }}>
+                    <form class="flex flex-col gap-4" oninput={() => mismatch = false} onsubmit={(event) => { event.preventDefault(); submitPassword(setup, event.currentTarget); }}>
                         {@render passwordInput("password", "Master password", setup, false)}
                         {#if setup}
                             {@render passwordInput("confirm", "Confirm master password", true, true)}

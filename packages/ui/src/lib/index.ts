@@ -48,6 +48,7 @@ export {
   fieldLabelVariants,
   fieldVariants,
 } from "./field-variants";
+export { focusFirstInvalid } from "./focus-invalid";
 export type { InputProps } from "./Input.svelte";
 export { default as Input } from "./Input.svelte";
 export {

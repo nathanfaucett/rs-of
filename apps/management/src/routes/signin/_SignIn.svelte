@@ -17,7 +17,7 @@
 
 <script lang="ts">
     import { createForm } from "@aicacia/svelte-forms";
-    import { Button, FormField, Input } from "@ofsdk/ui";
+    import { Button, FormField, focusFirstInvalid, Input } from "@ofsdk/ui";
 
     import { isTauri } from "@tauri-apps/api/core";
     import { afterSigninRedirect } from "$lib/common/state/afterSigninRedirect.svelte";
@@ -39,10 +39,12 @@
 
     async function onSubmit(e: SubmitEvent) {
         e.preventDefault();
+        const element = e.currentTarget;
 
         const [_input, output, error] = await form.validate();
 
         if (error) {
+            if (element instanceof HTMLFormElement) await focusFirstInvalid(element);
             return;
         }
         try {

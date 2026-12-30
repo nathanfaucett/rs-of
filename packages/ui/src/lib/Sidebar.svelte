@@ -96,7 +96,7 @@
 {#snippet destination(item: SidebarItem, mobile: boolean)}
     {@const iconOnly = !mobile && collapsed}
     {@const control = cn(
-        "flex min-w-0 items-center rounded-lg font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+        "flex min-w-0 items-center rounded-lg font-medium motion-safe:transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
         mobile ? "min-h-12 flex-col justify-center gap-1 px-3 text-xs" : "min-h-10 gap-3 px-3 text-sm",
         iconOnly && "justify-center",
         item.active ? "bg-primary/10 text-primary" : "text-muted-foreground hover:bg-accent hover:text-foreground",
@@ -152,7 +152,7 @@
 >
     <aside
         class={cn(
-            "hidden shrink-0 flex-col border-r border-border bg-card transition-[width]",
+            "hidden shrink-0 flex-col border-r border-border bg-card motion-safe:transition-[width]",
             breakpoint === "lg" ? "lg:flex" : "md:flex",
             rails,
         )}
@@ -161,7 +161,7 @@
             class={cn(
                 "flex flex-col gap-3",
                 collapsed ? "items-center p-3" : "p-4",
-                collapsed && "[&_[data-rail-text]]:hidden",
+                collapsed && "[&_[data-rail-text]]:sr-only",
             )}
         >
             {@render brand()}
@@ -169,7 +169,7 @@
                 <div
                     class={cn(
                         "w-full",
-                        collapsed && "[&_[data-rail-text]]:hidden",
+                        collapsed && "[&_[data-rail-text]]:sr-only",
                     )}
                 >
                     {@render railActions()}
@@ -196,7 +196,7 @@
                 <div
                     class={cn(
                         "border-t border-border",
-                        collapsed && "[&_[data-rail-text]]:hidden",
+                        collapsed && "[&_[data-rail-text]]:sr-only",
                     )}
                 >
                     {@render footer()}
@@ -206,7 +206,7 @@
                 <button
                     type="button"
                     class={cn(
-                        "group relative flex min-h-10 px-3 w-full items-center rounded-lg text-sm font-medium text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+                        "group relative flex min-h-10 px-3 w-full items-center rounded-lg text-sm font-medium text-muted-foreground motion-safe:transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
                         collapsed ? "justify-center" : "gap-3",
                     )}
                     aria-expanded={!collapsed}
@@ -248,7 +248,7 @@
         <main
             id="main-content"
             tabindex="-1"
-            class={cn("min-h-0 flex-1 overflow-y-auto", mainClass)}
+            class={cn("min-h-0 flex-1 overflow-y-auto focus-visible:-outline-offset-2", mainClass)}
         >
             {@render children()}
         </main>
