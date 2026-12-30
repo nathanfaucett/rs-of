@@ -19,6 +19,7 @@ vi.mock("./oidc.svelte", () => ({ clearOidcSession: host.clear }));
 const { readNativeSetupCode, resetDevice } = await import("./setupClient.svelte");
 beforeEach(() => {
   vi.clearAllMocks();
+  vi.stubEnv("TAURI_MANAGEMENT", "1");
   host.native = true;
   host.remote = false;
   host.selected = "https://node.test/idp";
@@ -75,4 +76,14 @@ it("uses protected stopped-owner reset only for bundled selection", async () => 
   await expect(resetDevice()).rejects.toThrow(/protected/);
   expect(host.invoke).not.toHaveBeenCalled();
   expect(host.clear).not.toHaveBeenCalled();
+});
+
+it("does not request native capabilities from another app's WebView", async () => {
+  vi.stubEnv("TAURI_MANAGEMENT", "");
+  try {
+    await expect(readNativeSetupCode("https://node.test/idp", "idp")).rejects.toThrow();
+    expect(host.invoke).not.toHaveBeenCalled();
+  } finally {
+    vi.unstubAllEnvs();
+  }
 });
