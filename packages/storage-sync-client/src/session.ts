@@ -11,8 +11,11 @@ export interface SyncSession {
   close(): void;
 }
 export interface FirstUploadSession extends SyncSession {
-  /** Wait for Storage publication after the SQL owner exchange succeeds. */
-  waitForPublish(): Promise<void>;
+  /**
+   * Wait for Storage publication after the SQL owner exchange succeeds. Resolves with the
+   * change watermark when this publication alone advanced it.
+   */
+  waitForPublish(): Promise<string | undefined>;
 }
 
 export interface RevisionedPullSession extends SyncSession {
@@ -20,7 +23,7 @@ export interface RevisionedPullSession extends SyncSession {
 }
 export interface ComparePublishSession extends SyncSession {
   /** Resolves only for the exact committed operation, not on SQL completion. */
-  waitForPublish(): Promise<void>;
+  waitForPublish(): Promise<string | undefined>;
 }
 
 type Control = Extract<
@@ -186,6 +189,7 @@ export function createSession(
         (data.type !== "published" && data.type !== "compare-published")
       )
         return unexpected("Expected a publish receipt");
+      return data.watermark;
     },
     async waitForSnapshotRevision() {
       if (intent !== 9) return unexpected("Not a revisioned Pull session");

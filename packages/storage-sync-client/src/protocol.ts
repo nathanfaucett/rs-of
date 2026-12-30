@@ -26,8 +26,11 @@ export function publicationBytes(publication: HistoryPublication): Uint8Array {
 
 export const MAX_FRAME_BYTES = 1024 * 1024 + 8;
 export const MAX_SESSION_BYTES = 64n * 1024n * 1024n;
-// Postcard tag for the SQL v9 owner protocol in the Storage v1 envelope.
+// Postcard tag for the SQL v10 owner protocol in the Storage sync envelope.
 const SQL_OWNER_PROTOCOL = 0;
+const PROTOCOL_VERSION = 2;
+// Operation UUID, expected revision, and candidate revision.
+const PUBLICATION_BYTES = 81;
 const directions: SyncDirection[] = ["Push", "Pull", "Bidirectional"];
 
 function uint(value: bigint): number[] {
@@ -65,7 +68,7 @@ function store(identity: StoreIdentity): number[] {
   ];
 }
 export function hello(identity: StoreIdentity): Uint8Array {
-  return Uint8Array.from([0, 1, 0, ...store(identity), 1, SQL_OWNER_PROTOCOL]);
+  return Uint8Array.from([0, PROTOCOL_VERSION, 0, ...store(identity), 1, SQL_OWNER_PROTOCOL]);
 }
 export function attach(
   identity: StoreIdentity,
@@ -175,6 +178,17 @@ class Reader {
     this.offset += length;
     return value;
   }
+  bytesOf(length: number): Uint8Array {
+    if (this.offset + length > this.bytes.length) throw new Error("Truncated sync message");
+    const value = this.bytes.slice(this.offset, this.offset + length);
+    this.offset += length;
+    return value;
+  }
+  optionalString(): string | undefined {
+    const present = this.byte();
+    if (present > 1) throw new Error("Invalid optional sync value");
+    return present ? new TextDecoder("utf-8", { fatal: true }).decode(this.vector()) : undefined;
+  }
   done() {
     if (this.offset !== this.bytes.length) throw new Error("Trailing sync message bytes");
   }
@@ -211,7 +225,7 @@ export function response(payload: Uint8Array) {
     return { type: "owner" as const, data };
   }
   if (tag === 4) {
-    const reason = Number(reader.uint(6n));
+    const reason = Number(reader.uint(7n));
     if (reason === 3) reader.vector();
     reader.done();
     return { type: "abort" as const, reason };
@@ -221,13 +235,18 @@ export function response(payload: Uint8Array) {
     return { type: tag === 5 ? ("ping" as const) : ("pong" as const) };
   }
   if (tag === 8) {
+    const watermark = reader.optionalString();
     reader.done();
-    return { type: "published" as const };
+    return { type: "published" as const, watermark };
   }
   if (tag === 10 && payload.length === 33)
     return { type: "snapshot" as const, revision: payload.slice(1) };
-  if (tag === 12 && payload.length === 82)
-    return { type: "compare-published" as const, publication: payload.slice(1) };
+  if (tag === 12 && payload.length >= 82) {
+    const publication = reader.bytesOf(PUBLICATION_BYTES);
+    const watermark = reader.optionalString();
+    reader.done();
+    return { type: "compare-published" as const, publication, watermark };
+  }
   if (tag === 14 || tag === 16) {
     const published = reader.byte();
     reader.done();
