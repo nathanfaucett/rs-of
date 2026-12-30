@@ -1,17 +1,18 @@
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
+import { isManagementHost } from "$lib/common/util/managementHost";
 import { getIdpApiUrl, usesRemoteApis } from "./idpClient.svelte";
 import { clearOidcSession } from "./oidc.svelte";
 import { type SetupOwner, setupBase } from "./setupApi";
 
 export { usesRemoteApis } from "./idpClient.svelte";
 export async function resetDevice(): Promise<void> {
-  if (!isTauri() || usesRemoteApis())
+  if (!isManagementHost() || usesRemoteApis())
     throw new Error("Reset requires protected local owner management");
   clearOidcSession();
   await invoke("reset_device");
 }
 export async function readNativeSetupCode(base: string, owner: SetupOwner): Promise<string | null> {
-  if (!isTauri() || usesRemoteApis())
+  if (!isManagementHost() || usesRemoteApis())
     throw new Error("Native capability retrieval requires the selected bundled owner");
   const origin = setupBase(await invoke<string>("get_localhost_server_base_url"));
   const expected = `${origin}/${owner}`;

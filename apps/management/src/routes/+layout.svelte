@@ -7,18 +7,17 @@
     import Settings from "@lucide/svelte/icons/settings";
     import { getTheme } from "@ofsdk/svelte-headless";
     import { Notifications } from "@ofsdk/ui";
-    import { isTauri } from "@tauri-apps/api/core";
     import { onMount } from "svelte";
     import { resolve } from "$app/paths";
     import { page } from "$app/state";
     import type { RouteId } from "$app/types";
     import favicon from "$lib/assets/favicon.svg";
-
     import SettingsDialog from "$lib/common/components/SettingsDialog.svelte";
     import { createdClients } from "$lib/common/state/createdClients.svelte";
     import { notifications } from "$lib/common/state/notifications.svelte";
     import { settingsDialog } from "$lib/common/state/settingsDialog.svelte";
     import { handleDeepLink } from "$lib/common/util/handleDeepLink";
+    import { isManagementHost } from "$lib/common/util/managementHost";
     import type { LayoutProps } from "./$types";
 
     const routeTitles: Partial<Record<RouteId, string>> = {
@@ -71,7 +70,7 @@
     });
 
     onMount(() => {
-        if (!isTauri()) {
+        if (!isManagementHost()) {
             return;
         }
 

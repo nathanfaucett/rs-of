@@ -15,11 +15,11 @@
         ClientRegistration,
     } from "@ofsdk/idp-client";
     import type { OidcUserInfo } from "@ofsdk/oidc-client";
-    import { isTauri } from "@tauri-apps/api/core";
     import { onMount } from "svelte";
     import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { idpApi } from "$lib/common/state/idpClient.svelte";
+    import { isManagementHost } from "$lib/common/util/managementHost";
     import { m } from "$lib/paraglide/messages";
     import AuthorizeClient from "./_AuthorizeClient.svelte";
     import {
@@ -85,7 +85,7 @@
             ...authorizationRequest,
             clientId,
         });
-        if (isTauri()) await goto(resolve("/"));
+        if (isManagementHost()) await goto(resolve("/"));
     }
 
     async function onAllow() {

@@ -7,7 +7,7 @@ import {
   OwnerSetupStatusFromJSON,
   ResponseError,
 } from "@ofsdk/idp-client";
-import { isTauri } from "@tauri-apps/api/core";
+import { isManagementHost } from "$lib/common/util/managementHost";
 export class SetupEvidenceError extends Error {}
 export class SetupPrerequisiteError extends Error {}
 export type SetupOwner = "idp" | "device" | "storage";
@@ -56,7 +56,8 @@ export function requireCurrentSetupUiOrigin(): void {
     location?.origin === "null" && location.protocol === "tauri:" && location.host === "localhost"
       ? "tauri://localhost"
       : (location?.origin ?? "");
-  if (isTauri() && ["tauri://localhost", "http://tauri.localhost"].includes(origin)) return;
+  if (isManagementHost() && ["tauri://localhost", "http://tauri.localhost"].includes(origin))
+    return;
   requireSetupUiOrigin(origin);
 }
 

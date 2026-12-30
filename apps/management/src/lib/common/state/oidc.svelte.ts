@@ -1,8 +1,8 @@
 import { OidcClient } from "@ofsdk/oidc-client";
-import { isTauri } from "@tauri-apps/api/core";
 import { browser } from "$app/environment";
 import { env } from "$env/dynamic/public";
 import icon256x256Png from "$lib/assets/icon256x256.png";
+import { isManagementHost } from "$lib/common/util/managementHost";
 import { createdClients } from "./createdClients.svelte";
 import { getIdpApiUrl } from "./idpClient.svelte";
 import { type OnboardingObservation, observeOnboarding } from "./onboarding";
@@ -61,7 +61,7 @@ const oidcClient = $derived.by(() => {
     },
     fetch,
     disableNativeRequests: true,
-    storage: isTauri() ? "memory" : "local",
+    storage: isManagementHost() ? "memory" : "local",
   });
 });
 
@@ -89,7 +89,7 @@ export function clearOidcSession(): void {
   createdClients.clear();
   storedClient?.clearStoredTokenResponse();
   webLogin = undefined;
-  if (isTauri()) {
+  if (isManagementHost()) {
     if (typeof window === "undefined") return;
     const storage = window.localStorage;
     for (let index = storage.length - 1; index >= 0; index--) {

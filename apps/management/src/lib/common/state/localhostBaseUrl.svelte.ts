@@ -5,7 +5,8 @@ import {
   Configuration as SetupConfiguration,
 } from "@ofsdk/idp-client";
 import { createStorage } from "@ofsdk/svelte-headless";
-import { invoke, isTauri } from "@tauri-apps/api/core";
+import { invoke } from "@tauri-apps/api/core";
+import { isManagementHost } from "$lib/common/util/managementHost";
 
 const localhostBaseUrl = createStorage<string | null>("localhost-base-url", null);
 let baseUrlLoadPromise: Promise<string | null> | null = null;
@@ -43,7 +44,7 @@ export function getLocalhostBaseUrlCached(): string | null {
 }
 
 export async function loadLocalhostBaseUrl(fetchApi: typeof fetch = fetch): Promise<string | null> {
-  if (!isTauri()) {
+  if (!isManagementHost()) {
     return null;
   }
 

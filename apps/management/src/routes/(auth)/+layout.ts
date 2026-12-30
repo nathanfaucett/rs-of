@@ -1,6 +1,5 @@
 import { FetchError, ResponseError, type UserInfo } from "@ofsdk/idp-client";
 import { error, redirect } from "@sveltejs/kit";
-import { isTauri } from "@tauri-apps/api/core";
 import { resolve } from "$app/paths";
 import { afterSigninRedirect } from "$lib/common/state/afterSigninRedirect.svelte";
 import { ensureTauriDeviceApiUrl } from "$lib/common/state/deviceClient.svelte";
@@ -19,6 +18,7 @@ import {
 } from "$lib/common/state/oidc.svelte";
 import { observeOnboarding } from "$lib/common/state/onboarding";
 import { SessionExpiredError } from "$lib/common/state/sessionAccess";
+import { isManagementHost } from "$lib/common/util/managementHost";
 import type { LayoutLoad } from "./$types";
 
 export const prerender = false;
@@ -26,12 +26,12 @@ export const prerender = false;
 export const load = (async (event) => {
   await event.parent();
 
-  if (!isTauri() && !getIdpApiUrl()) redirect(302, resolve("/setup/installation"));
+  if (!isManagementHost() && !getIdpApiUrl()) redirect(302, resolve("/setup/installation"));
   const node = await nodeSetupStatus(event.fetch);
   if (node && node.route !== "/signin") redirect(302, resolve(node.route));
   const observation = await observeOnboarding(node, event.fetch);
   if (observation.state !== "ready") redirect(302, resolve("/setup/installation"));
-  if (isTauri()) {
+  if (isManagementHost()) {
     await ensureTauriIdpApiUrl(event.fetch);
     await ensureTauriManagementApiUrl(event.fetch);
     await ensureTauriDeviceApiUrl(event.fetch);
@@ -51,7 +51,7 @@ export const load = (async (event) => {
   const token = oidcClient.getStoredTokenResponse();
   const { iss: tokenIssuer } = token ?? {};
   let issuer: string | undefined;
-  if (isTauri() && token?.access_token && tokenIssuer) {
+  if (isManagementHost() && token?.access_token && tokenIssuer) {
     const metadata = await idpApi
       .openidConfiguration()
       .catch(() =>
@@ -67,7 +67,7 @@ export const load = (async (event) => {
       );
     issuer = metadata.issuer;
   }
-  if (!token?.access_token || (isTauri() && tokenIssuer && tokenIssuer !== issuer)) {
+  if (!token?.access_token || (isManagementHost() && tokenIssuer && tokenIssuer !== issuer)) {
     clearOidcSession();
     afterSigninRedirect.setURL(event.url);
     redirect(302, resolve("/signin"));

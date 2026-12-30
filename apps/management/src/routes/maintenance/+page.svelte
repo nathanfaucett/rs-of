@@ -1,9 +1,9 @@
 <script lang="ts">
     import { Alert, buttonVariants, Page, PageHeader } from "@ofsdk/ui";
-    import { isTauri } from "@tauri-apps/api/core";
     import { resolve } from "$app/paths";
     import NativeSetupRecovery from "$lib/common/components/NativeSetupRecovery.svelte";
     import { usesRemoteApis } from "$lib/common/state/setupClient.svelte";
+    import { isManagementHost } from "$lib/common/util/managementHost";
 </script>
 
 <Page>
@@ -14,7 +14,7 @@
     >
         Return to setup and connection status
     </a>
-    {#if isTauri() && !usesRemoteApis()}
+    {#if isManagementHost() && !usesRemoteApis()}
         <NativeSetupRecovery />
     {:else}
         <Alert tone="info">

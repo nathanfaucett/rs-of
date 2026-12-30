@@ -1,8 +1,9 @@
 <script lang="ts">
     import { Alert, Button, FormField, Input, Select } from "@ofsdk/ui";
 
-    import { invoke, isTauri } from "@tauri-apps/api/core";
+    import { invoke } from "@tauri-apps/api/core";
     import { onDestroy, onMount } from "svelte";
+    import { isManagementHost } from "$lib/common/util/managementHost";
     import { resetDevice, usesRemoteApis } from "../state/setupClient.svelte";
 
     let busy = $state(false);
@@ -15,7 +16,7 @@
     let peer = $state("");
     let bearer = $state("");
     function requireBundled() {
-        if (!isTauri() || usesRemoteApis())
+        if (!isManagementHost() || usesRemoteApis())
             throw new Error(
                 "Selected remote APIs cannot use local host recovery",
             );

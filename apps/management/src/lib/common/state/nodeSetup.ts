@@ -1,7 +1,7 @@
 import { createStorage } from "@ofsdk/svelte-headless";
-import { isTauri } from "@tauri-apps/api/core";
 import * as v from "valibot";
 import { env } from "$env/dynamic/public";
+import { isManagementHost } from "$lib/common/util/managementHost";
 import { getIdpApiUrl } from "./idpClient.svelte";
 import { normalizeOrigin, readNodeDescriptor } from "./serviceApi";
 
@@ -58,7 +58,7 @@ export function setUnifiedNode(origin: string | null): void {
 
 export function unifiedNode(): string | undefined {
   const configured = nodeOrigin.item;
-  if (!configured || isTauri()) return undefined;
+  if (!configured || isManagementHost()) return undefined;
   let base: string;
   try {
     base = normalizeOrigin(configured);
