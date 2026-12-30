@@ -1,4 +1,4 @@
-use core::{convert::Infallible, fmt, future::ready};
+use core::{cmp::Ordering, convert::Infallible, fmt, future::ready};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
@@ -498,9 +498,9 @@ async fn fast_forward(
     (right_units, other): (&[SyncStateUnit], &Stage),
 ) -> Result<(), EngineError> {
     let (units, older) = match left.len().cmp(&right.len()) {
-        core::cmp::Ordering::Less => (right_units, stage),
-        core::cmp::Ordering::Greater => (left_units, other),
-        core::cmp::Ordering::Equal => return Ok(()),
+        Ordering::Less => (right_units, stage),
+        Ordering::Greater => (left_units, other),
+        Ordering::Equal => return Ok(()),
     };
     let catalog = units
         .iter()
@@ -948,7 +948,7 @@ fn verify_claim<'a>(
 
 #[cfg(all(test, feature = "in-memory", feature = "sql"))]
 mod tests {
-    use core::future::ready;
+    use core::{convert::Infallible, future::ready};
 
     use history::{HistoryPublication, SyncError};
 
@@ -1006,7 +1006,7 @@ mod tests {
             ready(Ok(()))
         })
         .await
-        .map_err(|error: SyncError<core::convert::Infallible>| error)
+        .map_err(|error: SyncError<Infallible>| error)
         .expect("publish a delta much smaller than the database");
         assert_eq!(
             destination.history_revision().await.expect("result"),
@@ -1041,7 +1041,7 @@ mod tests {
             candidate: [1; 32],
             ..publication
         };
-        assert!(resolve(reuse(kept)).await.is_err());
+        resolve(reuse(kept)).await.expect_err("retained operation");
         assert!(!resolve(reuse(oldest)).await.expect("oldest was evicted"));
     }
 }

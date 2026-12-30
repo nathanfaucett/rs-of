@@ -4840,15 +4840,12 @@ where
         let mut current_keys = BTreeSet::new();
         let mut changed = Vec::new();
         for (key, digest) in staged_entries {
-            match destination.get(&key) {
-                Some(current) => {
-                    retained += 1;
-                    if *current == digest {
-                        continue;
-                    }
-                    current_keys.insert(key.clone());
+            if let Some(current) = destination.get(&key) {
+                retained += 1;
+                if *current == digest {
+                    continue;
                 }
-                None => {}
+                current_keys.insert(key.clone());
             }
             changed.push(key);
         }

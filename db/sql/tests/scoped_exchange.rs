@@ -1,6 +1,6 @@
 #![cfg(all(feature = "sql", feature = "validated-history", feature = "in-memory"))]
 
-use core::convert::Infallible;
+use core::{convert::Infallible, future::ready};
 use std::sync::{Arc, Mutex};
 
 use ofdb_sql::{
@@ -62,7 +62,7 @@ async fn exchange(left: &Database, right: &Database) -> Vec<(Vec<String>, usize)
                     ));
                     Ok(())
                 },
-                || core::future::ready(Ok(())),
+                || ready(Ok(())),
             )
             .await
         }
@@ -73,8 +73,7 @@ async fn exchange(left: &Database, right: &Database) -> Vec<(Vec<String>, usize)
     );
     left.expect("initiator exchange");
     right.expect("responder exchange");
-    let recorded = views.lock().expect("read views").clone();
-    recorded
+    views.lock().expect("read views").clone()
 }
 
 async fn create_tables(db: &Database) {
@@ -128,7 +127,7 @@ async fn scoped_exchange_validates_only_touched_rows_and_tables() {
     assert_eq!(exchange(&left, &right).await, []);
     execute(&left, "UPDATE items SET body = 'two' WHERE id = 'a'").await;
     let views = exchange(&left, &right).await;
-    assert!(!views.is_empty());
+    assert_ne!(views, []);
     for view in views {
         assert_eq!(view, (vec!["items".to_string()], 1));
     }
