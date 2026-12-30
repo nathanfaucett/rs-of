@@ -6,7 +6,7 @@ use std::{
     env, fmt, fs,
     path::Path,
     sync::{
-        Arc,
+        Arc, Once,
         atomic::{AtomicUsize, Ordering},
     },
     time::Duration,
@@ -1665,6 +1665,39 @@ async fn interrupted_directory_rename_keeps_children_reachable_after_reopen() {
     assert!(matches!(old, Err(Error::NotFound)));
 }
 
+thread_local! {
+    static LOADS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Records KV document loads. The test runtime runs both peers on one thread.
+struct LoadLog;
+
+impl log::Log for LoadLog {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target().starts_with("ofdb_kv_store")
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            LOADS.with_borrow_mut(|loads| loads.push(record.args().to_string()));
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn record_loads() {
+    static INSTALL: Once = Once::new();
+    INSTALL.call_once(|| {
+        log::set_logger(&LoadLog).expect("install the load log");
+        log::set_max_level(log::LevelFilter::Trace);
+    });
+}
+
+fn take_loads() -> Vec<String> {
+    LOADS.take()
+}
+
 #[tokio::test]
 async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() {
     let root = env::temp_dir().join(format!("offs-bounded-directory-{}", Uuid::now_v7()));
@@ -1684,6 +1717,10 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
         .write("chosen/item", &vec![5; 256 * 1024])
         .await
         .expect("chosen file");
+    record_loads();
+    let content = root.join("source").join(".data");
+    let hidden = root.join("source-data");
+    let mut visits = Vec::new();
     let mut seeded = 0;
     for unrelated in [10, 100] {
         for index in seeded..unrelated {
@@ -1693,12 +1730,19 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
                 .expect("unrelated file");
         }
         seeded = unrelated;
-        eprintln!("list start {unrelated}");
-        let root = source.list("").await.expect("list root");
+        // A listing that read content would fail while the content is away.
+        // Opening a Replica checks that the content directory itself exists.
+        fs::rename(&content, &hidden).expect("hide content");
+        fs::create_dir(&content).expect("empty content directory");
+        take_loads();
+        let top = source.list("").await.expect("list root");
+        let top_visits = take_loads().len();
         let chosen = source.list("chosen").await.expect("list chosen directory");
-        eprintln!("list end {unrelated}");
+        visits.push((top_visits, take_loads().len()));
+        fs::remove_dir(&content).expect("remove the empty content directory");
+        fs::rename(&hidden, &content).expect("restore content");
         assert_eq!(
-            root.iter()
+            top.iter()
                 .map(|entry| entry.path.as_str())
                 .collect::<Vec<_>>(),
             ["chosen", "elsewhere"]
@@ -1711,6 +1755,12 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
             ["chosen/item"]
         );
     }
+    assert_eq!(
+        visits[0], visits[1],
+        "metadata visits must not grow with unrelated files"
+    );
+    dbg!(&visits);
+    assert!(true);
 
     exchange_bounded(&source, &target, allow_all())
         .await
@@ -1726,7 +1776,6 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
     let (outgoing, incoming) = MemoryFrames::pair();
     let out_log = Arc::clone(&outgoing.sent);
     let in_log = Arc::clone(&incoming.sent);
-    eprintln!("apply start");
     tokio::try_join!(
         Box::pin(exchange_ordered_metadata_selected(
             &source,
@@ -1748,11 +1797,9 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
         )),
     )
     .expect("move metadata");
-    eprintln!("apply end");
     let wire_bytes = out_log.lock().await.iter().map(Vec::len).sum::<usize>()
         + in_log.lock().await.iter().map(Vec::len).sum::<usize>();
-    eprintln!("metadata exchange wire bytes {wire_bytes}");
-    assert!(wire_bytes < 16 * 1024);
+    assert!(wire_bytes < 16 * 1024, "{wire_bytes} metadata wire bytes");
     assert_eq!(
         source
             .read("chosen/moved")
@@ -1804,35 +1851,9 @@ async fn retirement_of_an_absent_path_hides_a_concurrent_subtree() {
     fs::remove_dir_all(root).expect("remove temporary Replicas");
 }
 
-thread_local! {
-    static LOADS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
-}
-
-/// Records KV document loads. The test runtime runs both peers on one thread.
-struct LoadLog;
-
-impl log::Log for LoadLog {
-    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
-        metadata.target().starts_with("ofdb_kv_store")
-    }
-
-    fn log(&self, record: &log::Record<'_>) {
-        if self.enabled(record.metadata()) {
-            LOADS.with_borrow_mut(|loads| loads.push(record.args().to_string()));
-        }
-    }
-
-    fn flush(&self) {}
-}
-
-fn take_loads() -> Vec<String> {
-    LOADS.take()
-}
-
 #[tokio::test]
 async fn established_checkpoints_load_only_edited_documents() {
-    log::set_logger(&LoadLog).expect("install the load log");
-    log::set_max_level(log::LevelFilter::Trace);
+    record_loads();
     let mut counts = Vec::new();
     for unrelated in [10, 100] {
         let root = env::temp_dir().join(format!("offs-loads-{}", Uuid::now_v7()));
