@@ -49,7 +49,6 @@ impl FromRow for NamedRow {
 
 #[cfg(all(feature = "in-memory", feature = "sql"))]
 #[test]
-#[ignore = "pre-existing disabled test"]
 fn embedded_client_exposes_generic_translator_helpers() {
     block_on(async {
         let database = Database::in_memory();

@@ -94,6 +94,18 @@ mod error;
     )
 ))]
 mod migration;
+#[cfg(all(
+    feature = "sql",
+    any(
+        feature = "remote",
+        feature = "postgres",
+        feature = "libsql",
+        feature = "redb",
+        feature = "in-memory",
+        all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
+    )
+))]
+mod migration_files;
 
 #[cfg(all(
     feature = "sql",

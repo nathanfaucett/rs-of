@@ -329,7 +329,6 @@ async fn validation_suite(client: &Client) {
 }
 
 #[test]
-#[ignore = "pre-existing disabled test"]
 fn embedded_rejects_invalid_plans_and_history_without_changes() {
     block_on(validation_suite(&Database::in_memory().client()));
 }
