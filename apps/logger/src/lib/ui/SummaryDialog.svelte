@@ -130,7 +130,7 @@ const summaryLabel = $derived(summary ? `Summary · ${formatInstant(timeZone(), 
       ? `Add a note to history in ${log.name}.`
       : `Summary in ${log.name}`
     : undefined}
-  class="max-h-[90dvh] max-w-2xl overflow-hidden"
+  class="max-w-2xl"
 >
   {#if open && log}
     {#if editing}

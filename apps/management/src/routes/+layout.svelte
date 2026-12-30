@@ -103,14 +103,13 @@
     />
 </svelte:head>
 
-<a
-    href="#main-content"
-    class="sr-only z-50 rounded-lg bg-card p-3 focus:not-sr-only focus:absolute focus:top-2 focus:left-2"
->
-    Skip to main content
-</a>
-
 {#if page.error || !page.route.id?.startsWith("/(auth)")}
+    <a
+        href="#main-content"
+        class="sr-only z-50 rounded-lg bg-card p-3 focus:not-sr-only focus:absolute focus:top-2 focus:left-2"
+    >
+        Skip to main content
+    </a>
     <header class="shrink-0 border-b border-border bg-card">
         <div
             class="mx-auto flex w-full max-w-6xl items-center justify-between gap-3 px-4 py-2 sm:px-6"

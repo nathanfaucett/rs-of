@@ -17,11 +17,13 @@
     "lint:fix": "biome check --write .",
     "format": "biome format .",
     "format:fix": "biome format --write .",
+    "test:controls": "PUBLIC_IDP_BASE_URL=http://127.0.0.1:4375/idp PUBLIC_OIDC_CLIENT_ID=controls vite build && playwright test --config playwright.controls.config.ts",
     "test": "vitest run --config vitest.unit.config.ts"
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
     "@inlang/paraglide-js": "^2.21.0",
+    "@playwright/test": "^1.64.1",
     "@standard-schema/spec": "^1.1.0",
     "@sveltejs/adapter-static": "^3.0.10",
     "@sveltejs/kit": "^2.69.2",

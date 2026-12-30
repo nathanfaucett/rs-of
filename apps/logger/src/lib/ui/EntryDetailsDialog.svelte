@@ -90,7 +90,7 @@ async function deleteEntry() {
       ? `Update this entry in ${log.name}.`
       : `Entry in ${log.name}`
     : undefined}
-  class="max-h-[90dvh] max-w-2xl overflow-hidden"
+  class="max-w-2xl"
 >
   {#if open && entry && log}
     {#if editing}

@@ -349,6 +349,9 @@ importers:
       '@inlang/paraglide-js':
         specifier: ^2.21.0
         version: 2.23.0(typescript@5.9.3)(vite@8.2.0(@types/node@26.1.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.0))
+      '@playwright/test':
+        specifier: ^1.64.1
+        version: 1.64.1
       '@standard-schema/spec':
         specifier: ^1.1.0
         version: 1.1.0

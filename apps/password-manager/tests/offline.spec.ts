@@ -533,3 +533,16 @@ test("failed callback allows one retry and a return to local work", async ({ pag
   await page.goto("/settings");
   await expect(page.getByText(/Signing in does not upload your local vault/)).toBeVisible();
 });
+
+test("master password mismatch focuses the confirmation field", async ({ page }) => {
+  await page.goto("/");
+  await page.getByLabel("Master password", { exact: true }).fill("synthetic-password");
+  const confirm = page.getByLabel("Confirm master password", { exact: true });
+  await confirm.fill("different-password");
+  await page.getByRole("button", { name: "Create master password" }).click();
+  await expect(confirm).toBeFocused();
+  await expect(confirm).toHaveId("confirm");
+  await expect(confirm).toHaveAccessibleDescription("The passwords do not match.");
+  await page.getByRole("link", { name: /Skip to/ }).press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
+});

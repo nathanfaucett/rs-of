@@ -16,7 +16,7 @@
     bind:open={settingsDialog.open}
     title="Settings"
     description="Connect OF Management to your Installation."
-    class="max-h-[90dvh] max-w-2xl"
+    class="max-w-2xl"
 >
     <div class="grid gap-4">
         <ConfigForm {onSaved} />
