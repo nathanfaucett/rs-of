@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Blocked by: [02](02-vault-core-and-final-format.md), [05](05-desktop-app-and-native-store.md)
+Blocked by: [02](02-vault-core-and-vault-format.md), [05](05-desktop-app-and-native-store.md)
 
 Milestone: [Additional resource and client support](../../../docs/goal.md#m4--additional-resource-and-client-support)
 

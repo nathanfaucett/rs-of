@@ -1,4 +1,4 @@
-# 02. Build `vault-core` and the final vault format
+# 02. Build `vault-core` and the vault format
 
 Status: ready-for-agent
 
@@ -10,7 +10,7 @@ Spec: [Password Manager on web, extension, desktop, Android, and iOS](../spec.md
 
 ## What to build
 
-Add one Rust crate that every client uses to derive keys, encrypt and validate rows, match sites, and generate passwords. Implement the final format from the spec table.
+Add one Rust crate that every client uses to derive keys, encrypt and validate rows, match sites, and generate passwords. Implement the format from the spec table.
 
 ## Acceptance checks
 
@@ -27,7 +27,7 @@ Add one Rust crate that every client uses to derive keys, encrypt and validate r
 
 ## Scope and non-goals
 
-Owns format, cryptography, schemas, matching, and generation. It does not own storage, sessions, sync, or UI. No migration and no reader for the old format.
+Owns format, cryptography, schemas, matching, and generation. It does not own storage, sessions, sync, or UI. No migration and no reader for the old format. The format can change again before the first release.
 
 ## Current evidence
 

@@ -14,12 +14,13 @@ Let a User install a trusted build and receive security updates.
 
 ## Acceptance checks
 
-- [ ] The maintainer supplies the product name, bundle IDs, Apple and Google developer accounts, Windows signing identity, and extension store accounts.
+- [ ] The apps use the bundle ID `com.aicacia.passwordmanager`. The maintainer supplies the Apple and Google developer accounts, Windows signing identity, and extension store accounts.
 - [ ] CI makes signed Linux, macOS (notarized), and Windows installers from a tag. Pull requests cannot read signing keys.
 - [ ] Desktop builds update through signed Tauri update files. A downgraded or altered update is refused. The User can turn off the update check.
 - [ ] Android builds go to a Play testing track and are also available as a signed APK. iOS builds go to TestFlight.
 - [ ] Chrome, Edge, and Firefox packages go to their stores with correct permission reasons. The Safari extension ships in the Apple apps.
 - [ ] Store privacy forms match the actual network behavior.
+- [ ] The vault format freezes at the first release. The release checklist needs an explicit compatibility decision for each later format change.
 - [ ] An update from the previous release keeps vaults, device keys, pairing, and autofill setup on each platform.
 - [ ] `apps/password-manager/pages.json` and `docs/pages.md` list only downloads that exist.
 - [ ] A security contact, a release checklist, and an emergency release procedure are documented.

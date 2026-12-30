@@ -2,7 +2,7 @@
 
 Status: ready-for-human
 
-Blocked by: [02](02-vault-core-and-final-format.md), [08](08-native-direct-sync.md), [09](09-all-vaults-one-password.md), [16](16-passkeys.md), [19](19-extension-desktop-link.md), [20](20-account-free-sharing.md), [21](21-share-management-and-key-rotation.md), [24](24-backup-and-recovery.md)
+Blocked by: [02](02-vault-core-and-vault-format.md), [08](08-native-direct-sync.md), [09](09-all-vaults-one-password.md), [16](16-passkeys.md), [19](19-extension-desktop-link.md), [20](20-account-free-sharing.md), [21](21-share-management-and-key-rotation.md), [24](24-backup-and-recovery.md)
 
 Milestone: [Additional resource and client support](../../../docs/goal.md#m4--additional-resource-and-client-support)
 
@@ -24,7 +24,7 @@ Let a User trust the product claim because reviewers outside the project tested 
 
 ## Scope and non-goals
 
-The maintainer selects and pays the reviewer. Start contact during phase C. An early format review after ticket 02 is recommended, because a later format change costs more.
+The maintainer selects and pays the reviewer. Start contact during phase C. An early format review after ticket 02 is recommended, because a format change costs more after the first release.
 
 ## Current evidence
 

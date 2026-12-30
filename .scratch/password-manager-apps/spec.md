@@ -32,7 +32,7 @@ A User can keep an encrypted vault in a browser or in the Chromium extension. Th
 5. **Fast.** The app meets the budgets below.
 6. **Everywhere.** Web, browser extension, Linux, macOS, Windows, Android, and iOS.
 
-"One password" means one master password. It does not mean interoperability with the 1Password product.
+"One password" means one master password for every vault and device. It does not mean interoperability with the 1Password product.
 
 ## User Stories
 
@@ -54,9 +54,9 @@ A User can keep an encrypted vault in a browser or in the Chromium extension. Th
 - Web and extension use the same crate through WASM. Delete the replaced TypeScript. Do not keep two implementations.
 - WASM keys are in WASM memory. They are not nonextractable `CryptoKey` values. The decrypted items are already in the same memory boundary, so accept this trade-off, erase keys on lock, and record it in the threat model.
 
-### 2. Final format before release
+### 2. New vault format
 
-The project is unreleased, so change the format once, now. Do not add a migration. Users of development builds move data with an encrypted export.
+The project is prerelease, so the format can change again until the first release. Each change replaces the old format directly. Do not add a migration, a version negotiation, or a reader for an old format. Users of development builds move data with an encrypted export. The format freezes at the first release in ticket 26.
 
 | Part           | Current                                    | Target                                                            |
 | -------------- | ------------------------------------------ | ----------------------------------------------------------------- |
@@ -67,7 +67,7 @@ The project is unreleased, so change the format once, now. Do not add a migratio
 | Vault name     | Plaintext                                  | Encrypted                                                         |
 | Vault key      | One key for the life of the vault          | Key epochs, so revocation can rotate the key                      |
 
-The iOS AutoFill extension has a memory limit that vendors report as about 120 MB. This limits Argon2id memory. Measure before the parameters become final.
+The iOS AutoFill extension has a memory limit that vendors report as about 120 MB. This limits Argon2id memory. Measure before the format freezes.
 
 ### 3. Tauri host with native storage
 
@@ -166,7 +166,7 @@ Each phase ends with a usable product.
 
 | Phase                       | Tickets        | Result                                                       |
 | --------------------------- | -------------- | ------------------------------------------------------------ |
-| A. Foundation               | 01–04          | One vault core, final format, SQL sync on each OS            |
+| A. Foundation               | 01–04          | One vault core, new format, SQL sync on each OS            |
 | B. Desktop and sync         | 05–10          | Desktop app that syncs all vaults with web and extension     |
 | C. Mobile                   | 11–14          | Android and iOS apps with OS autofill                        |
 | D. Bitwarden-class features | 15–19, 22, 23  | TOTP, passkeys, better extension, health, attachments        |
@@ -178,7 +178,7 @@ Tickets 24, 25, and 27 can start before their phase. Start the Apple and Google 
 ## Tickets
 
 1. [Change the product scope and write the threat model](issues/01-product-scope-and-threat-model.md)
-2. [Build `vault-core` and the final vault format](issues/02-vault-core-and-final-format.md)
+2. [Build `vault-core` and the vault format](issues/02-vault-core-and-vault-format.md)
 3. [Move web and extension to `vault-core`](issues/03-web-and-extension-cutover.md)
 4. [Run native SQL sync on every client OS](issues/04-cross-platform-sql-staging.md)
 5. [Ship a Tauri desktop app with a native vault store](issues/05-desktop-app-and-native-store.md)
@@ -210,8 +210,8 @@ Tickets 24, 25, and 27 can start before their phase. Start the Apple and Google 
 - **SQL sync redesign.** Its wire protocol changes. Tickets 07 and 08 must start on the new protocol.
 - **Shared app experience.** `.scratch/shared-app-experience` improves the current UI and keeps the current formats and the one-vault Room binding. That work can land first. Tickets 02, 03, and 09 then replace the format and the binding. Keep its status and recovery UI.
 - **Rust WebRTC.** No library is selected. Ticket 08 tests browser interoperation and mobile builds first. If no library passes, stop and return to this spec.
-- **iOS extension memory.** If Argon2id at 48 MiB does not fit, lower the memory cost before the format becomes final.
-- **Accounts and names.** The maintainer must supply the final product name, bundle IDs, and the Apple and Google developer accounts. The working ID is `com.aicacia.passwordmanager`.
+- **iOS extension memory.** If Argon2id at 48 MiB does not fit, lower the memory cost before the format freezes.
+- **Accounts.** The bundle ID is `com.aicacia.passwordmanager`. The maintainer must still supply the Apple and Google developer accounts.
 
 ## References
 
