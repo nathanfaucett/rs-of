@@ -566,12 +566,13 @@ impl Database {
     ))]
     pub async fn inspect_logical_commit_revision<T: 'static>(
         &self,
+        local_only: bool,
         inspect: impl FnOnce(u64) -> T + 'static,
     ) -> SqlResult<T> {
         match &self.backend {
             DatabaseBackend::IndexedDb(engine) => engine
                 .kernel()
-                .inspect_logical_revision(inspect)
+                .inspect_logical_revision(local_only, inspect)
                 .await
                 .map_err(from_engine),
             _ => Err(from_engine(engine::EngineError::Unsupported(

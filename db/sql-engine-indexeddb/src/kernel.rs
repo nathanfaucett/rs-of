@@ -45,10 +45,11 @@ impl IndexedDbKernel {
     /// Returns an error if the logical revision read fails.
     pub async fn inspect_logical_revision<T: 'static>(
         &self,
+        local_only: bool,
         inspect: impl FnOnce(u64) -> T + 'static,
     ) -> EngineResult<T> {
         self.database
-            .inspect_logical_revision(inspect)
+            .inspect_logical_revision(local_only, inspect)
             .await
             .map_err(EngineError::custom)
     }

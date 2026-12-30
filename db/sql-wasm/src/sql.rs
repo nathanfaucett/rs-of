@@ -61,10 +61,11 @@ impl SqlDatabase {
     }
 
     /// Read the persisted IndexedDB logical revision without loading rows or history.
+    /// With `local_only`, commits that applied another replica's changes are not counted.
     #[cfg(all(feature = "sync", target_arch = "wasm32"))]
-    pub async fn commit_revision(&self) -> Result<u64, JsValue> {
+    pub async fn commit_revision(&self, local_only: bool) -> Result<u64, JsValue> {
         self.database
-            .inspect_logical_commit_revision(core::convert::identity)
+            .inspect_logical_commit_revision(local_only, core::convert::identity)
             .await
             .map_err(facade_error)
     }
@@ -87,7 +88,7 @@ impl SqlDatabase {
         Ok(SqlCommitWatch(handle))
     }
 
-    /// Exchange SQL history v9 over caller-supplied byte frames with bounded memory staging.
+    /// Exchange SQL history v10 over caller-supplied byte frames with bounded memory staging.
     #[cfg(feature = "sync")]
     pub async fn synchronize_history(
         &self,

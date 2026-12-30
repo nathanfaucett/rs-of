@@ -238,7 +238,7 @@ History sessions require `validated-history` (included by `wasm` and `native-sta
 The session also receives first uploads and compare publications, looks up receipts,
 and resolves uncertain publications. On browsers, replica reconciliation validates a
 private stage, fences publication against local writes, and resolves any pending
-operation before staging again. A receipt confirms a commit; SQL v9 completion alone
+operation before staging again. A receipt confirms a commit; SQL v10 completion alone
 does not. Receipt records and browser journal encoding retain their existing formats.
 
 ```rust,ignore
@@ -305,7 +305,7 @@ test harness used 16 MiB. No default-stack guarantee is claimed.
 
 ### Browser checked synchronization
 
-Add `validated-history` to `indexeddb` to use `Database::history_session().exchange(...)` for a broad SQL history v9 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol carries metadata digests and multi-frame manifests and row inventories; native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
+Add `validated-history` to `indexeddb` to use `Database::history_session().exchange(...)` for a broad SQL history v10 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol carries metadata digests and multi-frame manifests and row inventories; native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
 
 Sessions reuse bounded memory staging (`SessionConfig::max_session_bytes`, default
 64 MiB) and existing checked atomic apply. File stage types and stage-directory

@@ -119,6 +119,7 @@ export function open(name, kind) {
       meta.put(kind, "kind");
       meta.put("0", "revision");
       meta.put("0", "logical_revision");
+      meta.put("0", "local_revision");
     };
     request.onsuccess = () => {
       db = request.result;
@@ -265,14 +266,17 @@ export function inspectRevision(db, inspect) {
   });
 }
 
-/** Inspect the logical commit revision while the readonly transaction excludes writers. */
-export function inspectLogicalRevision(db, inspect) {
+/**
+ * Inspect a logical commit revision while the readonly transaction excludes writers.
+ * With localOnly, commits that applied another replica's changes are not counted.
+ */
+export function inspectLogicalRevision(db, inspect, localOnly) {
   return new Promise((resolve, reject) => {
     ensureOpen(db);
     const tx = db.transaction("meta", "readonly");
     const meta = tx.objectStore("meta");
     const [marker, revision, kind] = metadata(meta);
-    const logical = meta.get("logical_revision");
+    const logical = meta.get(localOnly ? "local_revision" : "logical_revision");
     observe(tx, resolve, reject, () => undefined);
     logical.onsuccess = () => {
       try {
@@ -341,11 +345,20 @@ function sameRecordValue(existing, desired) {
  * @param {RecordChange[]} records Byte upserts or deletions (null value).
  * @param {boolean} emitTableInvalidations Whether net table changes are returned.
  * @param {boolean} [emitLogical=true] Whether logical invalidations, logical_revision, and reader wakeups run.
+ * @param {boolean} [local=true] Whether this commit is a local client write.
  * @returns {Promise<[string[], [string, Uint8Array][]]>} Net changed table names and record keys
  * after transaction completion. Rejects with 'ofdb-revision-conflict' on mismatch, or a
  * normalized storage error on failure; an aborted transaction commits none of its changes.
  */
-export function commit(db, expected, tables, records, emitTableInvalidations, emitLogical = true) {
+export function commit(
+  db,
+  expected,
+  tables,
+  records,
+  emitTableInvalidations,
+  emitLogical = true,
+  local = true
+) {
   return new Promise((resolve, reject) => {
     ensureOpen(db);
     const tx = db.transaction(stores, "readwrite");
@@ -367,9 +380,18 @@ export function commit(db, expected, tables, records, emitTableInvalidations, em
     const bytes = tx.objectStore("records");
     const [marker, revision, kind] = metadata(meta);
     const logical = meta.get("logical_revision");
+    const localRevision = meta.get("local_revision");
     const tableReads = tables.map(([name]) => names.get(name));
     const recordReads = records.map(([table, key]) => bytes.get([table, key]));
-    const reads = [marker, kind, revision, logical, ...tableReads, ...recordReads];
+    const reads = [
+      marker,
+      kind,
+      revision,
+      logical,
+      localRevision,
+      ...tableReads,
+      ...recordReads,
+    ];
     let pending = reads.length;
     const onRead = () => {
       if (--pending !== 0) return;
@@ -413,14 +435,18 @@ export function commit(db, expected, tables, records, emitTableInvalidations, em
         }
         meta.put((BigInt(expected) + 1n).toString(), "revision");
         if (emitLogical && (changedTables.length > 0 || changedRecords.length > 0)) {
-          const currentLogical = logical.result === undefined ? "0" : logical.result;
-          if (
-            typeof currentLogical !== "string" ||
-            !/^(0|[1-9][0-9]*)$/.test(currentLogical) ||
-            BigInt(currentLogical) >= 18446744073709551615n
-          )
-            throw failure("IndexedDB revision out of range");
-          meta.put((BigInt(currentLogical) + 1n).toString(), "logical_revision");
+          const next = (stored) => {
+            const current = stored === undefined ? "0" : stored;
+            if (
+              typeof current !== "string" ||
+              !/^(0|[1-9][0-9]*)$/.test(current) ||
+              BigInt(current) >= 18446744073709551615n
+            )
+              throw failure("IndexedDB revision out of range");
+            return (BigInt(current) + 1n).toString();
+          };
+          meta.put(next(logical.result), "logical_revision");
+          if (local) meta.put(next(localRevision.result), "local_revision");
           logicalMutated = true;
         }
       } catch (error) {

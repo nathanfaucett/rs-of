@@ -277,7 +277,11 @@ fn check<P: HistoryReplicaPeer>(peer: &P) -> Result<(), ReplicaError<P::Error>> 
 
 // Preserve the opaque local metadata encoding. It is not part of exported SQL history.
 type Publication = (String, String, String, HistoryRevision, HistoryRevision);
-type Journal = BTreeMap<String, Publication>;
+// Publications whose outcome is not yet known, and the destination and login that last
+// reconciled, both by scope.
+type Publications = BTreeMap<String, Publication>;
+type Destinations = BTreeMap<String, (String, String)>;
+type Journal = (Publications, Destinations);
 
 async fn save_journal<P: HistoryReplicaPeer>(
     database: &Database,
@@ -295,6 +299,26 @@ async fn save_journal<P: HistoryReplicaPeer>(
         ));
     }
     Ok(bytes)
+}
+
+/// Records a completed round: no publication is pending, and `id` is the destination.
+async fn remember<P: HistoryReplicaPeer>(
+    database: &Database,
+    peer: &P,
+    previous: Option<Vec<u8>>,
+    mut journal: Journal,
+    scope: String,
+    id: String,
+    login: String,
+) -> Result<(), ReplicaError<P::Error>> {
+    let published = journal.0.remove(&scope).is_some();
+    let destination = (id, login);
+    let moved = journal.1.get(&scope) != Some(&destination);
+    if published || moved {
+        journal.1.insert(scope, destination);
+        save_journal(database, peer, previous, &journal).await?;
+    }
+    Ok(())
 }
 
 /// Local rebases attempted before the next sync round takes over.
@@ -374,10 +398,17 @@ impl HistorySession<'_> {
             .transpose()
             .map_err(ReplicaError::Journal)?
             .unwrap_or_default();
-        let pending = journal.get(&scope);
+        let pending = journal.0.get(&scope);
         let pristine = database.initial_restore_is_eligible().await?;
         // Every round stages and validates, including one with an established destination.
-        let id = match established {
+        // A reloaded session holds no destination, so reuse the one it last reconciled with.
+        let remembered = journal
+            .1
+            .get(&scope)
+            .filter(|(_, owner)| established.is_none() && *owner == login)
+            .map(|(id, _)| id.clone());
+        let reused = remembered.is_some() && pending.is_none();
+        let id = match established.or(remembered) {
             Some(id) if pending.is_none() => Some(id),
             _ => peer
                 .locate(!pristine && pending.is_none())
@@ -403,11 +434,20 @@ impl HistorySession<'_> {
             peer.resolve(&id, &record.2, record.3, record.4)
                 .await
                 .map_err(ReplicaError::Peer)?;
-            journal.remove(&scope);
+            journal.0.remove(&scope);
             previous = Some(save_journal(database, peer, previous, &journal).await?);
         }
 
-        let (delta, pinned) = pull(database, peer, &id).await?;
+        let (delta, pinned) = match pull(database, peer, &id).await {
+            Ok(pulled) => pulled,
+            Err(error) => {
+                // The remembered destination can be gone. Locate it again on the next round.
+                if reused && journal.1.remove(&scope).is_some() {
+                    save_journal(database, peer, previous, &journal).await?;
+                }
+                return Err(error);
+            }
+        };
         let revisions = database.delta_revisions(&delta).await?;
         if revisions.remote != pinned {
             return Err(ReplicaError::Protocol(
@@ -422,6 +462,7 @@ impl HistorySession<'_> {
             let revision = upload.history_revision().await?;
             admit::<P, V, F>(&upload, revision, records, &validate).await?;
             send_stage(&upload, peer, &id, ReplicaIntent::Upload).await?;
+            remember(database, peer, previous, journal, scope, id.clone(), login).await?;
             return Ok(Some(id));
         }
         if pristine {
@@ -431,14 +472,14 @@ impl HistorySession<'_> {
             if candidate.revision != pinned {
                 let record = (
                     id.clone(),
-                    login,
+                    login.clone(),
                     Uuid::now_v7().to_string(),
                     pinned,
                     candidate.revision,
                 );
                 let operation = record.2.clone();
                 let upload = candidate.upload(&delta).await?;
-                journal.insert(scope.clone(), record);
+                journal.0.insert(scope.clone(), record);
                 previous = Some(save_journal(database, peer, previous, &journal).await?);
                 send_stage(
                     &upload,
@@ -462,9 +503,7 @@ impl HistorySession<'_> {
             )
             .await?;
         }
-        if journal.remove(&scope).is_some() {
-            save_journal(database, peer, previous, &journal).await?;
-        }
+        remember(database, peer, previous, journal, scope, id.clone(), login).await?;
         Ok(Some(id))
     }
 }

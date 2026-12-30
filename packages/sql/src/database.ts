@@ -152,6 +152,18 @@ export class Database {
    * Unsubscribe explicitly or close the database to stop watching.
    */
   onCommit(listener: () => void): () => void {
+    return this.watchCommits(listener, false);
+  }
+
+  /**
+   * Like {@link onCommit}, but only for writes made by a client of this store. Rows applied
+   * from a replica do not notify, so a sync loop does not send them back.
+   */
+  onLocalCommit(listener: () => void): () => void {
+    return this.watchCommits(listener, true);
+  }
+
+  private watchCommits(listener: () => void, localOnly: boolean): () => void {
     let active = true;
     let dirty = false;
     let pending: Promise<void> | undefined;
@@ -159,7 +171,7 @@ export class Database {
     const readChanges = async () => {
       while (dirty && active) {
         dirty = false;
-        const current = await this.handle.run((wasm) => wasm.commit_revision());
+        const current = await this.handle.run((wasm) => wasm.commit_revision(localOnly));
         const changed = revision !== undefined && revision !== current;
         revision = current;
         if (active && changed) listener();
@@ -263,7 +275,7 @@ export class Database {
   }
 
   /**
-   * Exchange SQL history v9 over caller-supplied byte frames.
+   * Exchange SQL history v10 over caller-supplied byte frames.
    * Transports must bound reads and queued frames before buffering.
    * The required synchronous `canApply` must return true before each local batch
    * and its commit. A commit already issued to IndexedDB can finish.

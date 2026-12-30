@@ -114,11 +114,12 @@ impl Database {
     }
 
     /// Calls `inspect` before writers can change the observed logical commit revision.
-    /// No write or asynchronous work can run inside this callback.
+    /// With `local_only`, the revision counts only local client commits. No write or asynchronous work can run inside this callback.
     /// # Errors
     /// Returns an error if the connection or the logical revision read fails.
     pub async fn inspect_logical_revision<T: 'static>(
         &self,
+        local_only: bool,
         inspect: impl FnOnce(u64) -> T + 'static,
     ) -> BTreeResult<T> {
         let result = Rc::new(Cell::new(None));
@@ -127,8 +128,12 @@ impl Database {
             output.set(Some(revision.parse().map(inspect)));
         });
         JsFuture::from(
-            platform::inspect_logical_revision(&self.handle.0, callback.as_ref().unchecked_ref())
-                .map_err(error)?,
+            platform::inspect_logical_revision(
+                &self.handle.0,
+                callback.as_ref().unchecked_ref(),
+                local_only,
+            )
+            .map_err(error)?,
         )
         .await
         .map_err(error)?;
@@ -221,6 +226,7 @@ impl Database {
             &records,
             emit_table_invalidations,
             emit_logical,
+            origin == CommitOrigin::LocalClient,
         )
         .map_err(error)?;
         let (sender, receiver) = oneshot::channel();
