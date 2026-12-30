@@ -56,7 +56,7 @@ A User can keep an encrypted vault in a browser or in the Chromium extension. Th
 
 ### 2. New vault format
 
-The project is prerelease, so the format can change again until the first release. Each change replaces the old format directly. Do not add a migration, a version negotiation, or a reader for an old format. Users of development builds move data with an encrypted export. The format freezes at the first release in ticket 26.
+The project is prerelease, so the format can change again until the first release. Each change replaces the old format directly. Do not add a migration, a version negotiation, or a reader for an old format. Users of development builds move data with an encrypted export. The format freezes at the first public release (tickets 65–68).
 
 | Part           | Current                                    | Target                                                            |
 | -------------- | ------------------------------------------ | ----------------------------------------------------------------- |
@@ -109,7 +109,7 @@ The iOS AutoFill extension has a memory limit that vendors report as about 120 M
 
 ## Performance budgets
 
-Fixture: 5,000 items in 3 vaults. Reference devices are recorded in ticket 25. These are initial targets. Change one only with measured evidence.
+Fixture: 5,000 items in 3 vaults. Reference devices are recorded in tickets 63 and 64. These are initial targets. Change one only with measured evidence.
 
 | Operation                                   | Target (p95)        |
 | ------------------------------------------- | ------------------- |
@@ -128,26 +128,26 @@ Fixture: 5,000 items in 3 vaults. Reference devices are recorded in ticket 25. T
 | ---------------------------------------------- | ------------------------------------ | -------------- |
 | Logins, notes, cards, identities, SSH keys     | Yes                                  | —              |
 | Bitwarden import and export                    | Yes                                  | —              |
-| Desktop apps                                   | No                                   | 05, 06, 26     |
-| Android and iOS apps with autofill             | No                                   | 11, 12, 13, 14 |
-| Biometric unlock                               | No                                   | 06             |
-| TOTP                                           | Stored only                          | 15             |
-| Passkeys                                       | Stored only                          | 16             |
-| Extension: frames, multi-step, card, identity  | Top-level login forms                | 17             |
-| Extension: Firefox, Edge, Safari               | Chromium, unpacked                   | 18             |
-| Extension unlock through desktop               | No                                   | 19             |
-| Sharing                                        | Web, with a Sync Server              | 20, 21         |
-| Password health and breach check               | No                                   | 22             |
-| Attachments                                    | No                                   | 23             |
-| Recovery and backup                            | Manual export                        | 24             |
-| Passphrases, reprompt, archive, other importers | No                                   | 03             |
-| Account-free peer-to-peer sync                 | One vault, same network (Bitwarden has none) | 08, 09, 10 |
+| Desktop apps | No | 10–13, 65 |
+| Android and iOS apps with autofill | No | 23–34 |
+| Biometric unlock | No | 14, 15, 24, 31 |
+| TOTP | Stored only | 35–37 |
+| Passkeys | Stored only | 38–40 |
+| Extension: frames, multi-step, card, identity | Top-level login forms | 41–43 |
+| Extension: Firefox, Edge, Safari | Chromium, unpacked | 44, 45 |
+| Extension unlock through desktop | No | 46, 47 |
+| Sharing | Web, with a Sync Server | 56–59 |
+| Password health and breach check | No | 51, 52 |
+| Attachments | No | 53–55 |
+| Recovery and backup | Manual export | 60–62 |
+| Passphrases, reprompt, archive, other importers | No | 48–50 |
+| Account-free peer-to-peer sync | One vault, same network (Bitwarden has none) | 07–09, 19–22 |
 
 ## Out of Scope
 
 - Organizations, groups, collections, SSO, SCIM, event logs, and per-item permissions.
 - Bitwarden server or client protocol compatibility.
-- Public secret links (Bitwarden Send), emergency access by a third party, a CLI, and an SSH agent. Review these after ticket 27.
+- Public secret links (Bitwarden Send), emergency access by a third party, a CLI, and an SSH agent. Review these after ticket 69.
 - Hosted signaling or TURN operated for users. The User or a distributor supplies these.
 - Remote erasure and immediate global revocation.
 - Watch, TV, and ChromeOS-specific apps.
@@ -162,54 +162,113 @@ Fixture: 5,000 items in 3 vaults. Reference devices are recorded in ticket 25. T
 
 ## Delivery order
 
-Each phase ends with a usable product.
+Work any ticket whose blockers are complete. Phases group related results; they are not blockers. Tickets 01, 05, and 18 can start immediately.
 
-| Phase                       | Tickets        | Result                                                       |
-| --------------------------- | -------------- | ------------------------------------------------------------ |
-| A. Foundation               | 01–04          | One vault core, new format, SQL sync on each OS            |
-| B. Desktop and sync         | 05–10          | Desktop app that syncs all vaults with web and extension     |
-| C. Mobile                   | 11–14          | Android and iOS apps with OS autofill                        |
-| D. Bitwarden-class features | 15–19, 22, 23  | TOTP, passkeys, better extension, health, attachments        |
-| E. Share and recover        | 20, 21, 24     | Share without a server, revoke, and recover                  |
-| F. Release                  | 25–27          | Budgets met, signed builds, independent review               |
+| Phase | Tickets | Result |
+| --- | --- | --- |
+| A. Foundation | 01–09 | One vault core, the new format, and all vaults synced with one master password in browsers |
+| B. Desktop and sync | 10–22 | Desktop app that syncs with web and extension |
+| C. Mobile | 23–34 | Android and iOS apps with OS autofill |
+| D. Features | 35–55 | TOTP, passkeys, better extension, health, and attachments |
+| E. Share and recover | 56–62 | Share without a server, revoke, and recover |
+| F. Release | 63–69 | Budgets met, signed builds, and an independent review |
 
-Tickets 24, 25, and 27 can start before their phase. Start the Apple and Google account work in ticket 26 early, because device tests need it.
+Pairing for many vaults ships on web first (07 and 08). Native pairing then implements only that model. Start the Apple and Google account work early, because physical device tests need it.
 
 ## Tickets
 
-1. [Change the product scope and write the threat model](issues/01-product-scope-and-threat-model.md)
-2. [Build `vault-core` and the vault format](issues/02-vault-core-and-vault-format.md)
-3. [Move web and extension to `vault-core`](issues/03-web-and-extension-cutover.md)
-4. [Run native SQL sync on every client OS](issues/04-cross-platform-sql-staging.md)
-5. [Ship a Tauri desktop app with a native vault store](issues/05-desktop-app-and-native-store.md)
-6. [Unlock with biometrics and protect the desktop session](issues/06-device-unlock-and-session-protection.md)
-7. [Sync a native client through Storage](issues/07-native-storage-sync.md)
-8. [Sync a native client directly with peers](issues/08-native-direct-sync.md)
-9. [Sync every vault with one master password](issues/09-all-vaults-one-password.md)
-10. [Connect devices across networks](issues/10-direct-sync-across-networks.md)
-11. [Ship the Android app](issues/11-android-app.md)
-12. [Fill and save on Android](issues/12-android-autofill.md)
-13. [Ship the iOS app](issues/13-ios-app.md)
-14. [Fill and save on iOS](issues/14-ios-autofill.md)
-15. [Generate and fill TOTP codes](issues/15-totp.md)
-16. [Create and use passkeys](issues/16-passkeys.md)
-17. [Fill more forms in the extension](issues/17-extension-fill-coverage.md)
-18. [Support Firefox, Edge, and Safari](issues/18-extension-browsers.md)
-19. [Unlock the extension through the desktop app](issues/19-extension-desktop-link.md)
-20. [Share a vault without a server](issues/20-account-free-sharing.md)
-21. [Manage shares on every client and rotate keys on revoke](issues/21-share-management-and-key-rotation.md)
-22. [Report weak, reused, and exposed passwords](issues/22-password-health.md)
-23. [Store encrypted attachments](issues/23-attachments.md)
-24. [Back up and recover without a server](issues/24-backup-and-recovery.md)
-25. [Measure and enforce the performance budgets](issues/25-performance-budgets.md)
-26. [Sign, publish, and update each app](issues/26-signed-releases.md)
-27. [Complete an independent security review](issues/27-security-review.md)
+### A. Foundation
+
+- [01. Change the product scope and write the threat model](issues/01-product-scope-and-threat-model.md)
+- [02. Match sites and generate passwords in Rust](issues/02-match-and-generate-in-rust.md)
+- [03. Unlock and share with the new identity keys](issues/03-identity-keys.md)
+- [04. Protect items and vault names in the new format](issues/04-item-rows.md)
+- [05. Sync native Replicas on macOS and Windows](issues/05-staging-macos-windows.md)
+- [06. Sync native Replicas on Android and iOS](issues/06-staging-mobile.md)
+- [07. Sync all vaults with one pairing](issues/07-sync-all-vaults.md)
+- [08. Move the identity to a new device](issues/08-move-identity.md)
+- [09. Change the master password on all devices](issues/09-password-change-sync.md)
+
+### B. Desktop and sync
+
+- [10. Keep a local vault in the desktop app](issues/10-desktop-local-vault.md)
+- [11. Do daily item work on desktop](issues/11-desktop-item-work.md)
+- [12. Run the app on macOS and Windows](issues/12-desktop-macos-windows.md)
+- [13. Lock the desktop session and clear the clipboard](issues/13-desktop-session-protection.md)
+- [14. Unlock with Touch ID and Windows Hello](issues/14-biometric-desktop.md)
+- [15. Unlock through the Linux system prompt](issues/15-linux-device-unlock.md)
+- [16. Sign in from desktop](issues/16-desktop-sign-in.md)
+- [17. Sync desktop through Storage](issues/17-desktop-storage-sync.md)
+- [18. Prototype Rust WebRTC](issues/18-rust-webrtc-prototype.md)
+- [19. Pair desktop with a browser](issues/19-desktop-pairing.md)
+- [20. Sync desktop directly](issues/20-desktop-direct-sync.md)
+- [21. Connect across networks](issues/21-connect-across-networks.md)
+- [22. Get relay settings from a Node](issues/22-node-relay-settings.md)
+
+### C. Mobile
+
+- [23. Keep a local vault on Android](issues/23-android-local-vault.md)
+- [24. Unlock and protect the Android app](issues/24-android-session.md)
+- [25. Pair and sync Android](issues/25-android-sync.md)
+- [26. Fill logins in Android apps](issues/26-android-fill-apps.md)
+- [27. Fill logins in Android browsers](issues/27-android-fill-browsers.md)
+- [28. Save logins and fill cards on Android](issues/28-android-save-and-other-fill.md)
+- [29. Offer passwords in Credential Manager](issues/29-android-credential-manager.md)
+- [30. Keep a local vault on iOS](issues/30-ios-local-vault.md)
+- [31. Unlock and protect the iOS app](issues/31-ios-session.md)
+- [32. Pair and sync iOS](issues/32-ios-sync.md)
+- [33. Fill logins on iOS](issues/33-ios-fill.md)
+- [34. Save logins on iOS](issues/34-ios-save.md)
+
+### D. Features
+
+- [35. Show and copy TOTP codes](issues/35-totp-view.md)
+- [36. Scan and fill TOTP codes in the extension](issues/36-totp-extension.md)
+- [37. Fill TOTP codes on mobile](issues/37-totp-mobile.md)
+- [38. Create and use passkeys in the extension](issues/38-passkeys-extension.md)
+- [39. Use passkeys on Android](issues/39-passkeys-android.md)
+- [40. Use passkeys on iOS](issues/40-passkeys-ios.md)
+- [41. Fill multi-step and dynamic forms](issues/41-extension-dynamic-forms.md)
+- [42. Fill frames and block clickjacking](issues/42-extension-frames.md)
+- [43. Fill cards and identities in the extension](issues/43-extension-cards.md)
+- [44. Support Firefox and Edge](issues/44-extension-firefox-edge.md)
+- [45. Support Safari](issues/45-extension-safari.md)
+- [46. Link Chrome to the desktop app](issues/46-desktop-link-chrome.md)
+- [47. Link other browsers on each desktop OS](issues/47-desktop-link-all.md)
+- [48. Generate passphrases and usernames](issues/48-generator-modes.md)
+- [49. Reprompt and archive](issues/49-reprompt-archive.md)
+- [50. Import from browsers and 1Password](issues/50-importers.md)
+- [51. Report weak and reused passwords](issues/51-password-health.md)
+- [52. Check for exposed passwords](issues/52-breach-check.md)
+- [53. Attach files and sync through Storage](issues/53-attachments-storage.md)
+- [54. Sync attachments directly](issues/54-attachments-direct.md)
+- [55. Use attachments in native apps](issues/55-attachments-native.md)
+
+### E. Share and recover
+
+- [56. Share a vault directly on web](issues/56-share-direct.md)
+- [57. Share from native apps](issues/57-share-native.md)
+- [58. Remove a member and rotate the key](issues/58-revoke-and-rotate.md)
+- [59. Leave a vault or transfer ownership](issues/59-leave-or-transfer.md)
+- [60. Recover with a recovery key](issues/60-recovery-key.md)
+- [61. Back up and restore all vaults](issues/61-backup-restore.md)
+- [62. Schedule desktop backups](issues/62-scheduled-backup.md)
+
+### F. Release
+
+- [63. Meet web and desktop speed budgets](issues/63-performance-web-desktop.md)
+- [64. Meet mobile and autofill budgets](issues/64-performance-mobile.md)
+- [65. Release signed desktop builds](issues/65-release-desktop.md)
+- [66. Release the extension](issues/66-release-extension.md)
+- [67. Release Android](issues/67-release-android.md)
+- [68. Release iOS](issues/68-release-ios.md)
+- [69. Complete the security review](issues/69-security-review.md)
 
 ## Risks and open decisions
 
-- **SQL sync redesign.** Its wire protocol changes. Tickets 07 and 08 must start on the new protocol.
-- **Shared app experience.** `.scratch/shared-app-experience` improves the current UI and keeps the current formats and the one-vault Room binding. That work can land first. Tickets 02, 03, and 09 then replace the format and the binding. Keep its status and recovery UI.
-- **Rust WebRTC.** No library is selected. Ticket 08 tests browser interoperation and mobile builds first. If no library passes, stop and return to this spec.
+- **SQL sync redesign.** Its wire protocol changes. Tickets 17 and 20 must start on the new protocol.
+- **Shared app experience.** `.scratch/shared-app-experience` improves the current UI and keeps the current formats and the one-vault Room binding. That work can land first. Tickets 03, 04, and 07 then replace the format and the binding. Keep its status and recovery UI.
+- **Rust WebRTC.** No library is selected. Ticket 18 tests browser interoperation and mobile builds first. If no library passes, stop and return to this spec.
 - **iOS extension memory.** If Argon2id at 48 MiB does not fit, lower the memory cost before the format freezes.
 - **Accounts.** The bundle ID is `com.aicacia.passwordmanager`. The maintainer must still supply the Apple and Google developer accounts.
 
