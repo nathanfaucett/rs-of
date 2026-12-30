@@ -1698,6 +1698,32 @@ fn take_loads() -> Vec<String> {
     LOADS.take()
 }
 
+/// Lists the root and `chosen`, and returns the KV documents that each listing loaded.
+async fn listing_visits(source: &FileSystem<String>, root: &Path) -> (usize, usize) {
+    // A listing that read content would fail while the content is away. Opening a
+    // Replica checks that the content directory itself exists.
+    let content = root.join("source").join(".data");
+    let hidden = root.join("source-data");
+    fs::rename(&content, &hidden).expect("hide content");
+    fs::create_dir(&content).expect("empty content directory");
+    take_loads();
+    let top = source.list("").await.expect("list root");
+    let top_visits = take_loads().len();
+    let chosen = source.list("chosen").await.expect("list chosen directory");
+    let chosen_visits = take_loads().len();
+    fs::remove_dir(&content).expect("remove the empty content directory");
+    fs::rename(&hidden, &content).expect("restore content");
+    let paths = |entries: &[file_system::Entry<String>]| {
+        entries
+            .iter()
+            .map(|entry| entry.path.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(paths(&top), ["chosen", "elsewhere"]);
+    assert_eq!(paths(&chosen), ["chosen/item"]);
+    (top_visits, chosen_visits)
+}
+
 #[tokio::test]
 async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() {
     let root = env::temp_dir().join(format!("offs-bounded-directory-{}", Uuid::now_v7()));
@@ -1718,8 +1744,6 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
         .await
         .expect("chosen file");
     record_loads();
-    let content = root.join("source").join(".data");
-    let hidden = root.join("source-data");
     let mut visits = Vec::new();
     let mut seeded = 0;
     for unrelated in [10, 100] {
@@ -1730,37 +1754,13 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
                 .expect("unrelated file");
         }
         seeded = unrelated;
-        // A listing that read content would fail while the content is away.
-        // Opening a Replica checks that the content directory itself exists.
-        fs::rename(&content, &hidden).expect("hide content");
-        fs::create_dir(&content).expect("empty content directory");
-        take_loads();
-        let top = source.list("").await.expect("list root");
-        let top_visits = take_loads().len();
-        let chosen = source.list("chosen").await.expect("list chosen directory");
-        visits.push((top_visits, take_loads().len()));
-        fs::remove_dir(&content).expect("remove the empty content directory");
-        fs::rename(&hidden, &content).expect("restore content");
-        assert_eq!(
-            top.iter()
-                .map(|entry| entry.path.as_str())
-                .collect::<Vec<_>>(),
-            ["chosen", "elsewhere"]
-        );
-        assert_eq!(
-            chosen
-                .iter()
-                .map(|entry| entry.path.as_str())
-                .collect::<Vec<_>>(),
-            ["chosen/item"]
-        );
+        visits.push(listing_visits(&source, &root).await);
     }
     assert_eq!(
         visits[0], visits[1],
         "metadata visits must not grow with unrelated files"
     );
-    dbg!(&visits);
-    assert!(true);
+    assert!(visits[0].0 > 0, "the load log records listings");
 
     exchange_bounded(&source, &target, allow_all())
         .await
