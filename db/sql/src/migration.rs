@@ -1,6 +1,6 @@
 #[cfg(not(feature = "std"))]
 use alloc::{string::String, vec, vec::Vec};
-use core::{error::Error as StdError, fmt, time::Duration};
+use core::{error::Error as StdError, fmt, mem, time::Duration};
 
 use sha2::{Digest, Sha256};
 
@@ -217,7 +217,7 @@ impl Transaction {
         migrations: &[Migration],
     ) -> Result<MigrationResult, MigrationError> {
         let planned = plan(self.request_deadline, migrations).await?;
-        let incomplete = core::mem::replace(&mut self.migration_incomplete, true);
+        let incomplete = mem::replace(&mut self.migration_incomplete, true);
         let (mut exists, applied) = read_history(self, migrations, &planned).await?;
         let mut applied_versions = Vec::with_capacity(migrations.len() - applied);
         for (index, migration) in migrations.iter().enumerate().skip(applied) {

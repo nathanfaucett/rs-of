@@ -184,6 +184,10 @@ async fn postgres_values_and_failed_transactions() {
 
 #[tokio::test]
 #[ignore = "requires OF_TEST_POSTGRES_URL for a disposable PostgreSQL database"]
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "commit and rollback consume the transaction"
+)]
 async fn postgres_migrations_are_explicit_and_transactional() {
     use ofdb_sql::{Migration, MigrationPhase};
 
@@ -215,6 +219,12 @@ async fn postgres_migrations_are_explicit_and_transactional() {
             "ALTER TABLE postgres_migration_entries ADD COLUMN label TEXT DEFAULT 'O''Brien'; CREATE INDEX postgres_migration_label ON postgres_migration_entries (label)",
         ),
     ];
+    let mut transaction = client.transaction().await.expect("begin");
+    transaction
+        .migrate(&migrations)
+        .await
+        .expect("migrate in transaction");
+    transaction.rollback().await.expect("discard migrations");
     let failed = [
         migrations[0].clone(),
         Migration::new(

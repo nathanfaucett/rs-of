@@ -1,4 +1,8 @@
 #![cfg(all(feature = "sql", feature = "in-memory"))]
+#![allow(
+    clippy::significant_drop_tightening,
+    reason = "commit and rollback consume the transaction"
+)]
 
 #[cfg(all(feature = "remote", feature = "server"))]
 use std::{net::TcpListener, time::Duration};
