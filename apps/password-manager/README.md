@@ -242,11 +242,17 @@ pnpm --filter @ofsdk/password-manager ios:init
 pnpm --filter @ofsdk/password-manager ios:build
 ```
 
-Run `ios:init` once per checkout. It generates the Xcode project under `src-tauri/gen/apple` and applies the app icon. Keep changes outside this generated directory. To regenerate, close Xcode, move the directory aside, and run `ios:init` again.
+Install the Ruby gem with `gem install xcodeproj` before initialization. Run `ios:init` once per checkout. It generates the Xcode project under `src-tauri/gen/apple` and applies the app icon. It also embeds the AutoFill extension. Keep changes outside this generated directory. To regenerate, close Xcode, move the directory aside, and run `ios:init` again.
 
 `ios:build` builds the static frontend and opens Xcode. Keep the command running. Select the iOS app scheme and a simulator or connected iPhone. For a device, select your team under Signing & Capabilities and enable Developer Mode on the phone. Use Edit Scheme to set Run to Release. Select Product → Run. Stop the app, disconnect the network, and launch it from the Home Screen. No Vite server is required.
 
 The app uses installation-local WebView storage. Installed iOS behavior and sync are unverified.
+
+### iOS AutoFill
+
+Use the same Apple Developer team for the app and AutoFill targets. Register `group.com.aicacia.passwordmanager` for both App IDs. Check that both provisioning profiles permit App Groups and AutoFill Credential Provider. The group holds the encrypted login snapshot. The extension has no sync or editing controls.
+
+Enable Password Manager in iOS AutoFill settings. Open a login page in Safari or an app with a matching associated domain. Choose Password Manager, check the displayed HTTPS origin, enter the master password, and select a username. The extension requires one service identifier from iOS and rejects ambiguous requests. Device behavior is unverified.
 
 ## Chrome extension
 
