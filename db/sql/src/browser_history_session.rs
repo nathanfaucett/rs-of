@@ -119,6 +119,31 @@ async fn pull<P: HistoryReplicaPeer>(
     Ok((delta, pinned))
 }
 
+/// Applies the record policy and the validator to a complete history that needs no
+/// reconciliation.
+async fn admit<P, V, F>(
+    history: &Database,
+    revision: HistoryRevision,
+    records: &[HistoryRecord<'_>],
+    validate: &V,
+) -> Result<(), ReplicaError<P::Error>>
+where
+    P: HistoryReplicaPeer,
+    V: Fn(Database) -> F,
+    F: Future<Output = Result<(), P::Error>>,
+{
+    history.stage_history(history, records).await?;
+    validate(history.clone())
+        .await
+        .map_err(ReplicaError::Peer)?;
+    if history.history_revision().await? != revision {
+        return Err(ReplicaError::Protocol(
+            "Validation changed the staged SQL candidate",
+        ));
+    }
+    Ok(())
+}
+
 /// Restores an empty replica. Nothing local needs reconciliation: the delta is the whole
 /// peer history.
 async fn restore_pristine<P, V, F>(
@@ -136,15 +161,7 @@ where
 {
     let units = delta.units.into_values().collect();
     let snapshot = StagedHistory(units).into_memory_database().await?;
-    snapshot.stage_history(&snapshot, records).await?;
-    validate(snapshot.clone())
-        .await
-        .map_err(ReplicaError::Peer)?;
-    if snapshot.history_revision().await? != pinned {
-        return Err(ReplicaError::Protocol(
-            "Validation changed the staged SQL candidate",
-        ));
-    }
+    admit::<P, V, F>(&snapshot, pinned, records, validate).await?;
     database
         .history_session()
         .publish_local(
@@ -402,6 +419,8 @@ impl HistorySession<'_> {
                 return Ok(None);
             }
             let upload = database.pin_history().await?.into_memory_database().await?;
+            let revision = upload.history_revision().await?;
+            admit::<P, V, F>(&upload, revision, records, &validate).await?;
             send_stage(&upload, peer, &id, ReplicaIntent::Upload).await?;
             return Ok(Some(id));
         }

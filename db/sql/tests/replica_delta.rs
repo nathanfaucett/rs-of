@@ -300,3 +300,37 @@ async fn a_pristine_restore_enforces_the_record_policy() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn a_first_upload_runs_the_validator() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, _) = replicas(1).await;
+            let peer = Peer {
+                remote: Database::in_memory(),
+                wire: Wire::default(),
+            };
+
+            let error = local
+                .history_session()
+                .reconcile_replica(
+                    &peer,
+                    "scope".into(),
+                    "user".into(),
+                    Some("destination".into()),
+                    RECORDS,
+                    |_| async { Err("invalid candidate".to_string()) },
+                )
+                .await
+                .expect_err("reject");
+
+            assert!(format!("{error:?}").contains("invalid candidate"));
+            assert!(
+                peer.remote
+                    .initial_restore_is_eligible()
+                    .await
+                    .expect("empty destination")
+            );
+        })
+        .await;
+}
