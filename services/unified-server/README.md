@@ -1,5 +1,19 @@
 # Unified development Node
 
+The Unified Node runs the IdP, Management, Device, Storage, and signaling services for local operators.
+
+## First check
+
+Use the repository Rust toolchain. Run from the repository root.
+
+```sh
+cargo test --locked -p unified-server --features test-fixtures --test composition
+```
+
+The tests start a loopback fixture process and check requests and restart with disposable state.
+
+## Reference
+
 Use the [default Portless workflow](../../README.md#local-backend). Both setup choices require Unix and run on the same local HTTPS origin. The browser and Rust must trust the Portless CA. Unified setup uses the private embedded key store and does not require an OS credential-store prompt. The Node data root contains private keys and service credentials. Keep any ZIP archive of the server setup private and include the configured Replica root if it is outside the data root.
 
 ## Set up and restart

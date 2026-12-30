@@ -1,12 +1,34 @@
 # Redis-compatible KV subset
 
-Run the standalone KV server in RESP2 mode on a trusted host.
+KV protocol handlers. See [db/kv](../kv/README.md) for the consumer.
+
+## First check
+
+Use the repository Rust toolchain. Run from the repository root.
 
 ```sh
-cargo run -p ofdb-kv-server-cli -- --database kv.redb --address 127.0.0.1:6379 --redis
-redis-cli -h 127.0.0.1 -p 6379 SET greeting hello EX 60
-redis-cli -h 127.0.0.1 -p 6379 GET greeting
+cargo test --locked -p ofdb-kv-server --test transaction
 ```
+
+The test checks that rollback and stream closure discard writes.
+
+## Reference
+
+Run the standalone KV server in RESP2 mode on a trusted host. Install Redis CLI and use two terminals. From the repository root, start the server with a disposable data file.
+
+```sh
+kv_demo_dir="$(mktemp -d)"
+cargo run --locked -p ofdb-kv-server-cli -- --database "$kv_demo_dir/kv.redb" --address 127.0.0.1:16379 --redis
+```
+
+From the second terminal, set and read a key.
+
+```sh
+redis-cli -h 127.0.0.1 -p 16379 SET greeting hello
+redis-cli -h 127.0.0.1 -p 16379 GET greeting
+```
+
+The commands print `OK` and `hello`. Stop the server with Ctrl+C, then remove the disposable directory.
 
 The listener accepts plaintext TCP on loopback only. All local clients can access
 the selected redb database. The CLI selects one protocol per process. Keep the

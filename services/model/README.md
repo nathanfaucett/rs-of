@@ -1,5 +1,19 @@
 # Shared models
 
+Shared service models and contracts. See [services/device-server](../device-server/README.md) for the integration.
+
+## First check
+
+Use the repository Rust toolchain. Run from the repository root.
+
+```sh
+cargo test --locked -p of-model --test canonical_contracts
+```
+
+The tests check serialization of the shared contracts.
+
+## Reference
+
 `of-model` contains shared domain types and wire contracts. It has no default features and uses `core` and `alloc` where enabled dependencies permit.
 
 ## Current modules

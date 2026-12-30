@@ -1,5 +1,19 @@
 # Signaling server
 
+Standalone signaling process. See [services/unified-server](../unified-server/README.md) for the integration.
+
+## First check
+
+Use the repository Rust toolchain. Run from the repository root.
+
+```sh
+cargo test --locked -p signaling-server --test process
+```
+
+The tests start a local process and check WebSocket behavior.
+
+## Reference
+
 This standalone process provides transient Room presence and addressed setup messages. It does not use an account service, Installation, database, or SDK. It does not verify metadata, approve peers, relay application data, or manage WebRTC state. Deployment starts with empty Rooms; restart drops all connections and creates no persisted data.
 
 `signaling-server` owns the WebSocket endpoint and connection lifecycle. `signaling-service` owns in-memory Room state, rosters, and message routing. The [signaling client](../../packages/signaling-client/README.md) provides the browser Room interface.

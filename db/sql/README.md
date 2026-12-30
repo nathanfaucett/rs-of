@@ -2,6 +2,16 @@
 
 The SQL facade provides an embedded control handle, `Database`, and a query and transaction `Client` for embedded or remote access. Enable only the features needed by your application.
 
+## Quickstart
+
+Use the repository Rust toolchain and run from the repository root:
+
+```sh
+cargo run --locked -p ofdb-sql --features sql,in-memory --example in_memory
+```
+
+The example creates a table through the public client and exits without writing a file.
+
 ## Features
 
 | Feature             | Capability and requirements                                                                                                                                                                                            |
