@@ -13,6 +13,7 @@
 
 <script lang="ts">
     import { flip } from "svelte/animate";
+    import { prefersReducedMotion } from "svelte/motion";
     import { fly } from "svelte/transition";
     import Notification from "./Notification.svelte";
 
@@ -25,9 +26,9 @@
     {#each notifications.items as notification (notification.id)}
         <div
             class="pointer-events-auto rounded-lg shadow-lg"
-            animate:flip={{ duration: 200 }}
-            in:fly={{ y: -64, duration: 300 }}
-            out:fly={{ y: -64, duration: 200 }}
+            animate:flip={{ duration: prefersReducedMotion.current ? 0 : 200 }}
+            in:fly={{ y: -64, duration: prefersReducedMotion.current ? 0 : 300 }}
+            out:fly={{ y: -64, duration: prefersReducedMotion.current ? 0 : 200 }}
         >
             <Notification
                 {notification}

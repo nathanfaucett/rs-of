@@ -40,7 +40,7 @@ export function createNotifications<T = DefaultNotificationType>({
       timeout = deleteAfterMS;
     } else {
       // add(title, type?, deleteAfterMS?)
-      type = (typeof typeOrMessage === "string" ? defaultType : typeOrMessage) as T;
+      type = typeOrMessage as T;
       timeout = typeof deleteAfterMSOrType === "number" ? deleteAfterMSOrType : 5000;
     }
 
