@@ -238,10 +238,10 @@ impl Fixture {
         send(
             &mut socket,
             SyncMessage::Hello(Hello {
-                protocol_version: 1,
+                protocol_version: 2,
                 manifest: Vec::new(),
                 store_identity: identity.clone(),
-                supported_protocols: vec![ProtocolId::OfdbSqlV9],
+                supported_protocols: vec![ProtocolId::OfdbSqlV10],
             }),
         )
         .await;
@@ -310,7 +310,7 @@ impl SyncTransport for ClientTransport {
         send(
             &mut self.0,
             SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSqlV9,
+                protocol_id: ProtocolId::OfdbSqlV10,
                 payload: frame,
             },
         )
@@ -320,7 +320,7 @@ impl SyncTransport for ClientTransport {
     async fn receive(&mut self) -> io::Result<Vec<u8>> {
         match receive(&mut self.0).await {
             SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSqlV9,
+                protocol_id: ProtocolId::OfdbSqlV10,
                 payload,
             } => Ok(payload),
             message => Err(io::Error::new(
@@ -594,7 +594,7 @@ async fn ws_real_typed_sql_exchange_is_scoped_and_retries_after_revocation() {
     send(
         &mut socket,
         SyncMessage::OwnerMessage {
-            protocol_id: ProtocolId::OfdbSqlV9,
+            protocol_id: ProtocolId::OfdbSqlV10,
             payload: vec![0],
         },
     )
@@ -903,7 +903,7 @@ async fn ws_pull_needs_read_and_never_accepts_incoming_sql_history() {
     send(
         &mut socket,
         SyncMessage::OwnerMessage {
-            protocol_id: ProtocolId::OfdbSqlV9,
+            protocol_id: ProtocolId::OfdbSqlV10,
             payload: vec![],
         },
     )
@@ -1048,10 +1048,18 @@ async fn ws_first_upload_publishes_history_and_refuses_replay_on_same_resource()
             .open_selected(&fixture.namespace, fixture.identity.store_id)
             .expect("open target")
             .expect("selected target");
+        // A client's upload is new data for this Node's peers, so it wakes replication.
+        let mut wake = target.subscribe_local_commits().expect("local commits");
+        let baseline = wake.pending();
+        wake.acknowledge(&baseline);
         let (socket, response) = fixture.first_upload().await;
         assert!(matches!(response, SyncMessage::AttachResponse(response) if response.accepted));
         let receipt = receive(&mut stage_upload(&source, socket).await).await;
-        assert_eq!(receipt.encode().expect("publish receipt"), [8]);
+        assert_eq!(
+            receipt,
+            SyncMessage::FirstUploadPublished(target.change_watermark().expect("watermark"))
+        );
+        assert!(!wake.pending().invalidations().is_empty());
         assert_eq!(
             values(&target).await,
             [ofdb_sql::Value::Text("kept".into())]
@@ -1421,7 +1429,10 @@ async fn ws_compare_publish_rejects_stale_revision_and_checks_lost_receipt() {
         let mut confirmed = stage_upload(&source, fixture.compare(same_history).await).await;
         assert_eq!(
             receive(&mut confirmed).await,
-            SyncMessage::ComparePublished(same_history)
+            SyncMessage::ComparePublished(
+                same_history,
+                target.change_watermark().expect("watermark")
+            )
         );
         assert_eq!(revision_of(&target).await, publication.candidate);
         sql(&target, "INSERT INTO documents (value) VALUES ('later')").await;
@@ -1628,10 +1639,10 @@ async fn ws_deletion_fences_pending_publish_while_other_namespace_publishes() {
             .expect("record deletion")
     );
     other_writer.rollback().await.expect("release other writer");
-    assert_eq!(
+    assert!(matches!(
         receive(&mut other_socket).await,
-        SyncMessage::ComparePublished(other_publication)
-    );
+        SyncMessage::ComparePublished(receipt, Some(_)) if receipt == other_publication
+    ));
     writer.rollback().await.expect("release deleted writer");
     assert_eq!(
         receive(&mut socket).await,
@@ -1723,7 +1734,7 @@ async fn ws_detached_root_fences_compare_waiting_for_writer() {
     let mut retry = stage_upload(&source, fixture.compare(publication).await).await;
     assert_eq!(
         receive(&mut retry).await,
-        SyncMessage::ComparePublished(publication)
+        SyncMessage::ComparePublished(publication, target.change_watermark().expect("watermark"))
     );
 }
 
@@ -1796,10 +1807,10 @@ async fn ws_first_upload_disconnect_before_completion_can_retry_same_resource() 
 
     let (socket, response) = fixture.first_upload().await;
     assert!(matches!(response, SyncMessage::AttachResponse(response) if response.accepted));
-    assert_eq!(
+    assert!(matches!(
         receive(&mut stage_upload(&source, socket).await).await,
-        SyncMessage::FirstUploadPublished
-    );
+        SyncMessage::FirstUploadPublished(Some(_))
+    ));
     assert_eq!(
         target.history_manifest().await.expect("published retry"),
         before
@@ -1878,7 +1889,7 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
         send(
             &mut socket,
             SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSqlV9,
+                protocol_id: ProtocolId::OfdbSqlV10,
                 payload: vec![0],
             },
         )
@@ -1911,10 +1922,10 @@ async fn ws_first_upload_publishes_user_history_using_storage_authorization() {
         .expect("selected target");
     let (socket, response) = fixture.first_upload().await;
     assert!(matches!(response, SyncMessage::AttachResponse(response) if response.accepted));
-    assert_eq!(
+    assert!(matches!(
         receive(&mut stage_upload(&source, socket).await).await,
-        SyncMessage::FirstUploadPublished
-    );
+        SyncMessage::FirstUploadPublished(Some(_))
+    ));
     assert_eq!(
         target.history_manifest().await.expect("published history"),
         before
@@ -2072,7 +2083,29 @@ async fn ws_sql_exchanges_a_manifest_larger_than_one_frame() {
 }
 
 #[tokio::test]
-async fn ws_rejects_hello_without_v9_in_supported_protocols() {
+async fn ws_rejects_hello_without_v10_in_supported_protocols() {
+    let fixture = Fixture::new().await;
+    let (mut socket, _) = connect_async(&fixture.url)
+        .await
+        .expect("actual WS upgrade");
+    send(
+        &mut socket,
+        SyncMessage::Hello(Hello {
+            protocol_version: 2,
+            manifest: Vec::new(),
+            store_identity: fixture.identity.clone(),
+            supported_protocols: vec![ProtocolId::Other("ofdb-sql-v8".into())],
+        }),
+    )
+    .await;
+    assert_eq!(
+        receive(&mut socket).await,
+        SyncMessage::Abort(AbortReason::UnsupportedProtocol)
+    );
+}
+
+#[tokio::test]
+async fn ws_rejects_a_legacy_protocol_version_explicitly() {
     let fixture = Fixture::new().await;
     let (mut socket, _) = connect_async(&fixture.url)
         .await
@@ -2083,12 +2116,12 @@ async fn ws_rejects_hello_without_v9_in_supported_protocols() {
             protocol_version: 1,
             manifest: Vec::new(),
             store_identity: fixture.identity.clone(),
-            supported_protocols: vec![ProtocolId::Other("ofdb-sql-v8".into())],
+            supported_protocols: vec![ProtocolId::OfdbSqlV10],
         }),
     )
     .await;
     assert_eq!(
         receive(&mut socket).await,
-        SyncMessage::Abort(AbortReason::MalformedMessage)
+        SyncMessage::Abort(AbortReason::UnsupportedProtocol)
     );
 }

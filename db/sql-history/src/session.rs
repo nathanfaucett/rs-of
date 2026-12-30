@@ -4517,6 +4517,7 @@ pub async fn publish_initial_history_for<K, R, S, C, Q, U, E>(
     engine: &Engine<K, R>,
     staged: &Engine<S, C>,
     max_bytes: usize,
+    origin: engine::CommitOrigin,
     check: Q,
 ) -> Result<(), SyncError<E>>
 where
@@ -4533,6 +4534,7 @@ where
             engine,
             staged,
             max_bytes,
+            origin,
             Publication::Initial(None),
             |transaction| {
                 transaction.commit_checked(|| async { check().await.map_err(SyncError::PreApply) })
@@ -4668,6 +4670,7 @@ where
             engine,
             staged,
             max_bytes,
+            engine::CommitOrigin::RemoteSync,
             Publication::Initial(Some(tag)),
             |transaction| async {
                 check().map_err(SyncError::PreApply)?;
@@ -4704,6 +4707,7 @@ where
             engine,
             staged,
             max_bytes,
+            engine::CommitOrigin::RemoteSync,
             Publication::Local {
                 expected,
                 candidate,
@@ -4898,6 +4902,7 @@ pub async fn compare_publish_history_for<K, R, S, C, Q, U, E>(
     staged: &Engine<S, C>,
     max_bytes: usize,
     publication: HistoryPublication,
+    origin: engine::CommitOrigin,
     check: Q,
 ) -> Result<(), SyncError<E>>
 where
@@ -4914,6 +4919,7 @@ where
             engine,
             staged,
             max_bytes,
+            origin,
             Publication::Compare(publication),
             |transaction| {
                 transaction.commit_checked(|| async { check().await.map_err(SyncError::PreApply) })
@@ -4931,6 +4937,7 @@ async fn publish_initial_history_with<K, R, S, C, Q, U, E>(
     engine: &Engine<K, R>,
     staged: &Engine<S, C>,
     max_bytes: usize,
+    origin: engine::CommitOrigin,
     publication: Publication,
     commit: Q,
 ) -> Result<(), SyncError<E>>
@@ -5002,7 +5009,7 @@ where
             &tables,
             move |codec, transaction| {
                 Box::pin(async move {
-                    transaction.set_commit_origin(engine::CommitOrigin::RemoteSync);
+                    transaction.set_commit_origin(origin);
                     let mut mutations = MutationSummary::default();
                     match &publication {
                         Publication::Initial(_) => {

@@ -131,6 +131,7 @@ impl HistorySession<'_> {
                             stage,
                             DEFAULT_MAX_SESSION_BYTES,
                             receipt,
+                            engine::CommitOrigin::RemoteSync,
                             check,
                         )
                         .await
@@ -140,6 +141,7 @@ impl HistorySession<'_> {
                             $engine,
                             stage,
                             DEFAULT_MAX_SESSION_BYTES,
+                            engine::CommitOrigin::RemoteSync,
                             check,
                         )
                         .await
@@ -1162,9 +1164,14 @@ mod tests {
         else {
             unreachable!("both databases are in memory");
         };
-        history::compare_publish_history_for(engine, stage, 32 * 1024, publication, || {
-            ready(Ok(()))
-        })
+        history::compare_publish_history_for(
+            engine,
+            stage,
+            32 * 1024,
+            publication,
+            engine::CommitOrigin::RemoteSync,
+            || ready(Ok(())),
+        )
         .await
         .map_err(|error: SyncError<Infallible>| error)
         .expect("publish a delta much smaller than the database");

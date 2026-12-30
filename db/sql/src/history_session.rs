@@ -265,6 +265,8 @@ impl HistorySession<'_> {
                             &staged,
                             config.max_session_bytes,
                             publication,
+                            // A client's publication is new data for this Node's peers.
+                            engine::CommitOrigin::LocalClient,
                             publish,
                         )
                     })
@@ -275,6 +277,7 @@ impl HistorySession<'_> {
                             &*engine,
                             &staged,
                             config.max_session_bytes,
+                            engine::CommitOrigin::LocalClient,
                             publish,
                         )
                     })
