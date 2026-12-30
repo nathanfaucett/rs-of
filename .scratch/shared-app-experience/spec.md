@@ -87,4 +87,4 @@ Use existing browser entry points as the main test seam. Assert what a User can 
 
 ## Comments
 
-Resolved tickets 01–05. The existing data formats, storage keys, wire protocols, and sync policies remain unchanged. Package builds, affected lint and type checks, focused Chromium workflows, and the two-Node transfer check passed. Some browser checks required isolated retries. Password Manager folder deletion across handles and session watcher invalidation failed on both the original app and this branch. Screen-reader output and the full theme and viewport matrix remain unverified.
+Resolved tickets 01–05. The existing data formats, storage keys, wire protocols, and sync policies remain unchanged. Package builds, affected lint and type checks, focused Chromium workflows, and the two-Node transfer check passed. Some browser checks required isolated retries. The Password Manager folder deletion and session watcher tests passed after they were updated to wait for asynchronous commit notifications. Screen-reader output and the full theme and viewport matrix remain unverified.
