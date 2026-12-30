@@ -354,6 +354,62 @@ impl AutomergeRowCodec {
             .transpose()
     }
 
+    /// The summaries of up to `limit` rows after `after`, in row order. Every write stores
+    /// one, and it sorts before the row's history chunks.
+    async fn scan_summaries<T: ReadTransaction>(
+        transaction: &T,
+        table: &str,
+        after: Option<Uuid>,
+        limit: Option<usize>,
+    ) -> EngineResult<Vec<(Uuid, RowSummary)>> {
+        let mut summaries = Vec::new();
+        if limit == Some(0) {
+            return Ok(summaries);
+        }
+        let start = after.map_or(Bound::Unbounded, |id| {
+            Bound::Excluded(DocumentChangeKey::max_for_id(Self::document_id(&id)).encode_ordered())
+        });
+        let entries = transaction.scan_bytes_range(table, (start, Bound::Unbounded));
+        pin_mut!(entries);
+        let mut current: Option<DocumentId> = None;
+        while let Some(entry) = entries.next().await {
+            let (raw_key, data) = entry?;
+            let key = DocumentChangeKey::decode_ordered(&raw_key).map_err(EngineError::custom)?;
+            if current.as_ref() == Some(key.id()) {
+                continue;
+            }
+            if !key.r#type().is_summary() {
+                return Err(EngineError::custom(format!(
+                    "Missing row summary for document {:x?}",
+                    key.id()
+                )));
+            }
+            current = Some(key.id().clone());
+            summaries.push((Self::row_id(key.id())?, RowSummary::from_bytes(&data)?));
+            if limit.is_some_and(|max| summaries.len() >= max) {
+                break;
+            }
+        }
+        Ok(summaries)
+    }
+
+    fn sync_summary(row: Uuid, summary: RowSummary) -> EngineResult<RowSyncSummary> {
+        let metadata_bytes = summary.metadata.to_canonical_bytes()?;
+        let history_bytes = if summary.metadata.deleted {
+            0
+        } else {
+            summary.delta_bytes
+        };
+        Ok(RowSyncSummary {
+            row,
+            digest: DocumentDigest::from_heads_and_metadata(&summary.heads, &metadata_bytes),
+            metadata_digest: DocumentDigest::from_metadata(&metadata_bytes),
+            deleted: summary.metadata.deleted,
+            retained_bytes: history_bytes.saturating_add(metadata_bytes.len() as u64),
+            heads: summary.heads,
+        })
+    }
+
     /// Reads the persisted summary record for a row.
     ///
     /// # Errors
@@ -2443,10 +2499,6 @@ impl RowReconciler for AutomergeRowCodec {
         Ok((value, schema_ids, observations))
     }
 
-    #[allow(
-        clippy::too_many_lines,
-        reason = "summary scan falls back cleanly when legacy rows lack persisted summaries"
-    )]
     async fn row_sync_summaries<T: ReadTransaction>(
         &self,
         transaction: &T,
@@ -2454,111 +2506,11 @@ impl RowReconciler for AutomergeRowCodec {
         after: Option<Uuid>,
         limit: Option<usize>,
     ) -> EngineResult<Vec<RowSyncSummary>> {
-        if limit == Some(0) {
-            return Ok(Vec::new());
-        }
-        let start = after.map_or(Bound::Unbounded, |id| {
-            Bound::Excluded(DocumentChangeKey::max_for_id(Self::document_id(&id)).encode_ordered())
-        });
-        let entries = transaction.scan_bytes_range(table, (start, Bound::Unbounded));
-        pin_mut!(entries);
-        let mut summaries = Vec::new();
-        let mut current_id: Option<DocumentId> = None;
-        let mut current_has_summary = false;
-        let mut current_bytes = 0u64;
-        let mut current_doc: Option<AutoCommit> = None;
-
-        while let Some(entry) = entries.next().await {
-            let (raw_key, data) = entry?;
-            let key = DocumentChangeKey::decode_ordered(&raw_key).map_err(EngineError::custom)?;
-            if current_id.as_ref().is_some_and(|id| id != key.id()) {
-                let id = current_id.take().expect("current id present");
-                if !current_has_summary && let Some(mut doc) = current_doc.take() {
-                    let mut heads: Vec<[u8; 32]> =
-                        doc.get_heads().into_iter().map(|h| h.0).collect();
-                    heads.sort_unstable();
-                    heads.dedup();
-                    let metadata_digest = DocumentDigest::from_metadata(&[]);
-                    let digest = DocumentDigest::from_heads_and_metadata(&heads, &[]);
-                    summaries.push(RowSyncSummary {
-                        row: Self::row_id(&id)?,
-                        digest,
-                        heads,
-                        metadata_digest,
-                        deleted: false,
-                        retained_bytes: current_bytes,
-                    });
-                }
-                if limit.is_some_and(|max| summaries.len() >= max) {
-                    return Ok(summaries);
-                }
-                current_has_summary = false;
-                current_bytes = 0;
-                current_doc = None;
-            }
-            if current_id.is_none() {
-                current_id = Some(key.id().clone());
-            }
-            if key.r#type().is_summary() {
-                let summary = RowSummary::from_bytes(&data)?;
-                let metadata_bytes = summary.metadata.to_canonical_bytes()?;
-                let metadata_digest = DocumentDigest::from_metadata(&metadata_bytes);
-                let digest =
-                    DocumentDigest::from_heads_and_metadata(&summary.heads, &metadata_bytes);
-                summaries.push(RowSyncSummary {
-                    row: Self::row_id(key.id())?,
-                    digest,
-                    heads: summary.heads,
-                    metadata_digest,
-                    deleted: summary.metadata.deleted,
-                    retained_bytes: if summary.metadata.deleted {
-                        metadata_bytes.len() as u64
-                    } else {
-                        summary
-                            .delta_bytes
-                            .saturating_add(metadata_bytes.len() as u64)
-                    },
-                });
-                current_has_summary = true;
-                if limit.is_some_and(|max| summaries.len() >= max) {
-                    return Ok(summaries);
-                }
-                continue;
-            }
-            if current_has_summary {
-                continue;
-            }
-            current_bytes = current_bytes.saturating_add(data.len() as u64);
-            if let Some(doc) = current_doc.as_mut() {
-                doc.load_incremental(&data).map_err(EngineError::custom)?;
-            } else if key.r#type().is_snapshot() {
-                current_doc = Some(AutoCommit::load(&data).map_err(EngineError::custom)?);
-            } else {
-                return Err(EngineError::custom(format!(
-                    "Expected snapshot for document {:x?}, but found incremental",
-                    key.id()
-                )));
-            }
-        }
-        if let Some(id) = current_id
-            && !current_has_summary
-            && let Some(mut doc) = current_doc
-        {
-            let mut heads: Vec<[u8; 32]> = doc.get_heads().into_iter().map(|h| h.0).collect();
-            heads.sort_unstable();
-            heads.dedup();
-            let metadata_digest = DocumentDigest::from_metadata(&[]);
-            let digest = DocumentDigest::from_heads_and_metadata(&heads, &[]);
-            summaries.push(RowSyncSummary {
-                row: Self::row_id(&id)?,
-                digest,
-                heads,
-                metadata_digest,
-                deleted: false,
-                retained_bytes: current_bytes,
-            });
-        }
-        Ok(summaries)
+        Self::scan_summaries(transaction, table, after, limit)
+            .await?
+            .into_iter()
+            .map(|(row, summary)| Self::sync_summary(row, summary))
+            .collect()
     }
 
     async fn row_sync_summary<T: ReadTransaction>(
@@ -2567,43 +2519,10 @@ impl RowReconciler for AutomergeRowCodec {
         table: &str,
         row: Uuid,
     ) -> EngineResult<Option<RowSyncSummary>> {
-        let id = Self::document_id(&row);
-        if let Some(summary) = Self::read_summary(transaction, table, &id).await? {
-            let metadata_bytes = summary.metadata.to_canonical_bytes()?;
-            let metadata_digest = DocumentDigest::from_metadata(&metadata_bytes);
-            let digest = DocumentDigest::from_heads_and_metadata(&summary.heads, &metadata_bytes);
-            return Ok(Some(RowSyncSummary {
-                row,
-                digest,
-                heads: summary.heads,
-                metadata_digest,
-                deleted: summary.metadata.deleted,
-                retained_bytes: if summary.metadata.deleted {
-                    metadata_bytes.len() as u64
-                } else {
-                    summary
-                        .delta_bytes
-                        .saturating_add(metadata_bytes.len() as u64)
-                },
-            }));
-        }
-        let loaded = Self::load_row_state(transaction, table, &id, true).await?;
-        let Some(mut doc) = loaded.doc else {
-            return Ok(None);
-        };
-        let mut heads: Vec<[u8; 32]> = doc.get_heads().into_iter().map(|h| h.0).collect();
-        heads.sort_unstable();
-        heads.dedup();
-        let metadata_digest = DocumentDigest::from_metadata(&[]);
-        let digest = DocumentDigest::from_heads_and_metadata(&heads, &[]);
-        Ok(Some(RowSyncSummary {
-            row,
-            digest,
-            heads,
-            metadata_digest,
-            deleted: false,
-            retained_bytes: loaded.chunk_bytes,
-        }))
+        Self::read_summary(transaction, table, &Self::document_id(&row))
+            .await?
+            .map(|summary| Self::sync_summary(row, summary))
+            .transpose()
     }
 
     async fn export_delta_after<T: ReadTransaction>(
@@ -2741,63 +2660,11 @@ impl RowReconciler for AutomergeRowCodec {
         transaction: &T,
         table: &str,
     ) -> EngineResult<Vec<(Uuid, DocumentDigest)>> {
-        let entries = transaction.scan_bytes(table);
-        pin_mut!(entries);
-        let mut digests = Vec::new();
-        let mut current_id: Option<DocumentId> = None;
-        let mut current_has_summary = false;
-        let mut current_doc: Option<AutoCommit> = None;
-
-        while let Some(entry) = entries.next().await {
-            let (raw_key, data) = entry?;
-            let key = DocumentChangeKey::decode_ordered(&raw_key).map_err(EngineError::custom)?;
-            if current_id.as_ref().is_some_and(|id| id != key.id()) {
-                let id = current_id.take().expect("current id present");
-                if !current_has_summary && let Some(mut doc) = current_doc.take() {
-                    let heads: Vec<[u8; 32]> = doc.get_heads().into_iter().map(|h| h.0).collect();
-                    digests.push((
-                        Self::row_id(&id)?,
-                        DocumentDigest::from_heads_and_metadata(&heads, &[]),
-                    ));
-                }
-                current_has_summary = false;
-                current_doc = None;
-            }
-            if current_id.is_none() {
-                current_id = Some(key.id().clone());
-            }
-            if key.r#type().is_summary() {
-                let summary = RowSummary::from_bytes(&data)?;
-                let id_bytes = key.id();
-                digests.push((Self::row_id(id_bytes)?, summary.digest()?));
-                current_has_summary = true;
-                continue;
-            }
-            if current_has_summary {
-                continue;
-            }
-            if let Some(doc) = current_doc.as_mut() {
-                doc.load_incremental(&data).map_err(EngineError::custom)?;
-            } else if key.r#type().is_snapshot() {
-                current_doc = Some(AutoCommit::load(&data).map_err(EngineError::custom)?);
-            } else {
-                return Err(EngineError::custom(format!(
-                    "Expected snapshot for document {:x?}, but found incremental",
-                    key.id()
-                )));
-            }
-        }
-        if let Some(id) = current_id
-            && !current_has_summary
-            && let Some(mut doc) = current_doc
-        {
-            let heads: Vec<[u8; 32]> = doc.get_heads().into_iter().map(|h| h.0).collect();
-            digests.push((
-                Self::row_id(&id)?,
-                DocumentDigest::from_heads_and_metadata(&heads, &[]),
-            ));
-        }
-        Ok(digests)
+        Self::scan_summaries(transaction, table, None, None)
+            .await?
+            .into_iter()
+            .map(|(row, summary)| Ok((row, summary.digest()?)))
+            .collect()
     }
 
     fn row_ids<'a, T: ReadTransaction>(
