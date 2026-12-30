@@ -362,6 +362,48 @@ describe("watchFileSystemSync", () => {
     }
   });
 
+  async function connectionsAfter(exchange: (fs: FakeFileSystem, round: number) => Promise<void>) {
+    const fs = new FakeFileSystem();
+    let connections = 0;
+    fs.exchangeMetadata = async () => {
+      await exchange(fs, connections);
+      throw Object.assign(new Error("stop"), { kind: "denied" });
+    };
+    vi.useFakeTimers();
+    const watcher = watchFileSystemSync(
+      fs as unknown as FileSystem,
+      {
+        peers: () => ["remote"],
+        async connect() {
+          connections++;
+          return loopbackPair()[0];
+        },
+      },
+      { store: "test-store", signal: new AbortController().signal, onStatus() {} }
+    );
+    try {
+      await vi.advanceTimersByTimeAsync(60_000);
+      return connections;
+    } finally {
+      await watcher.close();
+      vi.useRealTimers();
+    }
+  }
+
+  it("retries a rejected exchange without parking the peer", async () => {
+    const connections = await connectionsAfter(async (_fs, round) => {
+      if (round === 1) throw Object.assign(new Error("stale"), { kind: "rejected" });
+    });
+    expect(connections).toBe(2);
+  });
+
+  it("does not park a peer when a local change arrives during the failing round", async () => {
+    const connections = await connectionsAfter(async (fs, round) => {
+      if (round === 1) await fs.write("/local.txt", Uint8Array.of(1));
+    });
+    expect(connections).toBe(2);
+  });
+
   it("restores the retry budget on a wake that arrives between retries", async () => {
     const fs = new FakeFileSystem();
     let attempts = 0;

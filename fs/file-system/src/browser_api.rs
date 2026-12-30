@@ -32,8 +32,8 @@ impl From<Error> for JsValue {
             | Error::DirectoryNotEmpty
             | Error::TypeConflict
             | Error::AlreadyExists
-            | Error::StaleRevision
-            | Error::PermissionDenied => "rejected",
+            | Error::StaleRevision => "rejected",
+            Error::PermissionDenied => "denied",
             Error::PassthroughWrite => "unsupported",
             Error::InvalidReadLength
             | Error::InvalidScanLimit
@@ -83,7 +83,7 @@ pub type PeerId = String;
 
 #[wasm_bindgen(typescript_custom_section)]
 const FILE_SYSTEM_TYPES: &str = r#"
-export type FileSystemErrorKind = "validation" | "rejected" | "unsupported" | "limit-exceeded"
+export type FileSystemErrorKind = "validation" | "rejected" | "denied" | "unsupported" | "limit-exceeded"
   | "storage" | "timeout" | "connect" | "transport" | "protocol" | "internal";
 
 export interface FileSystemError extends Error {

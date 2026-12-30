@@ -239,7 +239,7 @@ test("retiring an absent immutable path survives browser reload", async ({ page 
       await files.retireFile("images/late");
       const denied = await files.write("images/late", Uint8Array.of(1)).then(
         () => false,
-        (error) => error.kind === "rejected"
+        (error) => error.kind === "denied"
       );
       return { denied, bytes: Array.from(await files.read("images/keep")) };
     } finally {

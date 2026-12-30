@@ -222,6 +222,7 @@ export function watchStorageFileSystem(
         try {
           if (await round(verify)) {
             needsRound = false;
+            parked = false;
             retries = 0;
             if (active() && !pending) onStatus?.({ status: "synced" });
           } else {

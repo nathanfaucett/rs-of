@@ -36,8 +36,10 @@ export function syncFailure(
         return "protocol";
       case "validation":
         return "validation";
-      case "rejected":
+      case "denied":
         return "access";
+      // A concurrent change or a busy handle can reject an operation.
+      case "rejected":
       case "connect":
         return "transient";
     }

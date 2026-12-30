@@ -406,3 +406,75 @@ it("restores the retry budget on a local edit that arrives between retries", asy
     vi.useRealTimers();
   }
 });
+
+it.each([
+  ["rejected", 2],
+  ["denied", 1],
+])("handles a %s File System failure", async (kind, attempts) => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  try {
+    const open = vi
+      .fn()
+      .mockRejectedValueOnce(Object.assign(new Error(kind), { kind }))
+      .mockImplementation(async (_id: string, target: FileSystemSyncTarget) =>
+        fakeConnection(target)
+      );
+    const watcher = watchStorageFileSystem(
+      { fileSystem: new FakeFileSystem() as unknown as FileSystem },
+      {
+        ensureFileSystem: async () => ({ id: "resource" }),
+        getFileSystemWatermark: async () => "initial",
+        openFileSystemSync: open,
+      } as unknown as StorageClient,
+      controller.signal,
+      () => {},
+      new StorageFreshness()
+    );
+    await vi.advanceTimersByTimeAsync(60_000);
+    await watcher.finished();
+    expect(open).toHaveBeenCalledTimes(attempts);
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+  }
+});
+
+it("watches freshness again after a round succeeds behind a terminal failure", async () => {
+  const controller = new AbortController();
+  const fileSystem = new FakeFileSystem();
+  let watched: (() => string | undefined) | undefined;
+  const open = vi
+    .fn()
+    .mockImplementationOnce(async () => {
+      fileSystem.listener?.();
+      throw new StorageOperationError(413, "metadata capacity");
+    })
+    .mockImplementation(async (_id: string, target: FileSystemSyncTarget) =>
+      fakeConnection(target)
+    );
+  try {
+    const watcher = watchStorageFileSystem(
+      { fileSystem: fileSystem as unknown as FileSystem },
+      {
+        ensureFileSystem: async () => ({ id: "resource" }),
+        getFileSystemWatermark: async () => "initial",
+        openFileSystemSync: open,
+      } as unknown as StorageClient,
+      controller.signal,
+      () => {},
+      {
+        watch(interest: { id: () => string | undefined }) {
+          watched = interest.id;
+          return () => {};
+        },
+        check() {},
+      } as unknown as StorageFreshness
+    );
+    await watcher.finished();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(watched?.()).toBe("resource");
+  } finally {
+    controller.abort();
+  }
+});

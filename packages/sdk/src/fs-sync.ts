@@ -210,6 +210,7 @@ export function watchFileSystemSync(
   let closed = false;
   let pending = false;
   let retries = 0;
+  let changes = 0;
   let running: Promise<void> | undefined;
   type Cursor = Awaited<ReturnType<FileSystem["openContentCursor"]>>;
   const parked = new Set<string>();
@@ -272,7 +273,7 @@ export function watchFileSystemSync(
         peer.peers().includes(remote) &&
         cause instanceof Error &&
         "kind" in cause &&
-        cause.kind === "rejected"
+        (cause.kind === "rejected" || cause.kind === "denied")
       ) {
         throw new Error("Peer transport closed", { cause });
       }
@@ -321,6 +322,7 @@ export function watchFileSystemSync(
               roundController.signal,
               AbortSignal.timeout(300_000),
             ]);
+            const changesBefore = changes;
             try {
               round.throwIfAborted();
               missing += await syncPeer(remote, round);
@@ -328,11 +330,11 @@ export function watchFileSystemSync(
               if (
                 cause instanceof Error &&
                 "kind" in cause &&
-                ["limit-exceeded", "protocol", "validation", "rejected"].includes(
+                ["limit-exceeded", "protocol", "validation", "denied"].includes(
                   String(cause.kind)
                 )
               ) {
-                parked.add(remote);
+                if (changes === changesBefore) parked.add(remote);
                 report({
                   status: "error",
                   error: cause instanceof Error ? cause : new Error(String(cause)),
@@ -406,6 +408,7 @@ export function watchFileSystemSync(
       if (!running) wake();
     });
     unwatchLocal = fileSystem.onMetadataChange(() => {
+      changes++;
       parked.clear();
       wake();
     });
