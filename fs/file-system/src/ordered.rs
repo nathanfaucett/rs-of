@@ -302,29 +302,10 @@ where
     }
 }
 
-/// Exchanges metadata through the checked KV history protocol on a dedicated connection.
-/// Discard the connection on failure.
+/// Reconciles both peers' pending metadata changes through the checked KV history protocol on a
+/// dedicated connection. Discard the connection on failure.
 ///
-/// # Errors
-///
-/// Returns an error for denied operations, cancellation, incompatible frames, or storage failure.
-pub async fn exchange_ordered_metadata<PeerId, F>(
-    fs: &FileSystem<PeerId>,
-    peer: PeerId,
-    frames: F,
-    control: OperationControl<PeerId>,
-    role: SyncRole,
-    config: SyncConfig,
-) -> Result<(), Error>
-where
-    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
-    F: OrderedFrames,
-{
-    exchange_ordered_metadata_selected(fs, peer, frames, control, role, config, None).await
-}
-
-/// Reconciles both peers' pending metadata changes.
-///
+/// Without `changes`, the comparison is broad.
 /// A missing checkpoint, gap, or failed exchange requires broad reconciliation.
 /// A retained checkpoint can resume at a verified range. Use a separate checkpoint
 /// for content selection.
@@ -399,9 +380,12 @@ where
         .await
         .map_err(|error| match error {
             SyncError::Transport(error) | SyncError::BatchRejected(error) => error,
-            SyncError::FrameTooLarge | SyncError::Rejected(Rejection::Capacity) => {
-                Error::SyncFrameTooLarge
-            }
+            SyncError::FrameTooLarge => Error::SyncFrameTooLarge,
+            // The peer does not say which limit it reached.
+            SyncError::Rejected(Rejection::Capacity) => Error::SyncCapacity {
+                item: "peer capacity",
+                max: 0,
+            },
             SyncError::SessionTooLarge { size, max } => Error::SyncSessionTooLarge { size, max },
             SyncError::PreApply(_) if control.is_cancelled() => Error::Cancelled,
             SyncError::PreApply(_) | SyncError::Rejected(Rejection::Access) => {

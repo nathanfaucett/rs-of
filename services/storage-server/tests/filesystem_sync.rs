@@ -18,8 +18,7 @@ use axum::{
 };
 use file_system::{
     Error, FileResponse, FileSystem, FileSystemId, OperationControl, OrderedFrames, Residency,
-    exchange_ordered_metadata, exchange_ordered_metadata_selected, fetch_ordered_file,
-    serve_ordered_file,
+    exchange_ordered_metadata_selected, fetch_ordered_file, serve_ordered_file,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use iroh::{EndpointId, SecretKey};
@@ -391,13 +390,14 @@ async fn full_replica(root: PathBuf) -> FileSystem<String> {
 
 async fn exchange_metadata(fs: &FileSystem<String>, url: &str, peer: &str) {
     let frames = ClientFrames::connect(&format!("{url}&mode=metadata")).await;
-    Box::pin(exchange_ordered_metadata(
+    Box::pin(exchange_ordered_metadata_selected(
         fs,
         peer.to_owned(),
         frames.clone(),
         allow_all(),
         ofdb_kv::SyncRole::Initiator,
         ofdb_kv::SyncConfig::default(),
+        None,
     ))
     .await
     .expect("metadata exchange");
@@ -793,13 +793,14 @@ async fn storage_rejects_metadata_with_invalid_provider_identity() {
         let frames = ClientFrames::connect(&url).await;
         let result = timeout(
             Duration::from_secs(10),
-            Box::pin(exchange_ordered_metadata(
+            Box::pin(exchange_ordered_metadata_selected(
                 &source,
                 fixture.endpoint.to_string(),
                 frames,
                 allow_all(),
                 SyncRole::Initiator,
                 SyncConfig::default(),
+                None,
             )),
         )
         .await

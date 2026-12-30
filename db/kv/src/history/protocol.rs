@@ -3,11 +3,19 @@ use core::{
     fmt::{self, Display},
 };
 
-use kv_store::DocumentChangeKey;
+use kv_store::{DocumentChangeKey, MAX_MERGED_HISTORY_CHANGES};
 use serde::{Deserialize, Serialize};
+
+use super::bounded;
 
 /// Maximum owner frame size. Adapters with envelopes deduct those bytes.
 pub const MAX_SYNC_FRAME_BYTES: usize = 1024 * 1024;
+
+// Negotiation can only lower these, so decode enforces them for every peer.
+const MAX_INVENTORY_ENTRIES: usize = 256;
+const MAX_BATCH_ITEMS: usize = 128;
+// A selected range holds the union of one key page from each peer.
+const MAX_RANGE_KEYS: usize = 2 * MAX_INVENTORY_ENTRIES;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KvSnapshot {
@@ -24,12 +32,14 @@ pub struct KvManifest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KvHeads {
     pub id: Vec<u8>,
+    #[serde(deserialize_with = "bounded::items::<_, _, MAX_MERGED_HISTORY_CHANGES>")]
     pub heads: Vec<[u8; 32]>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KvChange {
     pub hash: [u8; 32],
+    #[serde(deserialize_with = "bounded::items::<_, _, MAX_MERGED_HISTORY_CHANGES>")]
     pub deps: Vec<[u8; 32]>,
     pub payload: Vec<u8>,
 }
@@ -37,6 +47,7 @@ pub struct KvChange {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct KvChanges {
     pub id: Vec<u8>,
+    #[serde(deserialize_with = "bounded::items::<_, _, MAX_MERGED_HISTORY_CHANGES>")]
     pub changes: Vec<KvChange>,
 }
 
@@ -105,10 +116,10 @@ impl Default for Config {
     fn default() -> Self {
         Self {
             max_frame_bytes: MAX_SYNC_FRAME_BYTES,
-            max_snapshots_per_batch: 128,
+            max_snapshots_per_batch: MAX_BATCH_ITEMS,
             max_session_bytes: 64 * 1024 * 1024,
             max_inventory_bytes: 1024 * 1024,
-            max_inventory_entries: 256,
+            max_inventory_entries: MAX_INVENTORY_ENTRIES,
         }
     }
 }
@@ -213,16 +224,20 @@ pub enum Message {
     },
     RangeReceipt([u8; 32]),
     Keys {
+        #[serde(deserialize_with = "bounded::items::<_, _, MAX_INVENTORY_ENTRIES>")]
         keys: Vec<String>,
         more: bool,
     },
     Manifest {
+        #[serde(deserialize_with = "bounded::items::<_, _, MAX_RANGE_KEYS>")]
         entries: Vec<KvManifest>,
         more: bool,
     },
-    Heads(Vec<KvHeads>),
-    Changes(Vec<KvChanges>),
-    Snapshots(Vec<KvSnapshot>),
+    Heads(#[serde(deserialize_with = "bounded::items::<_, _, MAX_RANGE_KEYS>")] Vec<KvHeads>),
+    Changes(#[serde(deserialize_with = "bounded::items::<_, _, MAX_BATCH_ITEMS>")] Vec<KvChanges>),
+    Snapshots(
+        #[serde(deserialize_with = "bounded::items::<_, _, MAX_BATCH_ITEMS>")] Vec<KvSnapshot>,
+    ),
     Staged,
     Applied,
     Recover,
@@ -241,6 +256,10 @@ pub const LAST: u8 = 2;
 ///
 /// Returns an error for codec failure or an oversized frame.
 pub fn encode_frame(message: &Message, config: Config) -> Result<Vec<u8>, Error<Infallible>> {
+    whole_frame(message, config)
+}
+
+pub fn whole_frame<E>(message: &Message, config: Config) -> Result<Vec<u8>, Error<E>> {
     let body = encode_message(message)?;
     if body.len() >= config.max_frame_bytes.min(MAX_SYNC_FRAME_BYTES) {
         return Err(Error::FrameTooLarge);

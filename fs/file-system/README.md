@@ -18,7 +18,7 @@ cargo run -p file-system --example local
 
 ## Synchronization and development
 
-`file_sessions` and `exchange_ordered_metadata` require an explicit `OperationControl`; there is no default operation policy. In-memory transport is shared test support, not a production export. Browser synchronization uses ordered-frame methods and a required `canApply` callback.
+`file_sessions` and `exchange_ordered_metadata_selected` require an explicit `OperationControl`; there is no default operation policy. In-memory transport is shared test support, not a production export. Browser synchronization uses ordered-frame methods and a required `canApply` callback.
 
 ```bash
 cargo test -p file-system --all-targets

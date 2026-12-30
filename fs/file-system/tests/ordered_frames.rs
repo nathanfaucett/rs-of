@@ -16,7 +16,7 @@ use bytes::Bytes;
 use futures_util::StreamExt;
 use ofdb_kv::{
     Database, SyncConfig, SyncRole, Value,
-    history::{Message, decode_frame, encode_frame},
+    history::{Message, Rejection, decode_frame, encode_frame},
 };
 use serde::{Deserialize, Serialize, Serializer, ser::Error as _};
 use tokio::{
@@ -27,8 +27,7 @@ use uuid::Uuid;
 
 use file_system::{
     ContentChanges, Error, FileSystem, OperationControl, OrderedFrames, RemoteOperation, Residency,
-    exchange_ordered_metadata, exchange_ordered_metadata_selected, fetch_ordered_file,
-    serve_ordered_file,
+    exchange_ordered_metadata_selected, fetch_ordered_file, serve_ordered_file,
 };
 
 const SOURCE: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
@@ -231,21 +230,23 @@ async fn selected_metadata_exchanges_changes_from_both_peers_and_recovers() {
 async fn upload(source: &FileSystem<String>, native: &FileSystem<NativePeer>, revision: Uuid) {
     let (left, right) = MemoryFrames::pair();
     tokio::try_join!(
-        Box::pin(exchange_ordered_metadata(
+        Box::pin(exchange_ordered_metadata_selected(
             source,
             NATIVE.to_owned(),
             left,
             allow_all(),
             ofdb_kv::SyncRole::Initiator,
-            SyncConfig::default()
+            SyncConfig::default(),
+            None,
         )),
-        Box::pin(exchange_ordered_metadata(
+        Box::pin(exchange_ordered_metadata_selected(
             native,
             NativePeer(SOURCE.to_owned()),
             right,
             allow_all(),
             ofdb_kv::SyncRole::Responder,
-            SyncConfig::default()
+            SyncConfig::default(),
+            None,
         )),
     )
     .expect("upload metadata");
@@ -339,21 +340,23 @@ async fn uploads_and_restores_exact_revision_without_the_source() {
             .expect("clean replica opens");
         let (left, right) = MemoryFrames::pair();
         tokio::try_join!(
-            Box::pin(exchange_ordered_metadata(
+            Box::pin(exchange_ordered_metadata_selected(
                 &native,
                 NativePeer(CLEAN.to_owned()),
                 left,
                 allow_all(),
                 ofdb_kv::SyncRole::Initiator,
-                SyncConfig::default()
+                SyncConfig::default(),
+                None,
             )),
-            Box::pin(exchange_ordered_metadata(
+            Box::pin(exchange_ordered_metadata_selected(
                 &clean,
                 NATIVE.to_owned(),
                 right,
                 allow_all(),
                 ofdb_kv::SyncRole::Responder,
-                SyncConfig::default()
+                SyncConfig::default(),
+                None,
             )),
         )
         .expect("restore metadata");
@@ -412,22 +415,20 @@ async fn denied_publication_does_not_retain_transferred_content() {
     let (left, right) = MemoryFrames::pair();
     timeout(Duration::from_secs(10), async {
         tokio::try_join!(
-            Box::pin(exchange_ordered_metadata(
+            Box::pin(exchange_ordered_metadata_selected(
                 &source,
                 CLEAN.to_owned(),
                 left,
                 allow_all(),
                 ofdb_kv::SyncRole::Initiator,
-                SyncConfig::default()
-            )),
-            Box::pin(exchange_ordered_metadata(
+                SyncConfig::default(), None,)),
+            Box::pin(exchange_ordered_metadata_selected(
                 &target,
                 SOURCE.to_owned(),
                 right,
                 allow_all(),
                 ofdb_kv::SyncRole::Responder,
-                SyncConfig::default()
-            )),
+                SyncConfig::default(), None,)),
         )
         .expect("exchange metadata");
         let control = OperationControl::new(move |peer, operation| {
@@ -473,17 +474,49 @@ async fn rejects_malformed_metadata_frame() {
         .send(vec![0xff, 1, 0])
         .await
         .expect("send malformed frame");
-    let result = Box::pin(exchange_ordered_metadata(
+    let result = Box::pin(exchange_ordered_metadata_selected(
         &target,
         SOURCE.to_owned(),
         current,
         allow_all(),
         ofdb_kv::SyncRole::Responder,
         SyncConfig::default(),
+        None,
     ))
     .await;
     assert!(
         matches!(result, Err(Error::InvalidSyncFrame(_))),
+        "{result:?}"
+    );
+    drop(target);
+    fs::remove_dir_all(root).expect("remove test replica");
+}
+
+#[tokio::test]
+async fn peer_capacity_rejection_is_a_capacity_error() {
+    let root = env::temp_dir().join(format!("offs-ordered-{}", Uuid::now_v7()));
+    let target = FileSystem::open(&root, CLEAN.to_owned())
+        .await
+        .expect("target opens");
+    let (peer, frames) = MemoryFrames::pair();
+    let config = SyncConfig::default();
+    peer.send(
+        encode_frame(&Message::Abort(Rejection::Capacity), config).expect("encode rejection"),
+    )
+    .await
+    .expect("send rejection");
+    let result = Box::pin(exchange_ordered_metadata_selected(
+        &target,
+        SOURCE.to_owned(),
+        frames,
+        allow_all(),
+        SyncRole::Responder,
+        config,
+        None,
+    ))
+    .await;
+    assert!(
+        matches!(result, Err(Error::SyncCapacity { .. })),
         "{result:?}"
     );
     drop(target);
@@ -513,13 +546,14 @@ async fn metadata_exchange_charges_frames_to_the_same_session() {
     )
     .await
     .expect("send selection");
-    let result = Box::pin(exchange_ordered_metadata(
+    let result = Box::pin(exchange_ordered_metadata_selected(
         &target,
         SOURCE.to_owned(),
         frames,
         allow_all(),
         SyncRole::Responder,
         config,
+        None,
     ))
     .await;
     assert!(
@@ -557,21 +591,23 @@ async fn exchange_with_limit(
     let right_sent = Arc::clone(&right.sent);
     timeout(Duration::from_secs(60), async {
         tokio::try_join!(
-            Box::pin(exchange_ordered_metadata(
+            Box::pin(exchange_ordered_metadata_selected(
                 source,
                 CLEAN.to_owned(),
                 left,
                 allow_all(),
                 SyncRole::Initiator,
-                config
+                config,
+                None,
             )),
-            Box::pin(exchange_ordered_metadata(
+            Box::pin(exchange_ordered_metadata_selected(
                 target,
                 SOURCE.to_owned(),
                 right,
                 target_control,
                 SyncRole::Responder,
-                config
+                config,
+                None,
             )),
         )
     })
@@ -740,13 +776,14 @@ async fn metadata_export_policy_and_cancellation_fence_outbound_frames() {
     let (left, right) = MemoryFrames::pair();
     let denied = OperationControl::new(|_, _| Box::pin(async { false }));
     assert!(matches!(
-        Box::pin(exchange_ordered_metadata(
+        Box::pin(exchange_ordered_metadata_selected(
             &source,
             CLEAN.to_owned(),
             left.clone(),
             denied,
             SyncRole::Initiator,
             TEST_CONFIG,
+            None,
         ))
         .await,
         Err(Error::PermissionDenied)
@@ -765,13 +802,14 @@ async fn metadata_export_policy_and_cancellation_fence_outbound_frames() {
     });
     let (result, ()) = timeout(Duration::from_secs(5), async {
         tokio::join!(
-            Box::pin(exchange_ordered_metadata(
+            Box::pin(exchange_ordered_metadata_selected(
                 &source,
                 CLEAN.to_owned(),
                 left,
                 control.clone(),
                 SyncRole::Initiator,
                 TEST_CONFIG,
+                None,
             )),
             async {
                 admitted.notified().await;
@@ -855,21 +893,23 @@ async fn malformed_snapshot_rolls_back_the_batch() {
 
 async fn assert_invalid_exchange(source: &FileSystem<String>, native: &FileSystem<String>) {
     let (left, right) = MemoryFrames::pair();
-    let sender = Box::pin(exchange_ordered_metadata(
+    let sender = Box::pin(exchange_ordered_metadata_selected(
         source,
         NATIVE.to_owned(),
         left,
         allow_all(),
         SyncRole::Initiator,
         SyncConfig::default(),
+        None,
     ));
-    let receiver = Box::pin(exchange_ordered_metadata(
+    let receiver = Box::pin(exchange_ordered_metadata_selected(
         native,
         SOURCE.to_owned(),
         right,
         allow_all(),
         SyncRole::Responder,
         SyncConfig::default(),
+        None,
     ));
     let (_, result) = timeout(Duration::from_secs(10), async {
         tokio::join!(sender, receiver)
@@ -900,21 +940,23 @@ async fn malformed_delta_rolls_back_the_batch() {
     source.write("z-invalid", b"old").await.expect("write");
     let (left, right) = MemoryFrames::pair();
     tokio::try_join!(
-        Box::pin(exchange_ordered_metadata(
+        Box::pin(exchange_ordered_metadata_selected(
             &source,
             NATIVE.to_owned(),
             left,
             allow_all(),
             SyncRole::Initiator,
-            SyncConfig::default()
+            SyncConfig::default(),
+            None,
         )),
-        Box::pin(exchange_ordered_metadata(
+        Box::pin(exchange_ordered_metadata_selected(
             &native,
             SOURCE.to_owned(),
             right,
             allow_all(),
             SyncRole::Responder,
-            SyncConfig::default()
+            SyncConfig::default(),
+            None,
         )),
     )
     .expect("establish shared history");

@@ -1,11 +1,12 @@
 use super::{
-    Config, Error, KvSnapshot, Message, SyncRole, SyncTransport, decode_frame, encode_frame,
-    synchronize,
+    Config, Error, KvChanges, KvSnapshot, Message, SyncRole, SyncTransport, decode_frame,
+    encode_frame, synchronize_selected_validated,
 };
 use kv_store::KvStore;
 
 #[cfg(test)]
 mod tests {
+    use core::future::ready;
     use std::sync::atomic::{AtomicU64, Ordering};
 
     use btree::InMemoryBTree;
@@ -15,6 +16,27 @@ mod tests {
     use value::Value;
 
     use super::*;
+
+    #[test]
+    fn rejects_more_items_than_a_message_can_hold_during_decode() {
+        let config = Config::default();
+        for message in [
+            Message::Keys {
+                keys: vec![String::new(); config.max_inventory_entries + 1],
+                more: false,
+            },
+            Message::Changes(vec![
+                KvChanges {
+                    id: Vec::new(),
+                    changes: Vec::new(),
+                };
+                config.max_snapshots_per_batch + 1
+            ]),
+        ] {
+            let frame = encode_frame(&message, config).expect("a small encoding");
+            assert_eq!(decode_frame::<()>(&frame, config), Err(Error::InvalidFrame));
+        }
+    }
 
     fn test_timestamp_provider() -> uuid::Timestamp {
         static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -27,6 +49,29 @@ mod tests {
             0,
             0,
         )
+    }
+
+    /// A broad exchange without pre-apply, lock, or candidate checks.
+    async fn synchronize<B, T>(
+        store: &KvStore<B>,
+        transport: &mut T,
+        role: SyncRole,
+        config: Config,
+    ) -> Result<(), Error<T::Error>>
+    where
+        B: btree::BTree<Vec<u8>, Vec<u8>>,
+        T: SyncTransport,
+    {
+        synchronize_selected_validated(
+            store,
+            &[kv_store::KvInvalidation::All],
+            transport,
+            role,
+            config,
+            || ready(Ok(())),
+            (|| ready(Ok(())), None),
+        )
+        .await
     }
 
     struct Channel {

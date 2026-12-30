@@ -2,7 +2,7 @@ use postcard::experimental::serialized_size;
 
 use super::{
     Config, Error, Message, Rejection, SyncTransport,
-    protocol::{LAST, MORE, WHOLE, decode_message, encode_message},
+    protocol::{LAST, MORE, WHOLE, decode_frame, decode_message, encode_message, whole_frame},
 };
 
 pub struct Exchange<'a, T> {
@@ -78,7 +78,10 @@ impl<T: SyncTransport> Exchange<'_, T> {
 
     fn decode_budgeted(&self, data: &[u8], wire: usize) -> Result<Message, Error<T::Error>> {
         self.charge(wire)?;
-        let message = decode_message(data)?;
+        self.admit(decode_message(data)?, wire)
+    }
+
+    fn admit(&self, message: Message, wire: usize) -> Result<Message, Error<T::Error>> {
         self.charge(wire.saturating_add(decoded_bytes(&message)))?;
         match message {
             Message::Abort(reason) => Err(Error::Rejected(reason)),
@@ -87,15 +90,14 @@ impl<T: SyncTransport> Exchange<'_, T> {
     }
 
     pub async fn send_control(&mut self, message: &Message) -> Result<(), Error<T::Error>> {
-        self.send_frame(WHOLE, &encode_message(message)?).await
+        let frame = whole_frame(message, self.config)?;
+        self.transport.send(frame).await.map_err(Error::Transport)
     }
 
     async fn receive_control(&mut self) -> Result<Message, Error<T::Error>> {
         let frame = self.receive_frame().await?;
-        match frame.split_first() {
-            Some((&WHOLE, part)) => self.decode_budgeted(part, frame.len()),
-            _ => Err(Error::InvalidFrame),
-        }
+        self.charge(frame.len())?;
+        self.admit(decode_frame(&frame, self.config)?, frame.len())
     }
 
     async fn send_frame(&mut self, tag: u8, part: &[u8]) -> Result<(), Error<T::Error>> {

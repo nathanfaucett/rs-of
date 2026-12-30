@@ -62,6 +62,7 @@ impl fmt::Display for Error {
             Self::NoReachableProvider => {
                 f.write_str("no reachable provider advertises the content")
             }
+            Self::SyncCapacity { item, max: 0 } => write!(f, "filesystem sync {item} exceeded"),
             Self::SyncCapacity { item, max } => write!(f, "filesystem sync {item} exceeds {max}"),
             Self::SyncValidation(reason) => {
                 write!(f, "filesystem sync validation failed: {reason}")

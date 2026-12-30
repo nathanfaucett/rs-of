@@ -1,4 +1,3 @@
-use core::future::ready;
 use std::collections::BTreeSet;
 
 use btree::BTree;
@@ -33,91 +32,15 @@ pub trait CandidateValidator: platform::MaybeSync {
     ) -> platform::BoxFuture<'a, Result<(), String>>;
 }
 
-/// Synchronizes history without a pre-apply check.
+/// Runs one checked exchange with optional candidate validation.
 ///
-/// # Errors
+/// It discovers, transfers native increments, and recovers from merge-preserving snapshots. Checks
+/// run before complete atomic incoming batches. Discard the transport after failure.
 ///
-/// Returns an error for transport, protocol, or history failure.
-pub async fn synchronize<B, T>(
-    store: &KvStore<B>,
-    transport: &mut T,
-    role: SyncRole,
-    config: Config,
-) -> Result<(), Error<T::Error>>
-where
-    B: BTree<Vec<u8>, Vec<u8>>,
-    T: SyncTransport,
-{
-    synchronize_checked(store, transport, role, config, || ready(Ok(()))).await
-}
-
-/// Broad discovery, native incremental transfer, and merge-preserving snapshot recovery.
-/// Checks run before complete atomic incoming batches. Discard transport after failure.
-///
-/// # Errors
-///
-/// Returns an error for transport, protocol, pre-apply, or history failure.
-pub async fn synchronize_checked<B, T, Q, U>(
-    store: &KvStore<B>,
-    transport: &mut T,
-    role: SyncRole,
-    config: Config,
-    check: Q,
-) -> Result<(), Error<T::Error>>
-where
-    B: BTree<Vec<u8>, Vec<u8>>,
-    T: SyncTransport,
-    Q: FnMut() -> U,
-    U: Future<Output = Result<(), String>>,
-{
-    synchronize_selected_checked(
-        store,
-        &[KvInvalidation::All],
-        transport,
-        role,
-        config,
-        check,
-    )
-    .await
-}
-
-/// Select work before opening read snapshots.
-///
-/// Both peers compare the union of their keys; either peer's All forces broad discovery.
-/// Acknowledge selected work only after success. New peers, reconnects and unknown/gapped work
-/// must select All. Local subscriptions cannot observe remote-only writes: callers must arrange a
-/// remote wakeup/receive loop or explicitly reconcile, even when local work is empty.
-///
-/// # Errors
-///
-/// Returns an error for transport, protocol, pre-apply, or history failure.
-pub async fn synchronize_selected_checked<B, T, Q, U>(
-    store: &KvStore<B>,
-    invalidations: &[KvInvalidation],
-    transport: &mut T,
-    role: SyncRole,
-    config: Config,
-    check: Q,
-) -> Result<(), Error<T::Error>>
-where
-    B: BTree<Vec<u8>, Vec<u8>>,
-    T: SyncTransport,
-    Q: FnMut() -> U,
-    U: Future<Output = Result<(), String>>,
-{
-    synchronize_selected_validated(
-        store,
-        invalidations,
-        transport,
-        role,
-        config,
-        check,
-        (|| ready(Ok(())), None),
-    )
-    .await
-}
-
-/// Runs the selected checked exchange with optional candidate validation.
+/// Select work before this call. Both peers compare the union of their keys; either peer's All
+/// forces broad discovery. Acknowledge selected work only after success. New peers, reconnects,
+/// and unknown or gapped work must select All. Local subscriptions cannot observe remote-only
+/// writes: callers must arrange a remote wakeup or explicitly reconcile.
 /// The apply guard is acquired before each incoming transaction and held through commit.
 ///
 /// # Errors
