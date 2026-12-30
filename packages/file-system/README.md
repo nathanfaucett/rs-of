@@ -117,7 +117,8 @@ offline reopen, and digest rejection and retry during sync.
 ## Error handling
 
 Use the error `kind` field to distinguish failures such as `validation`,
-`rejected`, `unsupported`, `limit-exceeded`, and `storage`. Do not parse messages.
+`rejected`, `denied`,
+`unsupported`, `limit-exceeded`, and `storage`. Do not parse messages.
 
 ## Directory conflicts
 
