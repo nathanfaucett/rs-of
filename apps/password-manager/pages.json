@@ -7,6 +7,21 @@
   },
   "downloads": [
     {
+      "label": "Linux package (Debian or Ubuntu, x86_64)",
+      "source": "build-apps/password-manager-linux-amd64.deb",
+      "file": "password-manager-linux-amd64.deb"
+    },
+    {
+      "label": "Linux AppImage (x86_64)",
+      "source": "build-apps/password-manager-linux-amd64.AppImage",
+      "file": "password-manager-linux-amd64.AppImage"
+    },
+    {
+      "label": "Android APK (ARM64 and x86_64)",
+      "source": "build-apps/password-manager-android.apk",
+      "file": "password-manager-android.apk"
+    },
+    {
       "label": "Chrome extension (Manifest V3)",
       "source": "build-extension",
       "file": "password-manager-chrome-extension.zip"

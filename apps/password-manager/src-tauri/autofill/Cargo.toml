@@ -1,0 +1,12 @@
+[workspace]
+
+[package]
+name = "autofill"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+base64 = { version = "0.22", default-features = false, features = ["alloc"] }
+ring = { version = "0.17", default-features = false, features = ["alloc"] }
+serde_json = { version = "1.0", default-features = false, features = ["std"] }

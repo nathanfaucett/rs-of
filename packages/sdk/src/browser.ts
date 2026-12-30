@@ -91,7 +91,12 @@ export async function createBrowserApplicationSdk({
   oidcStorage,
 }: BrowserApplicationSdkOptions): Promise<ApplicationSdk> {
   const redirect = new URL(redirectUri);
-  if (
+  const packaged =
+    redirectUri === "tauri://localhost/callback" ||
+    redirectUri === "http://tauri.localhost/callback";
+  if (packaged) {
+    serviceBase(applicationUri);
+  } else if (
     !(
       redirect.protocol === "chrome-extension:" &&
       /^[a-p]{32}$/.test(redirect.host) &&

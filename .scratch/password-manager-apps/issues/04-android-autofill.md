@@ -1,8 +1,8 @@
 # 04. Fill saved logins on Android
 
-Status: ready-for-agent
+Status: ready-for-human
 
-Blocked by: [02](02-android.md)
+Work status: resolved
 
 Milestone: [Additional resource and client support](../../../docs/goal.md#m4--additional-resource-and-client-support)
 
@@ -20,4 +20,17 @@ Run the [mobile autofill checks](../spec.md#mobile-autofill) on a physical devic
 
 ## Current evidence
 
-The current web app does not provide Android system autofill. Browser tests cannot verify this integration.
+See [setup](../../../apps/password-manager/README.md#android-password-filling).
+
+- Rust provider tests use an encrypted snapshot from the Svelte code. They cover unlock, explicit selection, wrong password, unrelated origin and stale selection.
+- Browser tests of the real vault session cover edit, deletion, master password change, account change, a failed snapshot write, unchanged sync and a remote change. The unchanged sync check failed against the old code. Sync validation runs on every exchange and had cleared the snapshot each time.
+- Android 14 (API 34) x86_64 emulator, combined debug APK. The app was stopped before each fill. A separate native app tested both entry points. The Autofill Service got no offer at first because Android hid the target app from the provider. The manifest now declares launchable apps.
+- Autofill Service: unlock, selection and fill passed. Cancel and a wrong password left the fields empty. An unrelated app showed no matching logins. An untrusted app with a WebView that claims `https://example.org` sent a fill request and got no offer.
+- Credential Manager: unlock, selection and the returned credential passed. Cancel and a wrong password returned no credential.
+- Created, edited and trashed a login in the installed app. After each change the closed app filled the new password, then no login. The snapshot stayed after a locked restart.
+- After disabling both services, no offer appeared and Credential Manager returned no credential.
+- The emulator has Chrome 113. It cannot use a third-party service natively. Website filling, sync updates on Android, an ARM64 build and a physical device remain unverified.
+
+## Comments
+
+Closed on 2026-12-30. Support is limited to Linux and Android for now. Filling in native apps is delivered. Chrome website filling, sync updates on Android and physical devices were not tested. The app README lists these limitations.

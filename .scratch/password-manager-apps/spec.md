@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 Milestone: [Additional resource and client support](../../docs/goal.md#m4--additional-resource-and-client-support)
 
 ## Goal
@@ -41,3 +43,7 @@ No separate native clients, vault rewrite, desktop autofill, saving from other a
 5. [iOS AutoFill](issues/05-ios-autofill.md)
 
 The mobile builds can proceed independently after the shared project runs. iOS reuses the Rust interface from ticket 04.
+
+## Comments
+
+Closed on 2026-12-30. Support is limited to Linux and Android for now. macOS, Windows and iOS are out of scope. GitHub Actions builds the Linux and Android apps. The [app README](../../apps/password-manager/README.md#supported-platforms) lists the limitations.

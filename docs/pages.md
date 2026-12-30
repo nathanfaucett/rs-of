@@ -14,9 +14,9 @@ Each application owns the data shown for it. `apps/<app>/pages.json`:
 | `title`     | Display name.                                                                                                                                                                                   |
 | `summary`   | One-line summary. No HTML.                                                                                                                                                                      |
 | `web`       | Optional object with `build` (build output directory, relative to the app) and `path` (URL path segment; defaults to the app directory name). The web build must exist when the assembler runs. |
-| `downloads` | Optional array. Each entry is `source` + `file` (a directory zipped into `downloads/<file>`) or `href` (external link; `{repo}` expands to `GITHUB_REPOSITORY`).                                |
+| `downloads` | Optional array. Each entry is `source` + `file` (a file copied to, or a directory zipped into, `downloads/<file>`) or `href` (external link; `{repo}` expands to `GITHUB_REPOSITORY`).          |
 
-A missing `source` directory is skipped with a warning. A missing web build
+A missing `source` is skipped with a warning. A missing web build
 fails the run. `{repo}` requires `GITHUB_REPOSITORY` or `--repo`.
 
 Keep the base path configured for each app in the Pages workflow (`VITE_BASE_PATH`) equal to the manifest's `web.path` under the Pages base path.
@@ -30,10 +30,19 @@ Each published app uses the [SvelteKit GitHub Pages setup](https://svelte.dev/do
 The index page is `apps/pages`, a SvelteKit application like the others. It renders the
 shared `@ofsdk/ui` components and follows the system color scheme.
 
-`pnpm pages:build` (or `node scripts/generate-pages-index.mjs <outDir>`) scans `apps/*/pages.json`, copies each web build into the output directory, packages declared download sources into zip files, writes `apps.json`, and copies the `apps/pages` build. The index page reads `apps.json` at runtime and links to the web builds and downloads. It writes `.nojekyll` (required so Jekyll does not hide `_app` asset directories). Build `@ofsdk/pages` first, like every other app.
+`pnpm pages:build` (or `node scripts/generate-pages-index.mjs <outDir>`) scans `apps/*/pages.json`, copies each web build into the output directory, copies declared download files, zips download directories, writes `apps.json`, and copies the `apps/pages` build. The index page reads `apps.json` at runtime and links to the web builds and downloads. It writes `.nojekyll` (required so Jekyll does not hide `_app` asset directories). Build `@ofsdk/pages` first, like every other app.
 
 The Pages index always builds a SvelteKit `404.html`. Build the other published web apps with `OF_PAGES_BUILD=true` before assembly. If a build has no prerendered `index.html`, the assembler copies its fallback there so its root opens normally. The assembled site replaces the root `404.html` with the shared fallback. For local assembly under a URL prefix, set `VITE_BASE_PATH` to the same prefix used to build the Pages index.
 
 The workflow builds the Pages index with the Pages base path, builds the management, password-manager, and Logger web builds and the password-manager Chrome extension, then runs the assembler. To publish a new app, add `apps/<app>/pages.json` and a build step in the workflow. To publish a new download for an existing app, build it in the workflow and declare it in that app's `pages.json`.
 
-Desktop installers are not built by the Pages workflow yet; the index page links to GitHub Releases instead.
+## Password Manager apps
+
+`password-manager-apps.yml` builds the Linux x86_64 packages and the Android APK. The Pages workflow publishes them on `main`. Pull requests build the same files as workflow artifacts. The apps use the URL of the published web app as their Application URI, the same as that web app.
+
+Android accepts an update only if it has the same signing key as the installed app. Set these repository secrets to sign published APKs with a stable key:
+
+- `ANDROID_KEYSTORE_BASE64`: a keystore with one key, encoded as base64.
+- `ANDROID_KEYSTORE_PASSWORD`: the password for the keystore and the key.
+
+Without these secrets, each build uses a new temporary key and the workflow shows a warning. Pull request builds always use a temporary key.

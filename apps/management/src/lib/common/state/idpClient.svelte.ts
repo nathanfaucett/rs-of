@@ -7,11 +7,11 @@ import {
 } from "@ofsdk/idp-client";
 import type { OidcClient } from "@ofsdk/oidc-client";
 import { createStorage } from "@ofsdk/svelte-headless";
-import { isTauri } from "@tauri-apps/api/core";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import { env } from "$env/dynamic/public";
+import { isManagementHost } from "$lib/common/util/managementHost";
 import { afterSigninRedirect } from "./afterSigninRedirect.svelte";
 import { getDeviceApiUrl } from "./deviceClient.svelte";
 import { ensureLocalhostBaseUrl, getLocalhostBaseUrlCached } from "./localhostBaseUrl.svelte";
@@ -189,7 +189,7 @@ export function setIdpApiUrl(newIdpApiUrl: string) {
   idpApiUrl.item = newIdpApiUrl;
 }
 export function usesRemoteApis(): boolean {
-  if (!isTauri()) return true;
+  if (!isManagementHost()) return true;
   const base = idpApiUrl.item?.replace(/\/$/, "");
   const local = getLocalhostBaseUrlCached();
   return Boolean(env["PUBLIC_IDP_BASE_URL"] || (base && (!local || base !== `${local}/idp`)));

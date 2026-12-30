@@ -17,9 +17,16 @@ jobs:
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/ci-image.yml
 
+  password-manager-apps:
+    if: github.ref == 'refs/heads/main'
+    uses: ./.github/workflows/password-manager-apps.yml
+    secrets:
+      ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+      ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+
   build:
     name: Build Pages site
-    needs: ci-image
+    needs: [ci-image, password-manager-apps]
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 30
@@ -106,6 +113,13 @@ jobs:
 
       - name: Build password manager extension
         run: pnpm --filter @ofsdk/password-manager build:chrome-extension
+
+      - name: Download password manager apps
+        uses: actions/download-artifact@v4
+        with:
+          pattern: password-manager-*
+          path: apps/password-manager/build-apps
+          merge-multiple: true
 
       - name: Assemble Pages site
         env:

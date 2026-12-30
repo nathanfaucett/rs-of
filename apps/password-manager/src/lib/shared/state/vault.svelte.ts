@@ -84,7 +84,7 @@ async function setAccount(next?: string) {
   if (next === account) return;
   const previous = account;
   account = next;
-  transport.setAccountScope?.(next);
+  await transport.setAccountScope?.(next);
   accountConflict = false;
   if (previous || (vaultState.status === "unlocked" && !canOpenVault(vaultState))) {
     await showVaultSelector();

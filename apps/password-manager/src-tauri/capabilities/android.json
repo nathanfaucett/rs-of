@@ -1,0 +1,7 @@
+{
+  "identifier": "android-clipboard",
+  "description": "Copy text from the local Password Manager window on Android.",
+  "platforms": ["android"],
+  "windows": ["main"],
+  "permissions": ["clipboard-manager:allow-write-text"]
+}
