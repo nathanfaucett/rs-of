@@ -230,12 +230,15 @@ impl DeviceClient {
             .map_err(|_| DeviceIdentityFailure::Unavailable)
     }
 
-    pub async fn endpoint_identity(
+    pub(crate) async fn endpoint_identity(
         &self,
         endpoint_id: EndpointId,
-    ) -> Result<DeviceEndpointIdentity, String> {
+    ) -> Result<DeviceEndpointIdentity, DeviceIdentityFailure> {
         let expected = endpoint_id.to_string();
-        let configuration = self.configuration().await?;
+        let configuration = self
+            .configuration()
+            .await
+            .map_err(|_| DeviceIdentityFailure::Unavailable)?;
         let response = lookup_device_endpoint(
             &configuration,
             LookupDeviceEndpointParams {
@@ -243,11 +246,11 @@ impl DeviceClient {
             },
         )
         .await
-        .map_err(|_| {
-            "approved Device endpoint configuration is unavailable or denied".to_owned()
-        })?;
-        let identity = parse_device_identity(response)?;
+        .map_err(classify_device_lookup_error)?;
+        let identity =
+            parse_device_identity(response).map_err(|_| DeviceIdentityFailure::Unavailable)?;
         validate_device_identity(identity, None, Some(endpoint_id))
+            .map_err(|_| DeviceIdentityFailure::Unavailable)
     }
 
     async fn configuration(&self) -> Result<Configuration, String> {
@@ -276,10 +279,8 @@ pub(crate) enum DeviceIdentityFailure {
     Unavailable,
 }
 
-fn classify_device_lookup_error(
-    error: of_device_client::apis::Error<
-        of_device_client::apis::default_api::LookupDeviceIdentityError,
-    >,
+fn classify_device_lookup_error<E>(
+    error: of_device_client::apis::Error<E>,
 ) -> DeviceIdentityFailure {
     match error {
         of_device_client::apis::Error::ResponseError(response)

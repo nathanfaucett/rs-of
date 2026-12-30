@@ -86,12 +86,13 @@ async fn issue_device_token() -> Json<Value> {
 }
 
 async fn approved_device(
-    State(restricted_device): State<Id>,
+    State((restricted_device, endpoint)): State<(Id, String)>,
     Path(device_id): Path<String>,
 ) -> Json<Value> {
     Json(json!({
         "deviceId": device_id,
-        "endpointId": iroh::SecretKey::generate().public().to_string(),
+        // A Device keeps its endpoint key between lookups.
+        "endpointId": endpoint,
         "adminAllowed": device_id != restricted_device.to_string()
     }))
 }
@@ -228,7 +229,10 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
             "/device/devices/identities/{device_id}",
             get(approved_device),
         )
-        .with_state(restricted_device_id);
+        .with_state((
+            restricted_device_id,
+            iroh::SecretKey::generate().public().to_string(),
+        ));
     let mock_server = tokio::spawn(async move {
         axum::serve(mock_listener, mock_router)
             .await

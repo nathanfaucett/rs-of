@@ -15,7 +15,7 @@ use file_system::{
 use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets};
 use uuid::Uuid;
 
-use super::{FILESYSTEM_STREAM_KIND, IrohFileTransport, IrohResourceDescriptor};
+use super::{Access, FILESYSTEM_STREAM_KIND, IrohFileTransport, IrohResourceDescriptor};
 
 fn allow_all<PeerId>() -> OperationControl<PeerId> {
     OperationControl::new(|_, _| Box::pin(async { true }))
@@ -33,7 +33,7 @@ async fn accept_transport<F, Fut>(
 ) -> Result<(IrohFileTransport, IrohResourceDescriptor), std::io::Error>
 where
     F: Fn(IrohResourceDescriptor) -> Fut + Send + Sync + 'static,
-    Fut: std::future::Future<Output = bool> + Send + 'static,
+    Fut: std::future::Future<Output = Access> + Send + 'static,
 {
     let mut marker = [0];
     recv.read_exact(&mut marker)
@@ -85,9 +85,11 @@ async fn forged_acknowledgement_cannot_deliver_resource_responses() {
             filesystem_id: Uuid::now_v7().to_string(),
         };
         let transport =
-            IrohFileTransport::open_authorized(&outgoing, resource.clone(), |_| async { true })
-                .await
-                .expect("authorized resource");
+            IrohFileTransport::open_authorized(&outgoing, resource.clone(), |_| async {
+                Access::Granted
+            })
+            .await
+            .expect("authorized resource");
         let request = tokio::spawn(async move {
             transport
                 .rpc(file_system::FileOperation::Open(OpenRequest {
@@ -170,9 +172,11 @@ async fn delivered_read_chunk_then_channel_closure_is_not_successful_eof() {
             filesystem_id: Uuid::now_v7().to_string(),
         };
         let transport =
-            IrohFileTransport::open_authorized(&outgoing, resource.clone(), |_| async { true })
-                .await
-                .expect("open file transport");
+            IrohFileTransport::open_authorized(&outgoing, resource.clone(), |_| async {
+                Access::Granted
+            })
+            .await
+            .expect("open file transport");
         let (mut send, mut recv) = incoming.accept_bi().await.expect("accept file stream");
         let mut marker = [0];
         recv.read_exact(&mut marker)
@@ -371,13 +375,16 @@ async fn cancelled_sync_closes_its_peer_stream_and_releases_local_filesystem() {
             filesystem_id: "cancel-files".to_owned(),
         };
         let initiator_transport =
-            IrohFileTransport::open_authorized(&connection, resource.clone(), |_| async { true })
-                .await
-                .expect("open authorized stream");
-        let (send, recv) = incoming.accept_bi().await.expect("accept stream");
-        let (responder_transport, _) = accept_transport(&incoming, send, recv, |_| async { true })
+            IrohFileTransport::open_authorized(&connection, resource.clone(), |_| async {
+                Access::Granted
+            })
             .await
-            .expect("accept authorized stream");
+            .expect("open authorized stream");
+        let (send, recv) = incoming.accept_bi().await.expect("accept stream");
+        let (responder_transport, _) =
+            accept_transport(&incoming, send, recv, |_| async { Access::Granted })
+                .await
+                .expect("accept authorized stream");
 
         let initiator_root = root();
         let responder_root = root();
@@ -539,7 +546,7 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
                 let checks = Arc::clone(&initiator_checks);
                 async move {
                     checks.fetch_add(1, Ordering::SeqCst);
-                    true
+                    Access::Granted
                 }
             })
             .await
@@ -555,7 +562,11 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
                 let authorized = Arc::clone(&authorized);
                 async move {
                     checks.fetch_add(1, Ordering::SeqCst);
-                    authorized.load(Ordering::SeqCst)
+                    if authorized.load(Ordering::SeqCst) {
+                        Access::Granted
+                    } else {
+                        Access::Denied
+                    }
                 }
             })
             .await
@@ -741,14 +752,22 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
             .expect("write without a sync session");
         allowed.store(true, Ordering::SeqCst);
         let retry_left =
-            IrohFileTransport::open_authorized(&connection, resource.clone(), |_| async { true })
-                .await
-                .expect("open fresh stream on the same authenticated connection");
+            IrohFileTransport::open_authorized(&connection, resource.clone(), |_| async {
+                Access::Granted
+            })
+            .await
+            .expect("open fresh stream on the same authenticated connection");
         let (send, recv) = incoming.accept_bi().await.expect("accept fresh stream");
         let (retry_right, accepted_resource) =
             accept_transport(&incoming, send, recv, move |candidate| {
                 let expected = resource.clone();
-                async move { candidate == expected }
+                async move {
+                    if candidate == expected {
+                        Access::Granted
+                    } else {
+                        Access::Denied
+                    }
+                }
             })
             .await
             .expect("authorize exact resource on retry");
@@ -874,15 +893,16 @@ async fn shutdown_during_live_multichunk_file_read_closes_stream() {
                         }
                         core::future::pending::<()>().await;
                     }
-                    true
+                    Access::Granted
                 }
             })
             .await
             .expect("open initiator transport");
         let (send, recv) = incoming.accept_bi().await.expect("accept stream");
-        let (responder_transport, _) = accept_transport(&incoming, send, recv, |_| async { true })
-            .await
-            .expect("accept responder transport");
+        let (responder_transport, _) =
+            accept_transport(&incoming, send, recv, |_| async { Access::Granted })
+                .await
+                .expect("accept responder transport");
 
         let initiator_root = root();
         let responder_root = root();
@@ -1032,14 +1052,16 @@ async fn filesystem_iroh_round_deadline_closes_stalled_streams() {
             application_id: "deadline-app".into(),
             filesystem_id: Uuid::now_v7().to_string(),
         };
-        let outbound =
-            IrohFileTransport::open_authorized(&client_link, resource, |_| async { true })
-                .await
-                .expect("open authorized stream");
+        let outbound = IrohFileTransport::open_authorized(&client_link, resource, |_| async {
+            Access::Granted
+        })
+        .await
+        .expect("open authorized stream");
         let (send, recv) = server_link.accept_bi().await.expect("accept stream");
-        let (inbound, _) = accept_transport(&server_link, send, recv, |_| async { true })
-            .await
-            .expect("accept authorized stream");
+        let (inbound, _) =
+            accept_transport(&server_link, send, recv, |_| async { Access::Granted })
+                .await
+                .expect("accept authorized stream");
         let (active, stalled_peer, active_id) = if initiator {
             (outbound, inbound, client.id())
         } else {

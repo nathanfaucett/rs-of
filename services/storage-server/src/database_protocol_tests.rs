@@ -10,6 +10,7 @@ use std::{
 use ofdb_sql::history::SyncTransport;
 
 use super::AuthorizedTransport;
+use crate::local_replication_authorizer::Access;
 
 #[derive(Default)]
 struct MemorySyncTransport {
@@ -50,7 +51,7 @@ async fn transport_checks_before_io_and_rechecks_after_receipt() {
             let checks = received_checks.clone();
             Box::pin(async move {
                 checks.fetch_add(1, Ordering::SeqCst);
-                true
+                Access::Granted
             })
         }),
     };
@@ -66,7 +67,13 @@ async fn transport_checks_before_io_and_rechecks_after_receipt() {
         transport: MemorySyncTransport::default(),
         authorize: Arc::new(move || {
             let checks = send_checks.clone();
-            Box::pin(async move { checks.fetch_add(1, Ordering::SeqCst) == 0 })
+            Box::pin(async move {
+                if checks.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Access::Granted
+                } else {
+                    Access::Denied
+                }
+            })
         }),
     };
     transport
@@ -92,7 +99,13 @@ async fn transport_checks_before_io_and_rechecks_after_receipt() {
         },
         authorize: Arc::new(move || {
             let checks = receipt_checks.clone();
-            Box::pin(async move { checks.fetch_add(1, Ordering::SeqCst) == 0 })
+            Box::pin(async move {
+                if checks.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Access::Granted
+                } else {
+                    Access::Denied
+                }
+            })
         }),
     };
     assert_eq!(
@@ -111,7 +124,7 @@ async fn transport_checks_before_io_and_rechecks_after_receipt() {
 async fn cancellation_releases_pending_apply_authorization_without_a_timer() {
     let cancellation = tokio_util::sync::CancellationToken::new();
     let authorize = Arc::new(
-        || -> std::pin::Pin<Box<dyn std::future::Future<Output = bool> + Send>> {
+        || -> std::pin::Pin<Box<dyn std::future::Future<Output = Access> + Send>> {
             Box::pin(std::future::pending())
         },
     );
