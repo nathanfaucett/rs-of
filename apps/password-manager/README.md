@@ -230,7 +230,9 @@ The first command starts Vite on loopback port 1420 and opens the development wi
 - On macOS, open the disk image in `dmg` and drag Password Manager to Applications.
 - On Windows, run the installer in `nsis`.
 
-The installed app starts from bundled files. It uses its own WebView storage. It does not import browser vaults. The vault format, public APIs, and sync protocols stay the same. Desktop builds are experimental. Sign-in and sync require separate qualification for each WebView origin.
+The installed app starts from bundled files. It uses its own WebView storage. It does not import browser vaults. The vault format, public APIs, and sync protocols stay the same. Desktop builds are experimental. Linux sign-in reaches Management but cannot complete. Use the web app for signed-in sync. macOS and Windows remain unverified.
+
+For sign-in testing, set `PUBLIC_OIDC_APPLICATION_URI` at build time to the same Application URI as the web deployment. The packaged default is `https://password-manager.localhost:1355`. Keep the callback on the packaged origin.
 
 ## Experimental iOS build
 
