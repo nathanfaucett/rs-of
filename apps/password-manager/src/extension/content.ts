@@ -608,7 +608,7 @@ function mountGenerator(field: HTMLInputElement, form: HTMLFormElement) {
       toggle.focus();
     }
   });
-  field.form.after(host);
+  form.after(host);
   return { host, close, position: () => positionOver(host, options, field) };
 }
 
