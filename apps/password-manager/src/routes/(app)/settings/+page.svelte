@@ -25,6 +25,9 @@ let vaultData = $derived(vaultStateModule.vaultData);
 		<Card><DeviceSettings /></Card>
 		<SyncServerSettings account={application} normalizeOrigin={normalizeNodeOrigin} signedIn={application.isSignedIn} showAdvanced={isExtension}>
 		  <SyncStatus />
+		  {#if !application.isSignedIn}
+		    <p class="text-sm text-muted-foreground">Signing in does not upload your local vault. To sync it, link it to your account.</p>
+		  {/if}
 		  {#if isExtension && application.isSignedIn}
 		    <p role="status">Storage sync: {application.syncStatus}</p>
 		  {/if}

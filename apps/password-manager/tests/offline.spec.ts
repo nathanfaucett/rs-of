@@ -1,4 +1,5 @@
 import { expect, test } from "@playwright/test";
+import { retryFailedCallback } from "../../../tests/callback.js";
 import { failNextSave } from "../../../tests/local-save-fault.js";
 import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-flow.js";
 
@@ -512,4 +513,12 @@ test("one offline unlock opens two local vaults until the session locks", async 
   await expect(button("Work note")).toHaveCount(0);
   await expect(button("Personal vault")).toHaveCount(0);
   await expect(masterPassword).toBeVisible();
+});
+
+test("failed callback allows one retry and a return to local work", async ({ page }) => {
+  await retryFailedCallback(page);
+  await page.getByRole("link", { name: "Continue with local vaults" }).click();
+  await expect(page.getByRole("heading", { name: "Create master password" })).toBeVisible();
+  await page.goto("/settings");
+  await expect(page.getByText(/Signing in does not upload your local vault/)).toBeVisible();
 });

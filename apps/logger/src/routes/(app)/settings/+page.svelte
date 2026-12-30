@@ -38,7 +38,7 @@ async function toggleReminders() {
         </p>
       {:else if application.workspaceReady}
         <p class="text-sm text-muted-foreground">
-          Local logs and images in this browser are not linked to an account yet. The first account that signs in syncs them.
+          The first account you sign in with will own this workspace and sync its local logs and images.
         </p>
       {/if}
       {#if application.accountSwitchNotice}
