@@ -301,6 +301,87 @@ async fn save_journal<P: HistoryReplicaPeer>(
     Ok(bytes)
 }
 
+/// The destination of this round, and whether the journal supplied it.
+///
+/// Every round stages and validates, including one with an established destination. A reloaded
+/// session holds no destination, so it reuses the one it last reconciled with.
+async fn destination<P: HistoryReplicaPeer>(
+    peer: &P,
+    journal: &Journal,
+    scope: &str,
+    login: &str,
+    established: Option<String>,
+    pristine: bool,
+) -> Result<(Option<String>, bool), ReplicaError<P::Error>> {
+    let pending = journal.0.contains_key(scope);
+    let remembered = journal
+        .1
+        .get(scope)
+        .filter(|(_, owner)| established.is_none() && owner == login)
+        .map(|(id, _)| id.clone());
+    let reused = remembered.is_some() && !pending;
+    let id = match established.or(remembered) {
+        Some(id) if !pending => Some(id),
+        _ => peer
+            .locate(!pristine && !pending)
+            .await
+            .map_err(ReplicaError::Peer)?,
+    };
+    Ok((id, reused))
+}
+
+/// Settles the pending publication of `scope`, which only its destination and login can do.
+async fn resolve_publication<P: HistoryReplicaPeer>(
+    database: &Database,
+    peer: &P,
+    previous: Option<Vec<u8>>,
+    journal: &mut Journal,
+    scope: &str,
+    id: &str,
+    login: &str,
+) -> Result<Vec<u8>, ReplicaError<P::Error>> {
+    let Some(record) = journal.0.remove(scope) else {
+        return Err(ReplicaError::Protocol("No SQL publication is pending"));
+    };
+    if record.0 != id || record.1 != login {
+        return Err(ReplicaError::Protocol(
+            "This session cannot resolve the pending SQL publication",
+        ));
+    }
+    // Either outcome is terminal. Restage from current history rather than resending the candidate.
+    peer.resolve(id, &record.2, record.3, record.4)
+        .await
+        .map_err(ReplicaError::Peer)?;
+    save_journal(database, peer, previous, journal).await
+}
+
+/// Journals a publication before sending it, so that an interrupted one can be settled.
+async fn send_publication<P: HistoryReplicaPeer>(
+    database: &Database,
+    peer: &P,
+    previous: Option<Vec<u8>>,
+    journal: &mut Journal,
+    scope: String,
+    record: Publication,
+    upload: &Database,
+) -> Result<Vec<u8>, ReplicaError<P::Error>> {
+    let (id, _, operation, expected, candidate) = record.clone();
+    journal.0.insert(scope, record);
+    let saved = save_journal(database, peer, previous, journal).await?;
+    send_stage(
+        upload,
+        peer,
+        &id,
+        ReplicaIntent::Publish {
+            operation,
+            expected,
+            candidate,
+        },
+    )
+    .await?;
+    Ok(saved)
+}
+
 /// Records a completed round: no publication is pending, and `id` is the destination.
 async fn remember<P: HistoryReplicaPeer>(
     database: &Database,
@@ -398,44 +479,24 @@ impl HistorySession<'_> {
             .transpose()
             .map_err(ReplicaError::Journal)?
             .unwrap_or_default();
-        let pending = journal.0.get(&scope);
+        let pending = journal.0.contains_key(&scope);
         let pristine = database.initial_restore_is_eligible().await?;
-        // Every round stages and validates, including one with an established destination.
-        // A reloaded session holds no destination, so reuse the one it last reconciled with.
-        let remembered = journal
-            .1
-            .get(&scope)
-            .filter(|(_, owner)| established.is_none() && *owner == login)
-            .map(|(id, _)| id.clone());
-        let reused = remembered.is_some() && pending.is_none();
-        let id = match established.or(remembered) {
-            Some(id) if pending.is_none() => Some(id),
-            _ => peer
-                .locate(!pristine && pending.is_none())
-                .await
-                .map_err(ReplicaError::Peer)?,
-        };
+        let (id, reused) =
+            destination(peer, &journal, &scope, &login, established, pristine).await?;
         check(peer)?;
         let Some(id) = id else {
-            if pending.is_some() {
+            if pending {
                 return Err(ReplicaError::Protocol(
                     "The pending SQL publication destination is unavailable",
                 ));
             }
             return Ok(None);
         };
-        if let Some(record) = pending {
-            if record.0 != id || record.1 != login {
-                return Err(ReplicaError::Protocol(
-                    "This session cannot resolve the pending SQL publication",
-                ));
-            }
-            // Either outcome is terminal. Restage from current history rather than resending the candidate.
-            peer.resolve(&id, &record.2, record.3, record.4)
-                .await
-                .map_err(ReplicaError::Peer)?;
-            journal.0.remove(&scope);
-            previous = Some(save_journal(database, peer, previous, &journal).await?);
+        if pending {
+            previous = Some(
+                resolve_publication(database, peer, previous, &mut journal, &scope, &id, &login)
+                    .await?,
+            );
         }
 
         let (delta, pinned) = match pull(database, peer, &id).await {
@@ -477,21 +538,19 @@ impl HistorySession<'_> {
                     pinned,
                     candidate.revision,
                 );
-                let operation = record.2.clone();
                 let upload = candidate.upload(&delta).await?;
-                journal.0.insert(scope.clone(), record);
-                previous = Some(save_journal(database, peer, previous, &journal).await?);
-                send_stage(
-                    &upload,
-                    peer,
-                    &id,
-                    ReplicaIntent::Publish {
-                        operation,
-                        expected: pinned,
-                        candidate: candidate.revision,
-                    },
-                )
-                .await?;
+                previous = Some(
+                    send_publication(
+                        database,
+                        peer,
+                        previous,
+                        &mut journal,
+                        scope.clone(),
+                        record,
+                        &upload,
+                    )
+                    .await?,
+                );
             }
             rebase_publication(
                 database,

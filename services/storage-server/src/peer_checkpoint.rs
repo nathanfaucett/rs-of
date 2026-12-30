@@ -11,9 +11,9 @@ use ofdb_sync::{ChangeSubscription, ChangeWork};
 
 /// Both the initiator and the responder of a session own one per peer and Replica.
 #[derive(Default)]
-pub(crate) struct PeerCheckpoint {
+pub struct PeerCheckpoint {
     sql: Option<SqlCheckpoint>,
-    pub(crate) kv_changes: Option<ChangeSubscription>,
+    pub kv_changes: Option<ChangeSubscription>,
 }
 
 struct SqlCheckpoint {
@@ -26,7 +26,7 @@ struct SqlCheckpoint {
 impl PeerCheckpoint {
     /// Returns the selection and resume cursor of the current pass. A pass keeps its
     /// captured work until [`Self::complete`], so a resumed session skips no row.
-    pub(crate) async fn begin(
+    pub async fn begin(
         &mut self,
         database: &Arc<Database>,
         resource: &str,
@@ -56,7 +56,7 @@ impl PeerCheckpoint {
     }
 
     /// Records that the peer holds everything captured by the current pass.
-    pub(crate) fn complete(&mut self) {
+    pub fn complete(&mut self) {
         if let Some(sql) = self.sql.as_mut()
             && let Some(work) = sql.pass.take()
         {

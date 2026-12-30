@@ -1059,7 +1059,7 @@ async fn ws_first_upload_publishes_history_and_refuses_replay_on_same_resource()
             receipt,
             SyncMessage::FirstUploadPublished(target.change_watermark().expect("watermark"))
         );
-        assert!(!wake.pending().invalidations().is_empty());
+        assert_ne!(wake.pending().invalidations().len(), 0);
         assert_eq!(
             values(&target).await,
             [ofdb_sql::Value::Text("kept".into())]

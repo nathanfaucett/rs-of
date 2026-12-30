@@ -754,7 +754,10 @@ async fn exchange_attached_history(
             })
             .await
             .map_err(exchange_abort)?;
-        let watermark = published_watermark(before, database.change_watermark().ok().flatten());
+        let watermark = published_watermark(
+            before.as_deref(),
+            database.change_watermark().ok().flatten(),
+        );
         transport
             .wire
             .send(match receipt {
@@ -791,13 +794,13 @@ async fn exchange_attached_history(
 }
 
 /// A publisher may record the watermark as seen only if no other commit is inside it.
-fn published_watermark(before: Option<String>, after: Option<String>) -> Option<String> {
+fn published_watermark(before: Option<&str>, after: Option<String>) -> Option<String> {
     fn split(watermark: &str) -> Option<(&str, u64)> {
         let (epoch, revision) = watermark.rsplit_once(':')?;
         Some((epoch, revision.parse().ok()?))
     }
     let after = after?;
-    let (epoch, revision) = split(before.as_deref()?)?;
+    let (epoch, revision) = split(before?)?;
     let (published_epoch, published) = split(&after)?;
     (epoch == published_epoch && published.checked_sub(revision)? <= 1).then_some(after)
 }
