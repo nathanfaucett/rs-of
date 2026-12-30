@@ -1,6 +1,20 @@
+#[cfg(target_os = "android")]
+mod android;
+#[cfg(target_os = "ios")]
+mod ios;
+#[cfg(mobile)]
+mod mobile;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+    #[cfg(mobile)]
+    let builder = builder
+        .plugin(
+            tauri::plugin::Builder::<_>::new("mobile-autofill")
+                .js_init_script(include_str!("mobile.js"))
+                .build(),
+        )
+        .invoke_handler(tauri::generate_handler![mobile::update_autofill]);
     #[cfg(target_os = "android")]
     let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
     builder

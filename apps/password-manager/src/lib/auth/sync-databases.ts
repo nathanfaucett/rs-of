@@ -12,6 +12,7 @@ import {
   LOCAL_IDENTITY_SUBJECT,
   readSharedVaultBinding,
 } from "$lib/vault/storage/local-shared-vaults";
+import { invalidateAutofill } from "$lib/vault/storage/mobile";
 import { openIdentityDatabase, openVaultDatabase } from "$lib/vault/storage/shared-database";
 import {
   PRIMARY_VAULT_DATABASE_NAME,
@@ -48,6 +49,7 @@ export async function openSyncDatabase(name: string) {
       records: vaultHistoryRecords,
       async validate(stage: typeof database) {
         await validateVaultDatabase(stage);
+        await invalidateAutofill();
         const id = await readVaultId(stage);
         expected ??= await readVaultId(database);
         if (!id || (expected && id !== expected)) {
@@ -67,6 +69,7 @@ async function validateIdentityDatabase(
   if (!(await database.isSchemaInitialized(USER_IDENTITY_SCHEMA))) {
     throw new Error("This database is not a Password Manager User identity.");
   }
+  await invalidateAutofill();
 }
 
 async function readVaultId(database: Awaited<ReturnType<typeof openVaultDatabase>>) {

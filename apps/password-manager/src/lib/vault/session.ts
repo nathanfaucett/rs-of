@@ -13,6 +13,7 @@ import { accountVault, bindAccountVault } from "./storage/account-vaults";
 import { importPassword, normalizeVaultName } from "./storage/crypto";
 import { localVaultDatabaseNames } from "./storage/local-databases";
 import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
+import { invalidateAutofill, refreshAutofill } from "./storage/mobile";
 import { openWrappedVaultKey } from "./storage/protected-vault-key";
 import { openVaultDatabase } from "./storage/shared-database";
 import type { VaultIdentity } from "./storage/VaultRegistry";
@@ -170,8 +171,10 @@ export class VaultSession {
     return (await readUserIdentity(LOCAL_IDENTITY_SUBJECT)) ? [LOCAL_IDENTITY_SUBJECT] : [];
   }
 
-  setAccountScope(scope?: string) {
+  async setAccountScope(scope?: string) {
+    const changed = this.accountScope !== scope;
     this.accountScope = scope;
+    if (changed) await invalidateAutofill();
   }
 
   async setupMasterPassword(password: string, request: string = this.generation) {
@@ -430,6 +433,8 @@ export class VaultSession {
         })
       );
       guard();
+      await invalidateAutofill();
+      guard();
       // Commit the profile anchor last so a retry can finish with the same two passwords.
       try {
         for (const change of changes) await change?.(guard);
@@ -447,6 +452,7 @@ export class VaultSession {
         guard();
       } else {
         profile.password = newPassword;
+        if (this.unlocked) await refreshAutofill(this.unlocked.handle, newPassword);
       }
       profile.conflictingAccounts.clear();
       return this.activationStatus();
@@ -465,6 +471,8 @@ export class VaultSession {
       await this.openCommitDatabases();
       this.requireGeneration(request);
       this.requireProfile();
+      await refreshAutofill(handle, this.profile?.password);
+      this.requireGeneration(request);
       beforeActivate?.();
       this.activate(handle);
       activated = true;
@@ -566,6 +574,7 @@ export class VaultSession {
     const { unlocked } = this;
     if (unlocked !== null && unlocked.identity.databaseName === databaseName) {
       unlocked.handle.invalidateItemsCache();
+      void refreshAutofill(unlocked.handle, this.profile?.password).catch(() => {});
     }
     for (const listener of this.commitListeners) listener();
   }
