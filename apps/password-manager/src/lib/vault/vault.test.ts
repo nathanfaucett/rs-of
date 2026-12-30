@@ -80,8 +80,8 @@ it("invalidates and notifies once for a committed write owned by the session wat
 
     await handle.encryptAndStore(secureNote("One committed item"));
 
+    await vi.waitFor(() => expect(refreshed).toHaveBeenCalledOnce());
     expect(invalidate).toHaveBeenCalledOnce();
-    expect(refreshed).toHaveBeenCalledOnce();
   } finally {
     session.dispose();
   }

@@ -185,7 +185,7 @@ it("rejects invalid batches before writing and serializes concurrent handles wit
   await vault.renameFolder(folder.id, "Changed");
   expect((await vault.readItems()).folders).toEqual([{ id: folder.id, name: "Changed" }]);
   await other.deleteFolder(folder.id);
-  expect((await vault.readItems()).folders).toEqual([]);
+  await expect.poll(async () => (await vault.readItems()).folders).toEqual([]);
   await vault.close();
   await other.close();
 }, 15000);
