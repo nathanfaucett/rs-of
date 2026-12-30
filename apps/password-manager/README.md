@@ -234,6 +234,20 @@ The installed app starts from bundled files. It uses its own WebView storage. It
 
 For sign-in testing, set `PUBLIC_OIDC_APPLICATION_URI` at build time to the same Application URI as the web deployment. The packaged default is `https://password-manager.localhost:1355`. Keep the callback on the packaged origin.
 
+## Android debug APK
+
+Prepare the frontend as above. Install JDK 21, Android SDK Platform 36, Build Tools 36, Platform Tools, and the NDK. Set `JAVA_HOME` and `ANDROID_HOME` to the JDK and SDK directories. Start an x86_64 emulator. Run from the repository root.
+
+```sh
+export NDK_HOME="$ANDROID_HOME/ndk/29.0.13599879"
+rustup target add x86_64-linux-android
+cd apps/password-manager
+pnpm exec tauri android build --debug --apk --target x86_64
+"$ANDROID_HOME/platform-tools/adb" install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
+```
+
+For an ARM64 phone, use `aarch64-linux-android` and `--target aarch64`. Open **Password Manager** from the launcher. The APK includes the static app and uses private WebView storage. It does not need a development server. Use test data only. Android support is experimental.
+
 ## Experimental iOS build
 
 Use macOS with Xcode, the iOS SDK, an iOS simulator runtime, XcodeGen, CocoaPods, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Open Xcode once to finish setup. Install the workspace dependencies with the frozen lockfile and run `pnpm frontend:prepare` at the repository root.

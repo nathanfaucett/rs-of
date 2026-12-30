@@ -41,7 +41,10 @@ export default defineConfig(({ command, mode, isPreview }) => {
   return {
     ...(envDir === undefined ? {} : { envDir }),
     base,
-    define: { "import.meta.env.TAURI": tauri },
+    define: {
+      "import.meta.env.TAURI": tauri,
+      "import.meta.env.TAURI_ANDROID": process.env["TAURI_ENV_PLATFORM"] === "android",
+    },
     plugins: [
       tailwindcss(),
       sveltekit(),
