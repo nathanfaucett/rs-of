@@ -1,5 +1,19 @@
 # ofdb-kv-store
 
+KV storage and history implementation. See [db/kv](../kv/README.md) for the consumer.
+
+## First check
+
+Use the repository Rust toolchain. Run from the repository root.
+
+```sh
+cargo test --locked -p ofdb-kv-store --test backends
+```
+
+The tests check operations through the storage backend interface.
+
+## Reference
+
 `ofdb-kv-store` is the lower-level storage implementation used by the public `ofdb-kv` facade. Applications that need the supported embedded and remote query interface should use [`ofdb-kv`](../kv/README.md).
 
 The store holds shared `value::Value` values under UTF-8 keys. It supports primitives, blobs, and nested JSON objects and arrays. Automerge reconciles the value property, so concurrent changes to different nested fields can merge. Reads take an explicit Unix-millisecond timestamp. Mutations and reads are visible within a transaction until commit; rollback discards them. Expiry is exclusive (`now >= expires_at`). It provides native history and snapshot exchange between peers; network transport and peer state are not included.

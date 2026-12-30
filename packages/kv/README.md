@@ -20,18 +20,21 @@ The package also exports error, value, and committed-change subscription types. 
 
 ## Usage
 
+Run the [build](#build-and-checks) from the repository root. Use a disposable browser origin with IndexedDB.
+
 ```ts
 import { Database } from "@ofsdk/kv";
 
 const database = await Database.open("settings");
 const client = database.client();
 
-await client.set("theme", "dark");
-const theme = await client.get("theme");
-
-const transaction = await client.transaction();
-await transaction.set("language", "en");
-await transaction.commit();
+try {
+  await client.set("theme", "dark");
+  console.log(await client.get("theme")); // "dark"
+} finally {
+  client.close();
+  database.close();
+}
 ```
 
 `KvValue` is plain JSON, not a tagged SQL cell. `set` accepts an optional expiry timestamp in

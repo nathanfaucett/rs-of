@@ -1,77 +1,18 @@
-# TypeScript packages
+# TypeScript workspace packages
 
-Workspace packages for browser and application clients. Some packages wrap this
-repository's Rust crates through WebAssembly.
+Use these packages to build apps from this checkout. Follow [Development](../README.md#development) for tools, install, and preparation.
 
-## Package status
+| Need                        | Entry point                                                                                                                                                                                  |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Local data                  | [SQL](sql/README.md), [KV](kv/README.md), [File System](file-system/README.md)                                                                                                               |
+| Signed-in sync              | [Application SDK](sdk/README.md), [Storage client](storage-client/README.md), [Storage SQL transport](storage-sync-client/README.md), [Storage collections](storage-db-collection/README.md) |
+| Identity and administration | [OIDC](oidc-client/README.md), [IdP](idp-client/README.md), [Management](management-client/README.md), [Device](device-client/README.md)                                                     |
+| Peer transport              | [Signaling](signaling-client/README.md), [Browser networking](net/README.md)                                                                                                                 |
+| App integration             | [UI](ui/README.md), [Svelte utilities](svelte-headless/README.md), [Native fetch](native-fetch/README.md)                                                                                    |
 
-**Publishable** means that `package.json` does not mark the package as private. It
-does not mean that the package is published to npm.
+Follow the [SQL example](sql/example/README.md) to try browser persistence. The [persistence guide](../docs/persistence-sync.md) helps you choose a sync interface.
 
-### Publishable packages
-
-| Package                        | Directory                        | Purpose                                       |
-| ------------------------------ | -------------------------------- | --------------------------------------------- |
-| `@ofsdk/device-client`         | `packages/device-client`         | Device authority API client                   |
-| `@ofsdk/idp-client`            | `packages/idp-client`            | Identity provider API client                  |
-| `@ofsdk/management-client`     | `packages/management-client`     | Management API client                         |
-| `@ofsdk/native-fetch`          | `packages/native-fetch`          | Native application fetch bridge               |
-| `@ofsdk/oidc-client`           | `packages/oidc-client`           | OpenID Connect client                         |
-| `@ofsdk/sql`                   | `packages/sql`                   | SQL over IndexedDB with WASM                  |
-| `@ofsdk/storage-client`        | `packages/storage-client`        | Storage REST and WebSocket client             |
-| `@ofsdk/storage-db-collection` | `packages/storage-db-collection` | Storage-backed TanStack DB collections        |
-| `@ofsdk/svelte-headless`       | `packages/svelte-headless`       | Svelte 5 headless utilities                   |
-| `@ofsdk/ui`                    | `packages/ui`                    | Shared UI components, tokens, and base styles |
-
-### Private workspace packages
-
-These packages are for use through this pnpm workspace. They are not published to
-npm and must not use registry installation or publication instructions.
-
-| Package                      | Directory                      | Purpose                                     |
-| ---------------------------- | ------------------------------ | ------------------------------------------- |
-| `@ofsdk/file-system`         | `packages/file-system`         | Browser file system over OPFS and IndexedDB |
-| `@ofsdk/kv`                  | `packages/kv`                  | Key-value storage over IndexedDB            |
-| `@ofsdk/net`                 | `packages/net`                 | Browser mesh networking                     |
-| `@ofsdk/sdk`                 | `packages/sdk`                 | Authenticated browser Storage access        |
-| `@ofsdk/signaling-client`    | `packages/signaling-client`    | Signaling room WebSocket client             |
-| `@ofsdk/storage-sync-client` | `packages/storage-sync-client` | Storage SQL sync WebSocket transport        |
-
-## Local development
-
-Run these commands from the repository root. They require only this checkout.
-
-```sh
-pnpm install --frozen-lockfile
-```
-
-The full build requires `wasm-pack` and the `wasm32-unknown-unknown` Rust target.
-It generates WASM bindings before compiling their TypeScript wrappers.
-
-```sh
-# Build package and service workspaces and their dependencies.
-pnpm packages:build
-
-# Install the browser used by the SQL tests on the first test run.
-pnpm --filter @ofsdk/sql exec playwright install chromium
-
-# Run tests for packages that define a test script.
-pnpm --filter "./packages/*" run test
-
-# Build or test one package.
-pnpm --filter '@ofsdk/sdk...' run build
-pnpm --filter @ofsdk/sdk test
-```
-
-## Related documentation
-
-- [Persistence synchronization levels and recipes](../docs/persistence-sync.md)
-
-- [Rust database crates](../db/README.md)
-- [Rust file system crate](../fs/README.md)
-- [Rust mesh networking crate](../net/README.md)
-- [Project goals](../docs/goal.md)
-- [System tests](../tests/system/README.md)
+Use workspace dependencies for local development. A package manifest determines whether a package is private. It does not establish npm availability.
 
 ## Browser persistence handles
 

@@ -14,19 +14,18 @@ See [`src/index.ts`](src/index.ts) for the supporting types and errors.
 
 ## Usage
 
+Run the [build](#build-and-checks) from the repository root. Use a browser workspace consumer. The endpoint reports an ID when it is ready.
+
 ```ts
 import { Endpoint } from "@ofsdk/net";
 
 const endpoint = new Endpoint();
-await endpoint.ready;
-
-const unsubscribe = endpoint.mesh.onMessage((message) => {
-  console.log(new TextDecoder().decode(message.payload));
-});
-await endpoint.mesh.broadcast(new TextEncoder().encode("hello"));
-
-unsubscribe();
-await endpoint.close();
+try {
+  await endpoint.ready;
+  console.log(endpoint.id);
+} finally {
+  await endpoint.close();
+}
 ```
 
 Await `endpoint.ready` before reading `endpoint.id`, `endpoint.peers`, or

@@ -44,10 +44,10 @@ Current wire bounds include a 256 KiB request body, 1–32 statements, 16 KiB SQ
 
 Authorization and namespace are rechecked around transaction admission and response publication without holding an owner transaction across identity or network calls. Denial after commit can suppress the response but cannot undo committed work. Client timeout or cancellation after send is not proof of rollback; reconcile before retrying.
 
-## Device target and current behavior
+## Resource access and Replica placement
 
-Catalog listings include live Resources shared with the selected subject in the Application. Shared entries identify the owner and the member role. Grant revocation removes the shared entry from later listings. Select a shared Resource under its owner subject: native replication requires Device approval and Selection, not a grant copy on independent Nodes.
+Catalog listings include live Resources shared with the selected subject in the Application. Shared entries identify the owner and member role. Grant revocation removes the entry from later listings.
 
-The target Device context owns Device records and configuration. Management only authorizes administration. Selection maps a Resource to an Installation-level Device and can serve multiple permitted User/Application namespaces on that Device.
+To place a shared Resource, select it under its owner subject. Storage checks Management permission, approved Device configuration, and the exact Resource tuple. Use the kind-tagged Selection in the [generated Storage contract](../../../openapi/storage.json).
 
-Current Device contracts have no User owner, transfer, cleanup, or Device-owned Selection behavior. Storage owns SQL, KV, and filesystem Selection through its generated API and clients. It checks Management permission, approved Device configuration, and the exact User/Application/Resource-kind/Resource-ID tuple independently. Callers use the generated kind-tagged contract, with no legacy alias. SQL and KV Selection state remains in separate tables; filesystem Selection uses a third table, so existing Selection state needs no data migration. The Management app shows desired Selection separately from Resource access, local Residency, and Replica readiness. Focused acceptance covers connected-peer filesystem metadata exchange under current Storage Selection; broader filesystem synchronization and readiness reporting are not qualified. Device revocation never transfers Resource ownership or remotely erases copies. See [Storage design](design.md).
+The Management app shows desired Selection, local Replica readiness, and filesystem Residency separately. Readiness for a remote Device is unknown. See the [native replication lifecycle](../../storage-server/REPLICATION.md) for runtime behavior.

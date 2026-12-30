@@ -4,6 +4,8 @@ Framework-independent browser composition for offline-first apps. Start with [Bu
 
 ## Signed-in Storage
 
+Build with `pnpm frontend:prepare` from the repository root. Use a ready local Installation and the app’s actual callback and Application URIs. An unsigned browser starts with no restored User.
+
 ```ts
 import { createBrowserApplicationSdk } from "@ofsdk/sdk";
 
@@ -23,6 +25,7 @@ await sdk.restore();
 // On a sign-in action: await sdk.signin();
 // On a sign-out action: await sdk.signout();
 unsubscribe();
+sdk.dispose();
 ```
 
 Keep local database startup independent of discovery. The browser factory reads the Node setup descriptor for missing service URLs. `NodeSetupRequiredError` means a known incomplete setup state; a failed request or invalid descriptor reports a different error. The app supplies the setup link and owns navigation. Explicit `idpBaseUrl` and `storageBaseUrl` skip Node discovery. `applicationUri` defaults to the URL that the app is deployed at, including its path, so two apps on one origin are different Applications. Provide `clientId` and `applicationUri` for a configured fixed Client. Use `new ApplicationSdk(options)` for full OIDC configuration.

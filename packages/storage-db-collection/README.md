@@ -2,9 +2,16 @@
 
 Framework-independent, eager filesystem collections with optimistic single-record CRUD for TanStack DB. Storage remains authoritative for persistence and authorization. This package has no Svelte, environment, OAuth Client ID, or Secret schema dependency.
 
+Build with `pnpm frontend:prepare` from the repository root. In an authenticated workspace consumer, supply the local Installation service bases, OAuth Client ID, and current User token callback. Use a disposable filesystem and one record accepted by the application schema. The insert resolves after persistence, and the update and delete use the same key.
+
 ```ts
+import type { StandardSchemaV1 } from "@standard-schema/spec";
 import { StorageClient } from "@ofsdk/storage-client";
-import { createStorageCollection } from "@ofsdk/storage-db-collection";
+import { createStorageCollection, createWebSocketBackend } from "@ofsdk/storage-db-collection";
+
+type VaultRecord = { id: string; name: string };
+declare const recordSchema: StandardSchemaV1<unknown, VaultRecord>; // your application schema
+declare const record: VaultRecord;
 
 const client = new StorageClient({
   idpBaseUrl,
@@ -13,10 +20,9 @@ const client = new StorageClient({
   bearerToken,
 });
 const collection = createStorageCollection({
-  client,
+  connect: createWebSocketBackend(client, filesystemId),
   userId,
   applicationId,
-  filesystemId,
   directory: "records",
   schema: recordSchema,
   getKey: (record) => record.id,
@@ -34,9 +40,9 @@ await collection.utils.refresh();
 await collection.cleanup();
 ```
 
-The `client` seam requires only `openSocket(filesystemId, signal?)`, returning the Storage owner's `StorageConnection` (`socket` lifecycle events, `request`, `close`). A lower-level `StorageClient` or a context-bound SDK capability can be supplied structurally; this package does not import or depend on the SDK. Successful opening transfers connection cleanup to the adapter; failed/obsolete untransferred opens remain the provider's responsibility. The application must synchronously dispose its view and adapter when its authenticated context retires.
+The `connect` option is a `ConnectBackend`. `createWebSocketBackend` needs a `StorageClient`, or a structural equivalent with `openSocket(filesystemId, signal?)`, and a filesystem ID. `createOfdbBackend` adapts a local KV client. The collection closes the backend that `connect` returns. The application must synchronously dispose its view and collection when its authenticated context retires.
 
-The caller supplies a Standard Schema (synchronous or asynchronous validation), a stable string key, and authenticated User/Application/Filesystem ID scope. These scope labels identify the browser collection; they do **not** select or grant a server namespace. Storage derives ownership from the token. Create new clients/collections when the authenticated context or service bases change; never reuse a collection across identities.
+The caller supplies a Standard Schema (synchronous or asynchronous validation), a stable string key, and authenticated User and Application ID scope. These scope labels identify the browser collection; they do **not** select or grant a server namespace. Storage derives ownership from the token. Create new clients/collections when the authenticated context or service bases change; never reuse a collection across identities.
 
 ## Installed API contract
 

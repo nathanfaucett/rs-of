@@ -2,6 +2,16 @@
 
 This Svelte application demonstrates the platform's north-star workflow. It is intentionally small and is **not a qualified production password manager**.
 
+## Create and reopen a local vault
+
+Use a disposable browser profile. Follow [Local development](#local-development) and open the Password Manager URL that Portless prints.
+
+1. Select **Create master password** after you enter and confirm a test password. Select **Create new vault**, enter a name, and select **Create vault**.
+2. Select **New item**, then **New secure note**. Give it a name and select **Create item**.
+3. Reload the same URL and unlock with the master password. The note is still in the vault.
+
+Use the production build to verify an offline reload. See [Local development](#local-development) for the Chromium check. To sync an existing local vault, follow [Signed-in Storage synchronization](#signed-in-storage-synchronization) and link it explicitly. Stop the development processes with Ctrl+C.
+
 ## Current local behavior
 
 - Vaults use the browser `@ofsdk/sql` package and IndexedDB.
@@ -42,7 +52,13 @@ Transfer runs locally. Anyone with an unencrypted export can read its secrets. K
 
 ## Signed-in Storage synchronization
 
-On the web, sign-in does not unlock or upload a local vault. To sync one, unlock it, open **Settings**, and select **Link vault to account**. Linking protects the same vault key for the account identity. It keeps the vault ID and encrypted item history. An unsuccessful link leaves the local vault available.
+Use a ready [local Installation](../../README.md#local-backend) and a test vault created in the first browser profile.
+
+1. Open **Settings** and sign in to the Sync Server. The local vault stays unlinked.
+2. Unlock the local vault if needed, open **Settings**, and select **Link vault to account**. Wait for sync to complete. Linking keeps the vault ID and encrypted history. If it fails, the local vault stays available.
+3. Open the same Password Manager URL in a clean browser profile and sign in to the same account. Wait for account vaults to become ready, then unlock with the same master password. Open the restored vault and check the test note.
+
+Keep the first profile until you confirm the restore.
 
 Create an **account vault** from the unlocked selector. The same master password opens local vaults, owned account vaults, and accepted shares. A clean profile can sign in from Settings and restore the account identity and owned history before unlock. A known profile can unlock cached vaults offline. If the restored account uses a different master password, change this profile’s master password to match or use a clean browser profile. **Settings → Change master password** rewraps retained identity records and keeps vault keys and item history.
 
@@ -79,100 +95,7 @@ A read-only member's write is denied by the server, and the application shows th
 
 ## Vault format and development data
 
-Every vault lives in its own local SQL database. The first unlinked local vault uses `password-manager.vault`. New account vaults and other local vaults use `password-manager.vault.<vault ID>`. Linking preserves the local database and uses its name as the Storage creation key. Local names are a local choice, so the same vault can carry a different local name on another device.
-
-The User identity record lives in a separate database, `password-manager.identity.<hash>`. Vault bindings, lock settings, and the extension sign-in are in the `password-manager.local` KV database. The device identity, approvals, and Room are in `password-manager.peer`. It stores the RSA-OAEP public key and a private key encrypted with AES-256-GCM. The master password and the identity record's salt and iteration count derive that wrapping key with PBKDF2-SHA-512.
-
-Each vault has one random 256-bit vault key. Secrets and folders use AES-256-GCM with a fresh nonce per record. Lock settings are local to each unlock identity on this device and are not part of vault history. Each protected vault key row holds the vault key and its vault context encrypted to one User's public key. The row does not store the User subject. Unlock derives the wrapping key from the password, decrypts the identity private key, then uses that private key to recover the vault key from a protected row.
-
-The app accepts only the current vault database schema. It does not migrate retired formats. The app refuses unsupported vault data without changes. Keep the original vault and use the app version that created it.
-
-To reset the development fixture, sign out, lock the vault, and close every other Password Manager tab for this origin. Then run this in the current app tab's browser console. The reset lists and removes every local vault database, its SQL sync journal, and its merge-candidate databases. It stops without deleting anything if pending sync recovery exists. Resolve that recovery before you retry. Type the confirmation phrase to continue. Reload the app after the reset.
-
-```js
-const primaryVault = "password-manager.vault";
-const suffix = (name) => name.slice("ofdb:sql:".length);
-const storedNames = (await indexedDB.databases())
-  .map(({ name }) => name)
-  .filter((name) => typeof name === "string");
-const vaultNames = storedNames
-  .filter((name) => name.startsWith("ofdb:sql:"))
-  .map(suffix)
-  .filter((name) => name === primaryVault || name.startsWith(`${primaryVault}.`));
-if (vaultNames.length === 0) {
-  throw new Error("No local vault database found. Nothing to reset.");
-}
-const confirmation = `RESET ${vaultNames.length} VAULT DATABASE(S) AND SYNC RECOVERY`;
-if (prompt(`Type "${confirmation}" to continue`) !== confirmation) {
-  throw new Error("Reset cancelled.");
-}
-
-const journalNameFor = (databaseName) => `of:sql:sync:${databaseName}`;
-const pendingPublication = async (journalName) => {
-  const journal = await new Promise((resolve, reject) => {
-    const request = indexedDB.open(journalName);
-    request.onupgradeneeded = () => request.transaction?.abort();
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-  try {
-    if (!journal.objectStoreNames.contains("publication")) {
-      throw new Error("The sync journal is not recognized. Nothing was deleted.");
-    }
-    return await new Promise((resolve, reject) => {
-      const count = journal
-        .transaction("publication", "readonly")
-        .objectStore("publication")
-        .count();
-      count.onsuccess = () => resolve(count.result);
-      count.onerror = () => reject(count.error);
-    });
-  } finally {
-    journal.close();
-  }
-};
-
-const candidatePrefix = "ofdb:sql:of:sql:publication:";
-const resetNames = new Set();
-for (const databaseName of vaultNames) {
-  const journalName = journalNameFor(databaseName);
-  if (storedNames.includes(journalName)) {
-    const pending = await pendingPublication(journalName);
-    if (pending !== 0) {
-      throw new Error(
-        `${journalName} has pending sync recovery. Resolve it first. Nothing was deleted.`
-      );
-    }
-    resetNames.add(journalName);
-  }
-  for (const name of storedNames) {
-    if (!name.startsWith(candidatePrefix)) continue;
-    const suffixValue = name.slice(candidatePrefix.length);
-    const separator = suffixValue.lastIndexOf(":");
-    if (separator < 0) continue;
-    try {
-      const key = JSON.parse(suffixValue.slice(0, separator));
-      if (Array.isArray(key) && key.length === 3 && key[0] === databaseName) {
-        resetNames.add(name);
-      }
-    } catch {
-      continue;
-    }
-  }
-  resetNames.add(`ofdb:sql:${databaseName}`);
-}
-for (const name of resetNames) {
-  await new Promise((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(name);
-    request.onsuccess = resolve;
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error("Close all Password Manager tabs first"));
-  });
-}
-console.log(`Removed ${vaultNames.length} vault database(s):`, vaultNames.join(", "));
-```
-
-This reset leaves the local User identity databases, local settings, and Room intact. It does not delete remote Storage Resources. Use a fresh browser profile to test setup from scratch.
+See the [vault data guide](docs/vault-data.md) for the local data format and the development reset.
 
 ## Device settings
 
@@ -201,7 +124,7 @@ Use the toolchain versions in `rust-toolchain.toml`, `.nvmrc`, and the root cont
 ```bash
 pnpm install --frozen-lockfile --ignore-scripts
 pnpm frontend:prepare
-pnpm apps:dev
+pnpm --filter @ofsdk/password-manager dev
 ```
 
 `pnpm frontend:prepare` builds local SQL/filesystem WASM and generated workspace dependencies. No sibling `ofdb` checkout is used.

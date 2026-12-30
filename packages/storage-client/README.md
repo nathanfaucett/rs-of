@@ -2,14 +2,22 @@
 
 The package contains the existing WebSocket client and a generated REST owner client under `src/generated`. `ResourcesResidencyApi`, `StorageOwnerConfiguration`, and `ResidencyMode` expose authorized whole-filesystem Full/Passthrough controls. They do not grant access or establish content/cleanup readiness.
 
-Regenerate the Storage contract and both owner clients from the repository root:
+Use the built workspace package from this checkout.
 
-```sh
-pnpm openapi:export
-pnpm openapi storage
+## List SQL Resources
+
+Build with `pnpm --filter @ofsdk/storage-client build` from the repository root. Run this in a workspace app after sign-in on a local Installation. Supply the verified IdP and Storage bases, the OAuth Client ID, and a function that returns the current User token.
+
+```ts
+import { StorageClient, type StorageClientOptions } from "@ofsdk/storage-client";
+
+export async function listSqlResources(options: StorageClientOptions) {
+  const storage = new StorageClient(options);
+  return storage.listDatabases();
+}
 ```
 
-Build with `pnpm build` and test with `pnpm test` in this package.
+The result is the catalog visible to this User and Application. It can be empty. This request opens no persistent socket. See [Storage OpenAPI](../../openapi/storage.json) for authorization and response schemas.
 
 ## Authenticated application SQL
 
@@ -44,3 +52,14 @@ for local KV operations.
 For offline-first File System replication use [`ApplicationSdk.attachFileSystem`](../sdk/README.md#signed-in-file-system-sync), not the remote file operations socket. Browser SQL replication uses a separate WebSocket protocol and the
 [`ApplicationSdk.attachSqlDatabase`](../sdk/README.md#named-sql-sync) lifecycle. See the
 [Storage sync architecture](../../services/storage-service/docs/sync-architecture.md).
+
+## Regenerate and check
+
+Regenerate the Storage contract and both owner clients from the repository root:
+
+```sh
+pnpm openapi:export
+pnpm openapi storage
+```
+
+Build with `pnpm build` and test with `pnpm test` in this package.

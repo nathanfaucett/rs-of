@@ -1,12 +1,12 @@
 # sql-client-cli
 
-`sql-client-cli` is a one-shot SQL client. Build with explicit features for the targets you need, for example:
+Use this command to run one SQL request. From the repository root with the repository Rust toolchain, run:
 
 ```sh
-cargo install ofdb-sql-client-cli --features remote
-sql-client-cli --endpoint http://127.0.0.1:50051 --query 'SELECT * FROM users'
-sql-client-cli --database ./users.redb --file query.sql
+cargo run --locked -p ofdb-sql-client-cli --features in-memory -- --memory --query "CREATE TABLE items (id UUID PRIMARY KEY); INSERT INTO items VALUES (DEFAULT); SELECT id FROM items"
 ```
+
+The command prints a JSON array with one row in the final result set. The in-memory database ends when the process exits.
 
 Select exactly one of `--database PATH`, `--memory`, `--endpoint URL`, or `--unix-socket PATH`. The binary has no implicit target. `--memory` needs the `in-memory` feature, `--database` needs `redb`, and remote targets need `remote`.
 
@@ -29,3 +29,11 @@ A `json` value uses ordinary JSON for nulls, strings, booleans, arrays, and obje
 Results are a JSON array of result sets. Each result set has `columns` (objects with `name`, `source_table`, and `source_column`) and `rows` (arrays of tagged values in column order). The value tags use the same encoding as parameters. Output has no extra formatting or trailing newline.
 
 `--timeout SECONDS` is optional and must be a positive integer. It bounds connection plus execution after input files are read. A timeout does not prove that a batch was rolled back. Exit status is 0 for success, 1 for execution/input failure, and 2 for invalid command usage.
+
+## Development
+
+```sh
+cargo test --locked -p ofdb-sql-client-cli --features in-memory,remote --test cli
+```
+
+The tests launch the CLI against disposable data. Remote tests use loopback.

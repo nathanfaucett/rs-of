@@ -24,7 +24,8 @@ Both calls return a `Promise<PeerConnection>`. The connection exposes ordered `s
 ```ts
 const connection = await acceptPeerTransport(options);
 try {
-  await database.synchronizeHistory(connection, connection.role);
+  const result = await database.synchronizeHistory(connection, connection.role);
+  result.free();
 } finally {
   connection.close();
 }
