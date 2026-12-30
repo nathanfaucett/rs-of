@@ -39,7 +39,7 @@ pub use protocol::{
     encode_frame,
 };
 pub use session::{
-    SessionConfig, SyncError, SyncResult, SyncRole, apply_incremental_changes_for,
+    MAX_PUBLICATION_RECEIPTS, SessionConfig, SyncError, SyncResult, SyncRole, apply_incremental_changes_for,
     apply_sync_state_batch_for, apply_sync_state_for, catalog_history_is_empty_for,
     check_history_publication_for, compare_publish_history_for, export_sync_state_bounded_for,
     export_sync_state_for, history_revision_for, history_revision_in_tx, initial_restore_tag_for,

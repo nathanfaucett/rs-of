@@ -44,7 +44,7 @@ use crate::{
     SyncChangeId, SyncHello, SyncIncrementalChange, SyncKey, SyncManifest, SyncMessage,
     SyncReceiver, SyncRowCodec, SyncSelection, SyncSender, SyncSnapshotRequest, SyncStage,
     SyncStageFactory, SyncStateUnit, SyncTransport, SyncValidationDirection, TableRangeDigest,
-    WireRowSummary, WireTombstone, history_revision, history_revision_from_digests,
+    WireRowSummary, WireTombstone, history_revision_from_digests,
 };
 
 #[inline(never)]
@@ -4621,6 +4621,48 @@ impl Publication {
     }
 }
 
+/// Publication receipts retained by one database. The oldest operations are evicted first.
+pub const MAX_PUBLICATION_RECEIPTS: usize = 1024;
+
+/// Writes one terminal receipt and evicts the oldest ones beyond the retention window.
+/// Operation IDs are `UUIDv7`, so key order is age order.
+async fn put_receipt<T: WriteTransaction>(
+    transaction: &mut T,
+    operation: Uuid,
+    bytes: Vec<u8>,
+) -> Result<(), EngineError> {
+    transaction
+        .ensure_table(ENGINE_PUBLISH_RECEIPTS_STORAGE)
+        .await?;
+    transaction
+        .put_bytes(
+            ENGINE_PUBLISH_RECEIPTS_STORAGE,
+            operation.as_bytes().to_vec(),
+            bytes,
+        )
+        .await?;
+    let mut keys = Vec::new();
+    {
+        let receipts = transaction.scan_bytes(ENGINE_PUBLISH_RECEIPTS_STORAGE);
+        pin_mut!(receipts);
+        while let Some(entry) = receipts.next().await {
+            keys.push(entry?.0);
+        }
+    }
+    let excess = keys.len().saturating_sub(MAX_PUBLICATION_RECEIPTS);
+    keys.sort_unstable();
+    for key in keys
+        .into_iter()
+        .filter(|key| key != operation.as_bytes())
+        .take(excess)
+    {
+        transaction
+            .remove_bytes(ENGINE_PUBLISH_RECEIPTS_STORAGE, &key)
+            .await?;
+    }
+    Ok(())
+}
+
 fn receipt_bytes(publication: HistoryPublication) -> Vec<u8> {
     [publication.expected, publication.candidate].concat()
 }
@@ -4707,12 +4749,7 @@ where
                         ),
                         None => (false, cancelled_receipt_bytes(publication)),
                     };
-                    transaction
-                        .ensure_table(ENGINE_PUBLISH_RECEIPTS_STORAGE)
-                        .await?;
-                    transaction
-                        .put_bytes(ENGINE_PUBLISH_RECEIPTS_STORAGE, key.to_vec(), bytes)
-                        .await?;
+                    put_receipt(transaction, publication.operation, bytes).await?;
                     Ok((published, MutationSummary::default()))
                 })
             },
@@ -4785,16 +4822,51 @@ where
     U: Future<Output = Result<(), SyncError<E>>> + MaybeSend,
     E: MaybeSend,
 {
-    let units = sync_stage(|| export_sync_state_bounded_for(staged, max_bytes)).await?;
-    if units.is_empty() {
-        return Err(EngineError::InvalidQuery("empty initial history").into());
-    }
     let revisions = publication.revisions();
-    if let Some((_, candidate)) = revisions
-        && history_revision(&units) != candidate
-    {
-        return Err(EngineError::InvalidQuery("invalid publication candidate revision").into());
-    }
+    // Unchanged rows have equal summaries, so only the delta loads documents.
+    let mut removes_history = false;
+    let (units, current_keys) = if let Some((_, candidate)) = revisions {
+        let destination = sync_manifest_via_digests(engine)
+            .await?
+            .into_iter()
+            .collect::<BTreeMap<_, _>>();
+        let staged_entries = sync_manifest_via_digests(staged).await?;
+        if history_revision_from_digests(
+            staged_entries.iter().map(|(key, digest)| (key, *digest)),
+        ) != candidate
+        {
+            return Err(EngineError::InvalidQuery("invalid publication candidate revision").into());
+        }
+        let mut retained = 0usize;
+        let mut current_keys = BTreeSet::new();
+        let mut changed = Vec::new();
+        for (key, digest) in staged_entries {
+            match destination.get(&key) {
+                Some(current) => {
+                    retained += 1;
+                    if *current == digest {
+                        continue;
+                    }
+                    current_keys.insert(key.clone());
+                }
+                None => {}
+            }
+            changed.push(key);
+        }
+        removes_history = retained != destination.len();
+        let units = staged
+            .read_transaction(|codec, transaction| {
+                sync_stage(|| export_units(codec, transaction, changed, max_bytes))
+            })
+            .await?;
+        (units, current_keys)
+    } else {
+        let units = sync_stage(|| export_sync_state_bounded_for(staged, max_bytes)).await?;
+        if units.is_empty() {
+            return Err(EngineError::InvalidQuery("empty initial history").into());
+        }
+        (units, BTreeSet::new())
+    };
     validate_state_batch_nonempty(&units)?;
     validate_row_addresses(&units, &[])?;
     let tables = units
@@ -4806,11 +4878,6 @@ where
         .collect::<BTreeSet<_>>()
         .into_iter()
         .collect::<Vec<_>>();
-    let candidates = units
-        .iter()
-        .enumerate()
-        .map(|(index, unit)| (unit.key.clone(), index))
-        .collect::<BTreeMap<_, _>>();
     engine
         .mutate_tables_with_commit(
             &tables,
@@ -4851,45 +4918,38 @@ where
                             }
                         }
                     }
-                    let mut candidate_verified = revisions.is_some();
                     if let Some((expected, _)) = revisions {
-                        let current = sync_stage(|| {
-                            export_transaction_history(codec, transaction, max_bytes)
-                        })
-                        .await?;
-                        if history_revision(&current) != expected {
+                        if history_revision_in_tx(codec, transaction).await? != expected {
                             return Err(EngineError::InvalidQuery("destination history changed"));
                         }
-                        for unit in &current {
-                            let Some(candidate_index) = candidates.get(&unit.key) else {
+                        if removes_history {
+                            return Err(EngineError::InvalidQuery(
+                                "candidate does not extend destination history",
+                            ));
+                        }
+                        for unit in units.iter().filter(|unit| current_keys.contains(&unit.key)) {
+                            let SyncKey::Row { table, row } = &unit.key;
+                            let state = codec
+                                .export_state(transaction, table, *row, usize::MAX)
+                                .await?
+                                .unwrap_or_default();
+                            let metadata = codec.export_metadata(transaction, table, *row).await?;
+                            if codec
+                                .snapshot_extends(
+                                    transaction,
+                                    table,
+                                    *row,
+                                    &state,
+                                    &metadata,
+                                    &unit.state,
+                                    &unit.metadata,
+                                )
+                                .await?
+                                == Some(false)
+                            {
                                 return Err(EngineError::InvalidQuery(
                                     "candidate does not extend destination history",
                                 ));
-                            };
-                            let candidate = &units[*candidate_index];
-                            match codec
-                                .snapshot_extends(
-                                    transaction,
-                                    match &unit.key {
-                                        SyncKey::Row { table, .. } => table,
-                                    },
-                                    match &unit.key {
-                                        SyncKey::Row { row, .. } => *row,
-                                    },
-                                    &unit.state,
-                                    &unit.metadata,
-                                    &candidate.state,
-                                    &candidate.metadata,
-                                )
-                                .await?
-                            {
-                                Some(true) => {}
-                                Some(false) => {
-                                    return Err(EngineError::InvalidQuery(
-                                        "candidate does not extend destination history",
-                                    ));
-                                }
-                                None => candidate_verified = false,
                             }
                         }
                     }
@@ -4910,17 +4970,11 @@ where
                         }
                     }
                     if let Some((_, candidate)) = revisions
-                        && !candidate_verified
+                        && history_revision_in_tx(codec, transaction).await? != candidate
                     {
-                        let result = sync_stage(|| {
-                            export_transaction_history(codec, transaction, max_bytes)
-                        })
-                        .await?;
-                        if history_revision(&result) != candidate {
-                            return Err(EngineError::InvalidQuery(
-                                "candidate does not extend destination history",
-                            ));
-                        }
+                        return Err(EngineError::InvalidQuery(
+                            "candidate does not extend destination history",
+                        ));
                     }
                     match publication {
                         Publication::Initial(Some(tag))
@@ -4934,16 +4988,7 @@ where
                         }
                         Publication::Initial(None) | Publication::Local { tag: None, .. } => {}
                         Publication::Compare(spec) => {
-                            transaction
-                                .ensure_table(ENGINE_PUBLISH_RECEIPTS_STORAGE)
-                                .await?;
-                            transaction
-                                .put_bytes(
-                                    ENGINE_PUBLISH_RECEIPTS_STORAGE,
-                                    spec.operation.as_bytes().to_vec(),
-                                    receipt_bytes(spec),
-                                )
-                                .await?;
+                            put_receipt(transaction, spec.operation, receipt_bytes(spec)).await?;
                         }
                     }
                     Ok(((), mutations))
@@ -5018,43 +5063,53 @@ where
     tables.extend(active_table_names(transaction, codec).await?);
     tables.sort_unstable();
     tables.dedup();
-    let mut used_bytes = 0usize;
-    let mut units = Vec::new();
-    for table_for_rows in tables {
-        let rows = codec.row_ids(transaction, &table_for_rows);
+    let mut keys = Vec::new();
+    for table in tables {
+        let rows = codec.row_ids(transaction, &table);
         pin_mut!(rows);
         while let Some(row) = rows.next().await {
-            let row = row?;
-            let state_budget = max_bytes
-                .saturating_sub(used_bytes)
-                .saturating_sub(table_for_rows.len())
-                .saturating_sub(row.as_bytes().len())
-                .saturating_sub(64);
-            let state = codec
-                .export_state(transaction, &table_for_rows, row, state_budget)
-                .await?
-                .unwrap_or_default();
-            let metadata = codec
-                .export_metadata(transaction, &table_for_rows, row)
-                .await?;
-            if !state.is_empty() || !metadata.is_empty() {
-                let state_bytes = state
-                    .len()
-                    .saturating_add(metadata.len())
-                    .saturating_add(table_for_rows.len())
-                    .saturating_add(row.as_bytes().len())
-                    .saturating_add(64);
-                used_bytes = account_engine_payload(used_bytes, state_bytes, max_bytes)?;
-                units.push(SyncStateUnit::from_codec(
-                    codec,
-                    SyncKey::Row {
-                        table: table_for_rows.clone(),
-                        row,
-                    },
-                    state,
-                    metadata,
-                )?);
-            }
+            keys.push(SyncKey::Row {
+                table: table.clone(),
+                row: row?,
+            });
+        }
+    }
+    export_units(codec, transaction, keys, max_bytes).await
+}
+
+async fn export_units<T, R>(
+    codec: &R,
+    transaction: &T,
+    keys: Vec<SyncKey>,
+    max_bytes: usize,
+) -> Result<Vec<SyncStateUnit>, EngineError>
+where
+    T: ReadTransaction,
+    R: SyncRowCodec,
+{
+    let mut used_bytes = 0usize;
+    let mut units = Vec::new();
+    for key in keys {
+        let SyncKey::Row { table, row } = &key;
+        let state_budget = max_bytes
+            .saturating_sub(used_bytes)
+            .saturating_sub(table.len())
+            .saturating_sub(row.as_bytes().len())
+            .saturating_sub(64);
+        let state = codec
+            .export_state(transaction, table, *row, state_budget)
+            .await?
+            .unwrap_or_default();
+        let metadata = codec.export_metadata(transaction, table, *row).await?;
+        if !state.is_empty() || !metadata.is_empty() {
+            let state_bytes = state
+                .len()
+                .saturating_add(metadata.len())
+                .saturating_add(table.len())
+                .saturating_add(row.as_bytes().len())
+                .saturating_add(64);
+            used_bytes = account_engine_payload(used_bytes, state_bytes, max_bytes)?;
+            units.push(SyncStateUnit::from_codec(codec, key, state, metadata)?);
         }
     }
     units.sort_unstable_by(|left, right| left.key.cmp(&right.key));

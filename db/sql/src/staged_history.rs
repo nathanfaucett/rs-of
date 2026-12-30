@@ -945,3 +945,92 @@ fn verify_claim<'a>(
     }
     Ok(None)
 }
+
+#[cfg(all(test, feature = "in-memory", feature = "sql"))]
+mod tests {
+    use core::future::ready;
+
+    use history::{HistoryPublication, SyncError};
+
+    use super::{Database, DatabaseBackend};
+
+    async fn execute(database: &Database, sql: &str) {
+        database
+            .client()
+            .execute_sql(sql, None)
+            .await
+            .expect("execute fixture SQL");
+    }
+
+    #[tokio::test]
+    async fn publication_budget_covers_only_the_mutated_rows() {
+        let destination = Database::in_memory();
+        execute(&destination, "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)").await;
+        for id in 0..32 {
+            let body = (0..128)
+                .map(|_| uuid::Uuid::new_v4().simple().to_string())
+                .collect::<String>();
+            execute(&destination, &format!("INSERT INTO items VALUES ('{id}', '{body}')")).await;
+        }
+        let staged = destination
+            .pin_history()
+            .await
+            .expect("pin history")
+            .into_memory_database()
+            .await
+            .expect("materialize candidate");
+        execute(&staged, "UPDATE items SET body = 'edited' WHERE id = '7'").await;
+        let publication = HistoryPublication {
+            operation: uuid::Uuid::now_v7(),
+            expected: destination.history_revision().await.expect("expected"),
+            candidate: staged.history_revision().await.expect("candidate"),
+        };
+        #[allow(irrefutable_let_patterns, reason = "backend variants depend on features")]
+        let (DatabaseBackend::InMemory(engine), DatabaseBackend::InMemory(stage)) =
+            (&destination.backend, &staged.backend)
+        else {
+            unreachable!("both databases are in memory");
+        };
+        history::compare_publish_history_for(engine, stage, 32 * 1024, publication, || {
+            ready(Ok(()))
+        })
+        .await
+        .map_err(|error: SyncError<core::convert::Infallible>| error)
+        .expect("publish a delta much smaller than the database");
+        assert_eq!(
+            destination.history_revision().await.expect("result"),
+            publication.candidate
+        );
+    }
+
+    #[tokio::test]
+    async fn publication_receipts_keep_a_bounded_window_of_the_newest_operations() {
+        let database = Database::in_memory();
+        let revision = database.history_revision().await.expect("revision");
+        let publication = || HistoryPublication {
+            operation: uuid::Uuid::now_v7(),
+            expected: revision,
+            candidate: revision,
+        };
+        let resolve = async |publication| {
+            database
+                .history_session()
+                .resolve_local_publication(publication, || Ok(()))
+                .await
+        };
+        let oldest = publication();
+        resolve(oldest).await.expect("cancel the oldest operation");
+        let kept = publication();
+        resolve(kept).await.expect("cancel a newer operation");
+        for _ in 1..history::MAX_PUBLICATION_RECEIPTS {
+            resolve(publication()).await.expect("cancel an operation");
+        }
+        // A retained operation rejects reuse with another tuple. An evicted one is unknown.
+        let reuse = |publication: HistoryPublication| HistoryPublication {
+            candidate: [1; 32],
+            ..publication
+        };
+        assert!(resolve(reuse(kept)).await.is_err());
+        assert!(!resolve(reuse(oldest)).await.expect("oldest was evicted"));
+    }
+}
