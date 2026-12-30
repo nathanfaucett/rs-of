@@ -6,6 +6,7 @@ import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-fl
 test("signed-out startup reports readiness, not a reconnect", async ({ page, context }) => {
   await page.goto("/");
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await expect(page.getByText("Ready for offline use", { exact: true })).toBeVisible();
   const reconnect = page.getByText("Back online", { exact: true });
   await expect(reconnect).toHaveCount(0);
 
@@ -15,16 +16,26 @@ test("signed-out startup reports readiness, not a reconnect", async ({ page, con
   await expect(reconnect).toBeVisible();
 });
 
-test("signed-out startup reports a service worker registration failure", async ({ page }) => {
-  // Service worker script requests are not intercepted by Playwright routing.
+test("offline setup failure keeps local data and explains how to retry", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  const password = "synthetic-recovery-master";
+  await setUpMasterPassword(page, password);
+  await createNamedVault(page, "Recovered vault");
+  await expect(page.getByRole("button", { name: "New item" })).toBeVisible();
+
   await page.addInitScript(() => {
     ServiceWorkerContainer.prototype.register = async () => {
       throw new DOMException("Registration denied", "SecurityError");
     };
   });
-  await page.goto("/");
-  await expect(page.getByText(/^Local storage is denied/)).toBeVisible();
-  await expect(page.getByRole("heading", { name: "Create master password" })).toBeVisible();
+  await page.reload();
+  await expect(
+    page.getByText(/^Local storage is denied.*reload to retry.*Do not clear existing vault data/)
+  ).toBeVisible();
+  await expect(page.getByText("Back online", { exact: true })).toHaveCount(0);
+  await unlockProfile(page, password);
+  await expect(page.getByRole("button", { name: "Recovered vault" })).toBeVisible();
 });
 
 test("a logged-out user can unlock a local vault after an offline reload", async ({

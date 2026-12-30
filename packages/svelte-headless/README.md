@@ -4,7 +4,12 @@ Svelte Headless utils
 
 `prepareOffline` registers the app's service worker when online and checks the
 existing registration when offline. Pass the worker URL, registration options,
-and an async asset check. The result reports `ready`, `incomplete`,
-`update-ready`, `unsupported`, or `failed` with its original cause. The app owns
-the worker, its cache policy, and user notices. `isOnline()` reports browser
+and optionally an async asset check. The default sends `offline-status` and
+expects `{ complete: true }` from the active worker. The result reports
+`ready`, `incomplete`, `update-ready`, `unsupported`, or `failed` with its cause.
+
+Call `useOfflineNotices` during component setup to show readiness and network
+changes through `createNotifications()`. The app supplies its base path,
+storage label and update instructions. Set `checkWorker: false` for extension
+pages. Apps own their worker and cache policy. `isOnline()` reports browser
 connectivity, not server reachability.

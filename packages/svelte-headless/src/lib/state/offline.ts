@@ -31,7 +31,7 @@ function waitForInstall(worker: ServiceWorker, registration: ServiceWorkerRegist
 export async function prepareOffline(
   scriptURL: string,
   options: RegistrationOptions,
-  checkAssets: (worker: ServiceWorker) => Promise<boolean>
+  checkAssets: (worker: ServiceWorker) => Promise<boolean> = checkOfflineAssets
 ): Promise<OfflineReadiness> {
   if (typeof navigator === "undefined" || !navigator.serviceWorker) {
     return { status: "unsupported" };
@@ -47,5 +47,21 @@ export async function prepareOffline(
     return { status: (await checkAssets(registration.active)) ? "ready" : "incomplete" };
   } catch (error) {
     return { status: "failed", error };
+  }
+}
+
+async function checkOfflineAssets(worker: ServiceWorker): Promise<boolean> {
+  const { port1, port2 } = new MessageChannel();
+  let timeout: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await new Promise<boolean>((resolve, reject) => {
+      timeout = setTimeout(() => reject(new Error("Offline check timed out")), 10000);
+      port1.onmessage = (event) => resolve(event.data?.complete === true);
+      worker.postMessage("offline-status", [port2]);
+    });
+  } finally {
+    clearTimeout(timeout);
+    port1.close();
+    port2.close();
   }
 }

@@ -28,6 +28,7 @@ const png = Buffer.from(
 test("signed-out startup reports readiness, not a reconnect", async ({ page, context }) => {
   await page.goto("/");
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await expect(page.getByText("Ready for offline use", { exact: true })).toBeVisible();
   const reconnect = page.getByText("Back online", { exact: true });
   await expect(reconnect).toHaveCount(0);
 
@@ -35,6 +36,26 @@ test("signed-out startup reports readiness, not a reconnect", async ({ page, con
   await expect(page.getByText("Network offline", { exact: true })).toBeVisible();
   await context.setOffline(false);
   await expect(reconnect).toBeVisible();
+});
+
+test("offline setup failure keeps local data and explains how to retry", async ({ page }) => {
+  await page.goto("/");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await page.getByRole("button", { name: "New Log" }).click();
+  await page.getByRole("button", { name: "Diary" }).click();
+  await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
+
+  await page.addInitScript(() => {
+    ServiceWorkerContainer.prototype.register = async () => {
+      throw new DOMException("Registration denied", "SecurityError");
+    };
+  });
+  await page.reload();
+  await expect(
+    page.getByText(/^Local storage is denied.*reload to retry.*Do not clear existing Logger data/)
+  ).toBeVisible();
+  await expect(page.getByText("Back online", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
 });
 
 test("a user can create a Log and Entries fully offline and reload from the service worker", async ({
