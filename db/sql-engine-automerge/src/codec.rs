@@ -2375,7 +2375,8 @@ impl RowReconciler for AutomergeRowCodec {
                     OpType::Put(ScalarValue::Bytes(bytes)) => {
                         if name == DOCUMENT_COLUMNS {
                             let stored: Vec<(String, Value)> = Self::scoped_decode(&bytes)?;
-                            if stored.len() != columns.len()
+                            // A change written before ADD COLUMN stores a shorter layout.
+                            if stored.len() > columns.len()
                                 || stored.iter().enumerate().any(|(i, (id, default))| {
                                     stored[..i].iter().any(|(previous, _)| previous == id)
                                         || !columns.iter().any(|(allowed, _, expected, _)| {

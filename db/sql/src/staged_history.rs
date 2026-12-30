@@ -279,11 +279,12 @@ impl Database {
 
     /// Captures each database separately and reconciles the snapshots in private memory.
     /// Neither source is written, including on failure. Both must have exactly the listed active
-    /// tables with matching schemas. Each snapshot and the result have the default history session
+    /// tables with matching schemas, after any migration fast-forward. Each snapshot and the result have the default history session
     /// payload limit. This limit does not bound decoded memory.
     ///
     /// The runner's `_ofdb_migrations` rows must have identical history or be unedited,
     /// independently applied copies of the same versions, descriptions and fingerprints.
+    /// One ledger can be a prefix of the other. The older side then takes the newer catalog.
     /// The stage marks redundant copies deleted without removing their history. Previously staged
     /// redundant tombstones are accepted only with the same canonical live copy. The caller must
     /// still verify the ledger against its expected migration plan.
@@ -393,6 +394,10 @@ async fn reconcile(
     let other = Engine::new(InMemoryKernel::new(), AutomergeRowCodec::new());
     conflict_stage(|| history::apply_sync_state_batch_for(&stage, left.to_vec())).await?;
     conflict_stage(|| history::apply_sync_state_batch_for(&other, right.to_vec())).await?;
+    let ledgers = migration_ledgers(&left, &right, &stage, &other).await?;
+    if let Some(ledgers) = &ledgers {
+        fast_forward(ledgers, (&left, &stage), (&right, &other)).await?;
+    }
     let (schemas, left_claims) =
         conflict_stage(|| observe(&stage, policy, &left_keys, Some(&left))).await?;
     let (right_schemas, right_claims) =
@@ -400,7 +405,7 @@ async fn reconcile(
     require_same_schema(&schemas, &right_schemas)?;
     verify_source_groups(&left, &left_claims, policy)?;
     verify_source_groups(&right, &right_claims, policy)?;
-    let mut redundant = redundant_migrations(&left, &right, &stage, &other).await?;
+    let mut redundant = ledgers.map_or_else(|| Ok(Vec::new()), redundant_migrations)?;
     drop(other);
 
     conflict_stage(|| history::apply_sync_state_batch_for(&stage, right.to_vec())).await?;
@@ -456,25 +461,64 @@ fn migration_units(units: &[SyncStateUnit]) -> impl Iterator<Item = &SyncStateUn
     })
 }
 
-async fn redundant_migrations(
-    left: &[SyncStateUnit],
-    right: &[SyncStateUnit],
+type Ledgers<'a> = (MigrationDefinitions<'a>, MigrationDefinitions<'a>);
+
+/// Decodes both ledgers when they differ. Shared versions must have one definition, and the
+/// shorter ledger must be an exact prefix of the longer one.
+async fn migration_ledgers<'a>(
+    left: &'a [SyncStateUnit],
+    right: &'a [SyncStateUnit],
     stage: &Stage,
     other: &Stage,
-) -> Result<Vec<Uuid>, EngineError> {
+) -> Result<Option<Ledgers<'a>>, EngineError> {
     let left = migration_units(left);
     let right = migration_units(right);
     if left.clone().eq(right.clone()) {
-        return Ok(Vec::new());
+        return Ok(None);
     }
     let left = migration_definitions(stage, left).await?;
     let right = migration_definitions(other, right).await?;
-    if !left.keys().eq(right.keys()) {
+    if left.is_empty()
+        || right.is_empty()
+        || left
+            .iter()
+            .zip(&right)
+            .any(|((version, left), (other, right))| version != other || left.0 != right.0)
+    {
         return Err(INCOMPATIBLE_MIGRATIONS);
     }
+    Ok(Some((left, right)))
+}
+
+/// Gives the replica with the shorter ledger the catalog of the longer one, so both sources
+/// are observed with the superset schema.
+async fn fast_forward(
+    (left, right): &Ledgers<'_>,
+    (left_units, stage): (&[SyncStateUnit], &Stage),
+    (right_units, other): (&[SyncStateUnit], &Stage),
+) -> Result<(), EngineError> {
+    let (units, older) = match left.len().cmp(&right.len()) {
+        core::cmp::Ordering::Less => (right_units, stage),
+        core::cmp::Ordering::Greater => (left_units, other),
+        core::cmp::Ordering::Equal => return Ok(()),
+    };
+    let catalog = units
+        .iter()
+        .filter(|unit| {
+            let SyncKey::Row { table, .. } = &unit.key;
+            catalog_table_for_storage(table).is_some()
+        })
+        .cloned()
+        .collect();
+    conflict_stage(|| history::apply_sync_state_batch_for(older, catalog)).await
+}
+
+fn redundant_migrations((left, right): Ledgers<'_>) -> Result<Vec<Uuid>, EngineError> {
     let mut redundant = Vec::new();
     for (version, (definition, first, left_rows)) in left {
-        let (other_definition, second, right_rows) = &right[&version];
+        let Some((other_definition, second, right_rows)) = right.get(&version) else {
+            continue;
+        };
         if &definition != other_definition
             || left_rows.iter().any(|(key, (unit, left_row))| {
                 right_rows.get(key).is_some_and(|(other, right_row)| {

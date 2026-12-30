@@ -967,3 +967,91 @@ async fn resolves_exact_optimistic_publication_after_lost_acknowledgment() {
             .expect("cancel")
     );
 }
+
+fn upgraded_plan() -> [Migration; 3] {
+    [
+        Migration::new(1, "create items", ITEM_MIGRATION_SQL),
+        Migration::new(2, "add note", "ALTER TABLE items ADD COLUMN note TEXT"),
+        Migration::new(3, "create tags", "CREATE TABLE tags (id TEXT PRIMARY KEY, label TEXT)"),
+    ]
+}
+
+const UPGRADED: &[HistoryRecord<'_>] = &[
+    MIGRATED[0],
+    MIGRATED[1],
+    HistoryRecord {
+        table: "tags",
+        identity: "id",
+        stable: &[],
+        envelope: &["label"],
+        resolve_by: &[],
+    },
+];
+
+#[tokio::test]
+async fn upgrades_a_replica_whose_migration_ledger_is_a_prefix_of_the_peer() {
+    let older = Database::in_memory();
+    older
+        .client()
+        .migrate(&item_migration())
+        .await
+        .expect("apply old plan");
+    execute(&older, "INSERT INTO items VALUES ('old', 'old envelope')").await;
+    let newer = Database::in_memory();
+    newer
+        .client()
+        .migrate(&upgraded_plan())
+        .await
+        .expect("apply new plan");
+    execute(
+        &newer,
+        "INSERT INTO items VALUES ('new', 'new envelope', 'note')",
+    )
+    .await;
+    execute(&newer, "INSERT INTO tags VALUES ('tag', 'label')").await;
+
+    for (first, second) in [(&older, &newer), (&newer, &older)] {
+        let candidate = first
+            .stage_history(second, UPGRADED)
+            .await
+            .expect("fast-forward the older ledger");
+        let reopened = reopen(&candidate).await;
+        assert_eq!(
+            reopened
+                .client()
+                .migrate(&upgraded_plan())
+                .await
+                .expect("plan already applied")
+                .applied_versions,
+            [] as [u32; 0]
+        );
+        assert_eq!(
+            execute(&reopened, "SELECT id, note FROM items ORDER BY id").await,
+            [
+                Row::new(vec![Value::from("new"), Value::from("note")]),
+                Row::new(vec![Value::from("old"), Value::Null]),
+            ]
+        );
+        assert_eq!(execute(&reopened, "SELECT id FROM tags").await.len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn rejects_conflicting_migrations_for_the_same_version() {
+    let left = Database::in_memory();
+    let mut plan = upgraded_plan();
+    left.client().migrate(&plan).await.expect("apply plan");
+    let right = Database::in_memory();
+    plan[1] = Migration::new(2, "add memo", "ALTER TABLE items ADD COLUMN memo TEXT");
+    right
+        .client()
+        .migrate(&plan[..2])
+        .await
+        .expect("apply divergent plan");
+    for (first, second) in [(&left, &right), (&right, &left)] {
+        first
+            .stage_history(second, UPGRADED)
+            .await
+            .expect_err("reject divergent ledgers");
+    }
+}
