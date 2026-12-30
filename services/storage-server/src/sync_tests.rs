@@ -1990,13 +1990,13 @@ async fn ws_sql_exchanges_a_manifest_larger_than_one_frame() {
         .open_selected(&fixture.namespace, fixture.identity.store_id)
         .expect("target")
         .expect("selected");
-    let table = format!("items_{}", "x".repeat(1024));
+    let table = format!("items_{}", "x".repeat(ofdb_sql::MAX_TABLE_NAME_BYTES - 6));
     sql(
         &source,
         &format!("CREATE TABLE {table} (n INTEGER PRIMARY KEY)"),
     )
     .await;
-    for start in (0..1100).step_by(100) {
+    for start in (0..4500).step_by(100) {
         let values = (start..start + 100)
             .map(|n| format!("({n})"))
             .collect::<Vec<_>>()
