@@ -2222,6 +2222,7 @@ version = "0.1.0"
 dependencies = [
  "autofill",
  "jni",
+ "objc2-foundation",
  "tauri",
  "tauri-build",
 ]
