@@ -47,6 +47,8 @@ The SQL facade captures each source in one read transaction and reconciles the t
 
 The migration ledger accepts identical history or unedited, independently applied copies of the same versions, descriptions, and fingerprints. It retains both Logical Rows and tombstones the redundant copy in the candidate. One ledger can also be an exact prefix of the other: the older side then takes the newer catalog before validation, so `CREATE TABLE` and `ALTER TABLE ADD COLUMN` upgrades roll forward. Divergent definitions for one version are rejected. The application must still check its migration plan.
 
+A browser replica round does not copy either database. The initiator sends row summaries over a pull session and receives only the rows that differ. It reconciles those rows, the rows the peer lacks, the catalog, and the migration ledger. The candidate is an in-memory overlay on the local database. A merge that changes a row outside this stage rejects the round. Upload to an empty peer and restore of a pristine replica hold one full history in memory, bounded by `max_session_bytes`. A publication carries the catalog and only the rows that differ. The destination applies them as a delta and requires the resulting `HistoryRevision` to equal the candidate.
+
 A candidate reopened for inspection has no binding. Staging proves field provenance, not authentication, parent-child integrity, or source freshness. It cannot approve publication. Publication would have to verify both snapshots under their respective write fences. The stored format does not change; SQL sync v9 changes only the wire protocol.
 
 ## KV store and sync
