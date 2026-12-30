@@ -18,7 +18,8 @@ export interface SqlReplicaSession {
   receive(): Promise<Uint8Array>;
   close(): void;
   failure(): unknown;
-  receipt(): Promise<Uint8Array | void>;
+  /** A pull resolves its snapshot revision; a publication resolves Storage's watermark. */
+  receipt(): Promise<Uint8Array | string | void>;
 }
 export interface SqlReplicaPeer {
   active(): boolean;

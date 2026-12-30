@@ -423,7 +423,14 @@ export class ApplicationSdk {
           resourceId
         );
         return watchSqlSync(database, peer, {
-          scope: JSON.stringify([identity.issuer, storage, identity.application, identity.subject]),
+          // The replica remembers its destination by scope, so the scope names the Resource.
+          scope: JSON.stringify([
+            identity.issuer,
+            storage,
+            identity.application,
+            identity.subject,
+            resourceId ?? creationKey ?? databaseName,
+          ]),
           login: JSON.stringify([identity.clientId, loginState]),
           records,
           validate,

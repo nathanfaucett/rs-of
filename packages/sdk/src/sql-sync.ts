@@ -185,6 +185,7 @@ export function watchSqlSync(
           report({ status: first ? "connecting" : "syncing" });
           let sampled = false;
           let before: string | undefined;
+          let published: string | undefined;
           established = await database.syncReplica(
             {
               ...peer,
@@ -203,7 +204,16 @@ export function watchSqlSync(
                     before = watermark;
                   }
                 }
-                return peer.open(id, intent, publication);
+                const session = await peer.open(id, intent, publication);
+                if (intent === "pull") return session;
+                return {
+                  ...session,
+                  async receipt() {
+                    const receipt = await session.receipt();
+                    if (typeof receipt === "string") published = receipt;
+                    return receipt;
+                  },
+                };
               },
             },
             {
@@ -211,7 +221,8 @@ export function watchSqlSync(
               established,
             }
           );
-          watermark = before;
+          // An upload reports the watermark it produced, so it is not fetched back.
+          watermark = published ?? before;
           retries = 0;
           if (first || !pending) report({ status: established ? "synced" : "idle" });
         } catch (cause) {
@@ -257,7 +268,7 @@ export function watchSqlSync(
     else options.freshness.check();
   }
 
-  const unsubscribe = database.onCommit(wake);
+  const unsubscribe = database.onLocalCommit(wake);
   const unwatch = options.freshness.watch({
     kind: "sql",
     storage: options.storage,

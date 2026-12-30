@@ -392,7 +392,8 @@ test("SQL rejects a received batch after removal and re-add before apply", async
         ...conn,
         receive: async () => {
           const frame = await conn.receive();
-          if (frame.length === 1 && frame[0] === 8) {
+          // The first received row state: StateChunks (7) or DeltaChunks (8).
+          if (!removed && (frame[0] === 7 || frame[0] === 8)) {
             await options.approvals.remove(options.peer);
             await options.approvals.add(options.peer);
             removed = true;

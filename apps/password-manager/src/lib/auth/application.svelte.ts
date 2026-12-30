@@ -580,6 +580,8 @@ async function syncDirectVault(
       validate: options.validate,
     });
     owner = "synced";
+    // Received rows are not local commits, so ask Storage sync to upload them.
+    connections.get(databaseName)?.attachment?.sync();
   } catch {
     owner = "error";
   } finally {

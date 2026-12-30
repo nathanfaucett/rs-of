@@ -383,15 +383,7 @@ export function commit(
     const localRevision = meta.get("local_revision");
     const tableReads = tables.map(([name]) => names.get(name));
     const recordReads = records.map(([table, key]) => bytes.get([table, key]));
-    const reads = [
-      marker,
-      kind,
-      revision,
-      logical,
-      localRevision,
-      ...tableReads,
-      ...recordReads,
-    ];
+    const reads = [marker, kind, revision, logical, localRevision, ...tableReads, ...recordReads];
     let pending = reads.length;
     const onRead = () => {
       if (--pending !== 0) return;
