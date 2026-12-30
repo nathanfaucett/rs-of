@@ -303,6 +303,17 @@ where
         access.entry(path).await
     }
 
+    /// Checks whether the path is a visible directory. Unlike [`FileSystem::entry`], it
+    /// does not wait for other operations, so an admission decision can call it.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid or missing path or a storage failure.
+    pub async fn is_directory(&self, path: &str) -> Result<bool, Error> {
+        let entry = self.access().await?.entry(path).await?;
+        Ok(entry.meta.kind == FileKind::Directory)
+    }
+
     /// Checks whether the current file revision's content is stored locally without reading it.
     ///
     /// # Errors

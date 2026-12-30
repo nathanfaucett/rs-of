@@ -59,6 +59,8 @@ impl<PeerId> Clone for OperationControl<PeerId> {
 }
 
 impl<PeerId> OperationControl<PeerId> {
+    /// The decision can run while the File System serializes its operations. It must
+    /// not wait for `entry`, `list`, `scan`, or a mutation of the same File System.
     pub fn new(
         decision: impl Fn(PeerId, RemoteOperation) -> FileFuture<'static, bool>
         + MaybeSend

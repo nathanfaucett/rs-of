@@ -1,4 +1,4 @@
-use file_system::{FileKind, FileOperation, FileSystem, RemoteOperation, Residency};
+use file_system::{FileOperation, FileSystem, RemoteOperation, Residency};
 use iroh::EndpointId;
 
 pub async fn allows(filesystem: &FileSystem<EndpointId>, operation: &RemoteOperation) -> bool {
@@ -18,11 +18,7 @@ pub async fn allows(filesystem: &FileSystem<EndpointId>, operation: &RemoteOpera
                 let Some(path) = path.as_deref() else {
                     return false;
                 };
-                full(path)
-                    || filesystem
-                        .entry(path)
-                        .await
-                        .is_ok_and(|entry| entry.meta.kind == FileKind::Directory)
+                full(path) || filesystem.is_directory(path).await.unwrap_or(false)
             }
             FileOperation::Read { .. } | FileOperation::Write { .. } => {
                 path.as_deref().is_some_and(full)
