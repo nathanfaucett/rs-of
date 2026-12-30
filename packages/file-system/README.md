@@ -44,7 +44,7 @@ unsubscribes. Use it to wake synchronization; do not treat it as an event
 stream.
 
 Use `retireFile` only for an immutable file path that must never be reused. It
-records a [permanent marker](../../fs/README.md#catalog-reconciliation-and-path-deletion)
+records a [permanent marker](../../fs/behavior.md#catalog-reconciliation-and-path-deletion)
 even if the file has not arrived. Use ordinary `delete` for reusable paths.
 
 ## Browser peer synchronization
@@ -114,7 +114,7 @@ offline reopen, and digest rejection and retry during sync.
 
 ## Related
 
-- [File System operation matrix](../../fs/README.md#file-system-operations-by-environment)
+- [File System operation matrix](../../fs/behavior.md#file-system-operations-by-environment)
 - [Rust file system crate](../../fs/file-system/README.md)
 - [Package index](../README.md)
 

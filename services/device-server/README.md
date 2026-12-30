@@ -12,6 +12,6 @@ cargo test --locked -p device-server --test local
 
 The test starts the local Device runtime with shared and separate owner databases.
 
-For deployment, see the [separate composition](../../README.md#compose-examples). See [OpenAPI](../../openapi/) for HTTP contracts.
+For deployment, see the [separate composition](../../docs/deployment.md#separate-services). See [OpenAPI](../../openapi/) for HTTP contracts.
 
 The [independent process tests](../../tests/system/README.md#ignored-independent-process-scenarios) exercise installation setup over HTTPS. Use the local check above during development.

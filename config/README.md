@@ -21,11 +21,11 @@ Set `PUBLIC_BASE_URL` to a deployed origin only, with an optional port and no pa
 
 Preserve each server's retained data and TLS/setup state across restart. Do not place passwords, private keys, setup capabilities, or internal record IDs in these samples.
 
-## Container images
+## Separate service state
 
-The independent server images contain only the binary and runtime dependencies. Configurations are provided at compose startup via mounted volumes or environment variables. `PUBLIC_BASE_URL`/`UI_PUBLIC_URI` override the advertised origin (`api_public_uri`); `PORT` overrides `server.port`. The IdP image sets `local_private_keys: true` by default: issuer keys live in `/app/data/idp-keys.redb` so the image boots without a platform credential store. Remove the flag to use the OS credential store instead. The storage image also expects `STORAGE_IDP_OAUTH_CLIENT_ID`, `STORAGE_IDP_OAUTH_CLIENT_SECRET`, and `STORAGE_IDP_SERVICE_AUDIENCE` (see `storage.yaml`); a fresh `/app/data` volume must contain `data/replicas`. The management image requires `SERVER_IDP_OAUTH_CLIENT_ID`, `SERVER_IDP_OAUTH_CLIENT_SECRET`, and `SERVER_IDP_SERVICE_AUDIENCE`. For `config/unified/config.yaml`, set `PUBLIC_BASE_URL` to the Node API HTTPS URL. If it has a path, strip that prefix at the TLS proxy. `UI_PUBLIC_URI` overrides the default GitHub Pages Management app URL. The signaling image listens on `127.0.0.1:8080`; set `HOST` to change the listen host, or `PORT` the port. No image uses Portless.
+See [container deployment](../docs/deployment.md#separate-services) for startup and the required environment variables. These samples use the domain SQL owners for `identity.redb` and `devices.redb`. Device and Storage share the Replica root.
 
-See the compose examples in [README](../README.md#compose-examples): `docker-compose.separate.yml` runs these independent services with two domain-aware SQL owners, and `docker-compose.unified.yml` runs one unified Node. The Node binds its retained Create or Join choice to its own origins only; it never records where a browser application is served.
+Supply `oauth2.local_signer` in the deployed IdP configuration using the retained binding from owner setup. The sample in [separate/idp.yaml](separate/idp.yaml) shows the field names. Keep the matching private key store in the IdP data volume. The sample sets `local_private_keys: true` and stores the keys in `/app/data/idp-keys.redb`. Keep the deployed configuration and data private.
 
 ## Local composition
 
