@@ -367,6 +367,28 @@ async fn get_selections(router: &Router, device_id: Id, user: Id, application: I
     body
 }
 
+const HUGE_ROWS: usize = 20;
+
+async fn history_revision(
+    database: &EmbeddedDatabase,
+    root: &Path,
+    scope: &Scope,
+    resource_id: &str,
+) -> [u8; 32] {
+    DatabaseRuntime::with_shared_control(
+        database.storage.clone(),
+        database.client(),
+        root.join("replicas"),
+    )
+    .expect("revision runtime")
+    .open_existing(scope, resource_id.parse().expect("sql uuid"))
+    .expect("open sql")
+    .expect("sql exists")
+    .history_revision()
+    .await
+    .expect("history revision")
+}
+
 fn readiness_for<'a>(body: &'a Value, kind: &str, resource_id: &str) -> Option<&'a str> {
     body["readiness"].as_array()?.iter().find_map(|entry| {
         (entry["resourceKind"] == kind && entry["resourceId"] == resource_id)
@@ -653,6 +675,8 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
     .await;
     let near_sql_id = ensure_sql(&rt_one.router(), "near-sql").await;
     let over_sql_id = ensure_sql(&rt_one.router(), "over-sql").await;
+    let huge_sql_id = ensure_sql(&rt_one.router(), "huge-sql").await;
+    assert_eq!(ensure_sql(&rt_two.router(), "huge-sql").await, huge_sql_id);
     assert_eq!(ensure_sql(&rt_two.router(), "near-sql").await, near_sql_id);
     assert_eq!(ensure_sql(&rt_two.router(), "over-sql").await, over_sql_id);
 
@@ -660,6 +684,7 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
         for device_id in [device_one, device_two] {
             select(&router, device_id, user, application, "sql", &near_sql_id).await;
             select(&router, device_id, user, application, "sql", &over_sql_id).await;
+            select(&router, device_id, user, application, "sql", &huge_sql_id).await;
             select(&router, device_id, user, application, "kv", &near_kv_str).await;
             select(&router, device_id, user, application, "kv", &over_kv_str).await;
         }
@@ -726,6 +751,32 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
             )
             .await
             .expect("seed over sql large row");
+        let huge_sql = rt
+            .open_existing(&scope, huge_sql_id.parse().expect("huge sql uuid"))
+            .expect("open huge sql")
+            .expect("huge sql exists");
+        huge_sql
+            .client()
+            .execute_sql(
+                "CREATE TABLE notes (id TEXT PRIMARY KEY, body TEXT NOT NULL)",
+                None,
+            )
+            .await
+            .expect("seed huge sql schema");
+        // More than 64 MiB: one bounded session cannot transfer the whole Replica.
+        for index in 0..HUGE_ROWS {
+            huge_sql
+                .client()
+                .execute_sql(
+                    &format!(
+                        "INSERT INTO notes (id, body) VALUES ('{index}', '{}')",
+                        sized_text(&format!("huge-{index}"), 3_800 * 1024)
+                    ),
+                    None,
+                )
+                .await
+                .expect("seed huge sql row");
+        }
     };
 
     // Start replication.
@@ -803,6 +854,20 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
         )
         .await;
     }
+    timeout(Duration::from_secs(180), async {
+        for (router, device) in [(&router_one, device_one), (&router_two, device_two)] {
+            while readiness_for(
+                &get_selections(router, device, user, application).await,
+                "sql",
+                &huge_sql_id,
+            ) != Some("synchronized")
+            {
+                sleep(Duration::from_millis(500)).await;
+            }
+        }
+    })
+    .await
+    .expect("Replica over 64 MiB converges");
     assert_no_stage_files(&root_one.join("replicas"));
     assert_no_stage_files(&root_two.join("replicas"));
 
@@ -924,6 +989,9 @@ async fn storage_runtime_isolates_over_limit_sql_and_kv_and_recovers_kv_generati
             .await
             .expect("offline near kv set two");
     };
+    let huge_one = history_revision(&db_one, &root_one, &scope, &huge_sql_id).await;
+    let huge_two = history_revision(&db_two, &root_two, &scope, &huge_sql_id).await;
+    assert_eq!(huge_one, huge_two, "Replica over 64 MiB diverged");
 
     // Restart replication and verify near_sql, near_kv, and recovered over_kv synchronize,
     // while over_sql stays local / pending and readable on Node 1.

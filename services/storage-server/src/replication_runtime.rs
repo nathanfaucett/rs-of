@@ -281,6 +281,7 @@ impl StorageReplicationRuntime {
                 if changes.has_changed().unwrap_or(true) {
                     jobs.cancel().await;
                     authorization_cache.clear();
+                    host.database.forget_checkpoints();
                     let _ = changes.borrow_and_update();
                 }
                 if !*changes.borrow() {
@@ -299,6 +300,7 @@ impl StorageReplicationRuntime {
                         result = changes.changed() => {
                             jobs.cancel().await;
                             authorization_cache.clear();
+                            host.database.forget_checkpoints();
                             let result: Result<(), _> = result;
                             if result.is_err() || !*changes.borrow() { should_exit_outer = true; should_break = true; }
                             invalidated = true;
@@ -347,6 +349,7 @@ impl StorageReplicationRuntime {
                     result = changes.changed() => {
                         jobs.cancel().await;
                         authorization_cache.clear();
+                        host.database.forget_checkpoints();
                         let result: Result<(), _> = result;
                         if result.is_err() || !*changes.borrow() { should_exit = true; }
                     }
@@ -638,13 +641,21 @@ impl ReplicationHost {
         let mut subscription = database
             .as_ref()
             .filter(|_| !deleted)
-            .and_then(|descriptor| self.database.sync_changes(descriptor).ok().flatten());
+            .and_then(|descriptor| self.database.wake_changes(descriptor).ok().flatten());
         retry = Duration::from_millis(250);
         loop {
             let result = if let Some(descriptor) = &database {
-                self.database
-                    .synchronize_peer_with_subscription(peer, descriptor.clone(), &mut subscription)
+                match self
+                    .database
+                    .synchronize_peer(peer, descriptor.clone())
                     .await
+                {
+                    Ok(false) => {
+                        retry = Duration::from_millis(250);
+                        continue;
+                    }
+                    result => result.map(|_| ()),
+                }
             } else if resource.kind == "filesystem" {
                 self.file_system
                     .synchronize_peer(peer, crate::storage_protocol::descriptor(&resource))

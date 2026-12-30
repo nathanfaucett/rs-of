@@ -5,7 +5,10 @@
 #![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
 use std::{
     collections::BTreeMap,
-    sync::{Arc, Mutex, Weak},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
 };
 
 use iroh::EndpointId;
@@ -13,14 +16,18 @@ use tokio::sync::{Mutex as AsyncMutex, OwnedMutexGuard, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::database_protocol::{DatabaseKind, DatabaseResourceDescriptor};
+use crate::peer_checkpoint::PeerCheckpoint;
 
 type Key = (EndpointId, String, String, String, DatabaseKind);
 
 #[derive(Default)]
-pub(crate) struct DatabaseSessions(Mutex<BTreeMap<Key, Weak<Session>>>);
+pub(crate) struct DatabaseSessions {
+    sessions: Mutex<BTreeMap<Key, Arc<Session>>>,
+    epoch: AtomicU64,
+}
 
 struct Session {
-    serial: Arc<AsyncMutex<()>>,
+    serial: Arc<AsyncMutex<Checkpoint>>,
     outbound: watch::Sender<Option<CancellationToken>>,
 }
 
@@ -33,17 +40,25 @@ impl Default for Session {
     }
 }
 
+#[derive(Default)]
+struct Checkpoint {
+    epoch: u64,
+    peer: PeerCheckpoint,
+}
+
 pub(crate) struct SessionPermit {
     session: Arc<Session>,
-    _guard: OwnedMutexGuard<()>,
+    guard: OwnedMutexGuard<Checkpoint>,
     pub(crate) cancellation: CancellationToken,
     outbound: bool,
 }
 
 impl DatabaseSessions {
     fn session(&self, peer: EndpointId, resource: &DatabaseResourceDescriptor) -> Arc<Session> {
-        let mut sessions = self.0.lock().expect("database session map is unpoisoned");
-        sessions.retain(|_, session| session.strong_count() > 0);
+        let mut sessions = self
+            .sessions
+            .lock()
+            .expect("database session map is unpoisoned");
         let key = (
             peer,
             resource.owner_subject.clone(),
@@ -51,12 +66,27 @@ impl DatabaseSessions {
             resource.database_id.clone(),
             resource.kind,
         );
-        if let Some(session) = sessions.get(&key).and_then(Weak::upgrade) {
-            return session;
+        sessions.entry(key).or_default().clone()
+    }
+
+    /// Drops every retained checkpoint, so the next session of each peer compares in full.
+    pub(crate) fn forget(&self) {
+        self.epoch.fetch_add(1, Ordering::SeqCst);
+        self.sessions
+            .lock()
+            .expect("database session map is unpoisoned")
+            .retain(|_, session| Arc::strong_count(session) > 1);
+    }
+
+    fn current(&self, mut guard: OwnedMutexGuard<Checkpoint>) -> OwnedMutexGuard<Checkpoint> {
+        let epoch = self.epoch.load(Ordering::SeqCst);
+        if guard.epoch != epoch {
+            *guard = Checkpoint {
+                epoch,
+                peer: PeerCheckpoint::default(),
+            };
         }
-        let session = Arc::new(Session::default());
-        sessions.insert(key, Arc::downgrade(&session));
-        session
+        guard
     }
 
     pub(crate) async fn outbound(
@@ -70,7 +100,7 @@ impl DatabaseSessions {
         session.outbound.send_replace(Some(cancellation.clone()));
         SessionPermit {
             session,
-            _guard: guard,
+            guard: self.current(guard),
             cancellation,
             outbound: true,
         }
@@ -101,10 +131,16 @@ impl DatabaseSessions {
         };
         SessionPermit {
             session,
-            _guard: guard,
+            guard: self.current(guard),
             cancellation: CancellationToken::new(),
             outbound: false,
         }
+    }
+}
+
+impl SessionPermit {
+    pub(crate) fn checkpoint(&mut self) -> &mut PeerCheckpoint {
+        &mut self.guard.peer
     }
 }
 
@@ -146,7 +182,7 @@ mod tests {
         let higher_inbound = higher.inbound(ids[1], ids[0], &resource);
         let higher_outbound = SessionPermit {
             session: session.clone(),
-            _guard: session.serial.clone().lock_owned().await,
+            guard: session.serial.clone().lock_owned().await,
             cancellation: CancellationToken::new(),
             outbound: true,
         };

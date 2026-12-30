@@ -207,17 +207,8 @@ impl HistorySession<'_> {
                         .read()
                         .await
                         .map_err(|error| SyncError::PreApply(error.to_string()))?;
-                    let Some(factory) = replica_stage_factory(resource)
-                        .map_err(|error| SyncError::Staging(error.to_string()))?
-                    else {
-                        return sync_stage(|| {
-                            history::synchronize_resumable_with_stage_factory_checked(
-                                &*engine, transport, config, role, &memory, selection, cursor,
-                                check,
-                            )
-                        })
-                        .await;
-                    };
+                    let factory = native_stage_factory(resource)
+                        .map_err(|error| SyncError::Staging(error.to_string()))?;
                     history::synchronize_resumable_with_stage_factory_checked(
                         &*engine, transport, config, role, &factory, selection, cursor, check,
                     )

@@ -7703,6 +7703,7 @@ dependencies = [
  "server-common",
  "setup",
  "storage-service",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tokio-tungstenite",

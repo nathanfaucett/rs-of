@@ -170,6 +170,10 @@ path = "../server-common"
 default-features = false
 features = ["testing"]
 
+[dev-dependencies.tempfile]
+version = "3.24"
+default-features = false
+
 [dev-dependencies.tokio]
 version = "1.52"
 default-features = false
