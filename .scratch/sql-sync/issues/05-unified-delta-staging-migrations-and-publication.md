@@ -40,8 +40,12 @@ Unify initial attach, reload, steady-state browser sync, direct peer sync, and s
 ### Limits
 
 - The catalog and migration ledger rows enter every stage and publication, changed or not.
-- A first upload and a pristine restore hold the full history in memory, bounded by the 64 MiB session limit. Every row is new to one side.
+- A first upload and a pristine restore hold the full history in memory, bounded by the 1 GiB replica limit. Every row is new to one side.
+- A browser restore holds the pulled delta in memory until it publishes.
+- The cost of a browser round grows with the total row count, not only with the changed rows.
+- A direct peer takes an upload in one session, so an interrupted upload starts again.
 - The validator receives the whole overlay view. It is not told which rows changed. A round with equal revisions stages nothing and does not call it.
-- No test syncs a replica larger than 64 MiB. `replica_delta.rs` asserts transferred bytes on a small replica.
+- The tests above one session budget in `replica_delta.rs` are ignored capacity tests.
 - Direct replica pull reads one snapshot per discovery page. A concurrent write on the serving side can fail the round.
+- No test covers the delta byte limit of a pull.
 - A local edit during publication is rebased at most 4 times, then left for the next round.
