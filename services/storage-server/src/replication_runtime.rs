@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
+use crate::database_protocol::PeerSync;
 use crate::local_replication_authorizer::{Access, ReplicaResource};
 use iroh::EndpointId;
 use iroh::protocol::Router as ProtocolRouter;
@@ -676,8 +677,13 @@ impl ReplicationHost {
                     .synchronize_peer(peer, descriptor.clone())
                     .await
                 {
-                    Ok(false) => {
+                    Ok(PeerSync::Advanced) => {
                         retry = Duration::from_millis(250);
+                        continue;
+                    }
+                    Ok(PeerSync::Stalled) => {
+                        tokio::time::sleep(jittered(retry)).await;
+                        retry = (retry * 2).min(Duration::from_secs(30));
                         continue;
                     }
                     result => result.map(|_| ()),

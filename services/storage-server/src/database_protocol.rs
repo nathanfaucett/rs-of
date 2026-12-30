@@ -57,6 +57,28 @@ type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Access> + Sen
 const MAX_HANDSHAKE_BYTES: usize = 4096;
 const KV_STREAM_FRAME_BYTES: usize = ofdb_kv::MAX_SYNC_FRAME_BYTES - size_of::<u32>();
 
+/// What one outbound session achieved.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PeerSync {
+    Complete,
+    /// The pass paused at a later position, so another session continues it.
+    Advanced,
+    /// The pass paused where it began. An immediate retry would repeat the same work.
+    Stalled,
+}
+
+impl PeerSync {
+    fn of<K: PartialEq>(completed: bool, before: Option<&K>, after: Option<&K>) -> Self {
+        if completed {
+            Self::Complete
+        } else if before == after {
+            Self::Stalled
+        } else {
+            Self::Advanced
+        }
+    }
+}
+
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub(crate) struct DatabaseResourceDescriptor {
@@ -114,12 +136,12 @@ impl DatabaseProtocolHandler {
         }
     }
 
-    /// Runs one bounded session. Returns false when the resumable pass needs another one.
+    /// Runs one bounded session of a resumable pass.
     pub async fn synchronize_peer(
         &self,
         peer: EndpointId,
         resource: DatabaseResourceDescriptor,
-    ) -> io::Result<bool> {
+    ) -> io::Result<PeerSync> {
         tokio::select! {
             biased;
             () = self.cancellation_token.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "database sync cancelled")),
@@ -168,7 +190,7 @@ impl DatabaseProtocolHandler {
         &self,
         peer: EndpointId,
         resource: DatabaseResourceDescriptor,
-    ) -> io::Result<bool> {
+    ) -> io::Result<PeerSync> {
         let connection = self
             .peer_connections
             .connect(&self.server, peer, DATA_ALPN)
@@ -215,7 +237,7 @@ impl DatabaseProtocolHandler {
             ));
         }
         if deleted {
-            return Ok(true);
+            return Ok(PeerSync::Complete);
         }
         self.exchange(connection, resource, send, recv, SyncRole::Initiator)
             .await
@@ -351,7 +373,7 @@ impl DatabaseProtocolHandler {
         send: iroh::endpoint::SendStream,
         recv: iroh::endpoint::RecvStream,
         role: SyncRole,
-    ) -> io::Result<bool> {
+    ) -> io::Result<PeerSync> {
         self.require_authorized(&resource, &connection).await?;
         let peer = connection.remote_id().to_string();
         let resource_id = resource.database_id.clone();
@@ -404,6 +426,7 @@ impl DatabaseProtocolHandler {
                         })?;
                 let mut checkpoint = checkpoint.lock().await;
                 let (selection, cursor) = checkpoint.begin(&sql, &resource_id, &peer).await?;
+                let before = cursor.next_after.clone();
                 let result = sql
                     .history_session()
                     .exchange_resumable(
@@ -418,7 +441,11 @@ impl DatabaseProtocolHandler {
                     .map_err(sql_sync_error);
                 let result = session.classify(result)?;
                 if !result.completed {
-                    return Ok(false);
+                    return Ok(PeerSync::of(
+                        false,
+                        before.as_ref(),
+                        cursor.next_after.as_ref(),
+                    ));
                 }
                 checkpoint.complete();
                 drop(checkpoint);
@@ -433,7 +460,7 @@ impl DatabaseProtocolHandler {
                         after,
                     );
                 }
-                Ok(true)
+                Ok(PeerSync::Complete)
             }
             DatabaseKind::Kv => {
                 let kv = self
@@ -477,7 +504,7 @@ impl DatabaseProtocolHandler {
                         after,
                     );
                 }
-                Ok(true)
+                Ok(PeerSync::Complete)
             }
         }
     }
