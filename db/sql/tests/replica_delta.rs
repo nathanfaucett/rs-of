@@ -14,7 +14,11 @@ use std::sync::{Arc, Mutex};
 use ofdb_sql::{
     Database, HistoryRecord, HistoryReplicaChannel, HistoryReplicaPeer, ReplicaIntent,
     ReplicaReceipt, Value,
-    history::{HistoryPublication, HistoryRevision, SessionConfig, SyncError, SyncTransport},
+    history::{
+        HistoryPublication, HistoryRevision, PROTOCOL_VERSION, PullSide, SelectionMode,
+        SessionConfig, StateDigest, SyncError, SyncHello, SyncKey, SyncMessage, SyncTransport,
+        encode_frame, history_revision,
+    },
 };
 use tokio::{
     sync::mpsc::{Receiver, Sender, channel},
@@ -94,6 +98,45 @@ impl HistoryReplicaChannel for Channel {
     }
 }
 
+/// A server that offers one page and always pauses after it.
+fn stalled_page() -> Vec<Vec<u8>> {
+    let after = SyncKey::Row {
+        table: "items".into(),
+        row: uuid::uuid!("01900000-0000-7000-8000-000000000000"),
+    };
+    [
+        SyncMessage::Hello(SyncHello {
+            protocol_version: PROTOCOL_VERSION,
+            max_frame_bytes: 1024 * 1024 - 4096,
+            selection_mode: SelectionMode::All,
+            resumable: true,
+            pull_side: PullSide::Server,
+            cursor: None,
+            catalog_digest: StateDigest([0; 32]),
+        }),
+        SyncMessage::RangeDigestsEnd {
+            page_end: Some(after),
+            has_more: true,
+        },
+        SyncMessage::PhaseEnd,
+        SyncMessage::PhaseEnd,
+        SyncMessage::PhaseEnd,
+        SyncMessage::RequestSnapshots {
+            tables: Vec::new(),
+            requests: Vec::new(),
+            is_final: true,
+        },
+        SyncMessage::PhaseEnd,
+        SyncMessage::PageContinue {
+            next_after: None,
+            pause: true,
+        },
+    ]
+    .iter()
+    .map(|message| encode_frame(message).expect("encode scripted frame"))
+    .collect()
+}
+
 struct Peer {
     remote: Database,
     /// Serves as Storage does, from a native Replica.
@@ -104,6 +147,11 @@ struct Peer {
     busy: Option<Database>,
     published: AtomicBool,
     writes: AtomicUsize,
+    /// Edits made to the peer, one before each later pull session.
+    churn: AtomicUsize,
+    pulls: AtomicUsize,
+    /// Serves every pull with the same unfinished page.
+    stalled: bool,
     /// Also admits the reference table, and requires every reference to resolve.
     references: bool,
 }
@@ -138,7 +186,37 @@ impl HistoryReplicaPeer for Peer {
             self.published.store(true, Ordering::Relaxed);
         }
         let references = self.references;
+        if matches!(intent, ReplicaIntent::Pull { .. })
+            && self.pulls.fetch_add(1, Ordering::Relaxed) > 0
+            && self
+                .churn
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |left| {
+                    left.checked_sub(1)
+                })
+                .is_ok()
+        {
+            // The first row by identity is in a page that was already pulled.
+            execute(&self.remote, "UPDATE items SET body = X'00' WHERE id = '0'").await;
+        }
         let publication = match intent {
+            ReplicaIntent::Pull { .. } if self.stalled => {
+                let (script, scripted) = channel(64);
+                for frame in stalled_page() {
+                    script.send(frame).await.expect("queue the script");
+                }
+                let served = spawn_local(async move {
+                    drop(script);
+                    Ok(ReplicaReceipt {
+                        revision: Some(history_revision(&[])),
+                        cursor: None,
+                    })
+                });
+                let (discard, _) = channel(1);
+                return Ok(Channel(
+                    Pipe(discard, scripted, Wire::default()),
+                    Mutex::new(Some(served)),
+                ));
+            }
             ReplicaIntent::Pull { since, .. } if self.native => {
                 let served = spawn_local(async move {
                     remote
@@ -267,6 +345,9 @@ async fn replicas(rows: usize) -> (Database, Peer) {
         busy: None,
         published: AtomicBool::new(false),
         writes: AtomicUsize::new(0),
+        churn: AtomicUsize::new(0),
+        pulls: AtomicUsize::new(0),
+        stalled: false,
     };
     (local, peer)
 }
@@ -387,6 +468,9 @@ async fn a_native_peer_compares_only_rows_changed_since_its_watermark() {
                 busy: None,
                 published: AtomicBool::new(false),
                 writes: AtomicUsize::new(0),
+                churn: AtomicUsize::new(0),
+                pulls: AtomicUsize::new(0),
+                stalled: false,
             };
             reconcile(&local, &peer).await.expect("first round");
 
@@ -504,6 +588,9 @@ async fn a_first_upload_runs_the_validator() {
                 busy: None,
                 published: AtomicBool::new(false),
                 writes: AtomicUsize::new(0),
+                churn: AtomicUsize::new(0),
+                pulls: AtomicUsize::new(0),
+                stalled: false,
             };
 
             let error = local
@@ -573,6 +660,9 @@ async fn a_replica_above_one_session_budget_restores_from_storage() {
                 busy: None,
                 published: AtomicBool::new(false),
                 writes: AtomicUsize::new(0),
+                churn: AtomicUsize::new(0),
+                pulls: AtomicUsize::new(0),
+                stalled: false,
             };
 
             reconcile(&local, &peer).await.expect("restore");
@@ -597,6 +687,9 @@ async fn a_replica_above_one_session_budget_uploads_first() {
                 busy: None,
                 published: AtomicBool::new(false),
                 writes: AtomicUsize::new(0),
+                churn: AtomicUsize::new(0),
+                pulls: AtomicUsize::new(0),
+                stalled: false,
             };
 
             reconcile(&local, &peer).await.expect("upload");
@@ -663,6 +756,9 @@ async fn a_direct_peer_validates_an_upload_above_one_part_as_a_whole() {
                 busy: None,
                 published: AtomicBool::new(false),
                 writes: AtomicUsize::new(0),
+                churn: AtomicUsize::new(0),
+                pulls: AtomicUsize::new(0),
+                stalled: false,
             };
 
             local
@@ -680,6 +776,53 @@ async fn a_direct_peer_validates_an_upload_above_one_part_as_a_whole() {
                 .expect("upload");
 
             assert_converged(&local, &peer.remote).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_pull_whose_position_stops_advancing_fails() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, mut peer) = replicas(1).await;
+            peer.stalled = true;
+
+            let error = tokio::time::timeout(
+                core::time::Duration::from_secs(10),
+                reconcile(&local, &peer),
+            )
+            .await
+            .expect("the pull ends")
+            .expect_err("a stalled pull");
+
+            assert!(error.contains("did not advance"), "{error}");
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "capacity: moves 75 MiB of rows; run with --ignored"]
+async fn a_paged_pull_keeps_its_pages_while_the_source_is_written() {
+    LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir().expect("directory");
+            let native = Database::open(directory.path().join("native.redb")).expect("native");
+            fill_large(&native, 600).await;
+            let local = Database::in_memory();
+            let peer = Peer {
+                remote: native,
+                native: true,
+                churn: AtomicUsize::new(2),
+                ..replicas(0).await.1
+            };
+
+            reconcile(&local, &peer).await.expect("restore");
+
+            assert_eq!(peer.churn.load(Ordering::Relaxed), 0);
+            assert_converged(&local, &peer.remote).await;
+            // Restarting would move the rows once for every edit.
+            let moved = peer.wire.load(Ordering::Relaxed);
+            assert!(moved < 120 * 1024 * 1024, "moved {moved} bytes");
         })
         .await;
 }

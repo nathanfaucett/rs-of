@@ -65,6 +65,7 @@ pub use transport::{SyncReceiver, SyncSender, SyncTransport};
 pub use wire::{
     DEFAULT_MAX_FRAME_BYTES, DEFAULT_MAX_SESSION_BYTES, DEFAULT_MAX_WORKING_SET_BYTES,
     MAX_APPLY_BATCH_BYTES, MAX_MESSAGE_BYTES, MIN_FRAME_BYTES, OUTER_TRANSPORT_FRAMING_OVERHEAD,
+    canonical_key_cmp,
 };
 
 #[cfg(feature = "shared-stage")]

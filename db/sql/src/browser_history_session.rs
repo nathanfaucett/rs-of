@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use engine::EngineError;
 use history::{
     HistoryRevision, RangeCursor, RemoteDelta, SessionConfig, SyncError, SyncKey, SyncRole,
-    SyncStateUnit, SyncTransport,
+    SyncSelection, SyncStateUnit, SyncTransport,
 };
 use platform::{MaybeSend, MaybeSync};
 
@@ -159,32 +159,38 @@ struct Pulled {
     revisions: DeltaRevisions,
 }
 
-/// Pulls the rows that differ from the peer. With a checkpoint, only the rows that either
-/// side changed since are compared.
-async fn pull_once<P: HistoryReplicaPeer>(
+/// Passes that catch up with a written source before the next sync round takes over.
+const PULL_PASSES: usize = 16;
+
+/// One pass over the peer's rows: its revision and position at the first session, and whether
+/// a later session saw another revision.
+struct Pass {
+    pinned: HistoryRevision,
+    cursor: Option<String>,
+    moved: bool,
+}
+
+/// Pulls every page of one pass into `delta`.
+async fn pull_pass<P: HistoryReplicaPeer>(
     database: &Database,
     peer: &P,
     id: &str,
-    checkpoint: Option<&Checkpoint>,
-) -> Result<Pulled, ReplicaError<P::Error>> {
-    let selection = match checkpoint {
-        Some(checkpoint) => {
-            Some(checkpoint.selection(&database.manifest().await.map_err(from_engine)?))
-        }
-        None => None,
-    };
-    let mut delta = RemoteDelta::default();
+    since: Option<&str>,
+    agreed: Option<HistoryRevision>,
+    selection: Option<&SyncSelection>,
+    delta: &mut RemoteDelta,
+) -> Result<Pass, ReplicaError<P::Error>> {
     let mut position = RangeCursor::new("", "", "pull");
-    // The peer position and revision of the first session.
-    let mut first: Option<(HistoryRevision, Option<String>)> = None;
+    let mut pass: Option<Pass> = None;
     while !position.complete {
         let intent = ReplicaIntent::Pull {
-            since: checkpoint.and_then(|checkpoint| checkpoint.cursor.clone()),
-            agreed: checkpoint.map(Checkpoint::revision),
+            since: since.map(Into::into),
+            agreed,
         };
+        let previous = position.next_after.clone();
         let mut transport = open(peer, id, intent).await?;
         if let Err(error) = database
-            .pull_delta(&mut transport, selection.clone(), &mut position, &mut delta)
+            .pull_delta(&mut transport, selection.cloned(), &mut position, delta)
             .await
         {
             return Err(ReplicaError::Peer(transport.exchange_error(error)));
@@ -193,20 +199,93 @@ async fn pull_once<P: HistoryReplicaPeer>(
         let revision = receipt
             .revision
             .ok_or(ReplicaError::Protocol("Missing SQL snapshot revision"))?;
-        if first.get_or_insert((revision, receipt.cursor)).0 != revision {
+        match &mut pass {
+            Some(pass) => pass.moved |= pass.pinned != revision,
+            None => {
+                pass = Some(Pass {
+                    pinned: revision,
+                    cursor: receipt.cursor,
+                    moved: false,
+                });
+            }
+        }
+        if !position.complete && !advanced(previous.as_ref(), position.next_after.as_ref()) {
+            return Err(ReplicaError::Protocol("SQL pull position did not advance"));
+        }
+        if delta_bytes(delta) > MAX_REPLICA_BYTES {
             return Err(ReplicaError::Protocol(
-                "SQL destination changed during a paged pull",
+                "SQL delta exceeds the replica limit",
             ));
         }
     }
-    let (pinned, cursor) = first.ok_or(ReplicaError::Protocol("Missing SQL snapshot"))?;
-    let revisions = database.delta_revisions(&delta).await?;
-    Ok(Pulled {
-        delta,
-        pinned,
-        cursor,
-        revisions,
+    pass.ok_or(ReplicaError::Protocol("Missing SQL snapshot"))
+}
+
+fn advanced(previous: Option<&SyncKey>, next: Option<&SyncKey>) -> bool {
+    next.is_some_and(|next| {
+        previous.is_none_or(|previous| history::canonical_key_cmp(previous, next).is_lt())
     })
+}
+
+fn delta_bytes(delta: &RemoteDelta) -> usize {
+    delta
+        .units
+        .values()
+        .map(|unit| unit.state.len().saturating_add(unit.metadata.len()))
+        .fold(0, usize::saturating_add)
+}
+
+/// Pulls the rows that differ from the peer. With a checkpoint, only the rows that either
+/// side changed since are compared. A source that is written between sessions keeps the
+/// pages already pulled: the next pass compares the rows it changed since the last one began.
+async fn pull_once<P: HistoryReplicaPeer>(
+    database: &Database,
+    peer: &P,
+    id: &str,
+    checkpoint: Option<&Checkpoint>,
+) -> Result<Pulled, ReplicaError<P::Error>> {
+    let mut selection = match checkpoint {
+        Some(checkpoint) => {
+            Some(checkpoint.selection(&database.manifest().await.map_err(from_engine)?))
+        }
+        None => None,
+    };
+    let mut since = checkpoint.and_then(|checkpoint| checkpoint.cursor.clone());
+    let agreed = checkpoint.map(Checkpoint::revision);
+    let mut delta = RemoteDelta::default();
+    for _ in 0..PULL_PASSES {
+        let pass = pull_pass(
+            database,
+            peer,
+            id,
+            since.as_deref(),
+            agreed,
+            selection.as_ref(),
+            &mut delta,
+        )
+        .await?;
+        if !pass.moved {
+            let revisions = database.delta_revisions(&delta).await?;
+            return Ok(Pulled {
+                delta,
+                pinned: pass.pinned,
+                cursor: pass.cursor,
+                revisions,
+            });
+        }
+        // Without a position the peer cannot say which rows changed.
+        let Some(cursor) = pass.cursor else {
+            break;
+        };
+        since = Some(cursor);
+        selection = Some(SyncSelection::Selected {
+            tables: Vec::new(),
+            rows: Vec::new(),
+        });
+    }
+    Err(ReplicaError::Protocol(
+        "SQL destination changed during a paged pull",
+    ))
 }
 
 async fn pull<P: HistoryReplicaPeer>(
