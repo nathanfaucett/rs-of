@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { retryFailedCallback } from "../../../tests/callback.js";
 import { failNextSave } from "../../../tests/local-save-fault.js";
 
 /** Selecting a tile or card opens the record; edit and delete live in that dialog. */
@@ -386,5 +387,15 @@ test("a camera-captured photo follows the same offline path as a selected photo"
   await expect(page.getByRole("img", { name: "Gallery breakfast" })).toBeVisible();
   await expect(
     page.getByText("From the gallery", { exact: true }).locator("xpath=self::p")
+  ).toBeVisible();
+});
+
+test("failed callback allows one retry and a return to local work", async ({ page }) => {
+  await retryFailedCallback(page);
+  await page.getByRole("link", { name: "Continue with local logs" }).click();
+  await expect(page.getByRole("button", { name: "New Log" })).toBeVisible();
+  await page.goto("/settings");
+  await expect(
+    page.getByText(/first account you sign in with will own this workspace/)
   ).toBeVisible();
 });

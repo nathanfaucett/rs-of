@@ -76,6 +76,7 @@ export type { SelectProps } from "./Select.svelte";
 export { default as Select } from "./Select.svelte";
 export type { SidebarItem, SidebarProps } from "./Sidebar.svelte";
 export { default as Sidebar } from "./Sidebar.svelte";
+export { default as SigninCallback } from "./SigninCallback.svelte";
 export { default as SyncServerSettings } from "./SyncServerSettings.svelte";
 export type { SyncChannelStatus, SyncStatusProps } from "./SyncStatus.svelte";
 export { default as SyncStatus } from "./SyncStatus.svelte";
