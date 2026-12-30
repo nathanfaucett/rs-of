@@ -246,6 +246,22 @@ pnpm exec tauri android build --debug --apk --target x86_64
 
 For an ARM64 phone, use `aarch64-linux-android` and `--target aarch64`. Open **Password Manager** from the launcher. The APK includes the static app and uses private WebView storage. It does not need a development server. Use test data only. Android support is experimental.
 
+## Experimental iOS build
+
+Use macOS with Xcode, the iOS SDK, an iOS simulator runtime, XcodeGen, CocoaPods, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Open Xcode once to finish setup. Install the workspace dependencies with the frozen lockfile and run `pnpm frontend:prepare` at the repository root.
+
+```sh
+rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
+pnpm --filter @ofsdk/password-manager ios:init
+pnpm --filter @ofsdk/password-manager ios:build
+```
+
+Run `ios:init` once per checkout. It generates the Xcode project under `src-tauri/gen/apple` and applies the app icon. Keep changes outside this generated directory. To regenerate, close Xcode, move the directory aside, and run `ios:init` again.
+
+`ios:build` builds the static frontend and opens Xcode. Keep the command running. Select the iOS app scheme and a simulator or connected iPhone. For a device, select your team under Signing & Capabilities and enable Developer Mode on the phone. Use Edit Scheme to set Run to Release. Select Product → Run. Stop the app, disconnect the network, and launch it from the Home Screen. No Vite server is required.
+
+The app uses installation-local WebView storage. Installed iOS behavior and sync are unverified.
+
 ## Chrome extension
 
 Create a master password in the popup on first use. After setup or unlock, choose a vault or create one with a name. The popup and full extension tab use the same worker unlock session.
