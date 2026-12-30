@@ -1,6 +1,6 @@
 #[cfg(not(feature = "std"))]
 use alloc::{string::String, vec, vec::Vec};
-use core::{error::Error as StdError, fmt};
+use core::{error::Error as StdError, fmt, time::Duration};
 
 use sha2::{Digest, Sha256};
 
@@ -162,39 +162,7 @@ impl Client {
         &self,
         migrations: &[Migration],
     ) -> Result<MigrationResult, MigrationError> {
-        let mut planned = Vec::with_capacity(migrations.len());
-        for (index, migration) in migrations.iter().enumerate() {
-            let ordered = index == 0 || migration.version > migrations[index - 1].version;
-            let plan = self
-                .run(async {
-                    if !ordered
-                        || migration.description.is_empty()
-                        || sql_translator::SqlTranslator
-                            .translate(&migration.sql)
-                            .await
-                            .map_err(|error| {
-                                Error::new(
-                                    ErrorKind::Validation,
-                                    alloc::format!("Translate error: {error}"),
-                                )
-                            })?
-                            .is_empty()
-                    {
-                        return Err(Error::new(
-                            ErrorKind::Validation,
-                            "invalid migration plan or history",
-                        ));
-                    }
-                    Ok(Planned {
-                        fingerprint: Sha256::digest(migration.sql.as_bytes()).to_vec(),
-                    })
-                })
-                .await
-                .map_err(|source| {
-                    MigrationError::new(Some(migration.version), MigrationPhase::Plan, source)
-                })?;
-            planned.push(plan);
-        }
+        let planned = plan(self.request_deadline, migrations).await?;
         let current_version = migrations.last().map_or(0, |migration| migration.version);
         let mut result = MigrationResult {
             current_version,
@@ -234,6 +202,74 @@ impl Client {
             }
         }
     }
+}
+
+impl Transaction {
+    /// Applies pending migrations in this transaction. It never commits.
+    /// The caller commits them together with its other statements.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid plan/history or a failed step. A `Plan` error
+    /// changes nothing. After any other error, the transaction cannot commit.
+    pub async fn migrate(
+        &mut self,
+        migrations: &[Migration],
+    ) -> Result<MigrationResult, MigrationError> {
+        let planned = plan(self.request_deadline, migrations).await?;
+        let incomplete = core::mem::replace(&mut self.migration_incomplete, true);
+        let (mut exists, applied) = read_history(self, migrations, &planned).await?;
+        let mut applied_versions = Vec::with_capacity(migrations.len() - applied);
+        for (index, migration) in migrations.iter().enumerate().skip(applied) {
+            apply(self, migrations, &planned, exists, index).await?;
+            exists = true;
+            applied_versions.push(migration.version);
+        }
+        self.migration_incomplete = incomplete;
+        Ok(MigrationResult {
+            current_version: migrations.last().map_or(0, |migration| migration.version),
+            applied_versions,
+        })
+    }
+}
+
+async fn plan(
+    deadline: Option<Duration>,
+    migrations: &[Migration],
+) -> Result<Vec<Planned>, MigrationError> {
+    let mut planned = Vec::with_capacity(migrations.len());
+    for (index, migration) in migrations.iter().enumerate() {
+        let ordered = index == 0 || migration.version > migrations[index - 1].version;
+        let plan = Transaction::run(deadline, async {
+            if !ordered
+                || migration.description.is_empty()
+                || sql_translator::SqlTranslator
+                    .translate(&migration.sql)
+                    .await
+                    .map_err(|error| {
+                        Error::new(
+                            ErrorKind::Validation,
+                            alloc::format!("Translate error: {error}"),
+                        )
+                    })?
+                    .is_empty()
+            {
+                return Err(Error::new(
+                    ErrorKind::Validation,
+                    "invalid migration plan or history",
+                ));
+            }
+            Ok(Planned {
+                fingerprint: Sha256::digest(migration.sql.as_bytes()).to_vec(),
+            })
+        })
+        .await
+        .map_err(|source| {
+            MigrationError::new(Some(migration.version), MigrationPhase::Plan, source)
+        })?;
+        planned.push(plan);
+    }
+    Ok(planned)
 }
 
 async fn read_history(
