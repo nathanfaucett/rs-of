@@ -1977,17 +1977,6 @@ where
         }) as CheckFuture<'_>
     };
 
-    if scope.is_some() {
-        let res = sync_stage(|| {
-            export_sync_state_limited(engine, config.max_session_bytes, scope.as_ref())
-        })
-        .await;
-        if let Err(err) = res {
-            send_abort(transport, config.max_frame_bytes, err.to_string()).await;
-            return Err(err.into());
-        }
-    }
-
     let receiving_only = pull_only && role == SyncRole::Initiator;
     let local_mode = selection_mode(selection.as_ref());
     let local_catalog_digest = if local_mode == SelectionMode::Empty || receiving_only {
@@ -4796,7 +4785,7 @@ where
     U: Future<Output = Result<(), SyncError<E>>> + MaybeSend,
     E: MaybeSend,
 {
-    let units = sync_stage(|| export_sync_state_limited(staged, max_bytes, None)).await?;
+    let units = sync_stage(|| export_sync_state_bounded_for(staged, max_bytes)).await?;
     if units.is_empty() {
         return Err(EngineError::InvalidQuery("empty initial history").into());
     }
@@ -4865,7 +4854,7 @@ where
                     let mut candidate_verified = revisions.is_some();
                     if let Some((expected, _)) = revisions {
                         let current = sync_stage(|| {
-                            export_transaction_history(codec, transaction, max_bytes, None)
+                            export_transaction_history(codec, transaction, max_bytes)
                         })
                         .await?;
                         if history_revision(&current) != expected {
@@ -4924,7 +4913,7 @@ where
                         && !candidate_verified
                     {
                         let result = sync_stage(|| {
-                            export_transaction_history(codec, transaction, max_bytes, None)
+                            export_transaction_history(codec, transaction, max_bytes)
                         })
                         .await?;
                         if history_revision(&result) != candidate {
@@ -5006,64 +4995,17 @@ where
     K: Kernel,
     R: SyncRowCodec,
 {
-    export_sync_state_limited(engine, max_bytes, None).await
-}
-
-async fn export_sync_state_limited<K, R>(
-    engine: &Engine<K, R>,
-    max_bytes: usize,
-    scope: Option<&TableScope<'_>>,
-) -> Result<Vec<SyncStateUnit>, EngineError>
-where
-    K: Kernel,
-    R: SyncRowCodec,
-{
-    let scope_for_rows = scope.map(|s| (s.names.clone(), s.keys.clone()));
-    let candidate_tables = scope.and_then(TableScope::candidate_tables);
-    let (units, view) = sync_stage(|| {
-        engine.read_transaction(|codec, transaction| {
-            sync_stage(|| async move {
-                let units = sync_stage(|| {
-                    export_transaction_history(
-                        codec,
-                        transaction,
-                        max_bytes,
-                        scope_for_rows.as_ref(),
-                    )
-                })
-                .await?;
-                let view = read_candidate_view(
-                    codec,
-                    transaction,
-                    units.iter().map(|unit| unit.key.clone()).collect(),
-                    SyncValidationDirection::Outgoing,
-                    candidate_tables,
-                )
-                .await?;
-                Ok((units, view))
-            })
+    engine
+        .read_transaction(|codec, transaction| {
+            sync_stage(|| export_transaction_history(codec, transaction, max_bytes))
         })
-    })
-    .await?;
-    if let Some(scope) = scope {
-        scope.validate_candidates(view.as_ref())?;
-    }
-    if let Some(scope) = scope {
-        let mut scope = scope.clone();
-        for unit in &units {
-            sync_stage(|| scope.validate(engine, unit)).await?;
-        }
-    }
-    Ok(units)
+        .await
 }
-
-type ExportScope = (Vec<String>, BTreeSet<SyncKey>);
 
 async fn export_transaction_history<T, R>(
     codec: &R,
     transaction: &T,
     max_bytes: usize,
-    scope: Option<&ExportScope>,
 ) -> Result<Vec<SyncStateUnit>, EngineError>
 where
     T: ReadTransaction,
@@ -5073,11 +5015,7 @@ where
         .iter()
         .map(|t| String::from(*t))
         .collect::<Vec<_>>();
-    if let Some((names, _)) = scope {
-        tables.extend(names.iter().cloned());
-    } else {
-        tables.extend(active_table_names(transaction, codec).await?);
-    }
+    tables.extend(active_table_names(transaction, codec).await?);
     tables.sort_unstable();
     tables.dedup();
     let mut used_bytes = 0usize;
@@ -5087,15 +5025,6 @@ where
         pin_mut!(rows);
         while let Some(row) = rows.next().await {
             let row = row?;
-            if scope.is_some_and(|(names, keys)| {
-                !names.contains(&table_for_rows)
-                    && !keys.contains(&SyncKey::Row {
-                        table: table_for_rows.clone(),
-                        row,
-                    })
-            }) {
-                continue;
-            }
             let state_budget = max_bytes
                 .saturating_sub(used_bytes)
                 .saturating_sub(table_for_rows.len())

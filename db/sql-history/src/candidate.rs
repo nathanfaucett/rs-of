@@ -60,6 +60,12 @@ where
     }
     let mut evidence = Vec::new();
     for (name, columns) in tables {
+        if !candidates
+            .iter()
+            .any(|SyncKey::Row { table, .. }| table == &name)
+        {
+            continue;
+        }
         let mut observed = codec.observe_table_state(transaction, &name).await?;
         let actual = observed.columns;
         let expected_names = columns.iter().collect::<BTreeSet<_>>();
