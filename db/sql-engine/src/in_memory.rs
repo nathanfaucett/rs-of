@@ -280,14 +280,17 @@ impl WriteTransaction for InMemoryKernelTransaction {
     fn drop_table(&mut self, table: &str) -> impl Future<Output = EngineResult<()>> + MaybeSend {
         self.touched_tables.insert(table.to_string());
         let removed = self.tables.remove(table);
-        ready(if let Some(overlay) = &mut self.overlay {
-            overlay.dropped(table);
-            Ok(())
-        } else {
-            removed
-                .map(|_| ())
-                .ok_or_else(|| EngineError::custom("Table not found"))
-        })
+        ready(self.overlay.as_mut().map_or_else(
+            || {
+                removed
+                    .map(|_| ())
+                    .ok_or_else(|| EngineError::custom("Table not found"))
+            },
+            |overlay| {
+                overlay.dropped(table);
+                Ok(())
+            },
+        ))
     }
 
     fn put_bytes(

@@ -1,4 +1,9 @@
 #![cfg(all(feature = "sql", feature = "validated-history", feature = "in-memory"))]
+#![allow(
+    clippy::large_futures,
+    clippy::unused_async_trait_impl,
+    reason = "test harness"
+)]
 
 use core::{
     convert::Infallible,
@@ -96,9 +101,9 @@ impl HistoryReplicaPeer for Peer {
     }
 
     async fn open(&self, _id: &str, intent: ReplicaIntent) -> Result<Channel, String> {
-        let (left, served) = channel(64);
-        let (server, right) = channel(64);
-        let mut pipe = Pipe(server, served, Wire::clone(&self.wire));
+        let (request, inbound) = channel(64);
+        let (outbound, reply) = channel(64);
+        let mut pipe = Pipe(outbound, inbound, Wire::clone(&self.wire));
         let remote = self.remote.clone();
         let publication = match intent {
             ReplicaIntent::Pull => {
@@ -111,7 +116,7 @@ impl HistoryReplicaPeer for Peer {
                         .map_err(|error| format!("{error:?}"))
                 });
                 return Ok(Channel(
-                    Pipe(left, right, Wire::clone(&self.wire)),
+                    Pipe(request, reply, Wire::clone(&self.wire)),
                     Mutex::new(Some(served)),
                 ));
             }
@@ -121,7 +126,9 @@ impl HistoryReplicaPeer for Peer {
                 expected,
                 candidate,
             } => Some(HistoryPublication {
-                operation: operation.parse().map_err(|_| "operation".to_string())?,
+                operation: operation
+                    .parse()
+                    .map_err(|_error| "operation".to_string())?,
                 expected,
                 candidate,
             }),
@@ -142,7 +149,7 @@ impl HistoryReplicaPeer for Peer {
                 .map_err(|error| format!("{error:?}"))
         });
         Ok(Channel(
-            Pipe(left, right, Wire::clone(&self.wire)),
+            Pipe(request, reply, Wire::clone(&self.wire)),
             Mutex::new(Some(served)),
         ))
     }
@@ -285,13 +292,11 @@ async fn a_pristine_restore_enforces_the_record_policy() {
             let error = reconcile(&pristine, &peer).await.expect_err("reject");
 
             assert!(error.contains("record policy"), "{error}");
-            assert!(
-                pristine
-                    .client()
-                    .execute_sql("SELECT * FROM items", None)
-                    .await
-                    .is_err()
-            );
+            pristine
+                .client()
+                .execute_sql("SELECT * FROM items", None)
+                .await
+                .expect_err("nothing restored");
         })
         .await;
 }

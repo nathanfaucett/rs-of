@@ -2722,7 +2722,7 @@ where
 
         // A capturing initiator sends nothing. It records the rows that differ from the peer.
         if let Some(delta) = capture.as_deref_mut() {
-            for (table, row) in direct_send_keys.drain(..) {
+            for (table, row) in take(&mut direct_send_keys) {
                 delta.absent.insert(SyncKey::Row {
                     table,
                     row: row.row,

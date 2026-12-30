@@ -33,7 +33,9 @@ macro_rules! with_engine {
             DatabaseBackend::File(resource) => {
                 let guard = resource.read().await.map_err(EngineError::custom)?;
                 let $engine = &*guard;
-                $operation
+                let result = $operation;
+                drop(guard);
+                result
             }
         }
     };
@@ -258,9 +260,9 @@ impl HistorySession<'_> {
 }
 
 /// Revisions of both sides of a delta pull, and the committed history they were read from.
-pub(crate) struct DeltaRevisions {
-    pub(crate) local: HistoryRevision,
-    pub(crate) remote: HistoryRevision,
+pub struct DeltaRevisions {
+    pub local: HistoryRevision,
+    pub remote: HistoryRevision,
 }
 
 fn revision_of(manifest: &BTreeMap<SyncKey, history::StateDigest>) -> HistoryRevision {
@@ -365,7 +367,7 @@ impl Database {
     }
 
     /// A view of this database with `staged` applied in memory. Nothing is copied or written.
-    pub(crate) async fn candidate(&self, staged: StagedHistory) -> Result<Database, Error> {
+    pub(crate) async fn candidate(&self, staged: StagedHistory) -> Result<Self, Error> {
         #[allow(
             irrefutable_let_patterns,
             reason = "backend variants depend on features"

@@ -1,6 +1,12 @@
-use core::convert::Infallible;
+#![allow(
+    clippy::future_not_send,
+    reason = "browser adapters are local to one worker"
+)]
+
+use core::{convert::Infallible, fmt::Display, future::ready};
 use std::collections::BTreeMap;
 
+use engine::EngineError;
 use history::{
     HistoryRevision, RemoteDelta, SessionConfig, SyncError, SyncKey, SyncRole, SyncStateUnit,
     SyncTransport,
@@ -8,7 +14,7 @@ use history::{
 use platform::{MaybeSend, MaybeSync};
 
 use super::{Database, DatabaseBackend, HistoryRecord, HistorySession, StagedHistory};
-use crate::{Error, Uuid};
+use crate::{Error, Uuid, error::from_engine};
 
 /// Transport operations for an authorized browser SQL replica.
 #[allow(async_fn_in_trait, reason = "browser adapters are local to one worker")]
@@ -31,9 +37,7 @@ pub trait HistoryReplicaPeer: MaybeSync {
 
 /// An admitted connection with a separate acknowledgment from the peer.
 #[allow(async_fn_in_trait, reason = "browser adapters are local to one worker")]
-pub trait HistoryReplicaChannel:
-    SyncTransport<Error: core::fmt::Display + MaybeSend> + MaybeSend
-{
+pub trait HistoryReplicaChannel: SyncTransport<Error: Display + MaybeSend> + MaybeSend {
     type PeerError;
 
     /// Supplies a detached failure check for staged applies during the exchange.
@@ -81,7 +85,7 @@ async fn send_stage<P: HistoryReplicaPeer>(
             &SessionConfig::default(),
             SyncRole::Initiator,
             move || {
-                core::future::ready(activity(peer).and_then(|()| {
+                ready(activity(peer).and_then(|()| {
                     if failure().is_some() {
                         Err("SQL replica transport failed".into())
                     } else {
@@ -113,6 +117,46 @@ async fn pull<P: HistoryReplicaPeer>(
         .await?
         .ok_or(ReplicaError::Protocol("Missing SQL snapshot revision"))?;
     Ok((delta, pinned))
+}
+
+/// Restores an empty replica. Nothing local needs reconciliation: the delta is the whole
+/// peer history.
+async fn restore_pristine<P, V, F>(
+    database: &Database,
+    peer: &P,
+    delta: RemoteDelta,
+    pinned: HistoryRevision,
+    records: &[HistoryRecord<'_>],
+    validate: &V,
+) -> Result<(), ReplicaError<P::Error>>
+where
+    P: HistoryReplicaPeer,
+    V: Fn(Database) -> F,
+    F: Future<Output = Result<(), P::Error>>,
+{
+    let units = delta.units.into_values().collect();
+    let snapshot = StagedHistory(units).into_memory_database().await?;
+    snapshot.stage_history(&snapshot, records).await?;
+    validate(snapshot.clone())
+        .await
+        .map_err(ReplicaError::Peer)?;
+    if snapshot.history_revision().await? != pinned {
+        return Err(ReplicaError::Protocol(
+            "Validation changed the staged SQL candidate",
+        ));
+    }
+    database
+        .history_session()
+        .publish_local(
+            &snapshot,
+            history::history_revision(&[]),
+            pinned,
+            None,
+            || activity(peer),
+        )
+        .await
+        .map_err(ReplicaError::Publication)?;
+    Ok(())
 }
 
 /// A reconciled and validated delta over the local database.
@@ -362,29 +406,7 @@ impl HistorySession<'_> {
             return Ok(Some(id));
         }
         if pristine {
-            // Nothing local to reconcile: the delta is the whole peer history.
-            let units = delta.units.into_values().collect();
-            let snapshot = StagedHistory(units).into_memory_database().await?;
-            snapshot.stage_history(&snapshot, records).await?;
-            validate(snapshot.clone())
-                .await
-                .map_err(ReplicaError::Peer)?;
-            if snapshot.history_revision().await? != pinned {
-                return Err(ReplicaError::Protocol(
-                    "Validation changed the staged SQL candidate",
-                ));
-            }
-            database
-                .history_session()
-                .publish_local(
-                    &snapshot,
-                    history::history_revision(&[]),
-                    pinned,
-                    None,
-                    || activity(peer),
-                )
-                .await
-                .map_err(ReplicaError::Publication)?;
+            restore_pristine(database, peer, delta, pinned, records, &validate).await?;
         } else if revisions.local != pinned {
             let candidate = Candidate::new::<P, V, F>(database, &delta, records, &validate).await?;
             if candidate.revision != pinned {
@@ -440,7 +462,7 @@ impl HistorySession<'_> {
     ) -> Result<HistoryRevision, ReplicaError<E>>
     where
         T: history::SyncTransport + MaybeSend,
-        T::Error: core::fmt::Display + MaybeSend,
+        T::Error: Display + MaybeSend,
         Q: Fn() -> Result<(), String>,
     {
         check().map_err(ReplicaError::Ended)?;
@@ -467,10 +489,9 @@ impl HistorySession<'_> {
             DatabaseBackend::IndexedDb(engine) => serve!(engine),
             #[cfg(feature = "redb")]
             DatabaseBackend::File(_) => {
-                return Err(crate::error::from_engine(engine::EngineError::Unsupported(
-                    "expected optimistic backend",
-                ))
-                .into());
+                return Err(
+                    from_engine(EngineError::Unsupported("expected optimistic backend")).into(),
+                );
             }
         }
         .map_err(|error| ReplicaError::Peer(exchange_error(error)))?;
@@ -495,7 +516,7 @@ impl HistorySession<'_> {
     ) -> Result<(), ReplicaError<E>>
     where
         T: history::SyncTransport + MaybeSend,
-        T::Error: core::fmt::Display + MaybeSend,
+        T::Error: Display + MaybeSend,
         Q: Fn() -> Result<(), String> + MaybeSend + MaybeSync,
         V: FnOnce(Database) -> F,
         F: Future<Output = Result<(), E>>,
@@ -507,7 +528,7 @@ impl HistorySession<'_> {
                 transport,
                 &history::SessionConfig::default(),
                 history::SyncRole::Responder,
-                || core::future::ready(check()),
+                || ready(check()),
             )
             .await
             .map_err(|error| ReplicaError::Peer(exchange_error(error)))?;

@@ -12,14 +12,18 @@ use std::{
     sync::Arc,
 };
 
-use core::{ops::Bound, pin::Pin};
+use core::{
+    fmt::{Debug, Formatter, Result as FmtResult},
+    ops::Bound,
+    pin::Pin,
+};
 
 use futures::{Stream, StreamExt, pin_mut};
 use platform::{BoxFuture, MaybeSend, MaybeSync};
 
 use crate::{EngineResult, Kernel, ReadTransaction};
 
-pub(crate) type Range = (Bound<Vec<u8>>, Bound<Vec<u8>>);
+pub type Range = (Bound<Vec<u8>>, Bound<Vec<u8>>);
 type Entries = BTreeMap<Vec<u8>, Vec<u8>>;
 type Entry = EngineResult<(Vec<u8>, Vec<u8>)>;
 #[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
@@ -64,20 +68,20 @@ impl<K: Kernel> Base for K {
 
 /// What an overlay hides from its base. Its own writes live in the owning kernel.
 #[derive(Clone)]
-pub(crate) struct Overlay {
+pub struct Overlay {
     base: Arc<dyn Base>,
     removed: BTreeSet<(String, Vec<u8>)>,
     dropped: BTreeSet<String>,
 }
 
-impl core::fmt::Debug for Overlay {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+impl Debug for Overlay {
+    fn fmt(&self, f: &mut Formatter<'_>) -> FmtResult {
         f.debug_struct("Overlay").finish_non_exhaustive()
     }
 }
 
 impl Overlay {
-    pub(crate) fn new(base: impl Kernel + 'static) -> Self {
+    pub fn new(base: impl Kernel + 'static) -> Self {
         Self {
             base: Arc::new(base),
             removed: BTreeSet::new(),
@@ -85,7 +89,7 @@ impl Overlay {
         }
     }
 
-    pub(crate) async fn get(&self, table: &str, key: &[u8]) -> EngineResult<Option<Vec<u8>>> {
+    pub async fn get(&self, table: &str, key: &[u8]) -> EngineResult<Option<Vec<u8>>> {
         if self.dropped.contains(table) || self.removed.contains(&(table.to_string(), key.to_vec()))
         {
             return Ok(None);
@@ -94,7 +98,7 @@ impl Overlay {
     }
 
     /// Streams the visible base entries of `range`, replaced or extended by `written`.
-    pub(crate) fn range<'a>(
+    pub fn range<'a>(
         &'a self,
         table: &'a str,
         range: Range,
@@ -134,17 +138,17 @@ impl Overlay {
         }
     }
 
-    pub(crate) fn wrote(&mut self, table: &str, key: &[u8]) {
+    pub fn wrote(&mut self, table: &str, key: &[u8]) {
         if !self.removed.is_empty() {
             self.removed.remove(&(table.to_string(), key.to_vec()));
         }
     }
 
-    pub(crate) fn removed(&mut self, table: &str, key: &[u8]) {
+    pub fn removed(&mut self, table: &str, key: &[u8]) {
         self.removed.insert((table.to_string(), key.to_vec()));
     }
 
-    pub(crate) fn dropped(&mut self, table: &str) {
+    pub fn dropped(&mut self, table: &str) {
         self.dropped.insert(table.to_string());
     }
 }
