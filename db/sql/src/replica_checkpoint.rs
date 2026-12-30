@@ -13,6 +13,8 @@ use crate::{Error, error::from_engine};
 
 #[derive(Debug, Default, Deserialize, Eq, PartialEq, Serialize)]
 pub(super) struct Checkpoint {
+    /// Who recorded it. A scope keeps one entry, which the next owner replaces.
+    owner: Vec<u8>,
     /// The peer's own position in its change history, if it issues one.
     pub(super) cursor: Option<String>,
     rows: Manifest,
@@ -40,8 +42,16 @@ fn changed(frontier: &Manifest, current: &Manifest) -> SyncSelection {
 }
 
 impl Checkpoint {
-    pub(super) const fn new(cursor: Option<String>, rows: Manifest) -> Self {
-        Self { cursor, rows }
+    pub(super) const fn new(owner: Vec<u8>, cursor: Option<String>, rows: Manifest) -> Self {
+        Self {
+            owner,
+            cursor,
+            rows,
+        }
+    }
+
+    pub(super) fn owned_by(&self, owner: &[u8]) -> bool {
+        self.owner == owner
     }
 
     /// The revision that both replicas held.

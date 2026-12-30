@@ -758,8 +758,12 @@ impl HistorySession<'_> {
             );
         }
 
-        let key = checkpoint_key(&["initiator", &scope, &id, &login]);
-        let checkpoint = database.checkpoint(&key).await?;
+        let key = checkpoint_key(&["initiator", &scope]);
+        let owner = checkpoint_key(&[&id, &login]);
+        let checkpoint = database
+            .checkpoint(&key)
+            .await?
+            .filter(|checkpoint| checkpoint.owned_by(&owner));
         let pulled = match pull(database, peer, &id, checkpoint.as_ref()).await {
             Ok(pulled) => pulled,
             Err(error) => {
@@ -855,7 +859,7 @@ impl HistorySession<'_> {
             agreed = revisions.local_rows;
         }
         remember(database, peer, previous, journal, scope, id.clone(), login).await?;
-        let next = Checkpoint::new(cursor, agreed);
+        let next = Checkpoint::new(owner, cursor, agreed);
         if checkpoint.as_ref() != Some(&next) {
             database.save_checkpoint(&key, &next).await?;
         }
@@ -923,7 +927,11 @@ impl HistorySession<'_> {
             }
         }
         .map_err(|error| ReplicaError::Peer(exchange_error(error)))?;
-        let next = Checkpoint::new(None, self.database.manifest().await.map_err(from_engine)?);
+        let next = Checkpoint::new(
+            Vec::new(),
+            None,
+            self.database.manifest().await.map_err(from_engine)?,
+        );
         let revision = next.revision();
         check().map_err(ReplicaError::Ended)?;
         // An unfinished pull has not shared this state yet.
@@ -992,7 +1000,11 @@ impl HistorySession<'_> {
                 "Validation changed the staged SQL candidate",
             ));
         }
-        let next = Checkpoint::new(None, candidate.manifest().await.map_err(from_engine)?);
+        let next = Checkpoint::new(
+            Vec::new(),
+            None,
+            candidate.manifest().await.map_err(from_engine)?,
+        );
         let database = self.database;
         self.for_direct_peer()
             .publish_stage(&candidate, publication, check)

@@ -826,3 +826,37 @@ async fn a_paged_pull_keeps_its_pages_while_the_source_is_written() {
         })
         .await;
 }
+
+/// A new login takes over the checkpoint, so old logins leave nothing behind.
+#[tokio::test]
+async fn a_new_login_replaces_the_checkpoint_of_the_old_one() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, peer) = replicas(200).await;
+            let round = async |login: &str| {
+                let before = peer.wire.load(Ordering::Relaxed);
+                local
+                    .history_session()
+                    .reconcile_replica(
+                        &peer,
+                        "scope".into(),
+                        login.into(),
+                        Some("destination".into()),
+                        RECORDS,
+                        |_| async { Ok(()) },
+                    )
+                    .await
+                    .expect("reconcile");
+                peer.wire.load(Ordering::Relaxed) - before
+            };
+            round("first").await;
+            let idle = round("first").await;
+            assert!(idle < 600, "idle round moved {idle} bytes");
+            round("second").await;
+
+            let returned = round("first").await;
+
+            assert!(returned > idle, "the old entry was still there");
+        })
+        .await;
+}
