@@ -486,6 +486,32 @@ impl Database {
             .map(|signal| signal.subscribe_local_commits().into())
     }
 
+    /// The rows changed since `watermark`, or `None` if this copy cannot tell.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database catalog cannot be read.
+    #[cfg(all(feature = "redb", feature = "validated-history"))]
+    pub(crate) async fn changes_since(
+        &self,
+        watermark: &str,
+    ) -> SqlResult<Option<history::SyncSelection>> {
+        let Some(revision) = watermark
+            .rsplit_once(':')
+            .filter(|(epoch, _)| *epoch == self.change_epoch.to_string())
+            .and_then(|(_, revision)| revision.parse().ok())
+        else {
+            return Ok(None);
+        };
+        let Some(signal) = &self.changes else {
+            return Ok(None);
+        };
+        let mut changes = sync::ChangeSubscription::from(signal.subscribe_since(revision));
+        self.committed_invalidations(&changes.pending())
+            .await
+            .map(Some)
+    }
+
     /// Translates captured `ChangeWork` into a `SyncSelection`.
     ///
     /// Empty work after an established cursor returns an empty `SyncSelection::Selected`.
@@ -1132,9 +1158,21 @@ fn native_error(error: io::Error) -> QueryError {
 mod checked_history_session;
 #[cfg(feature = "validated-history")]
 /// Checked SQL history workflows over caller-owned transports.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct HistorySession<'a> {
     database: &'a Database,
+    origin: engine::CommitOrigin,
+}
+
+#[cfg(feature = "validated-history")]
+impl HistorySession<'_> {
+    /// Marks rows received in this session as new to Storage. They count as local commits, so
+    /// a Storage sync uploads them. Without this they are not sent back to their source.
+    #[must_use]
+    pub const fn from_direct_peer(mut self) -> Self {
+        self.origin = engine::CommitOrigin::LocalClient;
+        self
+    }
 }
 
 #[cfg(feature = "validated-history")]
@@ -1142,7 +1180,10 @@ impl Database {
     /// Starts checked history workflows without configuring staging or publication storage.
     #[must_use]
     pub const fn history_session(&self) -> HistorySession<'_> {
-        HistorySession { database: self }
+        HistorySession {
+            database: self,
+            origin: engine::CommitOrigin::RemoteSync,
+        }
     }
 }
 
@@ -1162,8 +1203,17 @@ mod browser_history_session;
         all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
     )
 ))]
+#[path = "replica_checkpoint.rs"]
+mod replica_checkpoint;
+#[cfg(all(
+    feature = "validated-history",
+    any(
+        feature = "in-memory",
+        all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
+    )
+))]
 pub use browser_history_session::{
-    HistoryReplicaChannel, HistoryReplicaPeer, ReplicaError, ReplicaIntent,
+    HistoryReplicaChannel, HistoryReplicaPeer, ReplicaError, ReplicaIntent, ReplicaReceipt,
 };
 
 #[cfg(feature = "validated-history")]

@@ -112,7 +112,7 @@ test("a reloaded replica keeps its Storage destination", async ({ page }) => {
           failure: () => undefined,
           async receipt() {
             await served;
-            return revision;
+            return { revision, cursor: undefined };
           },
         };
       },

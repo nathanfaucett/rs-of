@@ -137,7 +137,9 @@ pub use database::{HistoryRecord, HistorySession, StagedHistory};
         all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
     )
 ))]
-pub use database::{HistoryReplicaChannel, HistoryReplicaPeer, ReplicaError, ReplicaIntent};
+pub use database::{
+    HistoryReplicaChannel, HistoryReplicaPeer, ReplicaError, ReplicaIntent, ReplicaReceipt,
+};
 #[cfg(feature = "validated-history")]
 pub use history;
 

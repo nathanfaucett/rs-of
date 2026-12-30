@@ -41,7 +41,7 @@ use crate::{
 pub const MAX_FRAME_PAYLOAD: u32 = 1024 * 1024;
 pub const MAX_SESSION_BYTES: u64 = DEFAULT_MAX_SESSION_BYTES as u64;
 pub const FRAMING_VERSION: u8 = 1;
-pub const SYNC_PROTOCOL_VERSION: u16 = 2;
+pub const SYNC_PROTOCOL_VERSION: u16 = 3;
 const PUBLISH_AUTH_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
@@ -124,8 +124,10 @@ pub enum SyncMessage {
     FirstUpload(AttachRequest),
     /// Carries the post-publication change watermark when this publication alone advanced it.
     FirstUploadPublished(Option<String>),
-    RevisionedPull(AttachRequest),
-    SnapshotRevision(HistoryRevision),
+    /// Carries the watermark of the initiator's last pull, so only later changes are compared.
+    RevisionedPull(AttachRequest, Option<String>),
+    /// Carries the change watermark that the snapshot covers.
+    SnapshotRevision(HistoryRevision, Option<String>),
     ComparePublish(AttachRequest, HistoryPublication),
     ComparePublished(HistoryPublication, Option<String>),
     CheckPublication(AttachRequest, HistoryPublication),
@@ -538,21 +540,21 @@ async fn handle_socket(socket: WebSocket, state: Arc<SyncState>) {
     .await;
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Intent {
     Exchange,
     FirstUpload,
-    RevisionedPull,
+    RevisionedPull(Option<String>),
     Compare(HistoryPublication),
     Check(HistoryPublication),
     Resolve(HistoryPublication),
 }
 
 impl Intent {
-    fn direction_is_valid(self, direction: AttachDirection) -> bool {
+    fn direction_is_valid(&self, direction: AttachDirection) -> bool {
         match self {
             Self::Exchange => true,
-            Self::RevisionedPull => direction == AttachDirection::Pull,
+            Self::RevisionedPull(_) => direction == AttachDirection::Pull,
             _ => direction == AttachDirection::Bidirectional,
         }
     }
@@ -580,7 +582,7 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
     let (request, intent) = match wire.receive().await {
         Ok(SyncMessage::AttachRequest(request)) => (request, Intent::Exchange),
         Ok(SyncMessage::FirstUpload(request)) => (request, Intent::FirstUpload),
-        Ok(SyncMessage::RevisionedPull(request)) => (request, Intent::RevisionedPull),
+        Ok(SyncMessage::RevisionedPull(request, since)) => (request, Intent::RevisionedPull(since)),
         Ok(SyncMessage::ComparePublish(request, publication)) => {
             (request, Intent::Compare(publication))
         }
@@ -633,7 +635,7 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
         Intent::Check(_) | Intent::Resolve(_) => state
             .databases
             .open_existing_for_receipt(&auth.owner, auth.store_id),
-        Intent::RevisionedPull | Intent::Compare(_) => state
+        Intent::RevisionedPull(_) | Intent::Compare(_) => state
             .databases
             .open_existing_for_pull(&auth.owner, auth.store_id),
         Intent::Exchange if auth.direction == AttachDirection::Pull => state
@@ -767,19 +769,23 @@ async fn exchange_attached_history(
             .await
             .map_err(|_| AbortReason::BackendUnavailable)?;
     } else if authorization.expected.direction == AttachDirection::Pull {
-        let (_, revision) = database
+        let since = match &intent {
+            Intent::RevisionedPull(since) => since.as_deref(),
+            _ => None,
+        };
+        let (_, revision, watermark) = database
             .history_session()
-            .serve_pull(&mut transport, &config)
+            .serve_pull(&mut transport, &config, since)
             .await
             .map_err(exchange_abort)?;
-        if matches!(intent, Intent::RevisionedPull) {
+        if matches!(intent, Intent::RevisionedPull(_)) {
             authorization
                 .check_publish()
                 .await
                 .map_err(|_| AbortReason::Unauthorized)?;
             transport
                 .wire
-                .send(SyncMessage::SnapshotRevision(revision))
+                .send(SyncMessage::SnapshotRevision(revision, watermark))
                 .await
                 .map_err(|_| AbortReason::BackendUnavailable)?;
         }

@@ -77,15 +77,21 @@ export function storageSqlPeer(
       if (existing || !create) return existing?.id;
       return (await storage.ensureDatabase({ creationKey: name, name }, signal)).id;
     },
-    async open(id, intent, publication) {
+    async open(id, intent, publication, checkpoint) {
       const { result, attempt } = await connect(id, intent === "pull", async (client, options) => {
         const session = await (async () => {
           switch (intent) {
             case "pull": {
-              const session = await client.attachRevisionedPull(options);
+              const session = await client.attachRevisionedPull({
+                ...options,
+                since: checkpoint?.since,
+              });
               return {
                 session,
-                receipt: () => session.waitForSnapshotRevision(),
+                receipt: async () => {
+                  const { revision, watermark } = await session.waitForSnapshot();
+                  return { revision, cursor: watermark };
+                },
               };
             }
             case "upload": {
@@ -189,7 +195,7 @@ export function watchSqlSync(
           established = await database.syncReplica(
             {
               ...peer,
-              async open(id, intent, publication) {
+              async open(id, intent, publication, checkpoint) {
                 if (!sampled) {
                   sampled = true;
                   try {
@@ -204,7 +210,7 @@ export function watchSqlSync(
                     before = watermark;
                   }
                 }
-                const session = await peer.open(id, intent, publication);
+                const session = await peer.open(id, intent, publication, checkpoint);
                 if (intent === "pull") return session;
                 return {
                   ...session,

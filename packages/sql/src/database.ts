@@ -226,14 +226,15 @@ export class Database {
     options: DirectReplicaOptions
   ): Promise<void> {
     return directReplica(this, connection, options, {
-      serve: (transport) =>
+      serve: (transport, peer, agreed) =>
         this.withSyncTransport(transport, (wasm, frames, active) =>
-          wasm.serve_replica_snapshot(frames, active)
+          wasm.serve_replica_snapshot(frames, peer, agreed, active)
         ),
-      receive: (transport, tuple) =>
+      receive: (transport, peer, tuple) =>
         this.withSyncTransport(transport, (wasm, frames, active) =>
           wasm.receive_replica(
             frames,
+            peer,
             tuple,
             historyPolicy(options.records),
             active,
@@ -254,10 +255,13 @@ export class Database {
       established,
       records,
       validate,
+      directPeer = false,
     }: {
       scope: string;
       login: string;
       established: string | undefined;
+      /** The peer is not Storage, so received rows count as local commits to upload. */
+      directPeer?: boolean;
       records: readonly HistoryRecord[];
       validate(stage: Database): Promise<unknown>;
     }
@@ -269,6 +273,7 @@ export class Database {
         login,
         established,
         historyPolicy(records),
+        directPeer,
         Database.validateHistoryStage(validate)
       )
     );

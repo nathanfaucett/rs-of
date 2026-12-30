@@ -13,6 +13,8 @@ use history::{
 };
 use platform::{MaybeSend, MaybeSync};
 
+use super::replica_checkpoint::{Checkpoint, checkpoint_key};
+use super::staged_history::{DeltaRevisions, Manifest};
 use super::{Database, DatabaseBackend, HistoryRecord, HistorySession, StagedHistory};
 use crate::{Error, Uuid, error::from_engine};
 
@@ -45,7 +47,7 @@ pub trait HistoryReplicaChannel: SyncTransport<Error: Display + MaybeSend> + May
     fn exchange_error(&mut self, error: SyncError<Self::Error>) -> Self::PeerError;
     /// Waits for the intent's acknowledgment. Pull returns its snapshot revision.
     /// For compare the adapter verifies the exact publication tuple.
-    async fn receipt(&self) -> Result<Option<HistoryRevision>, Self::PeerError>;
+    async fn receipt(&self) -> Result<ReplicaReceipt, Self::PeerError>;
 }
 
 async fn open<P: HistoryReplicaPeer>(
@@ -60,7 +62,7 @@ async fn open<P: HistoryReplicaPeer>(
 async fn acknowledge<P: HistoryReplicaPeer>(
     peer: &P,
     transport: &P::Channel,
-) -> Result<Option<HistoryRevision>, ReplicaError<P::Error>> {
+) -> Result<ReplicaReceipt, ReplicaError<P::Error>> {
     let receipt = transport.receipt().await.map_err(ReplicaError::Peer)?;
     check(peer)?;
     if let Some(error) = transport.failure_probe()() {
@@ -75,7 +77,7 @@ async fn send_stage<P: HistoryReplicaPeer>(
     peer: &P,
     id: &str,
     intent: ReplicaIntent,
-) -> Result<(), ReplicaError<P::Error>> {
+) -> Result<Option<String>, ReplicaError<P::Error>> {
     let mut transport = open(peer, id, intent).await?;
     let failure = transport.failure_probe();
     let result = stage
@@ -98,25 +100,70 @@ async fn send_stage<P: HistoryReplicaPeer>(
     if let Err(error) = result {
         return Err(ReplicaError::Peer(transport.exchange_error(error)));
     }
-    acknowledge(peer, &transport).await?;
-    Ok(())
+    Ok(acknowledge(peer, &transport).await?.cursor)
 }
 
-/// Pulls the rows that differ from the peer, and the revision of the snapshot it served.
+/// A peer's changes, its snapshot revision, and its position in its change history.
+struct Pulled {
+    delta: RemoteDelta,
+    pinned: HistoryRevision,
+    cursor: Option<String>,
+    revisions: DeltaRevisions,
+}
+
+/// Pulls the rows that differ from the peer. With a checkpoint, only the rows that either
+/// side changed since are compared.
+async fn pull_once<P: HistoryReplicaPeer>(
+    database: &Database,
+    peer: &P,
+    id: &str,
+    checkpoint: Option<&Checkpoint>,
+) -> Result<Pulled, ReplicaError<P::Error>> {
+    let selection = match checkpoint {
+        Some(checkpoint) => {
+            Some(checkpoint.selection(&database.manifest().await.map_err(from_engine)?))
+        }
+        None => None,
+    };
+    let intent = ReplicaIntent::Pull {
+        since: checkpoint.and_then(|checkpoint| checkpoint.cursor.clone()),
+        agreed: checkpoint.map(Checkpoint::revision),
+    };
+    let mut transport = open(peer, id, intent).await?;
+    let delta = match database.pull_delta(&mut transport, selection).await {
+        Ok(delta) => delta,
+        Err(error) => return Err(ReplicaError::Peer(transport.exchange_error(error))),
+    };
+    let receipt = acknowledge(peer, &transport).await?;
+    let pinned = receipt
+        .revision
+        .ok_or(ReplicaError::Protocol("Missing SQL snapshot revision"))?;
+    let revisions = database.delta_revisions(&delta).await?;
+    Ok(Pulled {
+        delta,
+        pinned,
+        cursor: receipt.cursor,
+        revisions,
+    })
+}
+
 async fn pull<P: HistoryReplicaPeer>(
     database: &Database,
     peer: &P,
     id: &str,
-) -> Result<(RemoteDelta, HistoryRevision), ReplicaError<P::Error>> {
-    let mut transport = open(peer, id, ReplicaIntent::Pull).await?;
-    let delta = match database.pull_delta(&mut transport).await {
-        Ok(delta) => delta,
-        Err(error) => return Err(ReplicaError::Peer(transport.exchange_error(error))),
-    };
-    let pinned = acknowledge(peer, &transport)
-        .await?
-        .ok_or(ReplicaError::Protocol("Missing SQL snapshot revision"))?;
-    Ok((delta, pinned))
+    checkpoint: Option<&Checkpoint>,
+) -> Result<Pulled, ReplicaError<P::Error>> {
+    let mut pulled = pull_once(database, peer, id, checkpoint).await?;
+    // A checkpoint that no longer describes the peer misses rows. Compare everything.
+    if checkpoint.is_some() && pulled.revisions.remote != pulled.pinned {
+        pulled = pull_once(database, peer, id, None).await?;
+    }
+    if pulled.revisions.remote != pulled.pinned {
+        return Err(ReplicaError::Protocol(
+            "SQL snapshot did not match its pinned revision",
+        ));
+    }
+    Ok(pulled)
 }
 
 /// Applies the record policy and the validator to a complete history that needs no
@@ -147,7 +194,7 @@ where
 /// Restores an empty replica. Nothing local needs reconciliation: the delta is the whole
 /// peer history.
 async fn restore_pristine<P, V, F>(
-    database: &Database,
+    session: HistorySession<'_>,
     peer: &P,
     delta: RemoteDelta,
     pinned: HistoryRevision,
@@ -162,8 +209,7 @@ where
     let units = delta.units.into_values().collect();
     let snapshot = StagedHistory(units).into_memory_database().await?;
     admit::<P, V, F>(&snapshot, pinned, records, validate).await?;
-    database
-        .history_session()
+    session
         .publish_local(
             &snapshot,
             history::history_revision(&[]),
@@ -237,13 +283,27 @@ impl Candidate {
 /// The exchange and acknowledgment requested from the transport adapter.
 #[derive(Debug)]
 pub enum ReplicaIntent {
-    Pull,
+    /// `since` is the position the peer issued with the last checkpoint, and `agreed` the
+    /// revision that both replicas then held. A peer that knows neither serves every row.
+    Pull {
+        since: Option<String>,
+        agreed: Option<HistoryRevision>,
+    },
     Upload,
     Publish {
         operation: String,
         expected: HistoryRevision,
         candidate: HistoryRevision,
     },
+}
+
+/// A peer's acknowledgment.
+#[derive(Debug, Default)]
+pub struct ReplicaReceipt {
+    /// The revision of the snapshot that a pull served.
+    pub revision: Option<HistoryRevision>,
+    /// The position in the peer's change history that this acknowledgment covers.
+    pub cursor: Option<String>,
 }
 
 /// An error from replica reconciliation or from its transport or application callback.
@@ -364,11 +424,11 @@ async fn send_publication<P: HistoryReplicaPeer>(
     scope: String,
     record: Publication,
     upload: &Database,
-) -> Result<Vec<u8>, ReplicaError<P::Error>> {
+) -> Result<(Vec<u8>, Option<String>), ReplicaError<P::Error>> {
     let (id, _, operation, expected, candidate) = record.clone();
     journal.0.insert(scope, record);
     let saved = save_journal(database, peer, previous, journal).await?;
-    send_stage(
+    let cursor = send_stage(
         upload,
         peer,
         &id,
@@ -379,7 +439,7 @@ async fn send_publication<P: HistoryReplicaPeer>(
         },
     )
     .await?;
-    Ok(saved)
+    Ok((saved, cursor))
 }
 
 /// Records a completed round: no publication is pending, and `id` is the destination.
@@ -408,7 +468,7 @@ const PUBLICATION_REBASES: usize = 4;
 /// Publishes the candidate locally. Local writes that committed after `expected` are
 /// reconciled into a new validated candidate, which the next sync round uploads.
 async fn rebase_publication<P, V, F>(
-    database: &Database,
+    session: HistorySession<'_>,
     peer: &P,
     mut candidate: Candidate,
     mut expected: HistoryRevision,
@@ -420,9 +480,9 @@ where
     V: Fn(Database) -> F,
     F: Future<Output = Result<(), P::Error>>,
 {
+    let database = session.database;
     for _ in 0..=PUBLICATION_REBASES {
-        match database
-            .history_session()
+        match session
             .publish_local(&candidate.view, expected, candidate.revision, None, || {
                 activity(peer)
             })
@@ -456,6 +516,10 @@ impl HistorySession<'_> {
     /// The caller schedules wakeups and validates the private candidate without changing it.
     /// # Errors
     /// Returns errors from the transport, validation, local storage, or concurrent changes.
+    #[allow(
+        clippy::too_many_lines,
+        reason = "one round reads as one sequence: journal, pull, converge, checkpoint"
+    )]
     pub async fn reconcile_replica<P, V, F>(
         self,
         peer: &P,
@@ -499,7 +563,9 @@ impl HistorySession<'_> {
             );
         }
 
-        let (delta, pinned) = match pull(database, peer, &id).await {
+        let key = checkpoint_key(&["initiator", &scope, &id, &login]);
+        let checkpoint = database.checkpoint(&key).await?;
+        let pulled = match pull(database, peer, &id, checkpoint.as_ref()).await {
             Ok(pulled) => pulled,
             Err(error) => {
                 // The remembered destination can be gone. Locate it again on the next round.
@@ -509,12 +575,14 @@ impl HistorySession<'_> {
                 return Err(error);
             }
         };
-        let revisions = database.delta_revisions(&delta).await?;
-        if revisions.remote != pinned {
-            return Err(ReplicaError::Protocol(
-                "SQL snapshot did not match its pinned revision",
-            ));
-        }
+        let Pulled {
+            delta,
+            pinned,
+            mut cursor,
+            revisions,
+        } = pulled;
+        // The rows that both replicas hold once this round completes.
+        let agreed: Manifest;
         if pinned == history::history_revision(&[]) {
             if pristine {
                 return Ok(None);
@@ -522,12 +590,15 @@ impl HistorySession<'_> {
             let upload = database.pin_history().await?.into_memory_database().await?;
             let revision = upload.history_revision().await?;
             admit::<P, V, F>(&upload, revision, records, &validate).await?;
-            send_stage(&upload, peer, &id, ReplicaIntent::Upload).await?;
-            remember(database, peer, previous, journal, scope, id.clone(), login).await?;
-            return Ok(Some(id));
-        }
-        if pristine {
-            restore_pristine(database, peer, delta, pinned, records, &validate).await?;
+            cursor = send_stage(&upload, peer, &id, ReplicaIntent::Upload).await?;
+            agreed = upload.manifest().await.map_err(from_engine)?;
+        } else if pristine {
+            agreed = delta
+                .units
+                .values()
+                .map(|unit| (unit.key.clone(), unit.digest))
+                .collect();
+            restore_pristine(self, peer, delta, pinned, records, &validate).await?;
         } else if revisions.local != pinned {
             let candidate = Candidate::new::<P, V, F>(database, &delta, records, &validate).await?;
             if candidate.revision != pinned {
@@ -539,41 +610,44 @@ impl HistorySession<'_> {
                     candidate.revision,
                 );
                 let upload = candidate.upload(&delta).await?;
-                previous = Some(
-                    send_publication(
-                        database,
-                        peer,
-                        previous,
-                        &mut journal,
-                        scope.clone(),
-                        record,
-                        &upload,
-                    )
-                    .await?,
-                );
+                let (saved, published) = send_publication(
+                    database,
+                    peer,
+                    previous,
+                    &mut journal,
+                    scope.clone(),
+                    record,
+                    &upload,
+                )
+                .await?;
+                previous = Some(saved);
+                // Without one, the next round compares the published rows again.
+                cursor = published.or(cursor);
             }
-            rebase_publication(
-                database,
-                peer,
-                candidate,
-                revisions.local,
-                records,
-                &validate,
-            )
-            .await?;
+            agreed = candidate.view.manifest().await.map_err(from_engine)?;
+            rebase_publication(self, peer, candidate, revisions.local, records, &validate).await?;
+        } else {
+            agreed = revisions.local_rows;
         }
         remember(database, peer, previous, journal, scope, id.clone(), login).await?;
+        let next = Checkpoint::new(cursor, agreed);
+        if checkpoint.as_ref() != Some(&next) {
+            database.save_checkpoint(&key, &next).await?;
+        }
         Ok(Some(id))
     }
 }
 
 impl HistorySession<'_> {
-    /// Delivers the rows that a direct replica does not have.
+    /// Delivers the rows that a direct replica does not have. `peer` names it, and `agreed`
+    /// is the revision it last shared with this replica.
     /// # Errors
     /// Returns errors from local history, the transport, or the caller's admission check.
     pub async fn serve_replica_snapshot<T, Q, E>(
         self,
         transport: &mut T,
+        peer: &str,
+        agreed: Option<HistoryRevision>,
         check: Q,
         exchange_error: impl FnOnce(SyncError<T::Error>) -> E,
     ) -> Result<HistoryRevision, ReplicaError<E>>
@@ -588,6 +662,14 @@ impl HistorySession<'_> {
         // the initiator rejects a session that a concurrent write made inconsistent.
         let config = SessionConfig::default();
         let factory = history::MemorySyncStageFactory::new(config.max_session_bytes);
+        let key = checkpoint_key(&["responder", peer]);
+        let checkpoint = self.database.checkpoint(&key).await?;
+        let selection = match checkpoint.as_ref() {
+            Some(checkpoint) if agreed == Some(checkpoint.revision()) => {
+                Some(checkpoint.selection(&self.database.manifest().await.map_err(from_engine)?))
+            }
+            _ => None,
+        };
         macro_rules! serve {
             ($engine:expr) => {
                 history::synchronize_pull_with_stage_factory(
@@ -596,6 +678,7 @@ impl HistorySession<'_> {
                     &config,
                     SyncRole::Responder,
                     &factory,
+                    selection,
                 )
                 .await
             };
@@ -612,8 +695,12 @@ impl HistorySession<'_> {
             }
         }
         .map_err(|error| ReplicaError::Peer(exchange_error(error)))?;
-        let revision = self.database.history_revision().await?;
+        let next = Checkpoint::new(None, self.database.manifest().await.map_err(from_engine)?);
+        let revision = next.revision();
         check().map_err(ReplicaError::Ended)?;
+        if checkpoint.as_ref() != Some(&next) {
+            self.database.save_checkpoint(&key, &next).await?;
+        }
         Ok(revision)
     }
 
@@ -625,6 +712,7 @@ impl HistorySession<'_> {
     pub async fn receive_replica<T, Q, V, F, E>(
         self,
         transport: &mut T,
+        peer: &str,
         publication: Option<history::HistoryPublication>,
         records: &[HistoryRecord<'_>],
         check: Q,
@@ -675,8 +763,15 @@ impl HistorySession<'_> {
                 "Validation changed the staged SQL candidate",
             ));
         }
-        self.publish_stage(&candidate, publication, check)
+        let next = Checkpoint::new(None, candidate.manifest().await.map_err(from_engine)?);
+        let database = self.database;
+        self.from_direct_peer()
+            .publish_stage(&candidate, publication, check)
             .await
-            .map_err(ReplicaError::Publication)
+            .map_err(ReplicaError::Publication)?;
+        database
+            .save_checkpoint(&checkpoint_key(&["responder", peer]), &next)
+            .await?;
+        Ok(())
     }
 }

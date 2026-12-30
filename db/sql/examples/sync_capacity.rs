@@ -245,7 +245,9 @@ mod linux_main {
                 let r_m_check = Arc::clone(&r_m);
                 let default_cfg = SessionConfig::default();
                 let (l_res, r_res) = tokio::join!(
-                    source.history_session().serve_pull(&mut l_tx, &default_cfg),
+                    source
+                        .history_session()
+                        .serve_pull(&mut l_tx, &default_cfg, None),
                     restored.history_session().exchange(
                         &mut r_tx,
                         &default_cfg,

@@ -564,7 +564,10 @@ test("revisioned Pull requires Pull and reports the revision after opaque SQL by
   TestSocket.latest.receive(fixtures.owner);
   TestSocket.latest.receive(fixtures.snapshotRevision);
   await expect(session.receive()).resolves.toEqual(Uint8Array.of(7, 8, 9));
-  await expect(session.waitForSnapshotRevision()).resolves.toEqual(publication.expected);
+  await expect(session.waitForSnapshot()).resolves.toEqual({
+    revision: publication.expected,
+    watermark: undefined,
+  });
 });
 
 test("compare publish only accepts a receipt for the exact operation and revisions", async () => {

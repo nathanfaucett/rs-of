@@ -149,6 +149,7 @@ where
         config,
         SyncRole::Initiator,
         &factory,
+        None,
     ))
     .await?;
     Box::pin(history::restore_initial_history_for(

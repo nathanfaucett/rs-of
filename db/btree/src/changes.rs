@@ -135,6 +135,17 @@ impl ChangeSignal {
         }
     }
 
+    /// Resumes observation after `revision`. A revision this signal never reached, or no
+    /// longer retains, selects broad reconciliation.
+    #[must_use]
+    pub fn subscribe_since(&self, revision: u64) -> ChangeSubscription {
+        let mut subscription = self.subscribe();
+        for source in &mut subscription.sources {
+            source.cursor = (revision <= source.last_notified).then_some(revision);
+        }
+        subscription
+    }
+
     #[must_use]
     pub fn subscribe_local_commits(&self) -> ChangeSubscription {
         let last_notified = self.history.borrow().local_client_revision;

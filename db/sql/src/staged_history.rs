@@ -121,6 +121,7 @@ impl HistorySession<'_> {
         let DatabaseBackend::InMemory(stage) = &staged.backend else {
             return Err(EngineError::Unsupported("expected private stage").into());
         };
+        let origin = self.origin;
         macro_rules! publish {
             ($engine:expr) => {{
                 let check = || ready(check());
@@ -131,7 +132,7 @@ impl HistorySession<'_> {
                             stage,
                             DEFAULT_MAX_SESSION_BYTES,
                             receipt,
-                            engine::CommitOrigin::RemoteSync,
+                            origin,
                             check,
                         )
                         .await
@@ -141,7 +142,7 @@ impl HistorySession<'_> {
                             $engine,
                             stage,
                             DEFAULT_MAX_SESSION_BYTES,
-                            engine::CommitOrigin::RemoteSync,
+                            origin,
                             check,
                         )
                         .await
@@ -210,6 +211,7 @@ impl HistorySession<'_> {
         Q: FnOnce() -> Result<(), String> + MaybeSend,
     {
         let tag = tag.into();
+        let origin = self.origin;
         #[allow(
             clippy::manual_let_else,
             unreachable_patterns,
@@ -233,6 +235,7 @@ impl HistorySession<'_> {
                         expected,
                         candidate,
                         tag,
+                        origin,
                         check,
                     )
                 })
@@ -247,6 +250,7 @@ impl HistorySession<'_> {
                         expected,
                         candidate,
                         tag,
+                        origin,
                         check,
                     )
                 })
@@ -265,14 +269,18 @@ impl HistorySession<'_> {
 pub struct DeltaRevisions {
     pub local: HistoryRevision,
     pub remote: HistoryRevision,
+    pub(super) local_rows: Manifest,
 }
 
-fn revision_of(manifest: &BTreeMap<SyncKey, history::StateDigest>) -> HistoryRevision {
+/// Every row's canonical digest, read from persisted summaries.
+pub(super) type Manifest = BTreeMap<SyncKey, history::StateDigest>;
+
+pub(super) fn revision_of(manifest: &Manifest) -> HistoryRevision {
     history_revision_from_digests(manifest.iter().map(|(key, digest)| (key, *digest)))
 }
 
 impl Database {
-    async fn manifest(&self) -> Result<BTreeMap<SyncKey, history::StateDigest>, EngineError> {
+    pub(super) async fn manifest(&self) -> Result<Manifest, EngineError> {
         let manifest = with_engine!(self, |engine| {
             conflict_stage(|| sync_manifest_for(engine)).await?
         });
@@ -284,8 +292,9 @@ impl Database {
         &self,
         delta: &RemoteDelta,
     ) -> Result<DeltaRevisions, Error> {
-        let mut manifest = self.manifest().await.map_err(from_engine)?;
-        let local = revision_of(&manifest);
+        let local_rows = self.manifest().await.map_err(from_engine)?;
+        let local = revision_of(&local_rows);
+        let mut manifest = local_rows.clone();
         manifest.retain(|key, _| !delta.absent.contains(key));
         manifest.extend(
             delta
@@ -296,6 +305,7 @@ impl Database {
         Ok(DeltaRevisions {
             local,
             remote: revision_of(&manifest),
+            local_rows,
         })
     }
 
@@ -303,6 +313,7 @@ impl Database {
     pub(crate) async fn pull_delta<T>(
         &self,
         transport: &mut T,
+        selection: Option<history::SyncSelection>,
     ) -> Result<RemoteDelta, SyncError<T::Error>>
     where
         T: SyncTransport + MaybeSend,
@@ -311,11 +322,17 @@ impl Database {
         let config = SessionConfig::default();
         match &self.backend {
             DatabaseBackend::InMemory(engine) => {
-                conflict_stage(|| history::synchronize_pull_delta(engine, transport, &config)).await
+                conflict_stage(|| {
+                    history::synchronize_pull_delta(engine, transport, &config, selection.clone())
+                })
+                .await
             }
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             DatabaseBackend::IndexedDb(engine) => {
-                conflict_stage(|| history::synchronize_pull_delta(engine, transport, &config)).await
+                conflict_stage(|| {
+                    history::synchronize_pull_delta(engine, transport, &config, selection.clone())
+                })
+                .await
             }
             #[cfg(feature = "redb")]
             DatabaseBackend::File(_) => {

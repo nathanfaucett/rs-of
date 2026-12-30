@@ -19,7 +19,8 @@ export interface FirstUploadSession extends SyncSession {
 }
 
 export interface RevisionedPullSession extends SyncSession {
-  waitForSnapshotRevision(): Promise<Uint8Array>;
+  /** The revision of the served snapshot, and the watermark to pull changes since. */
+  waitForSnapshot(): Promise<{ revision: Uint8Array; watermark: string | undefined }>;
 }
 export interface ComparePublishSession extends SyncSession {
   /** Resolves only for the exact committed operation, not on SQL completion. */
@@ -191,12 +192,12 @@ export function createSession(
         return unexpected("Expected a publish receipt");
       return data.watermark;
     },
-    async waitForSnapshotRevision() {
+    async waitForSnapshot() {
       if (intent !== 9) return unexpected("Not a revisioned Pull session");
       const data = await next();
       if (data instanceof Uint8Array || data.type !== "snapshot")
         return unexpected("Expected a snapshot revision");
-      return data.revision;
+      return { revision: data.revision, watermark: data.watermark };
     },
     async publicationStatus() {
       if (intent !== 13 && intent !== 15) return unexpected("Not a publication outcome session");

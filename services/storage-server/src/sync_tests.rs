@@ -238,7 +238,7 @@ impl Fixture {
         send(
             &mut socket,
             SyncMessage::Hello(Hello {
-                protocol_version: 2,
+                protocol_version: super::SYNC_PROTOCOL_VERSION,
                 manifest: Vec::new(),
                 store_identity: identity.clone(),
                 supported_protocols: vec![ProtocolId::OfdbSqlV10],
@@ -958,7 +958,7 @@ async fn ws_pull_serves_one_snapshot_even_if_a_write_commits_during_exchange() {
     let mut socket = fixture.hello().await;
     send(
         &mut socket,
-        SyncMessage::RevisionedPull(fixture.publication_request(AttachDirection::Pull)),
+        SyncMessage::RevisionedPull(fixture.publication_request(AttachDirection::Pull), None),
     )
     .await;
     let response = receive(&mut socket).await;
@@ -984,7 +984,9 @@ async fn ws_pull_serves_one_snapshot_even_if_a_write_commits_during_exchange() {
         values(&staged).await,
         [ofdb_sql::Value::Text("snapshot".into())]
     );
-    let SyncMessage::SnapshotRevision(delivered) = receive(&mut transport.transport.0).await else {
+    let SyncMessage::SnapshotRevision(delivered, Some(_)) =
+        receive(&mut transport.transport.0).await
+    else {
         panic!("expected the delivered snapshot revision");
     };
     assert_eq!(delivered, snapshot);
@@ -1212,7 +1214,7 @@ impl Fixture {
         let mut socket = self.hello().await;
         send(
             &mut socket,
-            SyncMessage::RevisionedPull(self.publication_request(AttachDirection::Pull)),
+            SyncMessage::RevisionedPull(self.publication_request(AttachDirection::Pull), None),
         )
         .await;
         assert!(
@@ -1224,7 +1226,7 @@ impl Fixture {
             .restore(&mut transport, &SessionConfig::default(), vec![], || Ok(()))
             .await
             .expect("restore private snapshot");
-        let SyncMessage::SnapshotRevision(revision) = receive(&mut transport.0).await else {
+        let SyncMessage::SnapshotRevision(revision, _) = receive(&mut transport.0).await else {
             panic!("expected revision for delivered snapshot");
         };
         assert_eq!(revision, revision_of(snapshot).await);
@@ -2091,7 +2093,7 @@ async fn ws_rejects_hello_without_v10_in_supported_protocols() {
     send(
         &mut socket,
         SyncMessage::Hello(Hello {
-            protocol_version: 2,
+            protocol_version: super::SYNC_PROTOCOL_VERSION,
             manifest: Vec::new(),
             store_identity: fixture.identity.clone(),
             supported_protocols: vec![ProtocolId::Other("ofdb-sql-v8".into())],

@@ -1470,7 +1470,7 @@ it.each(["explicit ID", "creation key", "token failure"] as const)(
       expect(id).toBe(mode === "creation key" ? undefined : resourceId);
       const destination = await peer.locate(true);
       if (!destination) throw new Error("Expected a SQL sync destination");
-      await peer.open(destination, "pull", undefined);
+      await peer.open(destination, "pull", undefined, undefined);
       throw new Error("Expected Storage to deny access");
     };
     const database = {

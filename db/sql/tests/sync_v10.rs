@@ -522,14 +522,14 @@ async fn serve_pull_pins_snapshot_across_concurrent_write_and_resets_on_catalog_
     let cfg = SessionConfig::default();
     let (pull_res, recv_res) = timeout(Duration::from_secs(30), async {
         tokio::join!(
-            src.history_session().serve_pull(&mut pull_tx, &cfg),
+            src.history_session().serve_pull(&mut pull_tx, &cfg, None),
             dst.history_session()
                 .exchange(&mut r_raw, &cfg, SyncRole::Initiator, || ready(Ok(()))),
         )
     })
     .await
     .expect("pinned pull finishes");
-    let (_, served_rev) = pull_res.expect("serve_pull ok");
+    let (_, served_rev, _) = pull_res.expect("serve_pull ok");
     recv_res.expect("recv ok");
     assert_eq!(served_rev, pinned_rev);
     assert_eq!(dst.history_revision().await.expect("dst rev"), pinned_rev);

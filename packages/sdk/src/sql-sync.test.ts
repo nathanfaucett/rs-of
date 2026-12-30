@@ -43,8 +43,8 @@ it("uses a write token for first upload after a read-only pull", async () => {
     () => true
   );
 
-  await peer.open("logger-resource", "pull", undefined);
-  await peer.open("logger-resource", "upload", undefined);
+  await peer.open("logger-resource", "pull", undefined, undefined);
+  await peer.open("logger-resource", "upload", undefined, undefined);
 
   expect(tokens.pull).toHaveBeenCalledWith("read");
   expect(tokens.upload).toHaveBeenCalledWith("read write");
@@ -108,7 +108,7 @@ it.each(["online", "visibilitychange"])(
     let offline = false;
     const resource = "resource";
     const run = vi.fn(async (peer: SqlReplicaPeer) => {
-      await peer.open(resource, "pull", undefined);
+      await peer.open(resource, "pull", undefined, undefined);
       if (offline) throw new SyncError("transport", "SQL round failed");
       unsent = false;
       return resource;
@@ -168,7 +168,7 @@ it("records its own publication watermark instead of syncing it back", async () 
   const resource = "resource";
   let remote = "epoch:1";
   const run = vi.fn(async (peer: SqlReplicaPeer) => {
-    const session = await peer.open(resource, "publish", undefined);
+    const session = await peer.open(resource, "publish", undefined, undefined);
     await session.receipt();
     return resource;
   });

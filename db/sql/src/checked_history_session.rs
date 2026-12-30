@@ -225,7 +225,9 @@ impl HistorySession<'_> {
             }
         }
     }
-    /// Serves one SQL v10 history snapshot from a pinned read transaction and returns its revision.
+    /// Serves one SQL v10 history snapshot from a pinned read transaction. Returns its
+    /// revision and watermark. With the watermark of an earlier pull in `since`, only rows
+    /// changed after it are compared, beside those the initiator selects.
     /// The caller must authorize admission and use a transport that checks every read and send.
     /// # Errors
     /// Returns an error for transport, protocol, storage, or native admission failure.
@@ -234,7 +236,8 @@ impl HistorySession<'_> {
         self,
         transport: &mut T,
         config: &SessionConfig,
-    ) -> Result<(SyncResult, HistoryRevision), SyncError<T::Error>>
+        since: Option<&str>,
+    ) -> Result<(SyncResult, HistoryRevision, Option<String>), SyncError<T::Error>>
     where
         T: SyncTransport + platform::MaybeSend,
         T::Error: Display + platform::MaybeSend,
@@ -250,15 +253,29 @@ impl HistorySession<'_> {
                     .read()
                     .await
                     .map_err(|error| SyncError::PreApply(error.to_string()))?;
+                // Read before the snapshot: a commit in between is compared again, never lost.
+                let watermark = self
+                    .database
+                    .change_watermark()
+                    .map_err(|error| SyncError::PreApply(error.to_string()))?;
+                let selection = match since {
+                    Some(since) => self
+                        .database
+                        .changes_since(since)
+                        .await
+                        .map_err(|error| SyncError::PreApply(error.to_string()))?,
+                    None => None,
+                };
                 let tx = engine.kernel().read_transaction().await?;
                 let revision =
                     Box::pin(history::history_revision_in_tx(engine.reconciler(), &tx)).await?;
-                let result =
-                    history::synchronize_pull_pinned(&*engine, &tx, transport, config, None)
-                        .await?;
+                let result = history::synchronize_pull_pinned(
+                    &*engine, &tx, transport, config, selection, None,
+                )
+                .await?;
                 drop(tx);
                 drop(engine);
-                Ok((result, revision))
+                Ok((result, revision, watermark))
             }))
             .await
             .map_err(|error| SyncError::PreApply(error.to_string()))?
@@ -298,6 +315,7 @@ impl HistorySession<'_> {
                     &tx,
                     transport,
                     config,
+                    None,
                     Some(cursor),
                 )
                 .await?;

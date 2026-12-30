@@ -201,7 +201,7 @@ async fn bound_sql_workloads_measure_retained_wire_stage_and_tombstone_costs() {
         tokio::join!(
             source
                 .history_session()
-                .serve_pull(&mut pull_tx, &default_cfg),
+                .serve_pull(&mut pull_tx, &default_cfg, None),
             restored.history_session().exchange(
                 &mut restore_tx,
                 &default_cfg,
@@ -215,7 +215,7 @@ async fn bound_sql_workloads_measure_retained_wire_stage_and_tombstone_costs() {
     })
     .await
     .expect("cold restore completes");
-    let (_, pulled_revision) = pull_res.expect("serve_pull succeeds");
+    let (_, pulled_revision, _) = pull_res.expect("serve_pull succeeds");
     restore_res.expect("restore exchange succeeds");
     assert_eq!(pulled_revision, source_revision);
     assert_eq!(pull_metrics.stage_peak(), 0, "serve_pull does not stage");
@@ -688,7 +688,9 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
     let default_cfg = SessionConfig::default();
     let (p_res, d_res) = timeout(Duration::from_secs(30), async {
         tokio::join!(
-            pull_src.history_session().serve_pull(&mut ptx, &ok_cfg),
+            pull_src
+                .history_session()
+                .serve_pull(&mut ptx, &ok_cfg, None),
             pull_ok_dst.history_session().exchange(
                 &mut dtx,
                 &default_cfg,
@@ -712,7 +714,9 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
         MeasuredTransport::pair(pull_src_dir.path(), pull_dst_dir.path());
     let (err, recv_err) = timeout(Duration::from_secs(30), async {
         tokio::join!(
-            pull_src.history_session().serve_pull(&mut ptx, &tight_cfg),
+            pull_src
+                .history_session()
+                .serve_pull(&mut ptx, &tight_cfg, None),
             pull_tight_dst.history_session().exchange(
                 &mut dtx,
                 &default_cfg,

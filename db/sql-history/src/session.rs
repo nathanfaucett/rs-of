@@ -340,6 +340,7 @@ pub async fn synchronize_pull_with_stage_factory<K, R, T, F>(
     config: &SessionConfig,
     role: SyncRole,
     stage_factory: &F,
+    selection: Option<SyncSelection>,
 ) -> Result<SyncResult, SyncError<T::Error>>
 where
     K: Kernel,
@@ -359,7 +360,7 @@ where
             stage_factory,
             || ready(Ok(())),
             None,
-            None,
+            selection,
             None,
             true,
             None,
@@ -420,6 +421,7 @@ pub async fn synchronize_pull_pinned<K, R, T>(
     pinned_tx: &K::ReadTransaction,
     transport: &mut T,
     config: &SessionConfig,
+    selection: Option<SyncSelection>,
     cursor: Option<&mut RangeCursor>,
 ) -> Result<SyncResult, SyncError<T::Error>>
 where
@@ -440,7 +442,7 @@ where
             &factory,
             || ready(Ok(())),
             None,
-            None,
+            selection,
             cursor,
             true,
             None,
@@ -490,6 +492,7 @@ pub async fn synchronize_pull_delta<K, R, T>(
     engine: &Engine<K, R>,
     transport: &mut T,
     config: &SessionConfig,
+    selection: Option<SyncSelection>,
 ) -> Result<RemoteDelta, SyncError<T::Error>>
 where
     K: Kernel,
@@ -510,7 +513,7 @@ where
             &factory,
             || ready(Ok(())),
             None,
-            None,
+            selection,
             None,
             true,
             Some(&mut delta),
@@ -4563,6 +4566,74 @@ where
         .await
 }
 
+/// Reads the local-only sync frontier saved under `key`. An empty key is the restore tag.
+///
+/// # Errors
+///
+/// Returns an error on storage failure.
+pub async fn sync_frontier_for<K, R>(
+    engine: &Engine<K, R>,
+    key: &[u8],
+) -> Result<Option<Vec<u8>>, EngineError>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+{
+    let key = key.to_vec();
+    engine
+        .read_transaction(|_, transaction| {
+            Box::pin(async move {
+                transaction
+                    .get_bytes(ENGINE_INITIAL_RESTORE_STORAGE, &key)
+                    .await
+            })
+        })
+        .await
+}
+
+/// Saves a local-only sync frontier. It is not part of exported history and wakes nothing.
+///
+/// # Errors
+///
+/// Returns an error on storage or transaction failure.
+pub async fn save_sync_frontier_for<K, R>(
+    engine: &Engine<K, R>,
+    key: &[u8],
+    frontier: Vec<u8>,
+) -> Result<(), EngineError>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+{
+    let mut retries = 7;
+    loop {
+        let (key, frontier) = (key.to_vec(), frontier.clone());
+        let result = engine
+            .mutate_tables_with_commit(
+                &[],
+                move |_, transaction| {
+                    Box::pin(async move {
+                        transaction.set_commit_origin(engine::CommitOrigin::LocalMetadata);
+                        transaction
+                            .ensure_table(ENGINE_INITIAL_RESTORE_STORAGE)
+                            .await?;
+                        transaction
+                            .put_bytes(ENGINE_INITIAL_RESTORE_STORAGE, key, frontier)
+                            .await?;
+                        Ok(((), MutationSummary::default()))
+                    })
+                },
+                |()| Ok(()),
+                engine::WriteTransaction::commit,
+            )
+            .await;
+        if !matches!(result, Err(EngineError::TransactionConflict)) || retries == 0 {
+            return result;
+        }
+        retries -= 1;
+    }
+}
+
 /// Replaces the persisted initial restore tag when it matches `expected`.
 ///
 /// # Errors
@@ -4693,6 +4764,7 @@ pub async fn publish_local_history_for<K, R, S, C, Q>(
     expected: HistoryRevision,
     candidate: HistoryRevision,
     tag: Option<Vec<u8>>,
+    origin: engine::CommitOrigin,
     check: Q,
 ) -> Result<(), SyncError<Infallible>>
 where
@@ -4707,7 +4779,7 @@ where
             engine,
             staged,
             max_bytes,
-            engine::CommitOrigin::RemoteSync,
+            origin,
             Publication::Local {
                 expected,
                 candidate,
@@ -6901,7 +6973,7 @@ mod tests {
                 .await
                 .expect("pinned read tx");
             let (pull_res, recv_res) = futures::join!(
-                synchronize_pull_pinned(&left, &pinned_tx, &mut pull_tx, &cfg, None),
+                synchronize_pull_pinned(&left, &pinned_tx, &mut pull_tx, &cfg, None, None),
                 synchronize(&right, &mut recv_tx, &cfg, SyncRole::Initiator),
             );
             assert!(pull_res.expect("pull pinned").completed);

@@ -12,6 +12,13 @@ export interface HistoryPublication {
 }
 export type AttachTag = 1 | 7 | 9 | 11 | 13 | 15;
 
+/** The optional watermark that follows a revisioned Pull request. */
+export function sinceBytes(since: string | undefined): Uint8Array {
+  return since === undefined
+    ? Uint8Array.of(0)
+    : Uint8Array.from([1, ...vector(new TextEncoder().encode(since))]);
+}
+
 export function publicationBytes(publication: HistoryPublication): Uint8Array {
   for (const revision of [publication.expected, publication.candidate]) {
     if (!(revision instanceof Uint8Array) || revision.length !== 32)
@@ -28,7 +35,7 @@ export const MAX_FRAME_BYTES = 1024 * 1024 + 8;
 export const MAX_SESSION_BYTES = 64n * 1024n * 1024n;
 // Postcard tag for the SQL v10 owner protocol in the Storage sync envelope.
 const SQL_OWNER_PROTOCOL = 0;
-const PROTOCOL_VERSION = 2;
+const PROTOCOL_VERSION = 3;
 // Operation UUID, expected revision, and candidate revision.
 const PUBLICATION_BYTES = 81;
 const directions: SyncDirection[] = ["Push", "Pull", "Bidirectional"];
@@ -75,7 +82,7 @@ export function attach(
   token: string,
   direction: SyncDirection,
   intent: AttachTag,
-  publication?: Uint8Array
+  suffix?: Uint8Array
 ): Uint8Array {
   const tag = directions.indexOf(direction);
   if (tag < 0) throw new Error("Invalid sync direction");
@@ -86,17 +93,11 @@ export function attach(
       identityBytes.length +
       uint(BigInt(tokenBytes.length)).length +
       tokenBytes.length +
-      (publication?.length ?? 0) >
+      (suffix?.length ?? 0) >
     MAX_FRAME_BYTES
   )
     throw new Error("Sync attach exceeds frame limit");
-  return Uint8Array.from([
-    intent,
-    ...identityBytes,
-    ...vector(tokenBytes),
-    tag,
-    ...(publication ?? []),
-  ]);
+  return Uint8Array.from([intent, ...identityBytes, ...vector(tokenBytes), tag, ...(suffix ?? [])]);
 }
 export function owner(payload: Uint8Array): Uint8Array {
   if (payload.length + uint(BigInt(payload.length)).length + 2 > MAX_FRAME_BYTES)
@@ -239,8 +240,12 @@ export function response(payload: Uint8Array) {
     reader.done();
     return { type: "published" as const, watermark };
   }
-  if (tag === 10 && payload.length === 33)
-    return { type: "snapshot" as const, revision: payload.slice(1) };
+  if (tag === 10) {
+    const revision = reader.bytesOf(32);
+    const watermark = reader.optionalString();
+    reader.done();
+    return { type: "snapshot" as const, revision, watermark };
+  }
   if (tag === 12 && payload.length >= 82) {
     const publication = reader.bytesOf(PUBLICATION_BYTES);
     const watermark = reader.optionalString();

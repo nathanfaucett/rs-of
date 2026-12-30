@@ -11,6 +11,7 @@ import {
   response,
   type StoreIdentity,
   type SyncDirection,
+  sinceBytes,
   unframe,
 } from "./protocol.js";
 import {
@@ -87,8 +88,10 @@ export class SyncClient {
   }
 
   /** Pull one pinned snapshot. Read its revision after the SQL owner exchange. */
-  attachRevisionedPull(options: Omit<AttachOptions, "direction">): Promise<RevisionedPullSession> {
-    return this.connect({ ...options, direction: "Pull" }, 9);
+  attachRevisionedPull(
+    options: Omit<AttachOptions, "direction"> & { since?: string | undefined }
+  ): Promise<RevisionedPullSession> {
+    return this.connect({ ...options, direction: "Pull" }, 9, sinceBytes(options.since));
   }
 
   /** Send only a disposable SQL candidate, never a live database. */
@@ -135,7 +138,7 @@ export class SyncClient {
   private connect(
     options: AttachOptions,
     intent: AttachTag,
-    publication?: Uint8Array
+    suffix?: Uint8Array
   ): Promise<ReturnType<typeof createSession>> {
     return new Promise((resolve, reject) => {
       let socket: WebSocket | undefined;
@@ -248,7 +251,7 @@ export class SyncClient {
               options.signal,
               usedBytes,
               intent,
-              publication,
+              suffix,
               requireActive
             )
           );
@@ -293,7 +296,7 @@ export class SyncClient {
         }
         try {
           helloPayload = hello(options.identity);
-          attachPayload = attach(options.identity, token, options.direction, intent, publication);
+          attachPayload = attach(options.identity, token, options.direction, intent, suffix);
         } catch {
           stop(new SyncError("protocol", "Invalid sync store identity or direction"));
           return;

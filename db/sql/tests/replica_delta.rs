@@ -12,8 +12,9 @@ use core::{
 use std::sync::{Arc, Mutex};
 
 use ofdb_sql::{
-    Database, HistoryRecord, HistoryReplicaChannel, HistoryReplicaPeer, ReplicaIntent, Value,
-    history::{HistoryPublication, HistoryRevision, SyncError, SyncTransport},
+    Database, HistoryRecord, HistoryReplicaChannel, HistoryReplicaPeer, ReplicaIntent,
+    ReplicaReceipt, Value,
+    history::{HistoryPublication, HistoryRevision, SessionConfig, SyncError, SyncTransport},
 };
 use tokio::{
     sync::mpsc::{Receiver, Sender, channel},
@@ -47,7 +48,7 @@ impl SyncTransport for Pipe {
     }
 }
 
-type Served = JoinHandle<Result<Option<HistoryRevision>, String>>;
+type Served = JoinHandle<Result<ReplicaReceipt, String>>;
 
 struct Channel(Pipe, Mutex<Option<Served>>);
 
@@ -74,17 +75,19 @@ impl HistoryReplicaChannel for Channel {
         error.to_string()
     }
 
-    async fn receipt(&self) -> Result<Option<HistoryRevision>, String> {
+    async fn receipt(&self) -> Result<ReplicaReceipt, String> {
         let served = self.1.lock().expect("served session").take();
         match served {
             Some(served) => served.await.map_err(|error| error.to_string())?,
-            None => Ok(None),
+            None => Ok(ReplicaReceipt::default()),
         }
     }
 }
 
 struct Peer {
     remote: Database,
+    /// Serves as Storage does, from a native Replica.
+    native: bool,
     wire: Wire,
 }
 
@@ -106,13 +109,39 @@ impl HistoryReplicaPeer for Peer {
         let mut pipe = Pipe(outbound, inbound, Wire::clone(&self.wire));
         let remote = self.remote.clone();
         let publication = match intent {
-            ReplicaIntent::Pull => {
+            ReplicaIntent::Pull { since, .. } if self.native => {
                 let served = spawn_local(async move {
                     remote
                         .history_session()
-                        .serve_replica_snapshot(&mut pipe, || Ok(()), |error| error.to_string())
+                        .serve_pull(&mut pipe, &SessionConfig::default(), since.as_deref())
                         .await
-                        .map(Some)
+                        .map(|(_, revision, watermark)| ReplicaReceipt {
+                            revision: Some(revision),
+                            cursor: watermark,
+                        })
+                        .map_err(|error| format!("{error:?}"))
+                });
+                return Ok(Channel(
+                    Pipe(request, reply, Wire::clone(&self.wire)),
+                    Mutex::new(Some(served)),
+                ));
+            }
+            ReplicaIntent::Pull { agreed, .. } => {
+                let served = spawn_local(async move {
+                    remote
+                        .history_session()
+                        .serve_replica_snapshot(
+                            &mut pipe,
+                            "client",
+                            agreed,
+                            || Ok(()),
+                            |error| error.to_string(),
+                        )
+                        .await
+                        .map(|revision| ReplicaReceipt {
+                            revision: Some(revision),
+                            cursor: None,
+                        })
                         .map_err(|error| format!("{error:?}"))
                 });
                 return Ok(Channel(
@@ -138,6 +167,7 @@ impl HistoryReplicaPeer for Peer {
                 .history_session()
                 .receive_replica(
                     &mut pipe,
+                    "client",
                     publication,
                     RECORDS,
                     || Ok(()),
@@ -145,7 +175,7 @@ impl HistoryReplicaPeer for Peer {
                     |error| error.to_string(),
                 )
                 .await
-                .map(|()| None)
+                .map(|()| ReplicaReceipt::default())
                 .map_err(|error| format!("{error:?}"))
         });
         Ok(Channel(
@@ -192,26 +222,27 @@ async fn copy(database: &Database) -> Database {
 /// Two established replicas that hold `rows` rows of about one KiB each.
 async fn replicas(rows: usize) -> (Database, Peer) {
     let local = Database::in_memory();
-    execute(
-        &local,
-        "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)",
-    )
-    .await;
+    fill(&local, rows).await;
+    let peer = Peer {
+        remote: copy(&local).await,
+        native: false,
+        wire: Wire::default(),
+    };
+    (local, peer)
+}
+
+async fn fill(local: &Database, rows: usize) {
+    execute(local, "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)").await;
     for row in 0..rows {
         let body = (0..32)
             .map(|_| uuid::Uuid::new_v4().simple().to_string())
             .collect::<String>();
         execute(
-            &local,
+            local,
             &format!("INSERT INTO items VALUES ('{row}', '{body}')"),
         )
         .await;
     }
-    let peer = Peer {
-        remote: copy(&local).await,
-        wire: Wire::default(),
-    };
-    (local, peer)
 }
 
 async fn reconcile(local: &Database, peer: &Peer) -> Result<Option<String>, String> {
@@ -265,6 +296,121 @@ async fn an_established_replica_transfers_only_changed_rows() {
 }
 
 #[tokio::test]
+async fn an_established_replica_compares_only_rows_changed_since_its_checkpoint() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, peer) = replicas(2_000).await;
+            reconcile(&local, &peer).await.expect("first round");
+
+            let before = peer.wire.load(Ordering::Relaxed);
+            reconcile(&local, &peer).await.expect("idle round");
+            let idle = peer.wire.load(Ordering::Relaxed) - before;
+            assert!(idle < 600, "idle round moved {idle} bytes");
+
+            execute(&local, "UPDATE items SET body = 'local' WHERE id = '1'").await;
+            execute(
+                &peer.remote,
+                "UPDATE items SET body = 'remote' WHERE id = '2'",
+            )
+            .await;
+            execute(&local, "INSERT INTO items VALUES ('new', 'mine')").await;
+            execute(&peer.remote, "DELETE FROM items WHERE id = '3'").await;
+            let before = peer.wire.load(Ordering::Relaxed);
+            reconcile(&local, &peer).await.expect("changed round");
+            let changed = peer.wire.load(Ordering::Relaxed) - before;
+            // A full compare of 2,000 row digests moves about 100 KiB.
+            assert!(changed < 20_000, "four edits moved {changed} bytes");
+            assert_eq!(
+                local.history_revision().await.expect("local revision"),
+                peer.remote
+                    .history_revision()
+                    .await
+                    .expect("remote revision")
+            );
+        })
+        .await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_native_peer_compares_only_rows_changed_since_its_watermark() {
+    LocalSet::new()
+        .run_until(async {
+            let directory = tempfile::tempdir().expect("directory");
+            let native = Database::open(directory.path().join("native.redb")).expect("native");
+            fill(&native, 2_000).await;
+            let local = copy(&native).await;
+            let peer = Peer {
+                remote: native,
+                native: true,
+                wire: Wire::default(),
+            };
+            reconcile(&local, &peer).await.expect("first round");
+
+            let before = peer.wire.load(Ordering::Relaxed);
+            reconcile(&local, &peer).await.expect("idle round");
+            let idle = peer.wire.load(Ordering::Relaxed) - before;
+            assert!(idle < 600, "idle round moved {idle} bytes");
+
+            execute(
+                &peer.remote,
+                "UPDATE items SET body = 'remote' WHERE id = '2'",
+            )
+            .await;
+            let before = peer.wire.load(Ordering::Relaxed);
+            reconcile(&local, &peer).await.expect("changed round");
+            let changed = peer.wire.load(Ordering::Relaxed) - before;
+            assert!(changed < 20_000, "one edit moved {changed} bytes");
+            assert_eq!(
+                local.history_revision().await.expect("local revision"),
+                peer.remote
+                    .history_revision()
+                    .await
+                    .expect("remote revision")
+            );
+        })
+        .await;
+}
+
+/// A direct peer's rows are new to Storage, so they wake the upload that Storage sync watches.
+#[tokio::test]
+async fn rows_from_a_direct_peer_count_as_local_commits_on_both_sides() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, peer) = replicas(2).await;
+            execute(&local, "UPDATE items SET body = 'local' WHERE id = '0'").await;
+            execute(
+                &peer.remote,
+                "UPDATE items SET body = 'remote' WHERE id = '1'",
+            )
+            .await;
+            let mut near = local.subscribe_local_commits().expect("local commits");
+            let mut far = peer.remote.subscribe_local_commits().expect("peer commits");
+            let _ = (near.pending(), far.pending());
+            let (near_before, far_before) = (near.pending(), far.pending());
+            near.acknowledge(&near_before);
+            far.acknowledge(&far_before);
+
+            local
+                .history_session()
+                .from_direct_peer()
+                .reconcile_replica(
+                    &peer,
+                    "scope".into(),
+                    "user".into(),
+                    Some("destination".into()),
+                    RECORDS,
+                    |_| async { Ok(()) },
+                )
+                .await
+                .expect("reconcile");
+
+            assert!(!near.pending().invalidations().is_empty(), "initiator");
+            assert!(!far.pending().invalidations().is_empty(), "responder");
+        })
+        .await;
+}
+
+#[tokio::test]
 async fn rows_inserted_twice_under_one_identity_are_rejected() {
     LocalSet::new()
         .run_until(async {
@@ -308,6 +454,7 @@ async fn a_first_upload_runs_the_validator() {
             let (local, _) = replicas(1).await;
             let peer = Peer {
                 remote: Database::in_memory(),
+                native: false,
                 wire: Wire::default(),
             };
 

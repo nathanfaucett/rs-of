@@ -1173,7 +1173,7 @@ mod tests {
         let mut transport = StopTransport::default();
         let error = sql
             .history_session()
-            .serve_pull(&mut transport, &SessionConfig::default())
+            .serve_pull(&mut transport, &SessionConfig::default(), None)
             .await
             .expect_err("replacement root must be rejected");
         assert!(
@@ -1187,7 +1187,7 @@ mod tests {
         fs::rename(original, configured).expect("restore original root");
         let _ = sql
             .history_session()
-            .serve_pull(&mut transport, &SessionConfig::default())
+            .serve_pull(&mut transport, &SessionConfig::default(), None)
             .await;
         assert_eq!(transport.0, 1, "restored root permits staging and delivery");
         drop(sql);
