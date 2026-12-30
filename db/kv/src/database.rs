@@ -360,7 +360,9 @@ impl Database {
         let now = current_time_millis();
         match &self.storage {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            Storage::IndexedDb(store) => Ok(retry_read(async || store.read_key(key, now).await).await?),
+            Storage::IndexedDb(store) => {
+                Ok(retry_read(async || store.read_key(key, now).await).await?)
+            }
             #[cfg(feature = "in-memory")]
             Storage::Memory(store) => Box::pin(read_get(store, key, now)).await,
             #[cfg(feature = "redb")]
@@ -520,10 +522,14 @@ impl Database {
         let now = current_time_millis();
         match &self.storage {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            Storage::IndexedDb(store) => Ok(retry_read(async || {
-                store.read_snapshot().await?.scan_prefix(prefix, now).await
-            })
-            .await?),
+            Storage::IndexedDb(store) => {
+                Ok(
+                    retry_read(async || {
+                        store.read_snapshot().await?.scan_prefix(prefix, now).await
+                    })
+                    .await?,
+                )
+            }
             #[cfg(feature = "in-memory")]
             Storage::Memory(store) => Box::pin(read_prefix(store, prefix, now)).await,
             #[cfg(feature = "redb")]
@@ -541,10 +547,9 @@ impl Database {
         let now = current_time_millis();
         match &self.storage {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
-            Storage::IndexedDb(store) => Ok(retry_read(async || {
-                store.read_snapshot().await?.scan_all(now).await
-            })
-            .await?),
+            Storage::IndexedDb(store) => {
+                Ok(retry_read(async || store.read_snapshot().await?.scan_all(now).await).await?)
+            }
             #[cfg(feature = "in-memory")]
             Storage::Memory(store) => Box::pin(read_all(store, now)).await,
             #[cfg(feature = "redb")]
