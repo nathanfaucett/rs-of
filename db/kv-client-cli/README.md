@@ -1,12 +1,12 @@
 # kv-client-cli
 
-`kv-client-cli` is a one-shot KV client. Build with explicit features for the targets you need, for example:
+Use this command to run one KV request. From the repository root with the repository Rust toolchain, run:
 
 ```sh
-cargo install ofdb-kv-client-cli --features remote
-kv-client-cli --endpoint http://127.0.0.1:50051 get name
-kv-client-cli --database ./cache.redb set blob --file payload.bin
+cargo run --locked -p ofdb-kv-client-cli --features in-memory -- --memory scan-all
 ```
+
+The command prints an empty JSON array. The in-memory database ends when the process exits.
 
 Select exactly one of `--database PATH`, `--memory`, `--endpoint URL`, or `--unix-socket PATH`. The binary has no implicit target. `--memory` needs the `in-memory` feature, `--database` needs `redb`, and remote targets need `remote`.
 
@@ -17,3 +17,11 @@ Commands are `get KEY`, `set KEY`, `delete KEY`, `scan START END`, `scan-prefix 
 For TLS, use `--tls-ca PEM` with an HTTPS endpoint. For mutual TLS, also set `--tls-cert PEM` and `--tls-key PEM`; both must be provided together. The KV server enables client-certificate verification with `--tls-client-ca PEM` (or `OFDB_TLS_CLIENT_CA`).
 
 `--timeout SECONDS` is optional and must be a positive integer. Its one budget covers connection and query after a set input file is read. A timeout does not prove that a write was rolled back.
+
+## Development
+
+```sh
+cargo test --locked -p ofdb-kv-client-cli --features remote,redb --test cli local_cli_preserves_tagged_file_values_and_emits_json_scans
+```
+
+The test launches the CLI against disposable data and checks the tagged output.

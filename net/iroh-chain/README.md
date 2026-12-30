@@ -4,10 +4,10 @@ Reusable Iroh endpoint, pairing, allowlist, routing, mesh-message, and byte-stre
 
 A native Node may share one endpoint/router across service contexts. `of` persists Installation/Device trust and supplies protocol-specific authorization. `iroh-chain` does not interpret User, Application, Resource, or Selection policy.
 
-Use Rustdoc and the crate's public integration tests for API details. `packages/net` contains the private browser wrapper.
+Use the repository Rust toolchain and run from the repository root. The mesh test checks byte streams in both directions. See Rustdoc for the public API. `packages/net` contains the private browser wrapper.
 
 ```bash
-cargo test -p iroh-chain --all-targets
+cargo test --locked -p iroh-chain --test mesh direct_stream_exchanges_bytes_both_ways
 pnpm --filter @ofsdk/net run build
 ```
 
