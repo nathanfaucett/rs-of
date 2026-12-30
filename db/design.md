@@ -59,6 +59,8 @@ KV history compares latest Generations and compact head summaries in bounded log
 
 The transport bounds each read before delivering a frame. KV expiry controls read-time visibility. An authorized transport can retain a range checkpoint for reconnect. Both peers verify the referenced prefix against current summaries before they resume beyond it.
 
+The KV value layout and KV sync messages carry no version. Recreate development KV and File System Replicas that an earlier build wrote.
+
 ## Committed selection and peer lifetime
 
 Backend transactions publish invalidations after successful persistence. Redb publishes before releasing writer admission. IndexedDB publishes from the completion observer even if the caller drops the commit future. SQL memory publishes under the successful optimistic-commit state lock. Rollback, failed persistence, conflicts, and net physical no-ops publish nothing. Incoming replication uses the same boundary. KV summary mutations record changes to logical history. KV trees omit recognized raw history records from commit batches, so storage-only compaction stays silent. Derived index bytes are not independent replicated identities.
@@ -88,7 +90,7 @@ Deterministic fixtures count public reconciler/backend operations, not elapsed t
 
 ## Bound SQL and KV cost and capacity
 
-Bound SQL (protocol v9) and KV (protocol v5) sessions run with different limits and staging behavior:
+Bound SQL and KV sessions run with different limits and staging behavior:
 
 - **SQL limits:** `MAX_MESSAGE_BYTES` and `MAX_APPLY_BATCH_BYTES` are 1 MiB (`1,048,576` bytes); `DEFAULT_MAX_SESSION_BYTES` is 64 MiB (`67,108,864` bytes). Dedicated Linux Redb Replicas stage incoming records in unnamed `O_TMPFILE` files beside the Replica; `serve_pull` checks `O_TMPFILE` location requirements via `native_stage_factory` and sends a captured snapshot without creating a stage file. SQL `ReceiveBudget` cumulatively charges `1x` wire frame bytes before decode plus `~2x` decoded payload, metadata, and identity (`~3x` payload for `State`/`Changes`), excludes existing local Replica state, does not refund staged or committed batches, and is separate from engine decompression and process memory.
 - **KV limits:** Owner frames are at most 1 MiB. Native Storage reserves space for stream and metadata framing. The default range has up to 256 summary entries within 1 MiB of discovery data. A data batch has at most 128 keys. Each pending message is subject to a 64 MiB wire and working-data budget. KV bounds the key range and buffers one reconstructed batch at a time. A reconnect compares authoritative state and skips already retained history.
