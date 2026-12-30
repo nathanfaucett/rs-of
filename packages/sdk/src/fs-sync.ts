@@ -330,9 +330,7 @@ export function watchFileSystemSync(
               if (
                 cause instanceof Error &&
                 "kind" in cause &&
-                ["limit-exceeded", "protocol", "validation", "denied"].includes(
-                  String(cause.kind)
-                )
+                ["limit-exceeded", "protocol", "validation", "denied"].includes(String(cause.kind))
               ) {
                 if (changes === changesBefore) parked.add(remote);
                 report({
