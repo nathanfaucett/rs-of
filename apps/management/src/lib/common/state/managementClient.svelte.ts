@@ -1,10 +1,10 @@
 import { Configuration, type ConfigurationParameters, DefaultApi } from "@ofsdk/management-client";
 import { createStorage } from "@ofsdk/svelte-headless";
-import { isTauri } from "@tauri-apps/api/core";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import { env } from "$env/dynamic/public";
+import { isManagementHost } from "$lib/common/util/managementHost";
 import { afterSigninRedirect } from "./afterSigninRedirect.svelte";
 import { ownerAccessToken, usesRemoteApis } from "./idpClient.svelte";
 import { ensureLocalhostBaseUrl } from "./localhostBaseUrl.svelte";
@@ -69,7 +69,7 @@ export function setManagementApiUrl(newManagementApiUrl: string) {
 }
 
 export async function ensureTauriManagementApiUrl(fetchApi: typeof fetch = fetch): Promise<void> {
-  if (isTauri() && !usesRemoteApis())
+  if (isManagementHost() && !usesRemoteApis())
     managementApiUrl.item = `${await ensureLocalhostBaseUrl(fetchApi)}/management`;
 }
 

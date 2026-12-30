@@ -11,7 +11,7 @@
     } from "@ofsdk/storage-client/generated";
     import { Alert, Button, Card, FormField, Select } from "@ofsdk/ui";
 
-    import { invoke, isTauri } from "@tauri-apps/api/core";
+    import { invoke } from "@tauri-apps/api/core";
     import { onMount } from "svelte";
     import { listDevices } from "$lib/common/state/devices.svelte";
     import {
@@ -31,6 +31,7 @@
     import { readNodeDescriptor } from "$lib/common/state/serviceApi";
     import { setupBase } from "$lib/common/state/setupApi";
     import { getStorageApiUrl } from "$lib/common/state/storageApiUrl.svelte";
+    import { isManagementHost } from "$lib/common/util/managementHost";
     import ResourceResidency from "./ResourceResidency.svelte";
 
     let users = $state<
@@ -89,7 +90,7 @@
     }));
 
     async function findLocalStorage() {
-        if (!isTauri()) return;
+        if (!isManagementHost()) return;
         const origin = setupBase(await invoke<string>("get_localhost_server_base_url"));
         const descriptor = await readNodeDescriptor(origin);
         if (
