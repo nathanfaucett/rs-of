@@ -14,10 +14,10 @@ Unify initial attach, reload, steady-state browser sync, direct peer sync, and s
 
 ## Acceptance checks
 
-- [ ] Remove the unvalidated `established` live-exchange bypass in `reconcile_replica`. Enforce `HistoryRecord` primary-key uniqueness, `stable` column immutability, atomic encrypted `envelope` co-write provenance, deterministic `resolve_by` split-envelope resolution, and caller candidate validation incrementally on touched tables and candidate Logical Rows on every sync round (initial, reload, steady-state, and `directReplica`) without cloning or transferring unchanged rows.
-- [ ] Fix `TableScope` and `inspect_history` to validate incoming multi-change and chained row deltas cumulatively in dependency order against base + prior staged changes in the batch, and construct `SyncCandidateView` only for touched tables/rows (removing upfront full-DB exports and $O(M \cdot N)$ per-row full-table re-observations).
+- [x] Remove the unvalidated `established` live-exchange bypass in `reconcile_replica`. Enforce `HistoryRecord` primary-key uniqueness, `stable` column immutability, atomic encrypted `envelope` co-write provenance, deterministic `resolve_by` split-envelope resolution, and caller candidate validation incrementally on touched tables and candidate Logical Rows on every sync round (initial, reload, steady-state, and `directReplica`) without cloning or transferring unchanged rows.
+- [x] Fix `TableScope` and `inspect_history` to validate incoming multi-change and chained row deltas cumulatively in dependency order against base + prior staged changes in the batch, and construct `SyncCandidateView` only for touched tables/rows (removing upfront full-DB exports and $O(M \cdot N)$ per-row full-table re-observations).
 - [x] Support rolling schema upgrades in staged reconciliation: when one Replica's `_ofdb_migrations` ledger (version, description, fingerprint) is an exact prefix subset of the peer's and catalog DDL extends cleanly to the superset schema, fast-forward the older Replica's catalog and deduplicate untouched migration ledger inserts; reject only divergent or conflicting same-version migrations.
-- [ ] Replace whole-database `ComparePublish` and `publish_local` exports/scans with guarded delta publication: verify base and resulting `HistoryRevision`s from persisted row summaries without loading unchanged Automerge documents, and merge and re-index only mutated rows.
+- [x] Replace whole-database `ComparePublish` and `publish_local` exports/scans with guarded delta publication: verify base and resulting `HistoryRevision`s from persisted row summaries without loading unchanged Automerge documents, and merge and re-index only mutated rows.
 - [x] Remove per-frame IndexedDB `PublicationFence` transactions during browser publication. Export outbound deltas from one pinned local snapshot so continuous local user writes during an in-flight `ComparePublish` never abort the upload or livelock sync; converge both the remote publication and concurrent local edits cleanly. Prune `ofdb:local:publish-receipts` under bounded capacity/TTL retention.
 
 ## Scope and evidence
@@ -33,9 +33,15 @@ Unify initial attach, reload, steady-state browser sync, direct peer sync, and s
 - Publication compares persisted summaries and loads, merges and re-indexes only changed rows.
 - Receipts keep the 1024 newest operation IDs. There is no TTL.
 
-### Not met (unchecked above)
+- A round pulls only differing rows and stages them in an overlay over the local database. A first upload and a pristine restore run the record policy and the validator.
+- Changes are inspected cumulatively per row, in dependency order.
+- The browser publishes the catalog and only the rows that differ.
 
-- Check 1: each browser round still pulls and clones the whole remote database, and `stage_history` exports both sides in full. The 64 MiB session limit now applies to established replicas. `receive_replica` runs the caller validator, not the `HistoryRecord` checks. A delta-staged overlay needs a pull that transfers only differing rows with both source states.
-- Check 2: each change is still inspected against the committed base, not against earlier changes in the batch. Chained changes to one row are accepted (`db/sql/tests/scoped_exchange.rs`); no failing case was found.
-- Check 4: the commit side is done. The browser still uploads the full candidate in `ComparePublish` and pins its full local history.
-- Check 5 note: a local edit during publication is rebased at most 4 times, then left for the next round.
+### Limits
+
+- The catalog and migration ledger rows enter every stage and publication, changed or not.
+- A first upload and a pristine restore hold the full history in memory, bounded by the 64 MiB session limit. Every row is new to one side.
+- The validator receives the whole overlay view. It is not told which rows changed. A round with equal revisions stages nothing and does not call it.
+- No test syncs a replica larger than 64 MiB. `replica_delta.rs` asserts transferred bytes on a small replica.
+- Direct replica pull reads one snapshot per discovery page. A concurrent write on the serving side can fail the round.
+- A local edit during publication is rebased at most 4 times, then left for the next round.
