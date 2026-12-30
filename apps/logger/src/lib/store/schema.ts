@@ -269,15 +269,9 @@ function expectInteger(row: Row, column: string, what: string): number {
 // --- whole-database validation used by the synchronization stage ----------
 
 export async function validateLoggerDatabase(database: Database): Promise<void> {
-  const reference = await Database.inMemory();
-  const client = reference.client();
-  try {
-    await client.executeRaw(LOGGER_SCHEMA);
-    const staged = await database.stageHistory(reference, loggerHistoryRecords);
-    staged.close();
-  } finally {
-    client.close();
-    reference.close();
+  // The sync stage enforces `loggerHistoryRecords`. This checks the schema and the values.
+  if (!(await database.matchesSchema(LOGGER_SCHEMA))) {
+    throw new Error("Invalid Logger database schema.");
   }
   const check = database.client();
   try {

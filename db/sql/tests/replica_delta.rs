@@ -273,3 +273,19 @@ async fn rows_inserted_twice_under_one_identity_are_rejected() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn a_pristine_restore_enforces_the_record_policy() {
+    LocalSet::new()
+        .run_until(async {
+            let (_, peer) = replicas(1).await;
+            execute(&peer.remote, "CREATE TABLE unknown (id TEXT PRIMARY KEY)").await;
+            let pristine = Database::in_memory();
+
+            let error = reconcile(&pristine, &peer).await.expect_err("reject");
+
+            assert!(error.contains("record policy"), "{error}");
+            assert!(pristine.client().execute_sql("SELECT * FROM items", None).await.is_err());
+        })
+        .await;
+}

@@ -366,6 +366,7 @@ impl HistorySession<'_> {
             // Nothing local to reconcile: the delta is the whole peer history.
             let units = delta.units.into_values().collect();
             let snapshot = StagedHistory(units).into_memory_database().await?;
+            snapshot.stage_history(&snapshot, records).await?;
             validate(snapshot.clone())
                 .await
                 .map_err(ReplicaError::Peer)?;
