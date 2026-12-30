@@ -439,6 +439,11 @@ async function watchView(name: string, render: (rows: Result[]) => void) {
 
 Call the returned close function when the view ends.
 
+`Database.list()` returns every database name stored on the origin, including those of
+other apps. `Database.delete(name)` removes one database with its synchronization
+state. Close its handles in every tab first, because they stop working. It rejects while
+the outcome of a publication is unknown, because the deletion would lose that write.
+
 - Each database, client, clone, deadline client, and transaction is an owned
   handle. Close each handle in `finally`. `close()` is idempotent.
 - A database can close while its clients remain usable. A client can close while

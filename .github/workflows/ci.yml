@@ -221,6 +221,9 @@ jobs:
       - name: Run package browser suites
         run: SIGNALING_SERVER_BIN=$(pwd)/target/debug/signaling-server pnpm test:browser
 
+      - name: Check that the published apps can share one origin
+        run: pnpm --filter @ofsdk/pages run test:origin
+
       - name: Qualify packed SQL entry points
         run: |
           pnpm --filter @ofsdk/sql run test:package

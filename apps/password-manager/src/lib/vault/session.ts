@@ -1,3 +1,4 @@
+import { app } from "../app";
 import {
   exportIdentityResumeKey,
   IdentityPasswordError,
@@ -49,7 +50,7 @@ export const MINIMUM_MASTER_PASSWORD_LENGTH = 8;
 export const ACCOUNT_PASSWORD_CONFLICT =
   "This account uses a different master password. Change this profile’s master password to match, or use a clean browser profile.";
 
-const profileLock = "password-manager:profile-identity";
+const profileLock = app.name("profile-identity");
 
 export type AccountCredential = (password: CryptoKey, guard: () => void) => Promise<UserIdentity>;
 export type AccountLink = (
@@ -382,9 +383,9 @@ export class VaultSession {
     }
     const request = this.generation;
     const { databaseName } = current.identity;
-    return navigator.locks.request(`password-manager:link:${databaseName}`, async () => {
+    return navigator.locks.request(`${app.name("link")}:${databaseName}`, async () => {
       this.requireGeneration(request);
-      if (accountVault(databaseName)) throw new Error("This vault is already linked.");
+      if (await accountVault(databaseName)) throw new Error("This vault is already linked.");
       const guard = () => this.requireGeneration(request);
       const { account, remoteName, resourceId } = await this.useAccount(
         (password, check) => prepare(password, check, current.identity),
@@ -456,7 +457,7 @@ export class VaultSession {
   private async open(
     opening: Promise<VaultHandle>,
     request: string,
-    beforeActivate?: () => void
+    beforeActivate?: () => Promise<void>
   ): Promise<VaultSessionStatus> {
     const handle = await opening;
     let activated = false;
@@ -465,7 +466,10 @@ export class VaultSession {
       await this.openCommitDatabases();
       this.requireGeneration(request);
       this.requireProfile();
-      beforeActivate?.();
+      if (beforeActivate) {
+        await beforeActivate();
+        this.requireGeneration(request);
+      }
       this.activate(handle);
       activated = true;
     } finally {

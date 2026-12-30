@@ -1,6 +1,13 @@
 // @vitest-environment playwright
 
-import type { ApplicationSyncStatus, FileSystemSyncStatus, Identity } from "@ofsdk/sdk";
+import {
+  type ApplicationSdk,
+  type ApplicationSyncStatus,
+  checkNodeHealth,
+  createBrowserApplicationSdk,
+  type FileSystemSyncStatus,
+  type Identity,
+} from "@ofsdk/sdk";
 import { CommitError, Transaction } from "@ofsdk/sql";
 import { mount, unmount } from "svelte";
 import { expect, it, vi } from "vitest";
@@ -16,8 +23,6 @@ import {
 } from "$lib/store/workspace";
 import { application } from "./application.svelte";
 
-const roomId = "4bf0569dd7a2c8764df73525224b5f319e1845af7d0ffe8dfee5ff91213d3c0c";
-const phrase = "legal winner thank year wave sausage worth useful legal winner thank yellow";
 const testPeerId = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
 const defaultIdentity: Identity = {
   issuer: "https://node.test/idp",
@@ -35,7 +40,6 @@ type MockSession = {
 };
 
 const sdk = vi.hoisted(() => ({
-  roomSelected: false,
   storageBaseUrl: "https://node.test/storage",
   currentSession: { status: "unauthenticated", generation: 0 } as MockSession,
   onCallback: undefined as (() => void) | undefined,
@@ -57,72 +61,49 @@ const sdk = vi.hoisted(() => ({
 
 vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
 vi.mock("$app/navigation", () => ({ goto: vi.fn(async () => {}) }));
-vi.mock("$env/dynamic/public", () => ({ env: {} }));
+vi.mock("$env/dynamic/public", () => ({
+  env: { PUBLIC_SIGNALING_URL: "ws://127.0.0.1:9", PUBLIC_STUN_SERVERS: "none" },
+}));
 
-vi.mock("@ofsdk/sdk", () => {
-  const unexpected = () => {
-    throw new Error("Unexpected direct sync call");
-  };
+// The real SDK runs device sync here. Only sign-in and Storage are replaced.
+vi.mock("@ofsdk/sdk", { spy: true });
+vi.mocked(checkNodeHealth).mockResolvedValue();
+vi.mocked(createBrowserApplicationSdk).mockImplementation(async (options) => {
+  sdk.reportRecords = options.onSyncStatus;
   return {
-    checkSignalingUrl: unexpected,
-    createRoomPhrase: unexpected,
-    deriveRoomId: async () => roomId,
-    normalizeRoomPhrase: (value: string) => value,
-    PeerPairing: unexpected,
-    pairingQuery: unexpected,
-    pairingQueryKey: "pair",
-    parsePairingQuery: unexpected,
-    watchApprovedPeers: unexpected,
-    watchPeerPresence: unexpected,
-    fileSystemPeer: unexpected,
-    startDirectSyncSession: unexpected,
-    watchFileSystemSync: unexpected,
-    NodeSetupRequiredError: class extends Error {},
-    getBrowserPeerStore: async () => {
-      if (!sdk.roomSelected) throw new Error("No peer store configured");
-      return {
-        reloadSettings: async () => ({ roomId, signalingUrl: "wss://signaling.test" }),
-        saveSettings: async () => {},
+    ...sdk,
+    get session() {
+      return sdk.currentSession;
+    },
+    subscribe(listener: (session: MockSession) => void) {
+      sdk.publishSession = (session: MockSession) => {
+        sdk.currentSession = session;
+        listener(session);
       };
     },
-    checkNodeHealth: vi.fn(async () => {}),
-    createBrowserApplicationSdk: async (options: { onSyncStatus: typeof sdk.reportRecords }) => {
-      sdk.reportRecords = options.onSyncStatus;
-      return {
-        ...sdk,
-        get session() {
-          return sdk.currentSession;
-        },
-        subscribe(listener: (session: MockSession) => void) {
-          sdk.publishSession = (session: MockSession) => {
-            sdk.currentSession = session;
-            listener(session);
-          };
-        },
-        async restore() {
-          sdk.publishSession?.({
-            status: "authenticated",
-            generation: 1,
-            identity: defaultIdentity,
-          });
-        },
-        async handleSigninCallback() {
-          sdk.onCallback?.();
-        },
-        async signout() {
-          sdk.publishSession?.({ status: "ended", generation: 4 });
-        },
-      };
+    async restore() {
+      sdk.publishSession?.({
+        status: "authenticated",
+        generation: 1,
+        identity: defaultIdentity,
+      });
     },
-  };
+    async handleSigninCallback() {
+      sdk.onCallback?.();
+    },
+    async signout() {
+      sdk.publishSession?.({ status: "ended", generation: 4 });
+    },
+  } as unknown as ApplicationSdk;
 });
 
 vi.mock("$lib/store/attachments", async (importOriginal) => {
   const actual = await importOriginal<typeof import("$lib/store/attachments")>();
   const { FileSystem } = await import("@ofsdk/file-system");
-  const { attachmentsDir, attachmentsRoot } = await import("$lib/domain/attachment");
+  const { imagesName } = await import("$lib/app");
+  const { attachmentsDir } = await import("$lib/domain/attachment");
   const handles = new Map<string, ReturnType<typeof FileSystem.open>>();
-  const openAttachmentsFileSystem = vi.fn((root = attachmentsRoot) => {
+  const openAttachmentsFileSystem = vi.fn((root = imagesName) => {
     let pending = handles.get(root);
     if (!pending) {
       pending = (async () => {
@@ -137,7 +118,7 @@ vi.mock("$lib/store/attachments", async (importOriginal) => {
   return {
     ...actual,
     openAttachmentsFileSystem,
-    async closeAttachmentsFileSystem(root = attachmentsRoot) {
+    async closeAttachmentsFileSystem(root = imagesName) {
       const pending = handles.get(root);
       if (!pending) return;
       handles.delete(root);
@@ -146,18 +127,18 @@ vi.mock("$lib/store/attachments", async (importOriginal) => {
     async writeAttachmentContent(
       attachment: { path: string },
       bytes: Uint8Array,
-      root = attachmentsRoot
+      root = imagesName
     ) {
       await (await openAttachmentsFileSystem(root)).write(attachment.path, bytes);
     },
-    async readAttachmentContent(path: string, root = attachmentsRoot) {
+    async readAttachmentContent(path: string, root = imagesName) {
       try {
         return await (await openAttachmentsFileSystem(root)).read(path);
       } catch {
         return undefined;
       }
     },
-    async retireAttachmentPath(path: string, root = attachmentsRoot) {
+    async retireAttachmentPath(path: string, root = imagesName) {
       await (await openAttachmentsFileSystem(root)).retireFile(path);
     },
   };
@@ -242,17 +223,16 @@ it("shows cloud attachment progress and ignores retired image callbacks", async 
     if (!retired) throw new Error("Image attachment did not start before the Room claim");
     retired.options.onStatus?.({ status: "syncing" });
     expect(application.syncStatus).toBe("syncing");
-    sdk.roomSelected = true;
-    await application.allowDirect(roomId, phrase);
-    expect(application.syncMode?.kind).toBe("direct");
+    await application.deviceSync.createRoom();
+    await expect.poll(() => application.usesDevices).toBe(true);
     const roomRevision = application.imageRevision;
     retired.options.onStatus?.({ status: "error", error: new Error("Late upload error") });
     retired.options.onSync?.();
     expect(application.syncStatus).toBe("idle");
     expect(application.imageRevision).toBe(roomRevision);
   } finally {
-    if (application.syncMode) await application.resetSyncChain(application.syncMode);
-    sdk.roomSelected = false;
+    const room = await application.deviceSync.room();
+    if (room) await application.deviceSync.leaveRoom(room.revision);
     onChange.mockRestore();
     await application.signout();
   }
@@ -328,7 +308,6 @@ it("isolates logs and images across accounts while keeping local editing and cle
   const namesB = await workspaceNamesForScope(scopeB);
 
   await clearLoggerWorkspaces();
-  sdk.roomSelected = false;
   sdk.attachSqlDatabase.mockClear();
   sdk.attachFileSystem.mockClear();
 
@@ -352,14 +331,14 @@ it("isolates logs and images across accounts while keeping local editing and cle
     expect(application.accountSwitchNotice).toBeNull();
     expect(sdk.attachSqlDatabase).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        creationKey: "logger",
-        database: expect.objectContaining({ storageName: "logger" }),
+        creationKey: "logger.records",
+        database: expect.objectContaining({ storageName: "logger.records" }),
       })
     );
     expect(sdk.attachFileSystem).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        name: "logger-attachments",
-        fileSystem: expect.objectContaining({ storageName: "test-logger-attachments" }),
+        name: "logger.images",
+        fileSystem: expect.objectContaining({ storageName: "test-logger.images" }),
       })
     );
 
@@ -457,13 +436,13 @@ it("isolates logs and images across accounts while keeping local editing and cle
     expect(loggerState.logs).toEqual([]);
     expect(sdk.attachSqlDatabase).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        creationKey: "logger",
+        creationKey: "logger.records",
         database: expect.objectContaining({ storageName: namesB.databaseName }),
       })
     );
     expect(sdk.attachFileSystem).toHaveBeenLastCalledWith(
       expect.objectContaining({
-        name: "logger-attachments",
+        name: "logger.images",
         fileSystem: expect.objectContaining({ storageName: `test-${namesB.fileSystemName}` }),
       })
     );
@@ -499,7 +478,7 @@ it("isolates logs and images across accounts while keeping local editing and cle
     expect((await loggerState.store?.readAttachment(id))?.status).toBe("local");
     expect(await loggerState.store?.getAttachment(photoB1.id)).toBeUndefined();
     expect(await loggerState.store?.getAttachment(photoB2.id)).toBeUndefined();
-    expect(await readAttachmentContent(photoB1.path, "logger-attachments")).toBeUndefined();
+    expect(await readAttachmentContent(photoB1.path, "logger.images")).toBeUndefined();
   } finally {
     sdk.onCallback = undefined;
     await application.signout();
@@ -524,7 +503,6 @@ it("keeps previous workspace committed and avoids sync or room repair errors whe
   };
   const scopeA = accountScopeOf(identityA, sdk.storageBaseUrl);
   await clearLoggerWorkspaces();
-  sdk.roomSelected = false;
   try {
     sdk.onCallback = () =>
       sdk.publishSession?.({
@@ -556,7 +534,6 @@ it("keeps previous workspace committed and avoids sync or room repair errors whe
     expect(loggerState.error).toBe("Disk full");
     expect(application.workspaceReady).toBe(false);
     expect(application.syncError).toBeUndefined();
-    expect(application.roomNeedsRepair).toBe(false);
   } finally {
     sdk.onCallback = undefined;
     await application.signout();
@@ -566,7 +543,6 @@ it("keeps previous workspace committed and avoids sync or room repair errors whe
 
 it("redirects /logs routes to / and updates notice on cross-tab refresh while signed out", async () => {
   const { goto } = await import("$app/navigation");
-  const { loggerRoomLock } = await import("$lib/devices/sync-binding");
   const { loggerState } = await import("$lib/state/logger.svelte");
   const identityA: Identity = {
     issuer: "https://node.test/idp",
@@ -584,8 +560,7 @@ it("redirects /logs routes to / and updates notice on cross-tab refresh while si
   const namesB = await workspaceNamesForScope(scopeB);
   const previousPath = location.pathname;
   await clearLoggerWorkspaces();
-  sdk.roomSelected = false;
-  const channel = new BroadcastChannel(loggerRoomLock);
+  const channel = new BroadcastChannel("logger.workspace");
   try {
     sdk.onCallback = () =>
       sdk.publishSession?.({
@@ -649,7 +624,6 @@ it("discards stale LogController.load results after a workspace switch", async (
 
 it("fails closed without attaching when an authenticated session is missing verified identity", async () => {
   await clearLoggerWorkspaces();
-  sdk.roomSelected = false;
   sdk.attachSqlDatabase.mockClear();
   sdk.attachFileSystem.mockClear();
   try {
@@ -664,7 +638,6 @@ it("fails closed without attaching when an authenticated session is missing veri
     expect(sdk.attachSqlDatabase).not.toHaveBeenCalled();
     expect(sdk.attachFileSystem).not.toHaveBeenCalled();
     expect(application.syncError).toBeUndefined();
-    expect(application.roomNeedsRepair).toBe(false);
   } finally {
     sdk.onCallback = undefined;
     await application.signout();

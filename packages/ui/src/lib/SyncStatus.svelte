@@ -1,7 +1,13 @@
 <script lang="ts" module>
     /** One synchronization channel shared by every application. */
     export type SyncChannelStatus =
-        "idle" | "connecting" | "signaling" | "syncing" | "synced" | "error";
+        | "idle"
+        | "connecting"
+        | "signaling"
+        | "blocked"
+        | "syncing"
+        | "synced"
+        | "error";
 
     export interface SyncStatusProps {
         /** Device-to-device Room exchange status. */
@@ -44,6 +50,8 @@
                 return "Needs attention";
             case "signaling":
                 return "Signaling server unreachable";
+            case "blocked":
+                return "Devices could not connect";
             case "connecting":
                 return "Connecting…";
             case "syncing":
@@ -55,9 +63,9 @@
         }
     }
 
-    /** Both failure states use the same alert icon. */
+    /** All failure states use the same alert icon. */
     const stopped = (status: SyncChannelStatus) =>
-        status === "error" || status === "signaling";
+        status === "error" || status === "signaling" || status === "blocked";
     /** Each channel keeps its own idle icon; transient states share one spinner. */
     const channels = $derived([
         {

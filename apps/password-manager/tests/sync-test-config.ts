@@ -28,6 +28,7 @@ export const nodeConfig = resolve(repositoryRoot, "config/unified/config.yaml");
 
 export const syncAppEnv = {
   PUBLIC_UNIFIED_ORIGIN: nodeOrigin,
+  PUBLIC_STUN_SERVERS: "none",
   PUBLIC_NODE_SETUP_URL: `${managementOrigin}/setup`,
   ...(OF_NATIVE_VAULT === "1"
     ? {}

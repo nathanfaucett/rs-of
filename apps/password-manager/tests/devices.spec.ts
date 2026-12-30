@@ -3,13 +3,17 @@ import { extensionUrl, launchExtension } from "./extension-harness.js";
 import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-flow.js";
 
 const { DEVICES_SIGNAL_PORT = "4182" } = process.env;
+/** The build uses this server as the default, instead of the public one. */
 const server = `ws://127.0.0.1:${DEVICES_SIGNAL_PORT}`;
+const customServer = `ws://localhost:${DEVICES_SIGNAL_PORT}`;
 const confirm = (page: Page) => page.getByRole("button", { name: "Confirm device" });
 const reject = (page: Page) => page.getByRole("button", { name: "Reject device" });
 const empty = (page: Page) => page.getByText("No devices added yet");
 const key = (page: Page) => page.getByLabel("This device’s public key").inputValue();
 
-test("invalid endpoints open advanced settings and block sync", async ({ page }) => {
+test("each connection server can be replaced, and an unreachable one blocks pairing", async ({
+  page,
+}) => {
   const replacement = "https://replacement.test";
   await page.route("**/setup/node", (route) => {
     if (new URL(route.request().url()).origin !== replacement) {
@@ -27,8 +31,8 @@ test("invalid endpoints open advanced settings and block sync", async ({ page })
   const add = page.getByRole("button", { name: "Add a device", exact: true });
   await expect(node).toBeVisible();
   await expect(signIn).toBeDisabled();
-  await expect(signaling).toBeVisible();
-  await expect(add).toBeDisabled();
+  await expect(add).toBeEnabled();
+  await expect(signaling).toBeHidden();
   await expect(page.getByRole("button", { name: "Scan invitation" })).toBeEnabled();
 
   await node.fill("https://example.test/path");
@@ -39,6 +43,11 @@ test("invalid endpoints open advanced settings and block sync", async ({ page })
   await node.fill(replacement);
   await page.getByRole("button", { name: "Save Sync Server URL" }).click();
   await expect(signIn).toBeEnabled();
+  // A configured Node also provides the default signaling server.
+  await expect(page.getByText("The connection server did not answer")).toBeVisible();
+  await expect(add).toBeDisabled();
+  await openOptions(page, "Advanced connection settings");
+  await expect(signaling).toHaveValue("wss://replacement.test/signaling");
   await signaling.fill(server);
   await page.getByRole("button", { name: "Save signaling URL" }).click();
   await expect(add).toBeEnabled();
@@ -63,14 +72,14 @@ async function openOptions(page: Page, name: string) {
 
 async function settings(page: Page) {
   await page.goto("/settings");
-  await saveSignalingUrl(page);
+  await expect(page.getByRole("button", { name: "Add a device", exact: true })).toBeEnabled();
 }
 
-async function saveSignalingUrl(page: Page) {
+async function saveSignalingUrl(page: Page, url: string) {
   await openOptions(page, "Advanced connection settings");
   const input = page.getByLabel("Signaling URL");
   await expect(input).toBeVisible();
-  await input.fill(server);
+  await input.fill(url);
   await page.getByRole("button", { name: "Save signaling URL" }).click();
   await expect(page.getByText("Signaling URL saved")).toBeVisible();
 }
@@ -185,20 +194,33 @@ const devices = test.extend<{ first: Page; second: Page }>({
   },
 });
 
-test("Devices shows connection settings when no server is set and reports invalid URLs in a popup", async ({
-  page,
-}) => {
+test("a custom server survives a reload and resets to the default", async ({ page }) => {
   await page.goto("/settings");
   const devices = page.getByRole("region", { name: "Devices" });
-  const input = devices.locator("form").first().getByLabel("Signaling URL");
-  await expect(input).toBeVisible();
-  await expect(devices.getByRole("button", { name: "Add a device" })).toBeDisabled();
-  await expect(devices.getByRole("button", { name: "Scan invitation" })).toBeEnabled();
+  await openOptions(page, "Advanced connection settings");
+  const input = devices.getByLabel("Signaling URL");
+  const save = devices.getByRole("button", { name: "Save signaling URL" });
+  const reset = devices.getByRole("button", { name: "Use default server" });
+  await expect(input).toHaveValue(server);
+  await expect(reset).toHaveCount(0);
   await input.fill("https://example.com/v1/ws");
-  await devices.getByRole("button", { name: "Save signaling URL" }).click();
+  await save.click();
   const message = /Enter a secure signaling URL/;
   await expect(page.getByRole("alert").filter({ hasText: message })).toBeVisible();
   await expect(devices.getByText(message)).toHaveCount(0);
+
+  await input.fill(customServer);
+  await save.click();
+  await expect(page.getByText("Signaling URL saved")).toBeVisible();
+  await page.reload();
+  await openOptions(page, "Advanced connection settings");
+  await expect(input).toHaveValue(customServer);
+  await reset.click();
+  await expect(input).toHaveValue(server);
+  await page.reload();
+  await openOptions(page, "Advanced connection settings");
+  await expect(input).toHaveValue(server);
+  await expect(reset).toHaveCount(0);
 });
 
 test("the sync code survives reload and a new sync chain replaces it", async ({ page }) => {
@@ -248,6 +270,8 @@ devices("an invitation configures direct sync on a fresh profile", async ({ firs
     }, userAgent);
   }
   await settings(first);
+  // The other device uses the default server and takes this one from the invitation.
+  await saveSignalingUrl(first, customServer);
   const link = await invite(first);
   const code = await first.getByLabel("Sync code").inputValue();
   await request(first, second, link);
@@ -258,7 +282,7 @@ devices("an invitation configures direct sync on a fresh profile", async ({ firs
   await Promise.all([first.reload(), second.reload()]);
   await expect(first.getByText("Android phone", { exact: true })).toBeVisible();
   await expect(second.getByText("Linux desktop", { exact: true })).toBeVisible();
-  await expect(second.getByLabel("Signaling URL")).toHaveValue(server);
+  await expect(second.getByLabel("Signaling URL")).toHaveValue(customServer);
   await expect(second.getByLabel("Sync code")).toHaveValue(code);
 });
 
@@ -333,7 +357,7 @@ devices(
     await second.close();
     await reopened.goto("/settings");
     expect(await key(reopened)).toBe(bKey);
-    await expect(reopened.getByText("Unnamed device", { exact: true })).toBeVisible();
+    await expect(reopened.getByText("Linux desktop", { exact: true })).toBeVisible();
     await reopened.close();
     await first.goto("/settings");
     expect(await key(first)).toBe(aKey);
@@ -345,7 +369,7 @@ devices(
       const transaction = IDBDatabase.prototype.transaction;
       IDBDatabase.prototype.transaction = function (...args: Parameters<typeof transaction>) {
         const tx = transaction.apply(this, args);
-        if (this.name === "ofsdk-peer-store" && tx.mode === "readwrite") {
+        if (this.name === "password-manager.peer" && tx.mode === "readwrite") {
           IDBDatabase.prototype.transaction = transaction;
           queueMicrotask(() => tx.abort());
         }
@@ -421,8 +445,8 @@ devices(
     await expect(confirm(second)).toBeHidden();
     await confirm(first).click();
     await expect(first.getByText("Pairing complete")).toBeVisible();
-    await expect(second.getByText("Unnamed device", { exact: true })).toBeVisible();
-    await expect(first.getByText("Unnamed device", { exact: true })).toBeVisible();
+    await expect(second.getByText("Linux desktop", { exact: true })).toBeVisible();
+    await expect(first.getByText("Linux desktop", { exact: true })).toBeVisible();
   }
 );
 
@@ -449,32 +473,29 @@ devices(
   }
 );
 
-devices(
-  "a lost acknowledgment never lets the joining device approve",
-  async ({ first, second }) => {
-    await first.routeWebSocket(`${server}/v1/ws`, (client) => {
-      const endpoint = client.connectToServer();
-      client.onMessage((message) => {
-        if (JSON.parse(String(message)).payload?.kind !== "accept") endpoint.send(message);
-      });
+devices("a lost acknowledgment approves neither device", async ({ first, second }) => {
+  await first.routeWebSocket(`${server}/v1/ws`, (client) => {
+    const endpoint = client.connectToServer();
+    client.onMessage((message) => {
+      if (JSON.parse(String(message)).payload?.kind !== "accept") endpoint.send(message);
     });
-    await settings(first);
-    await settings(second);
-    const code = await start(first);
-    await useCode(second, code);
-    await request(first, second, await invite(first));
-    await confirm(first).click();
-    await expect(first.getByText("Waiting for the other device to accept")).toBeVisible();
-    await expect(first.getByText("Unnamed device", { exact: true })).toBeVisible();
-    await expect(
-      second.getByText("On your other device, check the device code and select Confirm device.")
-    ).toBeVisible();
-    await expect(confirm(second)).toBeHidden();
-    await first.getByRole("button", { name: "Cancel pairing" }).click();
-    await expect(second.getByText("Pairing incomplete", { exact: false })).toBeVisible();
-    await expect(empty(second)).toBeVisible();
-  }
-);
+  });
+  await settings(first);
+  await settings(second);
+  const code = await start(first);
+  await useCode(second, code);
+  await request(first, second, await invite(first));
+  await confirm(first).click();
+  await expect(first.getByText("Waiting for the other device to accept")).toBeVisible();
+  await expect(empty(first)).toBeVisible();
+  await expect(
+    second.getByText("On your other device, check the device code and select Confirm device.")
+  ).toBeVisible();
+  await expect(confirm(second)).toBeHidden();
+  await first.getByRole("button", { name: "Cancel pairing" }).click();
+  await expect(second.getByText("Pairing incomplete", { exact: false })).toBeVisible();
+  await expect(empty(second)).toBeVisible();
+});
 
 devices(
   "scans a QR code after ignoring unrelated and unsigned introductions",
@@ -562,7 +583,7 @@ devices(
     await expect(empty(second)).toBeVisible();
     await confirm(first).click();
     await expect(first.getByText("Pairing complete")).toBeVisible();
-    await expect(second.getByText("Unnamed device", { exact: true })).toBeVisible();
+    await expect(second.getByText("Linux desktop", { exact: true })).toBeVisible();
   }
 );
 
@@ -690,7 +711,6 @@ test("extension profiles sync a vault directly through a Room", async ({
 
       for (const page of [source, target]) {
         await page.getByRole("link", { name: /^(Settings|Sync and device settings)$/ }).click();
-        await saveSignalingUrl(page);
       }
       await joinRoom(target, await start(source));
       const sourceKey = await key(source);
@@ -737,25 +757,13 @@ devices(
     await setUpMasterPassword(first, "retained vault password");
     await createNamedVault(first, "Retained vault");
     await expect(first.getByRole("button", { name: "New item" })).toBeVisible();
-    // Model a pre-feature profile: retain SQL history but omit the new provenance record.
+    // Model a browser that kept the SQL history but lost the local settings.
     await first.evaluate(
       () =>
         new Promise<void>((resolve, reject) => {
-          const request = indexedDB.open("password-manager-devices", 1);
+          const request = indexedDB.deleteDatabase("ofdb:kv:password-manager.local");
+          request.onsuccess = () => resolve();
           request.onerror = () => reject(request.error);
-          request.onsuccess = () => {
-            const db = request.result;
-            const tx = db.transaction("local", "readwrite");
-            tx.objectStore("local").delete("vaultKnownPristine:password-manager");
-            tx.oncomplete = () => {
-              db.close();
-              resolve();
-            };
-            tx.onabort = () => {
-              db.close();
-              reject(tx.error);
-            };
-          };
         })
     );
     await settings(first);
@@ -763,7 +771,7 @@ devices(
     await openOptions(first, "Use a sync code instead");
     await first.getByRole("button", { name: "Create a new room" }).click();
     await expect(first.getByText(/This vault has unknown sync history/)).toBeVisible();
-    await expect(first.getByRole("button", { name: "Allow direct sync" })).toBeVisible();
+    await expect(first.getByText("Device sync is on.")).toBeHidden();
     await openVault(first, "Retained vault", "retained vault password");
     // Sync sign-in lives in Settings, not on the vault selector.
     await first.goto("/settings");

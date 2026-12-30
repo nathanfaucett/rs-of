@@ -9,6 +9,8 @@ use subtle::ConstantTimeEq;
 
 use signaling_service::RoomLimits;
 
+use crate::clients::Network;
+
 #[allow(
     missing_debug_implementations,
     reason = "Contains the encoded signaling password"
@@ -35,6 +37,8 @@ impl UpgradeCredentials {
 pub struct Config {
     pub credentials: Option<UpgradeCredentials>,
     pub connections: usize,
+    pub connections_per_client: usize,
+    pub trusted_proxies: Vec<Network>,
     pub frame: usize,
     pub room_limits: RoomLimits,
     pub heartbeat: Duration,
@@ -68,6 +72,18 @@ fn credentials() -> Result<Option<UpgradeCredentials>> {
     }
 }
 
+fn trusted_proxies() -> Result<Vec<Network>> {
+    let name = "SIGNAL_TRUSTED_PROXIES";
+    match env::var(name) {
+        Ok(value) => value
+            .split(',')
+            .map(|text| Network::parse(text.trim()).ok_or_else(|| invalid(name)))
+            .collect(),
+        Err(env::VarError::NotPresent) => Ok(Network::loopback()),
+        Err(_) => Err(invalid(name)),
+    }
+}
+
 pub fn bind_address() -> Result<SocketAddr> {
     let host = match env::var("HOST") {
         Ok(value) => value.parse::<IpAddr>().map_err(|_parse| invalid("HOST"))?,
@@ -87,6 +103,8 @@ impl Config {
         Ok(Self {
             credentials: credentials()?,
             connections: limit("SIGNAL_CONNECTIONS", 128, 1024)?,
+            connections_per_client: limit("SIGNAL_CONNECTIONS_PER_CLIENT", 16, 1024)?,
+            trusted_proxies: trusted_proxies()?,
             frame: limit("SIGNAL_FRAME_BYTES", 32_768, 65_536)?,
             room_limits: RoomLimits {
                 rooms: limit("SIGNAL_ROOMS", 64, 1024)?,

@@ -131,7 +131,7 @@ test("Password Manager restores encrypted vault history after a production Node 
       .poll(
         async () => {
           try {
-            resourceId = (await client.findSqlDatabaseByCreationKey("password-manager"))?.id;
+            resourceId = (await client.findSqlDatabaseByCreationKey("password-manager.vault"))?.id;
             return resourceId;
           } catch (cause) {
             if (cause instanceof DatabaseOperationError && cause.status === 503) return;
@@ -229,7 +229,7 @@ test("Password Manager restores encrypted vault history after a production Node 
     const resources = await client.listDatabases();
     expect(
       resources
-        .filter((resource) => resource.name === "password-manager")
+        .filter((resource) => resource.name === "password-manager.vault")
         .map((resource) => resource.id)
     ).toEqual([resourceId]);
 
@@ -425,7 +425,7 @@ test("one owned vault exchanges locked history over both direct sync and Storage
       .poll(
         async () => {
           try {
-            resourceId = (await client.findSqlDatabaseByCreationKey("password-manager"))?.id;
+            resourceId = (await client.findSqlDatabaseByCreationKey("password-manager.vault"))?.id;
             return resourceId;
           } catch (cause) {
             if (cause instanceof DatabaseOperationError && cause.status === 503) return;
@@ -555,7 +555,7 @@ test("one owned vault exchanges locked history over both direct sync and Storage
     await expect(owner.getByRole("button", { name: loginName, exact: true })).toHaveCount(1);
     expect(
       (await client.listDatabases())
-        .filter(({ name }) => name === "password-manager")
+        .filter(({ name }) => name === "password-manager.vault")
         .map(({ id }) => id)
     ).toEqual([resourceId]);
   } finally {
@@ -620,7 +620,7 @@ test("owned vaults require explicit linking and restore under one account unlock
     await expect
       .poll(async () => {
         try {
-          primary = await client.findSqlDatabaseByCreationKey("password-manager");
+          primary = await client.findSqlDatabaseByCreationKey("password-manager.vault");
           return primary?.id;
         } catch (cause) {
           if (cause instanceof DatabaseOperationError && cause.status === 503) return;

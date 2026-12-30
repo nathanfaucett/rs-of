@@ -14,10 +14,12 @@ test("Password Manager opens the selected native Replica without browser access 
   joinedNode,
 }) => {
   const vault = await setUpNativeVault(page, request, syncNode, joinedNode);
-  expect((await (await vault.localLookup("password-manager")).json()).id).toBe(vault.resource.id);
-  expect((await vault.localLookup("password-manager", vault.accessToken)).status()).toBe(401);
+  expect((await (await vault.localLookup("password-manager.vault")).json()).id).toBe(
+    vault.resource.id
+  );
+  expect((await vault.localLookup("password-manager.vault", vault.accessToken)).status()).toBe(401);
   const otherApplication = await vault.exchange("storage:databases", true);
-  expect((await vault.localLookup("password-manager", otherApplication)).status()).toBe(404);
+  expect((await vault.localLookup("password-manager.vault", otherApplication)).status()).toBe(404);
   expect((await vault.localLookup(vault.controlKey)).status()).toBe(404);
   const profile = await openReceivingProfile(browser, vault.username, vault.password);
   try {

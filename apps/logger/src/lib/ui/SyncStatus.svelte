@@ -3,15 +3,14 @@
 	import { application } from "$lib/auth/application.svelte";
 
 	let { compact = false }: { compact?: boolean } = $props();
-	const direct = $derived(application.syncMode?.kind === "direct");
 </script>
 
 <SyncStatus
 	{compact}
-	direct={application.directStatus}
+	direct={application.deviceStatus}
 	cloud={application.syncStatus}
 	cloudError={compact ? application.syncError : undefined}
 	parts={compact ? undefined : application.syncParts}
-	directActive={direct}
-	cloudActive={!direct && application.isAuthenticated}
+	directActive={application.usesDevices}
+	cloudActive={!application.usesDevices && application.isAuthenticated}
 />

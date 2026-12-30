@@ -35,6 +35,7 @@ export interface FileSystemPeerOptions {
   watchRoom?: (listener: () => void) => () => void;
   identity: PeerIdentity;
   approvals: PeerApprovals;
+  stunServers?: readonly string[];
 }
 
 /**
@@ -42,7 +43,7 @@ export interface FileSystemPeerOptions {
  * endpoints must choose the same `store`.
  */
 export function fileSystemPeer(options: FileSystemPeerOptions): FileSystemPeer {
-  const { room, identity, approvals } = options;
+  const { room, identity, approvals, stunServers = [] } = options;
   return {
     peers: () => approvals.list(),
     connect: (peer, scope, signal) => {
@@ -58,6 +59,7 @@ export function fileSystemPeer(options: FileSystemPeerOptions): FileSystemPeer {
         peer,
         scope,
         signal,
+        stunServers,
       });
     },
     watch: (listener) => approvals.watch(listener),

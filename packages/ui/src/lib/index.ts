@@ -22,12 +22,8 @@ export type { DialogProps } from "./Dialog.svelte";
 export { default as Dialog } from "./Dialog.svelte";
 export type { DropdownMenuItem } from "./DropdownMenu.svelte";
 export { default as DropdownMenu } from "./DropdownMenu.svelte";
-export type {
-  DeviceSettingsProps,
-  DeviceSyncMode,
-  DeviceSyncStatus,
-} from "./device-sync";
-export { unifiedSignalingUrl } from "./device-sync";
+export type { DeviceSettingsProps } from "./device-sync";
+export { deviceChannelStatus, unifiedSignalingUrl } from "./device-sync";
 export {
   dialogBackdropVariants,
   dialogContentVariants,

@@ -27,9 +27,9 @@ To add a Device to an existing Installation, use the [Device API](openapi/device
 
 The [signaling server](services/signaling-server/README.md) provides transient Room presence and addressed setup messages over WebSocket. Run it standalone or use the [Unified endpoint](services/unified-server/README.md#peer-signaling). It does not require an Installation. The [signaling client](packages/signaling-client/README.md) does not manage approvals or WebRTC.
 
-The [application SDK](packages/sdk/direct-peer-transport.md) opens a browser transport only after mutual approval. Its direct-sync session manager owns Room join, reconnect, and per-peer attempts; the application supplies the sync scope and receives each opened transport in a callback. Local Chromium QR pairing covers [Password Manager direct vault sync](apps/password-manager/README.md#device-settings) and [Logger direct Log record and image sync](apps/logger/README.md#device-settings). Established SQL, KV, and File System owner workflows have separate coverage. Native, WAN, and signed-in Storage workflows are not qualified by this device test.
+The [application SDK](packages/sdk/direct-peer-transport.md) opens a browser transport only after mutual approval. `syncDevices` owns the Room, approvals, connections, and retries; the application supplies its open stores. See [Build an offline-first app](packages/sdk/offline-app.md). Local Chromium QR pairing covers [Password Manager direct vault sync](apps/password-manager/README.md#device-settings) and [Logger direct Log record and image sync](apps/logger/README.md#device-settings). Established SQL, KV, and File System owner workflows have separate coverage. Native, WAN, and signed-in Storage workflows are not qualified by this device test.
 
-A Room meets only on a signaling server, so the applications report one that does not answer: the suggested URL is empty unless a build names a Unified Node, and a session whose join fails shows that the signaling server is unreachable instead of connecting forever.
+A Room meets only on a signaling server. The applications use the project's server, `wss://of.nathanfaucett.com/signaling`, unless the User saves another one or a build configures a Node. Set `PUBLIC_SIGNALING_URL` to change the default of a build. The Pages workflow reads it from the repository variable of the same name.
 
 ## Local backend
 

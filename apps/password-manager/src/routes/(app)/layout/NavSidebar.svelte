@@ -6,6 +6,7 @@
 	import { goto } from "$app/navigation";
 	import { resolve } from "$app/paths";
 	import { page } from "$app/state";
+	import { app } from "$lib/app";
 	import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 	import SyncStatus from "$lib/vault/components/SyncStatus.svelte";
 
@@ -101,7 +102,7 @@
 	{brand}
 	{footer}
 	{headerActions}
-	collapsedKey="password-manager:sidebar-collapsed"
+	collapsedKey={app.name("sidebar-collapsed")}
 	breakpoint="lg"
 	label="Main navigation"
 	mainClass="min-h-0 min-w-0 flex-1 overflow-auto overscroll-contain p-3 sm:p-5 lg:p-6"

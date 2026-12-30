@@ -14,6 +14,7 @@ const test = base.extend({
         ...process.env,
         HOST: "127.0.0.1",
         PORT: "0",
+        SIGNAL_CONNECTIONS_PER_CLIENT: "64",
         SIGNAL_USERNAME: "owner",
         SIGNAL_PASSWORD: "p@ss:word",
       },

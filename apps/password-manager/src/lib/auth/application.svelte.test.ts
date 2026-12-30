@@ -3,14 +3,13 @@
 import {
   type ApplicationSdk,
   type ApplicationSyncStatus,
-  getBrowserPeerStore,
+  checkNodeHealth,
+  createBrowserApplicationSdk,
   type ResourceMemberRole,
   type Session,
-  startDirectSyncSession,
 } from "@ofsdk/sdk";
 import type { Database } from "@ofsdk/sql";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
-import { releaseVaultSyncMode } from "$lib/devices/vault-binding";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { openUserIdentity, userIdentityDatabaseName } from "$lib/user-identity";
 import { fromBase64, toBase64 } from "$lib/vault/storage/crypto";
@@ -29,10 +28,6 @@ import { listVaults } from "$lib/vault/vault";
 import { clearStorage, getStorageClient, secureNote } from "../../test/utils";
 import { application } from "./application.svelte";
 
-const sdkBoundary = vi.hoisted(() => ({ create: vi.fn() }));
-
-// Mocking only the exports used at runtime: importOriginal deadlocks the
-// browser module runner and the suite never finishes.
 async function unlockTestVault(
   password: string,
   identity: Parameters<typeof vaultStateModule.selectVault>[0]
@@ -41,18 +36,12 @@ async function unlockTestVault(
   await vaultStateModule.selectVault(identity);
 }
 
-vi.mock("@ofsdk/sdk", () => ({
-  checkNodeHealth: vi.fn(async () => {}),
-  createBrowserApplicationSdk: sdkBoundary.create,
-  createRoomPhrase: vi.fn(),
-  deriveRoomId: vi.fn(),
-  getBrowserPeerStore: vi.fn(),
-  startDirectSyncSession: vi.fn(),
-  NodeSetupRequiredError: class NodeSetupRequiredError extends Error {},
-}));
+vi.mock("@ofsdk/sdk", { spy: true });
 vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }));
 vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
-vi.mock("$env/dynamic/public", () => ({ env: {} }));
+vi.mock("$env/dynamic/public", () => ({
+  env: { PUBLIC_SIGNALING_URL: "ws://127.0.0.1:9", PUBLIC_STUN_SERVERS: "none" },
+}));
 
 type AttachOptions = { database: Database; resourceId?: string };
 type StoredGrant = {
@@ -290,12 +279,11 @@ function createFakeSdk(storage: ReturnType<typeof createFakeStorage>) {
 const storage = createFakeStorage();
 const sdk = createFakeSdk(storage);
 let reportSyncStatus: ((status: ApplicationSyncStatus) => void) | undefined;
-sdkBoundary.create.mockImplementation(
-  (options: { onSyncStatus?: (status: ApplicationSyncStatus) => void }) => {
-    reportSyncStatus = options.onSyncStatus;
-    return Promise.resolve(sdk as unknown as ApplicationSdk);
-  }
-);
+vi.mocked(checkNodeHealth).mockResolvedValue(undefined);
+vi.mocked(createBrowserApplicationSdk).mockImplementation(async (options) => {
+  reportSyncStatus = options.onSyncStatus;
+  return sdk as unknown as ApplicationSdk;
+});
 
 function deferred<T>() {
   let resolve!: (value: T) => void;
@@ -314,9 +302,6 @@ afterEach(async () => {
   await vaultStateModule.lockVault();
   vaultStateModule.dispose();
   await clearStorage();
-  for (const key of Object.keys(localStorage)) {
-    if (key.startsWith("password-manager:owned-vault:")) localStorage.removeItem(key);
-  }
   storage.reset();
   sdk.setDetach(async () => {});
   sdk.attachSqlDatabase.mockClear();
@@ -413,7 +398,7 @@ it("waits for sync detach and vault lock before sign-out completes without delet
     if (!active) throw new Error("Expected the vault to be unlocked");
     await active.vault.encryptAndStore(secureNote("Retained local secret"));
     await application.restore();
-    expect(sdkBoundary.create).toHaveBeenCalledOnce();
+    expect(vi.mocked(createBrowserApplicationSdk)).toHaveBeenCalledOnce();
 
     expect(sdk.subscribe).toHaveBeenCalledOnce();
     expect(sdk.restore).toHaveBeenCalledOnce();
@@ -778,6 +763,29 @@ it("refuses to wrap a revoked grant and shows the revoked state", async () => {
     expect(storage.listOwnedResourceGrants.mock.calls.length).toBeGreaterThan(listed)
   );
   expect(storage.wrapResourceGrant).toHaveBeenCalledTimes(1);
+  expect(application.members).toEqual([
+    { subject: MEMBER_SUBJECT, role: "read-write", state: "revoked" },
+  ]);
+});
+
+it("keeps the revoked state when an earlier refresh finishes after the revoke", async () => {
+  await startSharedVault("synthetic-revoke-race-password");
+  await application.inviteMember(MEMBER_SUBJECT);
+  const before = await storage.listOwnedResourceGrants();
+  const listing = Promise.withResolvers<typeof before>();
+  const listed = storage.listOwnedResourceGrants.mock.calls.length;
+  storage.listOwnedResourceGrants.mockImplementationOnce(() => listing.promise);
+  const refresh = application.refreshMembers();
+  await vi.waitFor(() =>
+    expect(storage.listOwnedResourceGrants.mock.calls.length).toBeGreaterThan(listed)
+  );
+
+  const revoke = application.revokeMember(MEMBER_SUBJECT);
+  await vi.waitFor(() => expect(storage.grants()).toEqual([]));
+  listing.resolve(before);
+  await Promise.all([refresh, revoke]);
+  await application.refreshMembers();
+
   expect(application.members).toEqual([
     { subject: MEMBER_SUBJECT, role: "read-write", state: "revoked" },
   ]);
@@ -1201,16 +1209,6 @@ it("claims a re-invited grant for a vault this device already holds", async () =
 });
 
 it("keeps both owned vaults and the identity attached when binding a Room", async () => {
-  const roomId = "a".repeat(64);
-  const stop = vi.fn();
-  vi.mocked(getBrowserPeerStore).mockResolvedValue({
-    settings: { roomId, signalingUrl: "wss://signaling.test/v1/ws" },
-    watchSettings: vi.fn(),
-  } as unknown as Awaited<ReturnType<typeof getBrowserPeerStore>>);
-  vi.mocked(startDirectSyncSession).mockReturnValue({
-    stop,
-    status: { state: "joining" },
-  } as unknown as ReturnType<typeof startDirectSyncSession>);
   const password = "synthetic-room-vault-password";
   await application.restore();
   await vaultStateModule.init();
@@ -1225,15 +1223,19 @@ it("keeps both owned vaults and the identity attached when binding a Room", asyn
   expect(databaseName).not.toEqual(PRIMARY_VAULT_DATABASE_NAME);
   await application.refreshVaultSync();
   await vi.waitFor(() => expect(sdk.attachments).toHaveLength(3));
+  await expect(
+    application.deviceSync.createRoom({ details: PRIMARY_VAULT_DATABASE_NAME })
+  ).rejects.toThrow("The selected vault changed");
+  const room = await application.deviceSync.createRoom({ details: databaseName });
   try {
-    await application.allowDirect(roomId);
-    expect(application.syncMode).toEqual({ kind: "direct", roomId, databaseName });
+    expect(room.details).toEqual({ databaseName });
+    await vi.waitFor(() => expect(application.roomDatabase).toBe(databaseName));
     expect(application.syncStatuses[PRIMARY_VAULT_DATABASE_NAME]).toBeDefined();
     expect(application.syncStatuses[await userIdentityDatabaseName(OWNER_SCOPE)]).toBeDefined();
     if (!databaseName) throw new Error("Expected the active vault database");
     expect(application.syncStatuses[databaseName]).toBeDefined();
     for (const attachment of sdk.attachments) expect(attachment.detach).not.toHaveBeenCalled();
   } finally {
-    await releaseVaultSyncMode();
+    await application.deviceSync.leaveRoom(room.revision);
   }
 });

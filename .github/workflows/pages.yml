@@ -26,9 +26,12 @@ jobs:
     permissions:
       contents: read
       pages: write
+    env:
+      # Replaces the SDK's default signaling server in every published build. Forks can set it.
+      PUBLIC_SIGNALING_URL: ${{ vars.PUBLIC_SIGNALING_URL }}
     defaults:
       run:
-        shell: docker exec -i -e VITE_BASE_PATH -e OF_PAGES_BUILD of-ci bash --noprofile --norc -eo pipefail {0}
+        shell: docker exec -i -e VITE_BASE_PATH -e OF_PAGES_BUILD -e PUBLIC_SIGNALING_URL of-ci bash --noprofile --norc -eo pipefail {0}
     steps:
       - name: Checkout
         uses: actions/checkout@v4

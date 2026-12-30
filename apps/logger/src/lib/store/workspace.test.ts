@@ -1,6 +1,8 @@
 // @vitest-environment playwright
 
+import type { AppJson } from "@ofsdk/sdk";
 import { afterEach, beforeEach, expect, it } from "vitest";
+import { app } from "$lib/app";
 import {
   accountLabelOf,
   accountScopeOf,
@@ -26,32 +28,6 @@ const identityB = {
   application: "https://logger.example",
 };
 
-function writeRawActiveWorkspace(value: unknown): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open("logger-workspaces", 1);
-    request.onupgradeneeded = () => request.result.createObjectStore("local");
-    request.onerror = () => reject(request.error);
-    request.onsuccess = () => {
-      const db = request.result;
-      try {
-        const tx = db.transaction("local", "readwrite");
-        tx.objectStore("local").put(value, "active");
-        tx.oncomplete = () => {
-          db.close();
-          resolve();
-        };
-        tx.onabort = () => {
-          db.close();
-          reject(tx.error ?? new Error("Transaction aborted"));
-        };
-      } catch (cause) {
-        db.close();
-        reject(cause);
-      }
-    };
-  });
-}
-
 beforeEach(async () => {
   await clearLoggerWorkspaces();
 });
@@ -62,12 +38,12 @@ afterEach(async () => {
 
 it("defaults to the unclaimed logger workspace before any account claims it", async () => {
   expect(defaultLoggerWorkspace()).toEqual({
-    databaseName: "logger",
-    fileSystemName: "logger-attachments",
+    databaseName: "logger.records",
+    fileSystemName: "logger.images",
   });
   expect(await readActiveWorkspace()).toEqual({
-    databaseName: "logger",
-    fileSystemName: "logger-attachments",
+    databaseName: "logger.records",
+    fileSystemName: "logger.images",
   });
 });
 
@@ -83,24 +59,24 @@ it("includes storageBaseUrl in account scope", () => {
   expect(scopeOne).not.toBe(scopeTwo);
 });
 
-it("plans workspace activation without writing IDB until commit", async () => {
+it("plans workspace activation without writing until commit", async () => {
   const scopeA = accountScopeOf(identityA, storageBaseUrl);
   const scopeB = accountScopeOf(identityB, storageBaseUrl);
   const namesB = await workspaceNamesForScope(scopeB);
-  expect(namesB.databaseName).toMatch(/^logger-[0-9a-f]{64}$/);
-  expect(namesB.fileSystemName).toMatch(/^logger-attachments-[0-9a-f]{64}$/);
+  expect(namesB.databaseName).toMatch(/^logger\.records\.[0-9a-f]{64}$/);
+  expect(namesB.fileSystemName).toMatch(/^logger\.images\.[0-9a-f]{64}$/);
 
   const claimA = await planAccountWorkspace({ scope: scopeA, label: "alice" });
   expect(claimA).toEqual({
     workspace: {
-      databaseName: "logger",
-      fileSystemName: "logger-attachments",
+      databaseName: "logger.records",
+      fileSystemName: "logger.images",
       account: { scope: scopeA, label: "alice" },
     },
     switched: false,
     changed: true,
   });
-  // Uncommitted plan must leave IDB unclaimed.
+  // Uncommitted plan must leave the workspace unclaimed.
   expect(await readActiveWorkspace()).toEqual(defaultLoggerWorkspace());
 
   await commitAccountWorkspace(claimA.workspace);
@@ -142,8 +118,8 @@ it("plans workspace activation without writing IDB until commit", async () => {
   const returnToA = await planAccountWorkspace({ scope: scopeA, label: "alice-new" });
   expect(returnToA).toEqual({
     workspace: {
-      databaseName: "logger",
-      fileSystemName: "logger-attachments",
+      databaseName: "logger.records",
+      fileSystemName: "logger.images",
       account: { scope: scopeA, label: "alice-new" },
     },
     previousAccount: { scope: scopeB, label: "robert" },
@@ -152,6 +128,23 @@ it("plans workspace activation without writing IDB until commit", async () => {
   });
   await commitAccountWorkspace(returnToA.workspace);
   expect(await readActiveWorkspace()).toEqual(returnToA.workspace);
+});
+
+it("lets only one account claim the default workspace", async () => {
+  const accounts = [identityA, identityB].map((identity) => ({
+    scope: accountScopeOf(identity, storageBaseUrl),
+    label: identity.subject,
+  }));
+  // Both tabs plan before either commits.
+  const plans = await Promise.all(accounts.map(planAccountWorkspace));
+  const results = await Promise.allSettled(
+    plans.map(({ workspace }) => commitAccountWorkspace(workspace))
+  );
+  const failed = results.filter((result) => result.status === "rejected");
+  expect(failed).toHaveLength(1);
+  expect(String(failed[0]?.reason)).toContain("signed in with a different account");
+  const winner = plans[results.findIndex((result) => result.status === "fulfilled")];
+  expect(await readActiveWorkspace()).toEqual(winner?.workspace);
 });
 
 it("prefers userName, userEmail, then subject, strips control/bidi chars, and caps at 120 chars", () => {
@@ -172,31 +165,32 @@ it("prefers userName, userEmail, then subject, strips control/bidi chars, and ca
 });
 
 it.each([
-  { databaseName: "../escape", fileSystemName: "logger-attachments" },
-  { databaseName: "logger", fileSystemName: "logger/attachments" },
-  { databaseName: "-bad", fileSystemName: "logger-attachments" },
-  { databaseName: "logger", fileSystemName: "bad." },
+  { databaseName: "../escape", fileSystemName: "logger.images" },
+  { databaseName: "logger.records", fileSystemName: "logger/attachments" },
+  { databaseName: "-bad", fileSystemName: "logger.images" },
+  { databaseName: "logger.records", fileSystemName: "bad." },
   {
-    databaseName: "logger",
-    fileSystemName: "logger-attachments",
+    databaseName: "logger.records",
+    fileSystemName: "logger.images",
     account: { scope: "not-json", label: "alice" },
   },
   {
-    databaseName: "logger",
-    fileSystemName: "logger-attachments",
+    databaseName: "logger.records",
+    fileSystemName: "logger.images",
     account: { scope: "[]", label: "alice" },
   },
   {
-    databaseName: "logger",
-    fileSystemName: "logger-attachments",
+    databaseName: "logger.records",
+    fileSystemName: "logger.images",
     account: { scope: '[""]', label: "alice" },
   },
   {
-    databaseName: "logger",
-    fileSystemName: "logger-attachments",
+    databaseName: "logger.records",
+    fileSystemName: "logger.images",
     account: { scope: "[123]", label: "alice" },
   },
 ])("rejects invalid persisted workspace records: %j", async (record) => {
-  await writeRawActiveWorkspace(record);
+  const saved: AppJson = JSON.parse(JSON.stringify(record));
+  await app.local.update((settings) => settings.set("workspace:active", saved));
   await expect(readActiveWorkspace()).rejects.toThrow("Could not read Logger workspace");
 });

@@ -97,6 +97,21 @@ impl Server {
             .map(|(socket, _response)| socket)
     }
 
+    async fn forwarded(&self, client: &str) -> Result<Socket, Error> {
+        let mut request = self
+            .1
+            .as_str()
+            .into_client_request()
+            .expect("upgrade request");
+        request
+            .headers_mut()
+            .insert("x-forwarded-for", client.parse().expect("forwarded header"));
+        timeout(WAIT, connect_async(request))
+            .await
+            .expect("upgrade deadline")
+            .map(|(socket, _response)| socket)
+    }
+
     async fn connect(&self) -> Socket {
         self.upgrade(None).await.expect("upgrade")
     }
@@ -303,6 +318,48 @@ async fn rejects_capacity_excess_and_reclaims_empty_rooms() {
     disconnected(&mut a).await;
     let mut b = server.connect().await;
     assert_eq!(join(&mut b, OTHER, json!({})).await["type"], "joined");
+}
+
+#[tokio::test]
+async fn one_client_cannot_use_the_capacity_of_others() {
+    let server = Server::start(&[("SIGNAL_CONNECTIONS_PER_CLIENT", "2")]);
+    let mut a = server.forwarded("203.0.113.9").await.expect("first tab");
+    // A forged entry stays to the left of the address that the proxy added.
+    let mut b = server
+        .forwarded("198.51.100.7, 203.0.113.9")
+        .await
+        .expect("second device behind the same address");
+    assert_eq!(join(&mut a, ROOM, json!({})).await["type"], "joined");
+    assert_eq!(join(&mut b, ROOM, json!({})).await["type"], "joined");
+    for forged in ["203.0.113.9", "192.0.2.44, 203.0.113.9"] {
+        let error = server.forwarded(forged).await.expect_err("client limit");
+        assert!(matches!(error, Error::Http(response) if response.status() == 429));
+    }
+    let mut other = server
+        .forwarded("203.0.113.10")
+        .await
+        .expect("other client");
+    assert_eq!(join(&mut other, OTHER, json!({})).await["type"], "joined");
+    drop(a);
+    timeout(WAIT, async {
+        while server.forwarded("203.0.113.9").await.is_err() {}
+    })
+    .await
+    .expect("released slot");
+}
+
+#[tokio::test]
+async fn an_untrusted_peer_cannot_name_another_client() {
+    let server = Server::start(&[
+        ("SIGNAL_CONNECTIONS_PER_CLIENT", "1"),
+        ("SIGNAL_TRUSTED_PROXIES", "192.0.2.1"),
+    ]);
+    let _open = server.forwarded("203.0.113.9").await.expect("first socket");
+    let error = server
+        .forwarded("203.0.113.10")
+        .await
+        .expect_err("same socket address");
+    assert!(matches!(error, Error::Http(response) if response.status() == 429));
 }
 
 #[tokio::test]

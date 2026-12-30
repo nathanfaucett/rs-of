@@ -7,6 +7,7 @@
 	import { onMount, type Snippet } from "svelte";
 	import { resolve } from "$app/paths";
 	import { page } from "$app/state";
+	import { app } from "$lib/app";
 	import { addEntry } from "$lib/state/add-entry.svelte";
 	import { createLogDialog } from "$lib/state/create-log-dialog.svelte";
 	import { loggerState } from "$lib/state/logger.svelte";
@@ -124,7 +125,7 @@
 	{mobileNav}
 	{brand}
 	bind:collapsed
-	collapsedKey="logger:sidebar-collapsed"
+	collapsedKey={app.name("sidebar-collapsed")}
 	breakpoint="md"
 	mainClass="overscroll-behavior-contain p-3 sm:p-5 lg:p-6"
 >
