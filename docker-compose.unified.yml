@@ -27,9 +27,6 @@ services:
       # If the API URL has a path, strip that prefix at your proxy.
       PUBLIC_BASE_URL: ${PUBLIC_BASE_URL:-https://unified.example.com}
       UI_PUBLIC_URI:
-      # The published port is loopback only, so every request comes from your proxy
-      # through the Docker network. Signaling reads the client address from it.
-      SIGNAL_TRUSTED_PROXIES: 127.0.0.0/8,172.16.0.0/12
     ports:
       - "127.0.0.1:8080:8080"
     volumes:

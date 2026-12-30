@@ -6,7 +6,7 @@
 use std::{
     fs::read_dir,
     io,
-    net::{IpAddr, SocketAddr},
+    net::IpAddr,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -86,12 +86,9 @@ pub async fn serve(
     let mut jobs = JoinSet::new();
     let stop = shutdown.clone();
     jobs.spawn(async move {
-        axum::serve(
-            listener,
-            listening.into_make_service_with_connect_info::<SocketAddr>(),
-        )
-        .with_graceful_shutdown(stop.cancelled_owned())
-        .await
+        axum::serve(listener, listening)
+            .with_graceful_shutdown(stop.cancelled_owned())
+            .await
     });
     let result = async {
         prepare_root(&root)?;

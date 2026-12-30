@@ -11,7 +11,7 @@ Apps use [`syncDevices`](offline-app.md), which owns the parts below. This page 
 
 To replace them for one app, pass `signalingUrl` and `stunServers` to `syncDevices`. An empty `stunServers` list turns STUN off. Devices on one network still connect without it. The reference apps read two build settings: `PUBLIC_SIGNALING_URL`, and `PUBLIC_STUN_SERVERS` with a comma-separated list or `none`. A signaling URL that the User saves comes first, then a configured Node, and then the app default. An invitation carries the inviter's server.
 
-A STUN server sees the network address of a device and the time of its request. It does not see app data, Room IDs, or device keys. A STUN server that does not answer does not stop devices on one network. See [what a signaling operator can see](../../services/signaling-server/README.md#public-service).
+A STUN server sees the network address of a device and the time of its request. It does not see app data, Room IDs, or device keys. A STUN server that does not answer does not stop devices on one network. See [what a signaling operator can see](../../services/signaling-server/README.md).
 
 There is no TURN relay. If both networks refuse direct connections, the devices do not sync. The transport reports this as a `PeerUnreachableError` and the app shows it separately from a signaling server that does not answer. Local work continues, and the SDK tries again.
 

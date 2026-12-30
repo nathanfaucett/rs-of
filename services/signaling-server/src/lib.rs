@@ -1,6 +1,5 @@
 #![forbid(unsafe_code)]
 
-mod clients;
 mod config;
 mod router;
 mod runtime;

@@ -1,4 +1,4 @@
-use std::{io::Result, net::SocketAddr};
+use std::io::Result;
 
 use tokio::net::TcpListener;
 
@@ -13,9 +13,5 @@ pub async fn run() -> Result<()> {
     let router = router()?;
     let listener = TcpListener::bind(bind_address()?).await?;
     println!("listening on {}", listener.local_addr()?);
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
+    axum::serve(listener, router).await
 }

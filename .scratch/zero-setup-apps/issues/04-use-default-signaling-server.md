@@ -16,11 +16,9 @@ A User pairs two devices by scanning a code or opening a link. They never see a 
 
 - Set `wss://of.nathanfaucett.com/signaling` as the default signaling URL in the published web and extension builds. Keep it in one build setting, not in each app's source. Use this order: URL saved by the User, configured Node, project default.
 - Pair with the default immediately. Move the URL and credential fields under advanced settings and add **Use default server**.
-- Prepare the server for public use. Today it limits total connections, Rooms, and messages, but not connections per client, so one client can use all the capacity. Add a per-client limit that works behind the TLS proxy without trusting forged headers.
-- Recommend limits for public use. The defaults allow 128 connections and 64 Rooms.
 - Document the default, how to override it, and what its operator can see.
 
-The maintainer deploys the server update and limits. Pairing by default does not wait for that.
+Non-goal: changing the signaling server. It only lets peers meet in a Room and exchange messages. It does not identify, limit, or judge clients; the peers and each use case decide trust.
 
 Forks and other SDK apps can set their own default. Self-hosting and the Unified Node endpoint stay supported.
 
@@ -29,7 +27,6 @@ Forks and other SDK apps can set their own default. Self-hosting and the Unified
 - [x] On a clean profile, the published build pairs with no URL, account, or credentials.
 - [x] A saved custom URL overrides the default, survives reload, and can be reset.
 - [x] An invitation from a device using a custom server works on a device using the default.
-- [x] One client cannot exhaust all connections or Rooms. Two ordinary clients behind one address still work.
 - [x] When the server is down, connected devices stay connected, new connections retry, and local editing works.
 - [x] CI uses a local signaling server, not the public one.
 
@@ -42,6 +39,4 @@ Forks and other SDK apps can set their own default. Self-hosting and the Unified
 
 ## Comments
 
-Device suites use a local signaling server for the default, the saved custom server, and the invitation override. Server process tests cover the client limit and forged headers.
-
-The maintainer still has to deploy the server update. If the proxy does not connect from loopback, set `SIGNAL_TRUSTED_PROXIES`, or all clients share one limit. The server README lists limits for public use.
+Device suites use a local signaling server for the default, the saved custom server, and the invitation override.

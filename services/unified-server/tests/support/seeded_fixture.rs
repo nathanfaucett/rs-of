@@ -174,12 +174,9 @@ pub async fn serve_seeded(
 ) -> io::Result<()> {
     let listener = TcpListener::bind(config.listen_addr).await?;
     let router = compose_seeded_router(&config).await?;
-    axum::serve(
-        listener,
-        router.into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .with_graceful_shutdown(cancellation.cancelled_owned())
-    .await
+    axum::serve(listener, router)
+        .with_graceful_shutdown(cancellation.cancelled_owned())
+        .await
 }
 
 #[cfg(test)]
