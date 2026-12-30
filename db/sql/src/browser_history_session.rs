@@ -85,30 +85,7 @@ pub enum ReplicaIntent {
         operation: String,
         expected: HistoryRevision,
         candidate: HistoryRevision,
-        fence: PublicationFence,
     },
-}
-
-/// Checks the source's commit revision while issuing a publication frame.
-#[derive(Debug)]
-pub struct PublicationFence {
-    database: Database,
-    commit: u64,
-}
-
-impl PublicationFence {
-    /// Issues one synchronous send if no later local commit has invalidated this publication.
-    /// # Errors
-    /// Returns an error if the revision is unavailable, changed, or the send fails.
-    pub async fn send<T: 'static>(
-        &self,
-        send: impl FnOnce() -> T + 'static,
-    ) -> Result<Option<T>, Error> {
-        let expected = self.commit;
-        self.database
-            .inspect_commit_revision(move |revision| (revision == expected).then(send))
-            .await
-    }
 }
 
 /// An error from replica reconciliation or from its transport or application callback.
@@ -287,14 +264,6 @@ impl HistorySession<'_> {
             let operation = record.2.clone();
             journal.insert(scope.clone(), record);
             previous = Some(save_journal(database, peer, previous, &journal).await?);
-            let commit = database
-                .inspect_commit_revision(|revision| revision)
-                .await?;
-            if database.history_revision().await? != local {
-                return Err(ReplicaError::Protocol(
-                    "Local history changed before publication",
-                ));
-            }
             exchange(
                 &candidate,
                 peer,
@@ -303,10 +272,6 @@ impl HistorySession<'_> {
                     operation,
                     expected: remote,
                     candidate: revision,
-                    fence: PublicationFence {
-                        database: database.clone(),
-                        commit,
-                    },
                 },
             )
             .await?;

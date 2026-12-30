@@ -1160,7 +1160,7 @@ mod browser_history_session;
     target_os = "unknown"
 ))]
 pub use browser_history_session::{
-    HistoryReplicaChannel, HistoryReplicaPeer, PublicationFence, ReplicaError, ReplicaIntent,
+    HistoryReplicaChannel, HistoryReplicaPeer, ReplicaError, ReplicaIntent,
 };
 
 #[cfg(feature = "validated-history")]

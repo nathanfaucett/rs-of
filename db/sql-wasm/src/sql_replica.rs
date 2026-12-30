@@ -1,7 +1,7 @@
 use js_sys::{Function, Object, Promise, Reflect, Uint8Array};
 use ofdb_sql::history::{HistoryRevision, MAX_MESSAGE_BYTES, SyncError, SyncTransport};
 use ofdb_sql::{
-    HistoryReplicaChannel, HistoryReplicaPeer, PublicationFence, ReplicaError, ReplicaIntent,
+    HistoryReplicaChannel, HistoryReplicaPeer, ReplicaError, ReplicaIntent,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -62,7 +62,6 @@ extern "C" {
 
 struct Channel {
     session: Session,
-    send_fence: Option<PublicationFence>,
     failure: Option<JsValue>,
     pull: bool,
 }
@@ -85,19 +84,7 @@ impl SyncTransport for Channel {
 
     async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
         let data = Uint8Array::from(frame.as_slice());
-        let result = if let Some(fence) = &self.send_fence {
-            let session: Session = JsValue::clone(self.session.as_ref()).unchecked_into();
-            fence
-                .send(move || session.send(data))
-                .await
-                .map_err(|error| JsSqlHistoryTransportError::new(error.to_string()))?
-                .unwrap_or_else(|| {
-                    Err(JsError::new("Local history changed before publication").into())
-                })
-        } else {
-            self.session.send(data)
-        };
-        let sent = result.map_err(|cause| self.transport_error(cause))?;
+        let sent = self.session.send(data).map_err(|cause| self.transport_error(cause))?;
         if sent.is_instance_of::<Promise>() {
             JsFuture::from(Promise::from(sent))
                 .await
@@ -165,19 +152,17 @@ impl HistoryReplicaPeer for PeerAdapter<'_> {
     }
 
     async fn open(&self, id: &str, intent: ReplicaIntent) -> Result<Channel, JsValue> {
-        let (intent, publication, fence) = match intent {
-            ReplicaIntent::Sync => ("sync", JsValue::UNDEFINED, None),
-            ReplicaIntent::Pull => ("pull", JsValue::UNDEFINED, None),
-            ReplicaIntent::Upload => ("upload", JsValue::UNDEFINED, None),
+        let (intent, publication) = match intent {
+            ReplicaIntent::Sync => ("sync", JsValue::UNDEFINED),
+            ReplicaIntent::Pull => ("pull", JsValue::UNDEFINED),
+            ReplicaIntent::Upload => ("upload", JsValue::UNDEFINED),
             ReplicaIntent::Publish {
                 operation,
                 expected,
                 candidate,
-                fence,
             } => (
                 "publish",
                 publication_value(&operation, expected, candidate)?,
-                Some(fence),
             ),
         };
         let session = JsFuture::from(self.0.open(id, intent, &publication)?)
@@ -185,7 +170,6 @@ impl HistoryReplicaPeer for PeerAdapter<'_> {
             .unchecked_into();
         Ok(Channel {
             session,
-            send_fence: fence,
             failure: None,
             pull: intent == "pull",
         })
