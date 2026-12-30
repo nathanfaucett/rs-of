@@ -594,13 +594,16 @@ devices(
     // The lock control lives in the navigation sidebar, outside the route navigation.
     await first.getByRole("button", { name: "Lock vault", exact: true }).click();
     await expect(first.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
-    const roomSockets = [observeRooms(first), observeRooms(second)];
+    const firstSockets = observeRooms(first);
     await settings(first);
     await expect(first.getByText(/Direct vault.*Storage sync stays active/)).toBeVisible();
     await settings(second);
     const code = await start(first);
     await useCode(second, code);
-    await request(first, second, await invite(first));
+    // Opening the invitation replaces the joining page. Observe its new document's sockets.
+    const invitation = await invite(first);
+    const roomSockets = [firstSockets, observeRooms(second)];
+    await request(first, second, invitation);
     await confirm(first).click();
     await expect(first.getByText("Pairing complete")).toBeVisible();
     await expect
