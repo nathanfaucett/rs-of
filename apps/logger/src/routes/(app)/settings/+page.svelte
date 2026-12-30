@@ -27,7 +27,13 @@ async function toggleReminders() {
   <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
     <PageHeader title="Settings" description="Manage sync, notifications, and local storage for this browser." />
 
-    <Card><DeviceSettings /></Card>
+    <Card>
+      {#if application.workspaceReady}
+        <DeviceSettings />
+      {:else}
+        <p role="status">Checking the local workspace…</p>
+      {/if}
+    </Card>
     <SyncServerSettings account={application} normalizeOrigin={normalizeNodeOrigin} signedIn={application.isAuthenticated} signInBlocked={application.syncMode?.kind === "direct"}>
       <SyncStatus />
       {#if application.isAuthenticated && application.activeAccountLabel}

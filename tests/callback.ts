@@ -15,6 +15,10 @@ export async function retryFailedCallback(page: Page) {
   await page.goto("/callback?error=access_denied");
   const status = page.getByRole("status");
   await expect(status.filter({ hasText: "Completing sign-in" })).toBeVisible();
+  const skip = page.getByRole("link", { name: /Skip to/ });
+  await expect(skip).toHaveCount(1);
+  await skip.press("Enter");
+  await expect(page.getByRole("main")).toBeFocused();
   initial.resolve();
   const alert = page.getByRole("alert").filter({ hasText: "Could not complete sign-in" });
   await expect(alert).toBeVisible({ timeout: 15000 });

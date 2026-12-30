@@ -6,6 +6,7 @@ import {
   claimVaultSyncMode,
   readVaultSyncMode,
   recordPristineVault,
+  roomDatabase,
   saveDeviceSettings,
 } from "./vault-binding";
 
@@ -101,4 +102,14 @@ it("refuses a Room for a retained database without local provenance", async () =
     /unknown sync history/
   );
   await expect(readVaultSyncMode()).resolves.toBeUndefined();
+});
+
+it("keeps the bound vault ahead of the open vault and distinguishes an empty profile from an ambiguous one", () => {
+  const vaults = [{ databaseName: "work" }, { databaseName: "home" }];
+  expect(roomDatabase("work", "home", vaults, false)).toBe("work");
+  expect(roomDatabase(undefined, "home", vaults, false)).toBe("home");
+  expect(roomDatabase(undefined, undefined, vaults, false)).toBeUndefined();
+  expect(roomDatabase(undefined, undefined, vaults.slice(1), false)).toBe("home");
+  expect(roomDatabase(undefined, undefined, vaults.slice(1), true)).toBe(databaseName);
+  expect(roomDatabase(undefined, undefined, [], false)).toBe(databaseName);
 });

@@ -4,7 +4,10 @@ import {
   userIdentityHistoryRecords,
 } from "$lib/user-identity";
 import { accountVault } from "$lib/vault/storage/account-vaults";
-import { localVaultDatabaseNames } from "$lib/vault/storage/local-databases";
+import {
+  isIdentityDatabaseName,
+  localVaultDatabaseNames,
+} from "$lib/vault/storage/local-databases";
 import {
   LOCAL_IDENTITY_SUBJECT,
   readSharedVaultBinding,
@@ -29,7 +32,7 @@ export async function syncDatabaseNames(): Promise<string[]> {
 }
 
 export async function openSyncDatabase(name: string) {
-  if (name.startsWith("password-manager-user-identity-")) {
+  if (isIdentityDatabaseName(name)) {
     return {
       database: await openIdentityDatabase(name),
       records: userIdentityHistoryRecords,

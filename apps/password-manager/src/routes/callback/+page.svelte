@@ -28,6 +28,4 @@ onMount(() => { void completeSignin(); });
 
 <svelte:head><title>Completing sign in | Password Manager</title></svelte:head>
 
-<div class="flex min-h-screen items-center justify-center bg-background p-6">
-  <SigninCallback {error} {complete} {retry} local={{ href: resolve("/"), label: "Continue with local vaults" }} />
-</div>
+<SigninCallback {error} {complete} {retry} local={{ href: resolve("/"), label: "Continue with local vaults" }} />

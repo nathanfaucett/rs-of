@@ -1,5 +1,16 @@
 import { getBrowserPeerStore, type PeerStoreSettings } from "@ofsdk/sdk";
-import { isVaultDatabaseName } from "$lib/vault/storage/vault-format";
+import { isVaultDatabaseName, PRIMARY_VAULT_DATABASE_NAME } from "$lib/vault/storage/vault-format";
+
+export function roomDatabase(
+  bound: string | undefined,
+  open: string | undefined,
+  available: readonly { databaseName: string }[],
+  extension: boolean
+): string | undefined {
+  if (bound || open) return bound ?? open;
+  if (extension || !available.length) return PRIMARY_VAULT_DATABASE_NAME;
+  return available.length === 1 ? available[0]?.databaseName : undefined;
+}
 
 /** One durable Room binding for a single local vault. Other vaults can still use Storage. */
 export type VaultSyncMode = Readonly<{

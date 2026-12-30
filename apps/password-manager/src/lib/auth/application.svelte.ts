@@ -47,6 +47,7 @@ import {
   claimVaultSyncMode,
   readVaultSyncMode,
   releaseVaultSyncMode,
+  roomDatabase,
   type VaultSyncMode,
 } from "$lib/devices/vault-binding";
 import { listenToWorker, sendRequest } from "$lib/extension/client";
@@ -1124,7 +1125,7 @@ function aggregate(values: Record<string, string>): Status {
 }
 
 async function startNewChain(): Promise<string> {
-  const databaseName = mode?.databaseName ?? (await selectedRoomDatabase());
+  const databaseName = await selectedRoomDatabase();
   const store = await deviceRuntime();
   await releaseVaultSyncMode();
   const phrase = createRoomPhrase();
@@ -1135,11 +1136,13 @@ async function startNewChain(): Promise<string> {
 }
 
 async function selectedRoomDatabase() {
-  const selected = vaultStateModule.vaultData?.vault.databaseName;
-  if (selected || isExtension) return selected ?? PRIMARY_VAULT_DATABASE_NAME;
-  const vaults = (await listVaults()).filter(vaultStateModule.canOpenVault);
-  if (vaults.length > 1) throw new Error("Unlock the vault you want to pair first.");
-  return vaults[0]?.databaseName ?? PRIMARY_VAULT_DATABASE_NAME;
+  const bound = mode?.databaseName;
+  const open = vaultStateModule.vaultData?.vault.databaseName;
+  const vaults =
+    bound || open || isExtension ? [] : (await listVaults()).filter(vaultStateModule.canOpenVault);
+  const name = roomDatabase(bound, open, vaults, isExtension);
+  if (!name) throw new Error("Unlock the vault you want to pair first.");
+  return name;
 }
 
 /** Drops the Room binding and the stored Room, so this browser can create or join one again. */
@@ -1151,8 +1154,14 @@ async function resetSyncChain(): Promise<void> {
   if (isExtension) await refreshVaultSync();
 }
 
-async function allowDirect(roomId: string, createdHere?: true) {
-  await bindRoom(roomId, mode?.databaseName ?? (await selectedRoomDatabase()), createdHere);
+async function allowDirect(roomId: string, createdHere?: true, expectedDatabase?: string) {
+  const database = await selectedRoomDatabase();
+  if (expectedDatabase && expectedDatabase !== database) {
+    throw new Error(
+      "The selected vault changed. Reload Settings and check the vault before pairing."
+    );
+  }
+  await bindRoom(roomId, database, createdHere);
 }
 
 async function bindRoom(roomId: string, databaseName: string, createdHere?: true) {

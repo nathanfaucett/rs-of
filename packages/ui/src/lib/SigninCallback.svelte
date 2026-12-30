@@ -31,6 +31,7 @@ async function tryAgain() {
 }
 </script>
 
+{#snippet feedback()}
 <Page width="narrow">
   <PageHeader title="Sign in" />
   <Card>
@@ -54,3 +55,13 @@ async function tryAgain() {
     </div>
   </Card>
 </Page>
+{/snippet}
+
+{#if local}
+  <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-card focus:p-3">Skip to content</a>
+  <main id="main-content" tabindex="-1" class="flex min-h-screen items-center justify-center bg-background p-6">
+    {@render feedback()}
+  </main>
+{:else}
+  {@render feedback()}
+{/if}
