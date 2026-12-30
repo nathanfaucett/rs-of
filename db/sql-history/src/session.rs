@@ -1,6 +1,6 @@
 use core::{
     array::from_fn, cmp::Ordering, convert::Infallible, fmt::Display, future::ready, mem::take,
-    pin::Pin, slice::from_ref,
+    ops::DerefMut, pin::Pin, slice::from_ref,
 };
 
 use alloc::{
@@ -2933,7 +2933,7 @@ where
                     } => {
                         let mut s = scope_ref.clone();
                         let res = s
-                            .validate_payload(engine, table, *row, state, metadata)
+                            .validate_payload(engine, table, *row, &[state], metadata)
                             .await;
                         (
                             SyncKey::Row {
@@ -2966,7 +2966,9 @@ where
                         ..
                     } => {
                         let mut s = scope_ref.clone();
-                        let res = s.validate_payload(engine, table, *row, payload, &[]).await;
+                        let res = s
+                            .validate_payload(engine, table, *row, &[payload], &[])
+                            .await;
                         (
                             SyncKey::Row {
                                 table: table.clone(),
@@ -3414,7 +3416,7 @@ where
                         } => {
                             let mut s = scope_ref.clone();
                             let res = s
-                                .validate_payload(engine, table, *row, state, metadata)
+                                .validate_payload(engine, table, *row, &[state], metadata)
                                 .await;
                             (
                                 SyncKey::Row {
@@ -3447,7 +3449,9 @@ where
                             ..
                         } => {
                             let mut s = scope_ref.clone();
-                            let res = s.validate_payload(engine, table, *row, payload, &[]).await;
+                            let res = s
+                                .validate_payload(engine, table, *row, &[payload], &[])
+                                .await;
                             (
                                 SyncKey::Row {
                                     table: table.clone(),
@@ -5488,13 +5492,10 @@ where
             }
         }
         for order in 0..4 {
-            for change in &catalog_changes {
-                if catalog_order(&change.table) == order {
-                    scope
-                        .validate_payload(engine, &change.table, change.row, &change.payload, &[])
-                        .await?;
-                }
-            }
+            let changes = catalog_changes
+                .iter()
+                .filter(|change| catalog_order(&change.table) == order);
+            validate_change_chains(engine, &mut *scope, changes).await?;
         }
     }
     let tables = CATALOG_TABLES
@@ -5800,11 +5801,7 @@ where
     R: SyncRowCodec,
 {
     if let Some(scope_ref) = scope {
-        for change in &changes {
-            let mut s = scope_ref.clone();
-            s.validate_payload(engine, &change.table, change.row, &change.payload, &[])
-                .await?;
-        }
+        validate_change_chains(engine, &mut scope_ref.clone(), &changes).await?;
     }
     let count = changes.len();
     let changes = Arc::new(changes);
@@ -5863,6 +5860,31 @@ where
         }
         Err(error) => Err(error),
     }
+}
+
+/// Inspects each row's staged changes as one chain on top of the committed history.
+async fn validate_change_chains<'a, K, R>(
+    engine: &Engine<K, R>,
+    mut scope: impl DerefMut<Target = TableScope<'a>>,
+    changes: impl IntoIterator<Item = &SyncIncrementalChange>,
+) -> Result<(), EngineError>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+{
+    let mut chains = BTreeMap::<(&str, Uuid), Vec<&[u8]>>::new();
+    for change in changes {
+        chains
+            .entry((&change.table, change.row))
+            .or_default()
+            .push(&change.payload);
+    }
+    for ((table, row), chain) in chains {
+        scope
+            .validate_payload(engine, table, row, &chain, &[])
+            .await?;
+    }
+    Ok(())
 }
 
 const fn sync_state_unit_estimate(unit: &SyncStateUnit) -> usize {

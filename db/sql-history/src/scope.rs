@@ -231,7 +231,7 @@ impl<'a> TableScope<'a> {
         R: SyncRowCodec,
     {
         let SyncKey::Row { table, row } = &unit.key;
-        self.validate_payload(engine, table, *row, &unit.state, &unit.metadata)
+        self.validate_payload(engine, table, *row, &[&unit.state], &unit.metadata)
             .await
     }
 
@@ -240,7 +240,7 @@ impl<'a> TableScope<'a> {
         engine: &Engine<K, R>,
         table: &str,
         row: Uuid,
-        payload: &[u8],
+        payloads: &[&[u8]],
         metadata: &[u8],
     ) -> EngineResult<()>
     where
@@ -265,13 +265,23 @@ impl<'a> TableScope<'a> {
                 .collect()
         };
         let table_name = table.to_string();
-        let payload = payload.to_vec();
+        let payloads = payloads
+            .iter()
+            .map(|payload| payload.to_vec())
+            .collect::<Vec<_>>();
         let metadata = metadata.to_vec();
         let (value, schemas, observations) = engine
             .read_transaction(move |codec, tx| {
                 Box::pin(async move {
                     codec
-                        .inspect_history(tx, &table_name, row, &payload, &metadata, &columns)
+                        .inspect_history(
+                            tx,
+                            &table_name,
+                            row,
+                            &payloads.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+                            &metadata,
+                            &columns,
+                        )
                         .await
                 })
             })

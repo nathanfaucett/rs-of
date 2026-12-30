@@ -716,12 +716,13 @@ async fn observe(
                         for unit in units.iter() {
                             let SyncKey::Row { table: name, row } = &unit.key;
                             if name == &table {
+                                let payloads = [unit.state.as_slice()];
                                 conflict_stage(|| {
                                     codec.inspect_history(
                                         tx,
                                         &table,
                                         *row,
-                                        &unit.state,
+                                        &payloads,
                                         &unit.metadata,
                                         &columns,
                                     )

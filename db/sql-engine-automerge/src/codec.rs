@@ -2237,7 +2237,7 @@ impl RowReconciler for AutomergeRowCodec {
         transaction: &T,
         table: &str,
         row: Uuid,
-        payload: &[u8],
+        payloads: &[&[u8]],
         metadata: &[u8],
         columns: &[(String, ValueType, Value, bool)],
     ) -> EngineResult<InspectedHistory> {
@@ -2256,7 +2256,7 @@ impl RowReconciler for AutomergeRowCodec {
             parsed
         };
         let catalog = catalog_table_for_storage(table).is_some();
-        if payload.is_empty() {
+        if payloads.iter().all(|payload| payload.is_empty()) {
             if !parsed_metadata.deleted {
                 return Err(EngineError::custom(
                     "Scoped payload has no inspectable history",
@@ -2309,15 +2309,6 @@ impl RowReconciler for AutomergeRowCodec {
             schema_ids.dedup();
             return Ok((Row::new(values), schema_ids, observations));
         }
-        let incoming_change = Change::from_bytes(payload.to_vec()).ok();
-        if incoming_change.is_none() {
-            let incoming = AutoCommit::load(payload).map_err(EngineError::custom)?;
-            if !incoming.get_missing_deps(&[]).is_empty() {
-                return Err(EngineError::Unsupported(
-                    "Scoped history contains uninspectable queued changes",
-                ));
-            }
-        }
         let mut document = Self::document(transaction, table, &Self::document_id(&row))
             .await?
             .unwrap_or_else(AutoCommit::new);
@@ -2326,13 +2317,25 @@ impl RowReconciler for AutomergeRowCodec {
                 "Existing scoped history contains uninspectable queued changes",
             ));
         }
-        document
-            .load_incremental(payload)
-            .map_err(EngineError::custom)?;
-        let mut changes = document.get_changes(&[]);
-        if let Some(change) = incoming_change {
-            changes.push(change);
+        // A change that stays queued is not part of the document, so it is inspected by itself.
+        let mut queued = Vec::new();
+        for payload in payloads {
+            let incoming_change = Change::from_bytes(payload.to_vec()).ok();
+            if incoming_change.is_none() {
+                let incoming = AutoCommit::load(payload).map_err(EngineError::custom)?;
+                if !incoming.get_missing_deps(&[]).is_empty() {
+                    return Err(EngineError::Unsupported(
+                        "Scoped history contains uninspectable queued changes",
+                    ));
+                }
+            }
+            document
+                .load_incremental(payload)
+                .map_err(EngineError::custom)?;
+            queued.extend(incoming_change);
         }
+        let mut changes = document.get_changes(&[]);
+        changes.append(&mut queued);
         if changes.is_empty() {
             return Err(EngineError::custom(
                 "Scoped payload has no inspectable history",

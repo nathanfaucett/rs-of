@@ -109,6 +109,7 @@ pub trait RowReconciler: RowCodec {
     }
 
     /// Inspects every historical operation, including overwritten/deleted properties.
+    /// `payloads` is one row's staged chain in dependency order, applied on top of the stored history.
     /// Returns the merged row, schema references, and every historical column value
     /// (including layout defaults, overwritten/deleted and losing-conflict values).
     /// Codecs without complete-history validation must reject scoped sessions.
@@ -117,11 +118,11 @@ pub trait RowReconciler: RowCodec {
         transaction: &T,
         table: &str,
         row: Uuid,
-        payload: &[u8],
+        payloads: &[&[u8]],
         metadata: &[u8],
         columns: &[(String, ValueType, Value, bool)],
     ) -> impl Future<Output = EngineResult<InspectedHistory>> + MaybeSend {
-        let _ = (transaction, table, row, payload, metadata, columns);
+        let _ = (transaction, table, row, payloads, metadata, columns);
         async {
             Err(crate::EngineError::Unsupported(
                 "Codec cannot inspect full scoped history",
