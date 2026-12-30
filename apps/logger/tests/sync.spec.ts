@@ -1374,12 +1374,16 @@ test("signed-in File System selects incremental revisions and recovers interrupt
       (url) => url.pathname.endsWith("/sync") && url.searchParams.get("path") === "in-flight.jpg",
       (route) => {
         const server = route.connectToServer();
+        let held = false;
         route.onMessage(async (message) => {
+          // Frames after the held one must not overtake it.
+          if (held) return;
           if (interrupted || Buffer.byteLength(message) < 1024) {
             server.send(message);
             return;
           }
           interrupted = true;
+          held = true;
           try {
             await page.evaluate(async () => {
               await window.fs.write("in-flight.jpg", Uint8Array.of(6, 7));
