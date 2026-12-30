@@ -242,9 +242,12 @@ impl SqlDatabase {
         &self,
         transport: &mut crate::sync::JsSqlSyncTransport,
         tuple: Option<String>,
+        policy: String,
         active: &Function,
         validate: &Function,
     ) -> Result<(), JsValue> {
+        let policy = crate::sql::HistoryPolicy::parse(&policy)?;
+        let columns = policy.columns();
         self.database()
             .history_session()
             .receive_replica(
@@ -253,6 +256,7 @@ impl SqlDatabase {
                     .map(|json| serde_json::from_str(&json))
                     .transpose()
                     .map_err(encoding_error)?,
+                &policy.records(&columns),
                 || check_direct(active),
                 |stage| async move { validate_stage(validate, &stage).await },
                 exchange_error,

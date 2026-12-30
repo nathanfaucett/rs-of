@@ -1,14 +1,19 @@
 use core::convert::Infallible;
 use std::collections::BTreeMap;
 
-use history::{HistoryRevision, SessionConfig, SyncError, SyncRole, SyncTransport};
+use engine::Kernel;
+use history::{
+    HistoryRevision, RemoteDelta, SessionConfig, SyncError, SyncKey, SyncRole, SyncStateUnit,
+    SyncTransport,
+};
+use platform::{MaybeSend, MaybeSync};
 
-use super::{Database, HistoryRecord, HistorySession};
+use super::{Database, DatabaseBackend, HistoryRecord, HistorySession, StagedHistory};
 use crate::{Error, Uuid};
 
 /// Transport operations for an authorized browser SQL replica.
 #[allow(async_fn_in_trait, reason = "browser adapters are local to one worker")]
-pub trait HistoryReplicaPeer {
+pub trait HistoryReplicaPeer: MaybeSync {
     type Error;
     type Channel: HistoryReplicaChannel<PeerError = Self::Error>;
 
@@ -27,33 +32,56 @@ pub trait HistoryReplicaPeer {
 
 /// An admitted connection with a separate acknowledgment from the peer.
 #[allow(async_fn_in_trait, reason = "browser adapters are local to one worker")]
-pub trait HistoryReplicaChannel: SyncTransport<Error: core::fmt::Display> {
+pub trait HistoryReplicaChannel:
+    SyncTransport<Error: core::fmt::Display + MaybeSend> + MaybeSend
+{
     type PeerError;
 
     /// Supplies a detached failure check for staged applies during the exchange.
-    fn failure_probe(&self) -> impl Fn() -> Option<Self::PeerError> + use<Self>;
+    fn failure_probe(&self) -> impl Fn() -> Option<Self::PeerError> + MaybeSend + use<Self>;
     fn exchange_error(&mut self, error: SyncError<Self::Error>) -> Self::PeerError;
     /// Waits for the intent's acknowledgment. Pull returns its snapshot revision.
     /// For compare the adapter verifies the exact publication tuple.
     async fn receipt(&self) -> Result<Option<HistoryRevision>, Self::PeerError>;
 }
 
-async fn exchange<P: HistoryReplicaPeer>(
-    database: &Database,
+async fn open<P: HistoryReplicaPeer>(
     peer: &P,
     id: &str,
     intent: ReplicaIntent,
-) -> Result<Option<HistoryRevision>, ReplicaError<P::Error>> {
+) -> Result<P::Channel, ReplicaError<P::Error>> {
     check(peer)?;
-    let mut transport = peer.open(id, intent).await.map_err(ReplicaError::Peer)?;
+    peer.open(id, intent).await.map_err(ReplicaError::Peer)
+}
+
+async fn acknowledge<P: HistoryReplicaPeer>(
+    peer: &P,
+    transport: &P::Channel,
+) -> Result<Option<HistoryRevision>, ReplicaError<P::Error>> {
+    let receipt = transport.receipt().await.map_err(ReplicaError::Peer)?;
+    check(peer)?;
+    if let Some(error) = transport.failure_probe()() {
+        return Err(ReplicaError::Peer(error));
+    }
+    Ok(receipt)
+}
+
+/// Sends `stage` as an upload or a compare publication.
+async fn send_stage<P: HistoryReplicaPeer>(
+    stage: &Database,
+    peer: &P,
+    id: &str,
+    intent: ReplicaIntent,
+) -> Result<(), ReplicaError<P::Error>> {
+    let mut transport = open(peer, id, intent).await?;
     let failure = transport.failure_probe();
-    let result = database
+    let result = stage
         .history_session()
         .exchange(
             &mut transport,
             &SessionConfig::default(),
             SyncRole::Initiator,
-            || {
+            move || {
                 core::future::ready(activity(peer).and_then(|()| {
                     if failure().is_some() {
                         Err("SQL replica transport failed".into())
@@ -67,12 +95,83 @@ async fn exchange<P: HistoryReplicaPeer>(
     if let Err(error) = result {
         return Err(ReplicaError::Peer(transport.exchange_error(error)));
     }
-    let receipt = transport.receipt().await.map_err(ReplicaError::Peer)?;
-    check(peer)?;
-    if let Some(error) = failure() {
-        return Err(ReplicaError::Peer(error));
+    acknowledge(peer, &transport).await?;
+    Ok(())
+}
+
+/// Pulls the rows that differ from the peer, and the revision of the snapshot it served.
+async fn pull<P: HistoryReplicaPeer>(
+    database: &Database,
+    peer: &P,
+    id: &str,
+) -> Result<(RemoteDelta, HistoryRevision), ReplicaError<P::Error>> {
+    let mut transport = open(peer, id, ReplicaIntent::Pull).await?;
+    let delta = match database.pull_delta(&mut transport).await {
+        Ok(delta) => delta,
+        Err(error) => return Err(ReplicaError::Peer(transport.exchange_error(error))),
+    };
+    let pinned = acknowledge(peer, &transport)
+        .await?
+        .ok_or(ReplicaError::Protocol("Missing SQL snapshot revision"))?;
+    Ok((delta, pinned))
+}
+
+/// A reconciled and validated delta over the local database.
+struct Candidate {
+    /// The local database with the delta applied.
+    view: Database,
+    revision: HistoryRevision,
+    /// The reconciled state of every touched row, plus the catalog and migration ledger.
+    units: Vec<SyncStateUnit>,
+}
+
+impl Candidate {
+    async fn new<P, V, F>(
+        database: &Database,
+        delta: &RemoteDelta,
+        records: &[HistoryRecord<'_>],
+        validate: &V,
+    ) -> Result<Self, ReplicaError<P::Error>>
+    where
+        P: HistoryReplicaPeer,
+        V: Fn(Database) -> F,
+        F: Future<Output = Result<(), P::Error>>,
+    {
+        let staged = database.stage_delta(delta, records).await?;
+        let units = staged.units().to_vec();
+        let view = database.candidate(staged).await?;
+        let revision = view.history_revision().await?;
+        validate(view.clone()).await.map_err(ReplicaError::Peer)?;
+        if view.history_revision().await? != revision {
+            return Err(ReplicaError::Protocol(
+                "Validation changed the staged SQL candidate",
+            ));
+        }
+        Ok(Self {
+            view,
+            revision,
+            units,
+        })
     }
-    Ok(receipt)
+
+    /// The rows the peer does not already hold, with the catalog that describes them.
+    async fn upload(&self, delta: &RemoteDelta) -> Result<Database, Error> {
+        let units = self
+            .units
+            .iter()
+            .filter(|unit| {
+                let SyncKey::Row { table, .. } = &unit.key;
+                engine::catalog_table_for_storage(table).is_some()
+                    || delta.absent.contains(&unit.key)
+                    || delta
+                        .units
+                        .get(&unit.key)
+                        .is_some_and(|remote| remote.digest != unit.digest)
+            })
+            .cloned()
+            .collect();
+        StagedHistory(units).into_memory_database().await
+    }
 }
 
 /// The exchange and acknowledgment requested from the transport adapter.
@@ -146,11 +245,10 @@ const PUBLICATION_REBASES: usize = 4;
 async fn rebase_publication<P, V, F>(
     database: &Database,
     peer: &P,
-    mut candidate: Database,
+    mut candidate: Candidate,
     mut expected: HistoryRevision,
-    mut revision: HistoryRevision,
     records: &[HistoryRecord<'_>],
-    validate: V,
+    validate: &V,
 ) -> Result<(), ReplicaError<P::Error>>
 where
     P: HistoryReplicaPeer,
@@ -160,7 +258,9 @@ where
     for _ in 0..=PUBLICATION_REBASES {
         match database
             .history_session()
-            .publish_local(&candidate, expected, revision, None, || activity(peer))
+            .publish_local(&candidate.view, expected, candidate.revision, None, || {
+                activity(peer)
+            })
             .await
         {
             Ok(()) => break,
@@ -172,15 +272,15 @@ where
         }
         // Read the revision first, so a write during staging is detected again.
         expected = database.history_revision().await?;
-        candidate = database
-            .stage_history(&candidate, records)
-            .await?
-            .into_memory_database()
-            .await?;
-        revision = candidate.history_revision().await?;
-        validate(candidate.clone())
-            .await
-            .map_err(ReplicaError::Peer)?;
+        let delta = RemoteDelta {
+            units: candidate
+                .units
+                .into_iter()
+                .map(|unit| (unit.key.clone(), unit))
+                .collect(),
+            ..RemoteDelta::default()
+        };
+        candidate = Candidate::new::<P, V, F>(database, &delta, records, validate).await?;
     }
     Ok(())
 }
@@ -247,83 +347,80 @@ impl HistorySession<'_> {
             previous = Some(save_journal(database, peer, previous, &journal).await?);
         }
 
-        let snapshot = Database::in_memory();
-        let local = if pristine {
-            history::history_revision(&[])
-        } else {
-            database.history_revision().await?
-        };
-        let pinned = exchange(&snapshot, peer, &id, ReplicaIntent::Pull).await?;
-        let pinned = pinned.ok_or(ReplicaError::Protocol("Missing SQL snapshot revision"))?;
-        if snapshot.initial_restore_is_eligible().await? {
-            if snapshot.history_revision().await? != pinned {
-                return Err(ReplicaError::Protocol(
-                    "SQL snapshot did not match its pinned revision",
-                ));
-            }
+        let (delta, pinned) = pull(database, peer, &id).await?;
+        let revisions = database.delta_revisions(&delta).await?;
+        if revisions.remote != pinned {
+            return Err(ReplicaError::Protocol(
+                "SQL snapshot did not match its pinned revision",
+            ));
+        }
+        if pinned == history::history_revision(&[]) {
             if pristine {
                 return Ok(None);
             }
             let upload = database.pin_history().await?.into_memory_database().await?;
-            exchange(&upload, peer, &id, ReplicaIntent::Upload).await?;
+            send_stage(&upload, peer, &id, ReplicaIntent::Upload).await?;
             return Ok(Some(id));
         }
-        validate(snapshot.clone())
-            .await
-            .map_err(ReplicaError::Peer)?;
-        let remote = snapshot.history_revision().await?;
-        if remote != pinned {
-            return Err(ReplicaError::Protocol(
-                "SQL snapshot validation changed the pinned revision",
-            ));
-        }
-        if local == remote {
-            return Ok(Some(id));
-        }
-        let (candidate, revision) = if pristine {
-            (snapshot, remote)
-        } else {
-            let staged = database
-                .stage_history(&snapshot, records)
-                .await?
-                .into_memory_database()
-                .await?;
-            let revision = staged.history_revision().await?;
-            validate(staged.clone()).await.map_err(ReplicaError::Peer)?;
-            if staged.history_revision().await? != revision {
+        if pristine {
+            // Nothing local to reconcile: the delta is the whole peer history.
+            let units = delta.units.into_values().collect();
+            let snapshot = StagedHistory(units).into_memory_database().await?;
+            validate(snapshot.clone())
+                .await
+                .map_err(ReplicaError::Peer)?;
+            if snapshot.history_revision().await? != pinned {
                 return Err(ReplicaError::Protocol(
                     "Validation changed the staged SQL candidate",
                 ));
             }
-            (staged, revision)
-        };
-        if revision != remote {
-            let record = (
-                id.clone(),
-                login,
-                Uuid::now_v7().to_string(),
-                remote,
-                revision,
-            );
-            let operation = record.2.clone();
-            journal.insert(scope.clone(), record);
-            previous = Some(save_journal(database, peer, previous, &journal).await?);
-            exchange(
-                &candidate,
+            database
+                .history_session()
+                .publish_local(
+                    &snapshot,
+                    history::history_revision(&[]),
+                    pinned,
+                    None,
+                    || activity(peer),
+                )
+                .await
+                .map_err(ReplicaError::Publication)?;
+        } else if revisions.local != pinned {
+            let candidate = Candidate::new::<P, V, F>(database, &delta, records, &validate).await?;
+            if candidate.revision != pinned {
+                let record = (
+                    id.clone(),
+                    login,
+                    Uuid::now_v7().to_string(),
+                    pinned,
+                    candidate.revision,
+                );
+                let operation = record.2.clone();
+                let upload = candidate.upload(&delta).await?;
+                journal.insert(scope.clone(), record);
+                previous = Some(save_journal(database, peer, previous, &journal).await?);
+                send_stage(
+                    &upload,
+                    peer,
+                    &id,
+                    ReplicaIntent::Publish {
+                        operation,
+                        expected: pinned,
+                        candidate: candidate.revision,
+                    },
+                )
+                .await?;
+            }
+            rebase_publication(
+                database,
                 peer,
-                &id,
-                ReplicaIntent::Publish {
-                    operation,
-                    expected: remote,
-                    candidate: revision,
-                },
+                candidate,
+                revisions.local,
+                records,
+                &validate,
             )
             .await?;
         }
-        rebase_publication(
-            database, peer, candidate, local, revision, records, validate,
-        )
-        .await?;
         if journal.remove(&scope).is_some() {
             save_journal(database, peer, previous, &journal).await?;
         }
@@ -332,7 +429,7 @@ impl HistorySession<'_> {
 }
 
 impl HistorySession<'_> {
-    /// Delivers one pinned snapshot to a direct replica using SQL v9.
+    /// Delivers the rows of one snapshot that a direct replica does not have.
     /// # Errors
     /// Returns errors from local history, the transport, or the caller's admission check.
     pub async fn serve_replica_snapshot<T, Q, E>(
@@ -342,46 +439,67 @@ impl HistorySession<'_> {
         exchange_error: impl FnOnce(SyncError<T::Error>) -> E,
     ) -> Result<HistoryRevision, ReplicaError<E>>
     where
-        T: history::SyncTransport,
-        T::Error: core::fmt::Display,
+        T: history::SyncTransport + MaybeSend,
+        T::Error: core::fmt::Display + MaybeSend,
         Q: Fn() -> Result<(), String>,
     {
-        let stage = self
-            .database
-            .pin_history()
-            .await?
-            .into_memory_database()
-            .await?;
-        let revision = stage.history_revision().await?;
-        stage
-            .history_session()
-            .exchange(
-                transport,
-                &history::SessionConfig::default(),
-                history::SyncRole::Responder,
-                || core::future::ready(check()),
-            )
-            .await
-            .map_err(|error| ReplicaError::Peer(exchange_error(error)))?;
+        check().map_err(ReplicaError::Ended)?;
+        macro_rules! serve {
+            ($engine:expr) => {{
+                let pinned = $engine
+                    .kernel()
+                    .read_transaction()
+                    .await
+                    .map_err(crate::error::from_engine)?;
+                let revision = history::history_revision_in_tx($engine.reconciler(), &pinned)
+                    .await
+                    .map_err(crate::error::from_engine)?;
+                history::synchronize_pull_pinned(
+                    $engine,
+                    &pinned,
+                    transport,
+                    &SessionConfig::default(),
+                    None,
+                )
+                .await
+                .map_err(|error| ReplicaError::Peer(exchange_error(error)))?;
+                revision
+            }};
+        }
+        let revision = match &self.database.backend {
+            DatabaseBackend::InMemory(engine) => serve!(engine),
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => serve!(engine),
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(_) => {
+                return Err(crate::error::from_engine(engine::EngineError::Unsupported(
+                    "expected optimistic backend",
+                ))
+                .into());
+            }
+        };
+        check().map_err(ReplicaError::Ended)?;
         Ok(revision)
     }
 
-    /// Receives an initial upload or compare publication for a direct replica. Only the
-    /// validator sees the private stage. Changing its history invalidates the candidate.
+    /// Receives an initial upload or a compare publication delta for a direct replica. The
+    /// record policy and the validator see the private candidate. Changing its history
+    /// invalidates the candidate.
     /// # Errors
     /// Returns an error on invalid or stale history, cancellation, or failed publication.
     pub async fn receive_replica<T, Q, V, F, E>(
         self,
         transport: &mut T,
         publication: Option<history::HistoryPublication>,
+        records: &[HistoryRecord<'_>],
         check: Q,
         validate: V,
         exchange_error: impl FnOnce(SyncError<T::Error>) -> E,
     ) -> Result<(), ReplicaError<E>>
     where
-        T: history::SyncTransport,
-        T::Error: core::fmt::Display,
-        Q: Fn() -> Result<(), String>,
+        T: history::SyncTransport + MaybeSend,
+        T::Error: core::fmt::Display + MaybeSend,
+        Q: Fn() -> Result<(), String> + MaybeSend + MaybeSync,
         V: FnOnce(Database) -> F,
         F: Future<Output = Result<(), E>>,
     {
@@ -396,14 +514,33 @@ impl HistorySession<'_> {
             )
             .await
             .map_err(|error| ReplicaError::Peer(exchange_error(error)))?;
-        let revision = stage.history_revision().await?;
-        validate(stage.clone()).await.map_err(ReplicaError::Peer)?;
-        if stage.history_revision().await? != revision {
+        let candidate = if publication.is_some() {
+            let delta = RemoteDelta {
+                units: stage
+                    .pin_history()
+                    .await?
+                    .units()
+                    .iter()
+                    .map(|unit| (unit.key.clone(), unit.clone()))
+                    .collect(),
+                ..RemoteDelta::default()
+            };
+            let staged = self.database.stage_delta(&delta, records).await?;
+            self.database.candidate(staged).await?
+        } else {
+            stage.stage_history(&stage, records).await?;
+            stage
+        };
+        let revision = candidate.history_revision().await?;
+        validate(candidate.clone())
+            .await
+            .map_err(ReplicaError::Peer)?;
+        if candidate.history_revision().await? != revision {
             return Err(ReplicaError::Protocol(
                 "Validation changed the staged SQL candidate",
             ));
         }
-        self.publish_stage(&stage, publication, check)
+        self.publish_stage(&candidate, publication, check)
             .await
             .map_err(ReplicaError::Publication)
     }

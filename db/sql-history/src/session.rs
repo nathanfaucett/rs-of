@@ -273,6 +273,7 @@ where
             None,
             None,
             false,
+            None,
             ReceiveBudget::new(config),
         )
     })
@@ -321,6 +322,7 @@ where
             Some(selection),
             Some(cursor),
             false,
+            None,
             ReceiveBudget::new(config),
         )
     })
@@ -360,6 +362,7 @@ where
             None,
             None,
             true,
+            None,
             ReceiveBudget::new(config),
         )
     })
@@ -400,6 +403,7 @@ where
             None,
             Some(cursor),
             true,
+            None,
             ReceiveBudget::new(config),
         )
     })
@@ -439,10 +443,83 @@ where
             None,
             cursor,
             true,
+            None,
             ReceiveBudget::new(config),
         )
     })
     .await
+}
+
+/// The difference between a local replica and a pinned peer snapshot.
+#[derive(Debug, Default)]
+pub struct RemoteDelta {
+    /// The peer's complete state of every row that is new or differs from the local row.
+    pub units: BTreeMap<SyncKey, SyncStateUnit>,
+    /// Local rows that the peer does not have.
+    pub absent: BTreeSet<SyncKey>,
+}
+
+impl RemoteDelta {
+    async fn drain(&mut self, stage: &mut impl SyncStage) -> Result<(), EngineError> {
+        while let Some(record) = stage
+            .next_record()
+            .await
+            .map_err(|error| EngineError::custom(error.to_string()))?
+        {
+            let StagedRecord::State(unit) = postcard::from_bytes(&record)
+                .map_err(|error| EngineError::custom(error.to_string()))?
+            else {
+                return Err(EngineError::custom(
+                    "Expected a row snapshot in a delta pull",
+                ));
+            };
+            validate_row_addresses(from_ref(&unit), &[])?;
+            self.units.insert(unit.key.clone(), unit);
+        }
+        Ok(())
+    }
+}
+
+/// Pulls only the rows that differ from a peer that serves a pinned snapshot.
+/// `engine` is read, never written.
+///
+/// # Errors
+///
+/// Returns an error for configuration, transport, protocol, staging, or engine failure.
+pub async fn synchronize_pull_delta<K, R, T>(
+    engine: &Engine<K, R>,
+    transport: &mut T,
+    config: &SessionConfig,
+) -> Result<RemoteDelta, SyncError<T::Error>>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+    T: SyncTransport + MaybeSend,
+    T::Error: Display + MaybeSend,
+{
+    let factory =
+        MemorySyncStageFactory::new(config.max_working_set_bytes.min(config.max_session_bytes));
+    let mut delta = RemoteDelta::default();
+    sync_stage(|| {
+        synchronize_scoped(
+            engine,
+            None,
+            transport,
+            config,
+            SyncRole::Initiator,
+            &factory,
+            || ready(Ok(())),
+            None,
+            None,
+            None,
+            true,
+            Some(&mut delta),
+            ReceiveBudget::new(config),
+        )
+    })
+    .await?;
+    delta.absent.retain(|key| !delta.units.contains_key(key));
+    Ok(delta)
 }
 
 /// Serves a previously captured immutable snapshot without importing it into another engine.
@@ -805,6 +882,7 @@ where
             Some(selection),
             None,
             false,
+            None,
             ReceiveBudget::new(config),
         )
     })
@@ -1029,6 +1107,7 @@ where
             None,
             None,
             false,
+            None,
             ReceiveBudget::new(config),
         )
     })
@@ -1946,6 +2025,7 @@ async fn synchronize_scoped<K, R, T, F, Q, U>(
     selection: Option<SyncSelection>,
     mut cursor: Option<&mut RangeCursor>,
     pull_only: bool,
+    mut capture: Option<&mut RemoteDelta>,
     mut budget: ReceiveBudget,
 ) -> Result<SyncResult, SyncError<T::Error>>
 where
@@ -1977,7 +2057,7 @@ where
         }) as CheckFuture<'_>
     };
 
-    let receiving_only = pull_only && role == SyncRole::Initiator;
+    let receiving_only = pull_only && role == SyncRole::Initiator && capture.is_none();
     let local_mode = selection_mode(selection.as_ref());
     let local_catalog_digest = if local_mode == SelectionMode::Empty || receiving_only {
         DocumentDigest([0u8; 32])
@@ -2635,8 +2715,28 @@ where
             }
         };
 
+        // A capturing initiator sends nothing. It records the rows that differ from the peer.
+        if let Some(delta) = capture.as_deref_mut() {
+            for (table, row) in direct_send_keys.drain(..) {
+                delta.absent.insert(SyncKey::Row {
+                    table,
+                    row: row.row,
+                });
+            }
+            for (key, local) in &local_summary_map {
+                if remote_summaries
+                    .get(key)
+                    .is_none_or(|remote| remote.digest != local.digest)
+                {
+                    delta.absent.insert(key.clone());
+                }
+            }
+            local_summary_map.clear();
+        }
+
+        // A pull serves whole rows, so the initiator holds each remote state exactly.
         let mut head_mismatch_rows: BTreeSet<SyncKey> = BTreeSet::new();
-        for (key, local) in &local_summary_map {
+        for (key, local) in local_summary_map.iter().filter(|_| !pull_only) {
             if let Some(remote) = remote_summaries.get(key)
                 && local.digest != remote.digest
                 && !local.deleted
@@ -2698,7 +2798,8 @@ where
                 continue;
             }
             let use_delta = remote.is_some_and(|r| {
-                !local.deleted
+                !pull_only
+                    && !local.deleted
                     && !r.deleted
                     && local.metadata_digest == r.metadata_digest
                     && !local.heads.is_empty()
@@ -3250,7 +3351,18 @@ where
                 .finish()
                 .await
                 .map_err(SyncError::Staging)?;
-
+        }
+        if let Some(delta) = capture.as_deref_mut() {
+            for stage in catalog_stages.iter_mut().chain([&mut data_snapshot_stage]) {
+                delta.drain(stage).await.map_err(SyncError::Engine)?;
+            }
+            if data_change_stage.was_created() {
+                return Err(SyncError::UnexpectedMessage);
+            }
+            if !is_disk_stage {
+                budget.refund_working_set(recv_counts.working_set_charged);
+            }
+        } else if !pull_respond_only {
             if recv_counts.catalog_snapshots > 0 || recv_counts.catalog_changes > 0 {
                 let mut created_catalog = Vec::with_capacity(8);
                 for stage in catalog_stages {
@@ -4827,33 +4939,35 @@ where
     E: MaybeSend,
 {
     let revisions = publication.revisions();
-    // Unchanged rows have equal summaries, so only the delta loads documents.
-    let mut removes_history = false;
-    let (units, current_keys) = if let Some((_, candidate)) = revisions {
-        let destination = sync_manifest_via_digests(engine)
+    // A compare or local stage is a delta over the destination. Unchanged rows have equal
+    // summaries, so only the delta loads documents.
+    let (units, current_keys) = if let Some((expected, candidate)) = revisions {
+        let mut merged = sync_manifest_via_digests(engine)
             .await?
             .into_iter()
             .collect::<BTreeMap<_, _>>();
-        let staged_entries = sync_manifest_via_digests(staged).await?;
-        if history_revision_from_digests(staged_entries.iter().map(|(key, digest)| (key, *digest)))
-            != candidate
-        {
-            return Err(EngineError::InvalidQuery("invalid publication candidate revision").into());
-        }
-        let mut retained = 0usize;
+        // A changed destination is reported by the transaction, after its receipt check.
+        let unchanged =
+            history_revision_from_digests(merged.iter().map(|(key, digest)| (key, *digest)))
+                == expected;
         let mut current_keys = BTreeSet::new();
         let mut changed = Vec::new();
-        for (key, digest) in staged_entries {
-            if let Some(current) = destination.get(&key) {
-                retained += 1;
-                if *current == digest {
-                    continue;
+        for (key, digest) in sync_manifest_via_digests(staged).await? {
+            match merged.insert(key.clone(), digest) {
+                Some(current) if current == digest => continue,
+                Some(_) => {
+                    current_keys.insert(key.clone());
                 }
-                current_keys.insert(key.clone());
+                None => {}
             }
             changed.push(key);
         }
-        removes_history = retained != destination.len();
+        if unchanged
+            && history_revision_from_digests(merged.iter().map(|(key, digest)| (key, *digest)))
+                != candidate
+        {
+            return Err(EngineError::InvalidQuery("invalid publication candidate revision").into());
+        }
         let units = staged
             .read_transaction(|codec, transaction| {
                 sync_stage(|| export_units(codec, transaction, changed, max_bytes))
@@ -4921,11 +5035,6 @@ where
                     if let Some((expected, _)) = revisions {
                         if history_revision_in_tx(codec, transaction).await? != expected {
                             return Err(EngineError::InvalidQuery("destination history changed"));
-                        }
-                        if removes_history {
-                            return Err(EngineError::InvalidQuery(
-                                "candidate does not extend destination history",
-                            ));
                         }
                         for unit in units.iter().filter(|unit| current_keys.contains(&unit.key)) {
                             let SyncKey::Row { table, row } = &unit.key;
@@ -5043,6 +5152,27 @@ where
     engine
         .read_transaction(|codec, transaction| {
             sync_stage(|| export_transaction_history(codec, transaction, max_bytes))
+        })
+        .await
+}
+
+/// Exports the named rows that exist, in key order, up to `max_bytes`.
+///
+/// # Errors
+///
+/// Returns an error if payload exceeds `max_bytes` or storage fails.
+pub async fn export_sync_state_keys_for<K, R>(
+    engine: &Engine<K, R>,
+    keys: Vec<SyncKey>,
+    max_bytes: usize,
+) -> Result<Vec<SyncStateUnit>, EngineError>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+{
+    engine
+        .read_transaction(|codec, transaction| {
+            sync_stage(|| export_units(codec, transaction, keys, max_bytes))
         })
         .await
 }

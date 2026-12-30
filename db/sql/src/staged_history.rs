@@ -10,8 +10,9 @@ use engine::{
 };
 use engine_automerge::AutomergeRowCodec;
 use history::{
-    DEFAULT_MAX_SESSION_BYTES, HistoryRevision, SyncError, SyncKey, SyncStateUnit,
-    export_sync_state_bounded_for,
+    DEFAULT_MAX_SESSION_BYTES, HistoryRevision, RemoteDelta, SessionConfig, SyncError, SyncKey,
+    SyncStateUnit, SyncTransport, export_sync_state_bounded_for, export_sync_state_keys_for,
+    history_revision_from_digests, sync_manifest_for,
 };
 use platform::MaybeSend;
 use schema::{IndexSchema, TableSchema};
@@ -20,6 +21,23 @@ use value::Value;
 use super::{Database, DatabaseBackend, HistorySession, conflict_stage};
 use crate::Error;
 use crate::error::from_engine;
+
+/// Runs `operation` with the engine of any backend.
+macro_rules! with_engine {
+    ($database:expr, |$engine:ident| $operation:expr) => {
+        match &$database.backend {
+            DatabaseBackend::InMemory($engine) => $operation,
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb($engine) => $operation,
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(resource) => {
+                let guard = resource.read().await.map_err(EngineError::custom)?;
+                let $engine = &*guard;
+                $operation
+            }
+        }
+    };
+}
 
 /// A table whose sole primary key is its application record identity.
 ///
@@ -39,7 +57,7 @@ pub struct HistoryRecord<'a> {
 }
 
 /// An immutable, private reconciliation result. It is not a publication token.
-pub struct StagedHistory(Vec<SyncStateUnit>);
+pub struct StagedHistory(pub(super) Vec<SyncStateUnit>);
 
 impl fmt::Debug for StagedHistory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -63,7 +81,11 @@ impl StagedHistory {
     ///
     /// Returns an error if the candidate cannot be materialized.
     pub async fn into_memory_database(self) -> Result<Database, Error> {
-        let engine = Engine::new(InMemoryKernel::new(), AutomergeRowCodec::new());
+        self.apply(InMemoryKernel::new()).await
+    }
+
+    async fn apply(self, kernel: InMemoryKernel) -> Result<Database, Error> {
+        let engine = Engine::new(kernel, AutomergeRowCodec::new());
         conflict_stage(|| history::apply_sync_state_batch_for(&engine, self.0))
             .await
             .map_err(from_engine)?;
@@ -235,7 +257,133 @@ impl HistorySession<'_> {
     }
 }
 
+/// Revisions of both sides of a delta pull, and the committed history they were read from.
+pub(crate) struct DeltaRevisions {
+    pub(crate) local: HistoryRevision,
+    pub(crate) remote: HistoryRevision,
+}
+
+fn revision_of(manifest: &BTreeMap<SyncKey, history::StateDigest>) -> HistoryRevision {
+    history_revision_from_digests(manifest.iter().map(|(key, digest)| (key, *digest)))
+}
+
 impl Database {
+    async fn manifest(&self) -> Result<BTreeMap<SyncKey, history::StateDigest>, EngineError> {
+        let manifest = with_engine!(self, |engine| {
+            conflict_stage(|| sync_manifest_for(engine)).await?
+        });
+        Ok(manifest.entries.into_iter().collect())
+    }
+
+    /// Returns the local revision, and the revision of the peer that sent `delta`.
+    pub(crate) async fn delta_revisions(
+        &self,
+        delta: &RemoteDelta,
+    ) -> Result<DeltaRevisions, Error> {
+        let mut manifest = self.manifest().await.map_err(from_engine)?;
+        let local = revision_of(&manifest);
+        manifest.retain(|key, _| !delta.absent.contains(key));
+        manifest.extend(
+            delta
+                .units
+                .values()
+                .map(|unit| (unit.key.clone(), unit.digest)),
+        );
+        Ok(DeltaRevisions {
+            local,
+            remote: revision_of(&manifest),
+        })
+    }
+
+    /// Pulls the rows that differ from a peer that serves a pinned snapshot.
+    pub(crate) async fn pull_delta<T>(
+        &self,
+        transport: &mut T,
+    ) -> Result<RemoteDelta, SyncError<T::Error>>
+    where
+        T: SyncTransport + MaybeSend,
+        T::Error: fmt::Display + MaybeSend,
+    {
+        let config = SessionConfig::default();
+        match &self.backend {
+            DatabaseBackend::InMemory(engine) => {
+                conflict_stage(|| history::synchronize_pull_delta(engine, transport, &config)).await
+            }
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => {
+                conflict_stage(|| history::synchronize_pull_delta(engine, transport, &config)).await
+            }
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(_) => {
+                Err(EngineError::Unsupported("expected optimistic backend").into())
+            }
+        }
+    }
+
+    /// Reconciles a peer delta with only the local rows that it touches, plus the catalog
+    /// and the migration ledger. Unchanged rows are neither read nor copied.
+    pub(crate) async fn stage_delta(
+        &self,
+        delta: &RemoteDelta,
+        records: &[HistoryRecord<'_>],
+    ) -> Result<StagedHistory, Error> {
+        conflict_stage(|| async {
+            let records = record_policy(records)?;
+            let mut shared = BTreeSet::new();
+            let mut keys = delta.units.keys().cloned().collect::<BTreeSet<_>>();
+            keys.extend(delta.absent.iter().cloned());
+            for key in self.manifest().await?.into_keys() {
+                let SyncKey::Row { table, .. } = &key;
+                if catalog_table_for_storage(table).is_some() || table == MIGRATIONS {
+                    if !delta.units.contains_key(&key) && !delta.absent.contains(&key) {
+                        shared.insert(key.clone());
+                    }
+                    keys.insert(key);
+                }
+            }
+            let left = with_engine!(self, |engine| {
+                conflict_stage(|| {
+                    export_sync_state_keys_for(
+                        engine,
+                        keys.into_iter().collect(),
+                        DEFAULT_MAX_SESSION_BYTES,
+                    )
+                })
+                .await?
+            });
+            let mut right = left
+                .iter()
+                .filter(|unit| shared.contains(&unit.key))
+                .cloned()
+                .chain(delta.units.values().cloned())
+                .collect::<Vec<_>>();
+            right.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+            reconcile(left, right, &records).await
+        })
+        .await
+        .map_err(from_engine)
+    }
+
+    /// A view of this database with `staged` applied in memory. Nothing is copied or written.
+    pub(crate) async fn candidate(&self, staged: StagedHistory) -> Result<Database, Error> {
+        #[allow(
+            irrefutable_let_patterns,
+            reason = "backend variants depend on features"
+        )]
+        let kernel = match &self.backend {
+            DatabaseBackend::InMemory(engine) => InMemoryKernel::over(engine.kernel().clone()),
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => InMemoryKernel::over(engine.kernel().clone()),
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(_) => {
+                return Err(from_engine(EngineError::Unsupported(
+                    "expected optimistic backend",
+                )));
+            }
+        };
+        staged.apply(kernel).await
+    }
+
     /// Captures bounded history in one transaction, independent of later source writes.
     ///
     /// # Errors

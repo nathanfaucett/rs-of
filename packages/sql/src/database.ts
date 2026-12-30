@@ -223,6 +223,7 @@ export class Database {
           wasm.receive_replica(
             frames,
             tuple,
+            historyPolicy(options.records),
             active,
             Database.validateHistoryStage((stage) => options.validate(stage))
           )

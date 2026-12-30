@@ -15,6 +15,8 @@ mod executor;
 mod in_memory;
 mod index;
 mod kernel;
+#[cfg(feature = "in-memory")]
+mod overlay;
 
 mod row_table;
 mod schema;

@@ -17,7 +17,7 @@ use platform::MaybeSend;
 
 use async_lock::RwLock;
 
-use futures::{Stream, stream};
+use futures::Stream;
 
 #[cfg(feature = "std")]
 use btree::CommitOrigin;
@@ -25,6 +25,7 @@ use btree::CommitOrigin;
 use crate::{
     EngineError, EngineResult,
     kernel::{Kernel, ReadTransaction, WriteTransaction},
+    overlay::{Overlay, Range},
 };
 
 type Tables = BTreeMap<String, BTreeMap<Vec<u8>, Vec<u8>>>;
@@ -33,6 +34,7 @@ type Tables = BTreeMap<String, BTreeMap<Vec<u8>, Vec<u8>>>;
 struct State {
     revision: u64,
     tables: Arc<Tables>,
+    overlay: Option<Overlay>,
 }
 
 #[derive(Clone, Debug)]
@@ -43,6 +45,21 @@ pub struct InMemoryKernel {
 }
 
 impl InMemoryKernel {
+    /// A kernel that reads through to `base` and keeps its own writes in memory.
+    /// `base` is never written.
+    #[must_use]
+    pub fn over(base: impl Kernel + 'static) -> Self {
+        Self {
+            state: Arc::new(RwLock::new(State {
+                revision: 0,
+                tables: Arc::new(Tables::new()),
+                overlay: Some(Overlay::new(base)),
+            })),
+            #[cfg(feature = "std")]
+            changes: btree::ChangeSignal::default(),
+        }
+    }
+
     #[cfg(feature = "std")]
     #[must_use]
     pub fn subscribe_changes(&self) -> btree::ChangeSubscription {
@@ -67,6 +84,7 @@ impl InMemoryKernel {
             state: Arc::new(RwLock::new(State {
                 revision: 0,
                 tables: Arc::new(Tables::new()),
+                overlay: None,
             })),
             #[cfg(feature = "std")]
             changes: btree::ChangeSignal::default(),
@@ -83,6 +101,7 @@ impl Default for InMemoryKernel {
 #[derive(Debug)]
 pub struct InMemoryKernelReadTransaction {
     tables: Arc<Tables>,
+    overlay: Option<Overlay>,
 }
 
 #[derive(Debug)]
@@ -90,6 +109,7 @@ pub struct InMemoryKernelTransaction {
     state: Arc<RwLock<State>>,
     revision: u64,
     tables: Tables,
+    overlay: Option<Overlay>,
     touched_tables: BTreeSet<String>,
     touched_keys: BTreeSet<(String, Vec<u8>)>,
     #[cfg(feature = "std")]
@@ -125,6 +145,7 @@ impl Kernel for InMemoryKernel {
         let state = self.state.read().await;
         Ok(InMemoryKernelReadTransaction {
             tables: Arc::clone(&state.tables),
+            overlay: state.overlay.clone(),
         })
     }
 
@@ -134,6 +155,7 @@ impl Kernel for InMemoryKernel {
             state: Arc::clone(&self.state),
             revision: state.revision,
             tables: (*state.tables).clone(),
+            overlay: state.overlay.clone(),
             touched_tables: BTreeSet::new(),
             touched_keys: BTreeSet::new(),
             #[cfg(feature = "std")]
@@ -148,13 +170,55 @@ impl Kernel for InMemoryKernel {
     }
 }
 
-fn scan_tables(tables: &Tables, table: &str) -> Vec<EngineResult<(Vec<u8>, Vec<u8>)>> {
-    tables
-        .get(table)
-        .into_iter()
-        .flatten()
-        .map(|(key, value)| Ok((key.clone(), value.clone())))
-        .collect()
+async fn get(
+    tables: &Tables,
+    overlay: Option<&Overlay>,
+    table: &str,
+    key: &[u8],
+) -> EngineResult<Option<Vec<u8>>> {
+    match (tables.get(table).and_then(|rows| rows.get(key)), overlay) {
+        (Some(value), _) => Ok(Some(value.clone())),
+        (None, Some(overlay)) => overlay.get(table, key).await,
+        (None, None) => Ok(None),
+    }
+}
+
+fn scan<'a>(
+    tables: &'a Tables,
+    overlay: Option<&'a Overlay>,
+    table: &'a str,
+    range: Range,
+) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + MaybeSend + 'a {
+    async_stream::stream! {
+        let written = tables.get(table);
+        if let Some(overlay) = overlay {
+            match overlay.range(table, range, written).await {
+                Ok(entries) => {
+                    for entry in entries {
+                        yield Ok(entry);
+                    }
+                }
+                Err(error) => yield Err(error),
+            }
+        } else if let Some(rows) = written {
+            for (key, value) in rows.range(range) {
+                yield Ok((key.clone(), value.clone()));
+            }
+        }
+    }
+}
+
+const EVERY_KEY: Range = (Bound::Unbounded, Bound::Unbounded);
+
+impl InMemoryKernelTransaction {
+    fn table_mut(&mut self, table: &str) -> EngineResult<&mut BTreeMap<Vec<u8>, Vec<u8>>> {
+        if self.overlay.is_some() {
+            return Ok(self.tables.entry(table.to_string()).or_default());
+        }
+        self.tables
+            .get_mut(table)
+            .ok_or_else(|| EngineError::custom("Table not found"))
+    }
 }
 
 impl ReadTransaction for InMemoryKernelReadTransaction {
@@ -163,40 +227,22 @@ impl ReadTransaction for InMemoryKernelReadTransaction {
         table: &str,
         key: &[u8],
     ) -> impl Future<Output = EngineResult<Option<Vec<u8>>>> + MaybeSend {
-        ready(Ok(self
-            .tables
-            .get(table)
-            .and_then(|rows| rows.get(key))
-            .cloned()))
+        get(&self.tables, self.overlay.as_ref(), table, key)
     }
 
     fn scan_bytes<'a>(
         &'a self,
         table: &'a str,
     ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + MaybeSend + 'a {
-        stream::iter(scan_tables(&self.tables, table))
+        scan(&self.tables, self.overlay.as_ref(), table, EVERY_KEY)
     }
 
     fn scan_bytes_range<'a>(
         &'a self,
         table: &'a str,
-        range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+        range: Range,
     ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + MaybeSend + 'a {
-        async_stream::stream! {
-            if let Some(rows) = self.tables.get(table) {
-                for (key, value) in rows.range(range) {
-                    yield Ok((key.clone(), value.clone()));
-                }
-            }
-        }
-    }
-}
-
-impl InMemoryKernelTransaction {
-    fn table_mut(&mut self, table: &str) -> EngineResult<&mut BTreeMap<Vec<u8>, Vec<u8>>> {
-        self.tables
-            .get_mut(table)
-            .ok_or_else(|| EngineError::custom("Table not found"))
+        scan(&self.tables, self.overlay.as_ref(), table, range)
     }
 }
 
@@ -206,32 +252,22 @@ impl ReadTransaction for InMemoryKernelTransaction {
         table: &str,
         key: &[u8],
     ) -> impl Future<Output = EngineResult<Option<Vec<u8>>>> + MaybeSend {
-        ready(Ok(self
-            .tables
-            .get(table)
-            .and_then(|rows| rows.get(key))
-            .cloned()))
+        get(&self.tables, self.overlay.as_ref(), table, key)
     }
 
     fn scan_bytes<'a>(
         &'a self,
         table: &'a str,
     ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + MaybeSend + 'a {
-        stream::iter(scan_tables(&self.tables, table))
+        scan(&self.tables, self.overlay.as_ref(), table, EVERY_KEY)
     }
 
     fn scan_bytes_range<'a>(
         &'a self,
         table: &'a str,
-        range: (Bound<Vec<u8>>, Bound<Vec<u8>>),
+        range: Range,
     ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + MaybeSend + 'a {
-        async_stream::stream! {
-            if let Some(rows) = self.tables.get(table) {
-                for (key, value) in rows.range(range) {
-                    yield Ok((key.clone(), value.clone()));
-                }
-            }
-        }
+        scan(&self.tables, self.overlay.as_ref(), table, range)
     }
 }
 
@@ -246,12 +282,15 @@ impl WriteTransaction for InMemoryKernelTransaction {
 
     fn drop_table(&mut self, table: &str) -> impl Future<Output = EngineResult<()>> + MaybeSend {
         self.touched_tables.insert(table.to_string());
-        ready(
-            self.tables
-                .remove(table)
+        let removed = self.tables.remove(table);
+        ready(if let Some(overlay) = &mut self.overlay {
+            overlay.dropped(table);
+            Ok(())
+        } else {
+            removed
                 .map(|_| ())
-                .ok_or_else(|| EngineError::custom("Table not found")),
-        )
+                .ok_or_else(|| EngineError::custom("Table not found"))
+        })
     }
 
     fn put_bytes(
@@ -261,18 +300,22 @@ impl WriteTransaction for InMemoryKernelTransaction {
         value: Vec<u8>,
     ) -> impl Future<Output = EngineResult<()>> + MaybeSend {
         self.touched_keys.insert((table.to_string(), key.clone()));
+        if let Some(overlay) = &mut self.overlay {
+            overlay.wrote(table, &key);
+        }
         ready(self.table_mut(table).map(|table| {
             table.insert(key, value);
         }))
     }
 
-    fn remove_bytes(
-        &mut self,
-        table: &str,
-        key: &[u8],
-    ) -> impl Future<Output = EngineResult<Option<Vec<u8>>>> + MaybeSend {
+    async fn remove_bytes(&mut self, table: &str, key: &[u8]) -> EngineResult<Option<Vec<u8>>> {
         self.touched_keys.insert((table.to_string(), key.to_vec()));
-        ready(self.table_mut(table).map(|table| table.remove(key)))
+        let previous = get(&self.tables, self.overlay.as_ref(), table, key).await?;
+        if let Some(overlay) = &mut self.overlay {
+            overlay.removed(table, key);
+        }
+        self.table_mut(table)?.remove(key);
+        Ok(previous)
     }
 
     fn set_commit_origin(&mut self, origin: btree::CommitOrigin) {
@@ -322,6 +365,7 @@ impl WriteTransaction for InMemoryKernelTransaction {
             state,
             revision,
             tables,
+            overlay,
             touched_tables,
             touched_keys,
             #[cfg(feature = "std")]
@@ -365,6 +409,7 @@ impl WriteTransaction for InMemoryKernelTransaction {
         let _ = (touched_tables, touched_keys);
         check().await?;
         state.tables = Arc::new(tables);
+        state.overlay = overlay;
         state.revision += 1;
         #[cfg(feature = "std")]
         changes.committed_with_origin(origin, invalidations);
@@ -462,6 +507,50 @@ mod tests {
                 .await
                 .expect("intentional empty table");
             writer.commit().await.expect("commit DDL");
+        });
+    }
+
+    #[test]
+    fn overlay_reads_through_and_never_writes_its_base() {
+        block_on(async {
+            let base = InMemoryKernel::new();
+            let mut seed = base.write_transaction().await.expect("seed");
+            seed.ensure_table("items").await.expect("ensure");
+            for key in [b"a", b"b", b"c"] {
+                seed.put_bytes("items", key.to_vec(), b"base".to_vec())
+                    .await
+                    .expect("put");
+            }
+            seed.commit().await.expect("commit");
+
+            let overlay = InMemoryKernel::over(base.clone());
+            let mut writer = overlay.write_transaction().await.expect("writer");
+            writer
+                .put_bytes("items", b"b".to_vec(), b"new".to_vec())
+                .await
+                .expect("replace");
+            assert_eq!(
+                writer.remove_bytes("items", b"c").await.expect("remove"),
+                Some(b"base".to_vec())
+            );
+            writer.commit().await.expect("commit overlay");
+
+            let entries = |kernel: InMemoryKernel| async move {
+                let reader = kernel.read_transaction().await.expect("read");
+                reader
+                    .scan_bytes("items")
+                    .map(|row| row.expect("entry"))
+                    .collect::<Vec<_>>()
+                    .await
+            };
+            assert_eq!(
+                entries(overlay).await,
+                [
+                    (b"a".to_vec(), b"base".to_vec()),
+                    (b"b".to_vec(), b"new".to_vec())
+                ]
+            );
+            assert_eq!(entries(base).await.len(), 3);
         });
     }
 

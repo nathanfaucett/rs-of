@@ -82,7 +82,7 @@ postgres-wire = [
 remote = ["dep:platform", "dep:client", "client/unix", "dep:tokio", "std"]
 server = ["dep:sql-server", "std"]
 native-stage = ["validated-history"]
-validated-history = ["sync", "dep:history"]
+validated-history = ["sync", "dep:history", "dep:serde_json"]
 
 [lib]
 name = "ofdb_sql"

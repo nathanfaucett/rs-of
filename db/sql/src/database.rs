@@ -1146,18 +1146,20 @@ impl Database {
 }
 
 #[cfg(all(
-    feature = "wasm",
-    feature = "indexeddb",
-    target_arch = "wasm32",
-    target_os = "unknown"
+    feature = "validated-history",
+    any(
+        feature = "in-memory",
+        all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
+    )
 ))]
 #[path = "browser_history_session.rs"]
 mod browser_history_session;
 #[cfg(all(
-    feature = "wasm",
-    feature = "indexeddb",
-    target_arch = "wasm32",
-    target_os = "unknown"
+    feature = "validated-history",
+    any(
+        feature = "in-memory",
+        all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
+    )
 ))]
 pub use browser_history_session::{
     HistoryReplicaChannel, HistoryReplicaPeer, ReplicaError, ReplicaIntent,
