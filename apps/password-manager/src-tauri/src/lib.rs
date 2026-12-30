@@ -10,8 +10,8 @@ pub fn run() {
     #[cfg(mobile)]
     let builder = builder
         .plugin(
-            tauri::plugin::Builder::new("mobile-autofill")
-                .js_init_script(include_str!("mobile.js").to_owned())
+            tauri::plugin::Builder::<_>::new("mobile-autofill")
+                .js_init_script(include_str!("mobile.js"))
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![mobile::update_autofill]);
