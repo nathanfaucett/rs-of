@@ -2,7 +2,6 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fmt::{self, Debug, Display},
     io,
-    iter::successors,
     ops::Deref,
     sync::{Arc, Mutex},
 };
@@ -37,7 +36,9 @@ use crate::staged_content::{ContentAction, ContentStep};
 mod content_changes;
 mod hierarchy;
 
-use hierarchy::{MoveDestination, Record, conflict_parent, metadata_key};
+use hierarchy::{
+    MoveDestination, Record, conflict_parent, metadata_key, moved_away, self_and_ancestors,
+};
 pub use hierarchy::{entry_key, parse_entry};
 
 pub use content_changes::{ContentChanges, ContentWork};
@@ -1515,20 +1516,13 @@ pub async fn visible_metadata(
     for (key, value) in &entries {
         let (path, _) = entry_key(key);
         if key.starts_with('/')
-            || successors(Some(path), |path| {
-                path.rsplit_once('/').map(|(parent, _)| parent)
-            })
-            .any(|path| entries.contains_key(&retirement_key(path)))
+            || self_and_ancestors(path).any(|path| entries.contains_key(&retirement_key(path)))
         {
             continue;
         }
         if let Ok(record) = decode_metadata::<MoveRecord>(value.clone())
             && let Some(destination) = record.moved_to
-            && database
-                .generation(&destination.key)
-                .await
-                .map_err(metadata_error)?
-                >= Some(destination.generation)
+            && moved_away(database, &destination).await?
         {
             continue;
         }

@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::{fmt::Debug, iter::successors};
 
-use ofdb_kv::Value;
+use ofdb_kv::{Database, Value};
 use ofdb_platform::{MaybeSend, MaybeSync};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use sha2::{Digest, Sha256};
@@ -34,6 +34,26 @@ pub fn entry_key(key: &str) -> (&str, FileKind) {
     key.strip_suffix('/')
         .map_or((key, FileKind::File), |path| (path, FileKind::Directory))
 }
+
+/// The path and each of its parents, nearest first. A retirement marker on any of them hides it.
+pub fn self_and_ancestors(path: &str) -> impl Iterator<Item = &str> {
+    successors(Some(path), |path| {
+        path.rsplit_once('/').map(|(parent, _)| parent)
+    })
+}
+
+/// Whether a move published its destination, which hides the source entry.
+pub async fn moved_away(database: &Database, moved_to: &MoveDestination) -> Result<bool, Error> {
+    Ok(database
+        .generation(&moved_to.key)
+        .await
+        .map_err(metadata_error)?
+        >= Some(moved_to.generation))
+}
+
+/// An entry read. The inner error is an invalid entry, which a listing skips. Callers propagate the
+/// outer storage error.
+type Checked<PeerId> = Result<Option<FileMeta<PeerId>>, Error>;
 
 #[derive(Debug, Deserialize, Serialize)]
 pub struct MoveDestination {
@@ -89,42 +109,32 @@ where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
 {
     pub async fn retired_path(&self, path: &str) -> Result<bool, Error> {
-        let mut path = path;
-        loop {
+        for path in self_and_ancestors(path) {
             if is_retired(self.metadata(), path).await? {
                 return Ok(true);
             }
-            let Some((parent, _)) = path.rsplit_once('/') else {
-                return Ok(false);
-            };
-            path = parent;
         }
+        Ok(false)
     }
 
-    async fn get_raw(&self, key: &str) -> Result<Option<FileMeta<PeerId>>, Error> {
+    async fn read_raw(&self, key: &str) -> Result<Checked<PeerId>, Error> {
         let Some(value) = self.metadata().get(key).await.map_err(metadata_error)? else {
-            return Ok(None);
+            return Ok(Ok(None));
         };
-        self.resolve_record(key, value).await
+        self.read_record(key, value).await
     }
 
-    async fn resolve_record(
-        &self,
-        key: &str,
-        value: Value,
-    ) -> Result<Option<FileMeta<PeerId>>, Error> {
-        let record = parse_entry(key, value, self.valid_provider)?;
+    async fn read_record(&self, key: &str, value: Value) -> Result<Checked<PeerId>, Error> {
+        let record = match parse_entry(key, value, self.valid_provider) {
+            Ok(record) => record,
+            Err(invalid) => return Ok(Err(invalid)),
+        };
         if let Some(destination) = record.moved_to
-            && self
-                .database()
-                .generation(&destination.key)
-                .await
-                .map_err(metadata_error)?
-                >= Some(destination.generation)
+            && moved_away(self.database(), &destination).await?
         {
-            return Ok(None);
+            return Ok(Ok(None));
         }
-        Ok(Some(record.meta))
+        Ok(Ok(Some(record.meta)))
     }
 
     fn implied_directory(&self, path: &str) -> FileMeta<PeerId> {
@@ -143,7 +153,7 @@ where
         let mut lower = format!("{prefix}\0");
         while let Some((key, value)) = self.first_row(&lower, Some(&upper)).await? {
             if let Some(value) = value
-                && matches!(self.resolve_record(&key, value).await, Ok(Some(_)))
+                && matches!(self.read_record(&key, value).await?, Ok(Some(_)))
                 && !self.retired_path(entry_key(&key).0).await?
             {
                 return Ok(true);
@@ -153,31 +163,35 @@ where
         Ok(false)
     }
 
-    async fn get_directory(&self, path: &str) -> Result<Option<FileMeta<PeerId>>, Error> {
+    async fn read_directory(&self, path: &str) -> Result<Checked<PeerId>, Error> {
         let key = metadata_key(path, FileKind::Directory);
-        if let Some(meta) = self.get_raw(&key).await? {
-            return Ok(Some(meta));
+        match self.read_raw(&key).await? {
+            Ok(None) => Ok(Ok(self
+                .has_descendants(&key)
+                .await?
+                .then(|| self.implied_directory(path)))),
+            checked => Ok(checked),
         }
-        Ok(self
-            .has_descendants(&key)
-            .await?
-            .then(|| self.implied_directory(path)))
+    }
+
+    async fn lookup(&self, path: &str) -> Result<Checked<PeerId>, Error> {
+        if path.is_empty() || self.retired_path(path).await? {
+            return Ok(Ok(None));
+        }
+        if let Some(parent) = conflict_parent(path) {
+            return match self.read_directory(parent).await? {
+                Ok(Some(_)) => self.read_raw(parent).await,
+                directory => Ok(directory.map(|_| None)),
+            };
+        }
+        match self.read_directory(path).await? {
+            Ok(None) => self.read_raw(path).await,
+            directory => Ok(directory),
+        }
     }
 
     pub async fn resolve(&self, path: &str) -> Result<Option<FileMeta<PeerId>>, Error> {
-        if path.is_empty() || self.retired_path(path).await? {
-            return Ok(None);
-        }
-        if let Some(parent) = conflict_parent(path) {
-            if self.get_directory(parent).await?.is_some() {
-                return self.get_raw(parent).await;
-            }
-            return Ok(None);
-        }
-        if let Some(directory) = self.get_directory(path).await? {
-            return Ok(Some(directory));
-        }
-        self.get_raw(path).await
+        self.lookup(path).await?
     }
 
     async fn first_row(
@@ -224,7 +238,7 @@ where
             };
             let name = suffix.split('/').next().expect("path component");
             let child = format!("{prefix}{name}");
-            if let Ok(Some(meta)) = self.resolve(&child).await {
+            if let Ok(Some(meta)) = self.lookup(&child).await? {
                 entries.push(Entry {
                     path: child.clone(),
                     meta,
@@ -239,7 +253,7 @@ where
             };
         }
         if !path.is_empty()
-            && let Ok(Some(meta)) = self.get_raw(path).await
+            && let Ok(Some(meta)) = self.read_raw(path).await?
         {
             entries.push(Entry {
                 path: conflict_path(path),
@@ -288,7 +302,7 @@ where
             if self.retired_path(path).await? {
                 continue;
             }
-            let meta = match self.resolve_record(&key, value).await {
+            let meta = match self.read_record(&key, value).await? {
                 Ok(Some(meta)) => Ok(meta),
                 Ok(None) => continue,
                 Err(error) => Err(error),
@@ -340,10 +354,10 @@ where
             }
         });
         for path in paths {
-            if let Ok(Some(meta)) = self.get_raw(path).await
+            if let Ok(Some(meta)) = self.read_raw(path).await?
                 && !self.retired_path(path).await?
             {
-                let path = if self.get_directory(path).await?.is_some() {
+                let path = if self.read_directory(path).await??.is_some() {
                     conflict_path(path)
                 } else {
                     path.to_owned()
