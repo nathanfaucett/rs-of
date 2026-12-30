@@ -192,13 +192,10 @@ fn scan<'a>(
     async_stream::stream! {
         let written = tables.get(table);
         if let Some(overlay) = overlay {
-            match overlay.range(table, range, written).await {
-                Ok(entries) => {
-                    for entry in entries {
-                        yield Ok(entry);
-                    }
-                }
-                Err(error) => yield Err(error),
+            let entries = overlay.range(table, range, written);
+            futures::pin_mut!(entries);
+            while let Some(entry) = futures::StreamExt::next(&mut entries).await {
+                yield entry;
             }
         } else if let Some(rows) = written {
             for (key, value) in rows.range(range) {
@@ -533,6 +530,10 @@ mod tests {
                 writer.remove_bytes("items", b"c").await.expect("remove"),
                 Some(b"base".to_vec())
             );
+            writer
+                .put_bytes("items", b"d".to_vec(), b"added".to_vec())
+                .await
+                .expect("append");
             writer.commit().await.expect("commit overlay");
 
             let entries = |kernel: InMemoryKernel| async move {
@@ -547,7 +548,8 @@ mod tests {
                 entries(overlay).await,
                 [
                     (b"a".to_vec(), b"base".to_vec()),
-                    (b"b".to_vec(), b"new".to_vec())
+                    (b"b".to_vec(), b"new".to_vec()),
+                    (b"d".to_vec(), b"added".to_vec())
                 ]
             );
             assert_eq!(entries(base).await.len(), 3);
