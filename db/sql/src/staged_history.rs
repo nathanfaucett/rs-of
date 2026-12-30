@@ -381,7 +381,16 @@ impl Database {
                 )));
             }
         };
-        staged.apply(kernel).await
+        let mut expected = self.manifest().await.map_err(from_engine)?;
+        expected.extend(staged.0.iter().map(|unit| (unit.key.clone(), unit.digest)));
+        let view = staged.apply(kernel).await?;
+        // A merge that resolves a duplicate identity rewrites a row outside the stage.
+        if view.history_revision().await? != revision_of(&expected) {
+            return Err(from_engine(EngineError::InvalidQuery(
+                "History record identity collision",
+            )));
+        }
+        Ok(view)
     }
 
     /// Captures bounded history in one transaction, independent of later source writes.
@@ -1161,6 +1170,32 @@ mod tests {
             destination.history_revision().await.expect("result"),
             publication.candidate
         );
+    }
+
+    #[tokio::test]
+    async fn a_candidate_cannot_change_a_row_outside_the_stage() {
+        let schema = "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)";
+        let local = Database::in_memory();
+        let other = Database::in_memory();
+        for (database, body) in [(&local, "kept"), (&other, "impostor")] {
+            execute(database, schema).await;
+            execute(database, &format!("INSERT INTO items VALUES ('a', '{body}')")).await;
+        }
+        let impostor = other
+            .export_history()
+            .await
+            .expect("export")
+            .into_iter()
+            .filter(|unit| {
+                let history::SyncKey::Row { table, .. } = &unit.key;
+                table == "items"
+            })
+            .collect();
+
+        local
+            .candidate(super::StagedHistory(impostor))
+            .await
+            .expect_err("the merge would change the row that holds this identity");
     }
 
     #[tokio::test]

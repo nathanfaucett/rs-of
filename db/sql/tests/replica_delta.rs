@@ -256,3 +256,20 @@ async fn an_established_replica_transfers_only_changed_rows() {
         })
         .await;
 }
+
+#[tokio::test]
+async fn rows_inserted_twice_under_one_identity_are_rejected() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, peer) = replicas(2).await;
+            execute(&local, "INSERT INTO items VALUES ('same', 'local')").await;
+            execute(&peer.remote, "INSERT INTO items VALUES ('same', 'remote')").await;
+            let before = local.history_revision().await.expect("revision");
+
+            let error = reconcile(&local, &peer).await.expect_err("reject");
+
+            assert!(error.contains("identity collision"), "{error}");
+            assert_eq!(local.history_revision().await.expect("revision"), before);
+        })
+        .await;
+}
