@@ -30,3 +30,4 @@ The initial review did not execute all examples or check all API claims. Counts 
 - From that clone, `pnpm --filter @ofsdk/password-manager test:sync` passed 3 of 3.
 - From that clone, the Logger sync tests passed 8 of 10. The two failures are in [documentation findings](../../documentation-findings/issues/01-logger-sync-tests.md). The test needs a checkout directory named `of` or a Git worktree.
 - Open: not every documented example was executed, not every API claim has a recorded trace, and platform checks (Android, iOS, extension manual steps) did not run.
+- The check covers TypeScript and Svelte examples only. A stale Rust block passes. Rust doctests from READMEs need crate source changes, which are outside this scope.

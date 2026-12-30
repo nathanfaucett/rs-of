@@ -103,20 +103,21 @@ const packages = new Map(
     .map((json) => [json.name, json])
 );
 const crates = new Map();
-for (const manifest of manifests.filter((file) => file.endsWith("Cargo.toml"))) {
+// Outside the Cargo workspace; see the documentation findings.
+const unloadable = new Set(["apps/management/src-tauri/Cargo.toml"]);
+for (const manifest of manifests.filter(
+  (file) => file.endsWith("Cargo.toml") && !unloadable.has(file)
+)) {
   if ([...crates.values()].some((crate) => crate.manifest_path === resolve(manifest))) continue;
-  try {
-    const metadata = JSON.parse(
-      execFileSync(
-        "cargo",
-        ["metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest],
-        { encoding: "utf8", maxBuffer: 1 << 26, stdio: ["ignore", "pipe", "ignore"] }
-      )
-    );
-    for (const crate of metadata.packages) crates.set(crate.name, crate);
-  } catch {
-    // A manifest outside every workspace cannot be loaded; commands that name it fail below.
-  }
+  // A failure here stops the check with Cargo's own error.
+  const metadata = JSON.parse(
+    execFileSync(
+      "cargo",
+      ["metadata", "--no-deps", "--format-version=1", "--manifest-path", manifest],
+      { encoding: "utf8", maxBuffer: 1 << 26 }
+    )
+  );
+  for (const crate of metadata.packages) crates.set(crate.name, crate);
 }
 const pnpmBuiltins = new Set(["add", "dlx", "exec", "install", "i", "rebuild", "why", "list"]);
 
@@ -131,7 +132,7 @@ function checkPnpm(args, dir, report) {
   const command = args[index] === "run" ? args[index + 1] : args[index];
   if (!command || (args[index] !== "run" && pnpmBuiltins.has(command))) return;
   const names = filters.map((name) => name.replace(/["']/g, "").replace(/(\.\.\.|\^)/g, ""));
-  if (names.some((name) => /[*./{]/.test(name) && !packages.has(name))) return;
+  if (names.some((name) => /[*{]/.test(name) || name.startsWith("."))) return;
   if (names.length) {
     for (const name of names) {
       const target = packages.get(name);
@@ -147,6 +148,11 @@ function checkPnpm(args, dir, report) {
 }
 
 function checkCargo(args, report) {
+  args = args.flatMap((arg) =>
+    arg.startsWith("--") && arg.includes("=") ? arg.split(/=(.*)/s, 2) : [arg]
+  );
+  if (args[0]?.startsWith("+")) args = args.slice(1);
+  if (args[0] === "nextest") args = ["test", ...args.slice(2)];
   const values = (...flags) =>
     args.flatMap((arg, index) => (flags.includes(arg) ? [args[index + 1]] : []));
   const end = args.indexOf("--");
@@ -185,6 +191,7 @@ for (const [file, { fences }] of documents) {
     for (const command of script.split(/\n|&&|;|\|\|?/)) {
       const words = command
         .replace(/(^|\s)#.*$/, "")
+        .replace(/[()]/g, " ")
         .trim()
         .split(/\s+/);
       while (/^[A-Z_][A-Z0-9_]*=/.test(words[0])) words.shift();
@@ -213,7 +220,7 @@ if (!process.argv.includes("--no-examples")) {
     fences.forEach((fence, index) => {
       let code = fence.body.join("\n");
       if (fence.lang === "svelte")
-        code = code.match(/<script[^>]*>([\s\S]*?)<\/script>/)?.[1] ?? "";
+        code = [...code.matchAll(/<script[^>]*>([\s\S]*?)<\/script>/g)].map((m) => m[1]).join("\n");
       else if (!["ts", "typescript"].includes(fence.lang)) return;
       if (!code.trim()) return;
       // Resolve imports from the owning package; other guides resolve them as the SDK does.

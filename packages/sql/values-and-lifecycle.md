@@ -3,7 +3,7 @@
 ## Lossless values
 
 Parameters and results use the existing owner codec,
-`ofdb_kv::{parse_value, encode_value}`. SQL does not implement another Rust codec.
+`ofdb_value::{parse_value, encode_value}`. SQL does not implement another Rust codec.
 The TS boundary validates input and output; Rust validates parameters again.
 Plain values, unknown fields/tags, malformed payloads, overflow, and undefined
 values are rejected, not coerced. The SQL engine still checks schema constraints.

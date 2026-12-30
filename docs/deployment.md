@@ -54,10 +54,10 @@ Use the same project name that holds the prepared volumes. The following example
 ```sh
 docker compose -p of-separate-check -f docker-compose.separate.yml up -d
 docker compose -p of-separate-check -f docker-compose.separate.yml ps
-curl --fail http://127.0.0.1:3000/.well-known/openid-configuration
+curl --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:3000/.well-known/openid-configuration
 docker compose -p of-separate-check -f docker-compose.separate.yml down
 ```
 
-The discovery response must advertise the expected IdP issuer. Check readiness with authenticated requests through each needed service contract before sending user traffic. The separate example advertises loopback HTTP. When you deploy it behind TLS, configure the public service origins, issuer, and audience bindings together. Keep both domain SQL owners on loopback. Use the domain database images from the Compose file for their data.
+The discovery response must advertise the expected IdP issuer. Check readiness with authenticated requests through each needed service contract before sending user traffic. The separate example advertises loopback HTTP. When you deploy it behind TLS, configure the public service origins, issuer, and audience bindings together. Keep both domain SQL owners on loopback. Use the domain database images from the Compose file for their data. CI also builds the generic `ofdb-sql-server` (port 8081) and `ofdb-kv-server` (port 8080) images. They do not run the domain migrations, so do not use them for `identity.redb` or `devices.redb`.
 
 The standalone signaling service listens on `127.0.0.1:8080`. Set `HOST` or `PORT` in its environment to change its listener.

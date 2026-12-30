@@ -95,7 +95,7 @@ A read-only member's write is denied by the server, and the application shows th
 
 ## Vault format and development data
 
-See the [vault data guide](docs/vault-data.md) for local and synchronized data, diagnostics, and cleanup.
+See the [vault data guide](docs/vault-data.md) for the local data format and the development reset.
 
 ## Device settings
 

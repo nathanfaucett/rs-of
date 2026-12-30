@@ -15,7 +15,7 @@ pnpm exec portless proxy start --port 1355
 Run the Node and apps in separate terminals:
 
 ```sh
-just unified --data-dir .tmp/local-node
+just unified --data-dir .data/local-node
 ```
 
 ```sh

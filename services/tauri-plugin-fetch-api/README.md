@@ -1,6 +1,6 @@
 # Tauri fetch API
 
-This package is the JavaScript guest binding for the `tauri-plugin-fetch-api` Rust crate. Use it in a Tauri webview whose host registers the plugin and grants the required commands and URL scope.
+This package is the JavaScript guest binding for the `tauri-plugin-fetch-api` Rust crate. Use it in a Tauri webview whose host registers the plugin and grants its commands. The plugin has no URL scope. It passes each URI to the host request handler, so the handler must allow only the URIs and headers that it expects.
 
 Build from the repository root with `pnpm --filter @ofsdk/tauri-plugin-fetch-api build`. Use a local fixture that returns text with status 200:
 

@@ -23,7 +23,9 @@ Preserve each server's retained data and TLS/setup state across restart. Do not 
 
 ## Separate service state
 
-See [container deployment](../docs/deployment.md#separate-services) for startup and the required environment variables. These samples use the domain SQL owners for `identity.redb` and `devices.redb`. Device and Storage share the Replica root.
+Management and Device need `SERVER_IDP_OAUTH_CLIENT_ID`, `SERVER_IDP_OAUTH_CLIENT_SECRET`, and `SERVER_IDP_SERVICE_AUDIENCE`. `SERVER_IDP_PERMISSION_EVALUATOR_CLIENT_ID` is optional. Storage needs `STORAGE_IDP_OAUTH_CLIENT_ID`, `STORAGE_IDP_OAUTH_CLIENT_SECRET`, `STORAGE_IDP_SERVICE_AUDIENCE`, `STORAGE_DEVICE_OAUTH_CLIENT_ID`, `STORAGE_DEVICE_OAUTH_CLIENT_SECRET`, `STORAGE_DEVICE_SERVICE_AUDIENCE`, and `STORAGE_DEVICE_ENDPOINT_ID`. A fresh Storage data volume must contain `data/replicas`.
+
+See [container deployment](../docs/deployment.md#separate-services) for startup and the Compose variable names. These samples use the domain SQL owners for `identity.redb` and `devices.redb`. Device and Storage share the Replica root.
 
 Supply `oauth2.local_signer` in the deployed IdP configuration using the retained binding from owner setup. The sample in [separate/idp.yaml](separate/idp.yaml) shows the field names. Keep the matching private key store in the IdP data volume. The sample sets `local_private_keys: true` and stores the keys in `/app/data/idp-keys.redb`. Keep the deployed configuration and data private.
 

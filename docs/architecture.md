@@ -72,7 +72,7 @@ The applicable checks depend on the request:
 2. **Resource access:** for User API access by kind and ID, Storage resolves a live Resource in the verified Application. The caller must be the owner or have a Resource Grant. The token limits the permitted actions, and the member role further limits a member's actions. The Resource stays in the owner's namespace.
 3. **Replica placement:** is the Device approved, and is the Resource selected for it under the exact `(owner subject, Application, Resource kind, Resource ID, Device)` tuple? A Resource Grant does not select a Resource and is not a native replication check.
 
-For native replication, Storage checks Device approval and the exact Selection on both sides. For filesystems, Residency sets how the local Device retains content. Readiness reports the observed state of the Replica on the Node that serves the request. Remote Device readiness is unknown. See the [Storage API contract](../openapi/storage.json) and the [native replication lifecycle](../services/storage-server/REPLICATION.md).
+For native replication, Storage checks Device approval and the exact Selection on both sides. For filesystems, Residency sets how the local Device retains content. Readiness reports the observed state of the Replica on the Node that serves the request. See the [Storage API contract](../openapi/storage.json) and the [native replication lifecycle](../services/storage-server/REPLICATION.md).
 
 Device revocation blocks later authorized use when learned; it does not transfer Resource ownership or erase copies already delivered.
 

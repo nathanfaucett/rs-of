@@ -4,7 +4,7 @@
 
 A User must be able to keep application data on their Devices, work without a network, and synchronize through infrastructure they control. Identity and authorization must not require a permanent connection to a central authority.
 
-The first product path is deliberately small: one encrypted password vault, one User, one Application, and two Devices. This path covers signed-in SQL synchronization and native Device administration.
+The first product path is deliberately small: one encrypted password vault, one User, one Application, and two Devices. Signed-in SQL synchronization and native Device administration must work for this path before the platform expands into more resource types and SDKs.
 
 This file contains target outcomes. [README](../README.md#current-status) records current support.
 
