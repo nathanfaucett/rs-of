@@ -139,6 +139,53 @@ async fn save_journal<P: HistoryReplicaPeer>(
     Ok(bytes)
 }
 
+/// Local rebases attempted before the next sync round takes over.
+const PUBLICATION_REBASES: usize = 4;
+
+/// Publishes the candidate locally. Local writes that committed after `expected` are
+/// reconciled into a new validated candidate, which the next sync round uploads.
+async fn rebase_publication<P, V, F>(
+    database: &Database,
+    peer: &P,
+    mut candidate: Database,
+    mut expected: HistoryRevision,
+    mut revision: HistoryRevision,
+    records: &[HistoryRecord<'_>],
+    validate: V,
+) -> Result<(), ReplicaError<P::Error>>
+where
+    P: HistoryReplicaPeer,
+    V: Fn(Database) -> F,
+    F: Future<Output = Result<(), P::Error>>,
+{
+    for _ in 0..=PUBLICATION_REBASES {
+        match database
+            .history_session()
+            .publish_local(&candidate, expected, revision, None, || activity(peer))
+            .await
+        {
+            Ok(()) => break,
+            Err(
+                SyncError::DestinationChanged
+                | SyncError::Engine(engine::EngineError::TransactionConflict),
+            ) => {}
+            Err(error) => return Err(ReplicaError::Publication(error)),
+        }
+        // Read the revision first, so a write during staging is detected again.
+        expected = database.history_revision().await?;
+        candidate = database
+            .stage_history(&candidate, records)
+            .await?
+            .into_memory_database()
+            .await?;
+        revision = candidate.history_revision().await?;
+        validate(candidate.clone())
+            .await
+            .map_err(ReplicaError::Peer)?;
+    }
+    Ok(())
+}
+
 impl HistorySession<'_> {
     /// Reconciles one authorized replica, including restore, first upload and compare publication.
     /// An uncertain publication is resolved before staging again; it is never replayed.
@@ -276,11 +323,7 @@ impl HistorySession<'_> {
             )
             .await?;
         }
-        database
-            .history_session()
-            .publish_local(&candidate, local, revision, None, || activity(peer))
-            .await
-            .map_err(ReplicaError::Publication)?;
+        rebase_publication(database, peer, candidate, local, revision, records, validate).await?;
         if journal.remove(&scope).is_some() {
             save_journal(database, peer, previous, &journal).await?;
         }
