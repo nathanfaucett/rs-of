@@ -429,6 +429,7 @@ export async function linkLocalVault(page: Page, origin: string) {
   await page.getByRole("link", { name: "Settings", exact: true }).click();
   const link = page.getByRole("button", { name: "Link vault to account", exact: true });
   await expect(link).toBeEnabled();
+  await expect(page.getByText(/Sign-in alone does not sync local vaults/)).toBeVisible();
   await expect(
     page.locator("form").filter({ has: link }).locator('input[type="password"]')
   ).toHaveCount(0);

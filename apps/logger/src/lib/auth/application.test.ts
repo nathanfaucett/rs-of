@@ -186,6 +186,8 @@ it("shows cloud attachment progress and ignores retired image callbacks", async 
     const settings = mount(Settings, { target: document.body });
     try {
       await expect.element(page.getByText("Images need sync", { exact: true })).toBeVisible();
+      await expect.element(page.getByText("Records: Synced")).toBeVisible();
+      await expect.element(page.getByText("Images: Needs attention")).toBeVisible();
       attached.options.onStatus?.({ status: "synced" });
       await expect
         .element(page.getByText("Images need sync", { exact: true }))
