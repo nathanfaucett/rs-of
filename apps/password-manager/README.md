@@ -215,28 +215,50 @@ Run `pnpm --filter @ofsdk/password-manager test:offline` after preparing workspa
 
 The browser must allow IndexedDB, Web Crypto, and the relevant service-worker/cache APIs for offline delivery. SQL synchronization does not require Web Locks. Use HTTPS or a secure loopback development context.
 
-## Desktop builds
+## Supported platforms
 
-Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for the target OS. Run the frontend setup through `pnpm frontend:prepare`. From the repository root, use these commands on the target OS.
+| Platform            | Support                                                           |
+| ------------------- | ----------------------------------------------------------------- |
+| Web, Chrome         | Supported. See the sections above and [below](#chrome-extension). |
+| Linux x86_64        | Supported. CI builds a Debian package and an AppImage.            |
+| Android 7 or later  | Supported. CI builds one APK for ARM64 and x86_64.                |
+| macOS, Windows, iOS | Not supported. No builds or tests.                                |
+
+Get the current builds from the project's [GitHub Pages index](../../docs/pages.md). Pull requests keep test builds as workflow artifacts.
+
+### Limitations
+
+- The apps have no store release and no automatic updates. Linux packages are not signed.
+- Without a repository signing key, each Android build has a different temporary key. Android then refuses an update. You must uninstall the app first, which deletes its local vaults. Do not keep your only copy of a secret in the app. See [signing](../../docs/pages.md#password-manager-apps).
+- Each app uses its own storage. It does not import vaults from the browser. Use sync or [Bitwarden transfer](#bitwarden-transfer).
+- Published builds use the published web app's Application URI. They sync only with web and app builds that use the same URI.
+- Linux: tests used Ubuntu 26.04 only. Vault use and sync were tested with a debug build. The release packages passed a start check. ARM64 is not built.
+- Android: 32-bit devices are not supported. Tests used an Android 14 x86_64 emulator only. Physical and ARM64 devices, sign-in, and sync are not tested.
+- Android password filling covers only the last opened vault and cannot save logins. Filling native apps passed on the emulator. Filling Chrome websites is not tested.
+
+## Linux app
+
+Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Run the frontend setup through `pnpm frontend:prepare`. Then run from the repository root:
 
 ```sh
 pnpm --filter @ofsdk/password-manager desktop
-pnpm --filter @ofsdk/password-manager desktop:build
+pnpm --filter @ofsdk/password-manager desktop:build --bundles deb,appimage
 ```
 
-The first command starts Vite on loopback port 1420 and opens the development window. The second bundles the static app. Close the development window before you build. Find installers under `apps/password-manager/src-tauri/target/release/bundle`.
+The first command starts Vite on loopback port 1420 and opens the development window. The second bundles the static app. Close the development window before you build. Find the packages under `apps/password-manager/src-tauri/target/release/bundle`.
 
-- On Debian or Ubuntu, run `sudo apt install ./deb/*.deb` from the bundle directory.
-- On macOS, open the disk image in `dmg` and drag Password Manager to Applications.
-- On Windows, run the installer in `nsis`.
+- Debian or Ubuntu: run `sudo apt install ./password-manager-linux-amd64.deb`.
+- AppImage: run `chmod +x password-manager-linux-amd64.AppImage`, then start the file.
 
-The installed app starts from bundled files. It uses its own WebView storage. It does not import browser vaults. The vault format, public APIs, and sync protocols stay the same. Desktop builds are experimental. Linux sign-in requires a Management web build that distinguishes its own native host from other Tauri apps. Two-way sync with the web app passed on Linux. macOS and Windows remain unverified.
+Linux sign-in requires a Management web build that distinguishes its own native host from other Tauri apps.
 
-For sign-in testing, set `PUBLIC_OIDC_APPLICATION_URI` at build time to the same Application URI as the web deployment. The packaged default is `https://password-manager.localhost:1355`. Keep the callback on the packaged origin.
+For sign-in, set `PUBLIC_OIDC_APPLICATION_URI` at build time to the same Application URI as the web deployment. The packaged default is `https://password-manager.localhost:1355`. Keep the callback on the packaged origin.
 
-## Android debug APK
+## Android app
 
-Prepare the frontend as above. Install JDK 21, Android SDK Platform 36, Build Tools 36, Platform Tools, and the NDK. Set `JAVA_HOME` and `ANDROID_HOME` to the JDK and SDK directories. Start an x86_64 emulator. Run from the repository root.
+To install a published build, open the APK on the device and permit installation from that source.
+
+To build a debug APK, prepare the frontend as above. Install JDK 21, Android SDK Platform 36, Build Tools 36, Platform Tools, and the NDK. Set `JAVA_HOME` and `ANDROID_HOME` to the JDK and SDK directories. Start an x86_64 emulator. Run from the repository root.
 
 ```sh
 export NDK_HOME="$ANDROID_HOME/ndk/29.0.13599879"
@@ -246,17 +268,19 @@ pnpm exec tauri android build --debug --apk --target x86_64
 "$ANDROID_HOME/platform-tools/adb" install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
 ```
 
-For an ARM64 phone, use `aarch64-linux-android` and `--target aarch64`. Open **Password Manager** from the launcher. The APK includes the static app and uses private WebView storage. It does not need a development server. Use test data only. Copy writes to the Android clipboard. The app does not clear it automatically. Android support is experimental. Sign-in and sync are unverified.
+For an ARM64 phone, use `aarch64-linux-android` and `--target aarch64`. Open **Password Manager** from the launcher. The APK includes the static app and uses private WebView storage. It does not need a development server. Use test data only. Copy writes to the Android clipboard. The app does not clear it automatically.
 
-### Experimental Android password filling
+### Android password filling
 
 Use Android 9 or later for Autofill and Android 14 or later for Credential Manager. In Android Settings, search for **Autofill** or **Passwords, passkeys & accounts** and enable Password Manager as the preferred service. Disable it there to stop filling.
 
 Open the vault to use for filling. Save a login with a username, password, and HTTPS website. Matching uses the exact origin in signed Google Chrome. Use Chrome 135 or later. In Chrome, open **Settings → Autofill Services** and select **Autofill using another service**. For a native app, add a website of the form `androidapp://com.example.app/<sha256>`. Replace the package and use the lowercase SHA-256 signing certificate digest without separators. Use a trusted app publisher's certificate. Package name alone does not qualify.
 
-Close Password Manager. Choose **Unlock Password Manager** in a login form or password request. Check the target, enter your master password, and select a username. Cancel to return without filling. The provider cannot save logins. An encrypted copy covers only the last opened vault. Reopen that vault after account changes or changes received while locked. Filling in a native app passed on an Android 14 emulator. Chrome websites and physical devices are unverified.
+Close Password Manager. Choose **Unlock Password Manager** in a login form or password request. Check the target, enter your master password, and select a username. Cancel to return without filling. The provider cannot save logins. An encrypted copy covers only the last opened vault. Reopen that vault after account changes or changes received while locked.
 
-## Experimental iOS build
+## iOS sources
+
+iOS is not supported. The sources are kept for later work. Nobody has compiled or run them on macOS.
 
 Use macOS with Xcode, the iOS SDK, an iOS simulator runtime, XcodeGen, CocoaPods, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Open Xcode once to finish setup. Install the workspace dependencies with the frozen lockfile and run `pnpm frontend:prepare` at the repository root.
 

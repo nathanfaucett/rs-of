@@ -2,7 +2,7 @@
 
 Status: ready-for-human
 
-Blocked by: a physical Android device with Chrome 135 or later for acceptance.
+Work status: resolved
 
 Milestone: [Additional resource and client support](../../../docs/goal.md#m4--additional-resource-and-client-support)
 
@@ -20,7 +20,7 @@ Run the [mobile autofill checks](../spec.md#mobile-autofill) on a physical devic
 
 ## Current evidence
 
-Partial. Keep this ticket open for Chrome and physical device checks. See [setup](../../../apps/password-manager/README.md#experimental-android-password-filling).
+See [setup](../../../apps/password-manager/README.md#android-password-filling).
 
 - Rust provider tests use an encrypted snapshot from the Svelte code. They cover unlock, explicit selection, wrong password, unrelated origin and stale selection.
 - Browser tests of the real vault session cover edit, deletion, master password change, account change, a failed snapshot write, unchanged sync and a remote change. The unchanged sync check failed against the old code. Sync validation runs on every exchange and had cleared the snapshot each time.
@@ -30,3 +30,7 @@ Partial. Keep this ticket open for Chrome and physical device checks. See [setup
 - Created, edited and trashed a login in the installed app. After each change the closed app filled the new password, then no login. The snapshot stayed after a locked restart.
 - After disabling both services, no offer appeared and Credential Manager returned no credential.
 - The emulator has Chrome 113. It cannot use a third-party service natively. Website filling, sync updates on Android, an ARM64 build and a physical device remain unverified.
+
+## Comments
+
+Closed on 2026-12-30. Support is limited to Linux and Android for now. Filling in native apps is delivered. Chrome website filling, sync updates on Android and physical devices were not tested. The app README lists these limitations.

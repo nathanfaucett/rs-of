@@ -2,7 +2,7 @@
 //
 // Each app owns a `pages.json` manifest describing its published name,
 // summary, web build, and downloads. This script copies each web build into
-// the output directory, packages declared download sources into zip files,
+// the output directory, copies declared download files, zips download directories,
 // writes `apps.json`, and copies the Pages index build from `apps/pages/build`.
 // Nothing about the published app list is hard-coded here.
 //
@@ -114,9 +114,11 @@ function parseManifest(appDir, value) {
       };
     }
     if (typeof source !== "string" || source.trim() === "")
-      fail(`${appDir}: download "${label}" needs "source" (a directory to package) or "href"`);
-    if (typeof file !== "string" || !/^[A-Za-z0-9_.-]+\.zip$/.test(file))
-      fail(`${appDir}: download "${label}" needs a "file" name ending in .zip`);
+      fail(
+        `${appDir}: download "${label}" needs "source" (a file, or a directory to package) or "href"`
+      );
+    if (typeof file !== "string" || !/^[A-Za-z0-9_.-]+$/.test(file))
+      fail(`${appDir}: download "${label}" needs a simple "file" name`);
     return { kind: /** @type {const} */ ("file"), label, source, file };
   });
 
@@ -160,17 +162,25 @@ function collect() {
         downloads.push({ label: download.label, href: download.href });
         continue;
       }
-      const sourceDir = path.join(appsRoot, app, download.source);
-      if (!existsSync(sourceDir)) {
-        console.warn(`skipping download "${download.label}": ${sourceDir} does not exist`);
+      const source = path.join(appsRoot, app, download.source);
+      if (!existsSync(source)) {
+        console.warn(`skipping download "${download.label}": ${source} does not exist`);
         continue;
       }
-      const zipPath = path.join(outDir, "downloads", download.file);
-      zipDirectory(sourceDir, zipPath);
+      const outFile = path.join(outDir, "downloads", download.file);
+      if (statSync(source).isDirectory()) {
+        if (!download.file.endsWith(".zip"))
+          fail(
+            `${app}: download "${download.label}" packages a directory, so "file" must end in .zip`
+          );
+        zipDirectory(source, outFile);
+      } else {
+        cpSync(source, outFile);
+      }
       downloads.push({
         label: download.label,
         href: `downloads/${download.file}`,
-        bytes: statSync(zipPath).size,
+        bytes: statSync(outFile).size,
       });
     }
     if (manifest.web) {

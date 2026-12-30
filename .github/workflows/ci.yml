@@ -350,6 +350,11 @@ jobs:
           git diff --exit-code
           test -z "$(git status --porcelain)"
 
+  password-manager-apps:
+    name: MR Test Build Password Manager apps
+    if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
+    uses: ./.github/workflows/password-manager-apps.yml
+
   runtime-images:
     name: MR Test Build Images
     if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'

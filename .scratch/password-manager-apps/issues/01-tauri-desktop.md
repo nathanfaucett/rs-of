@@ -2,7 +2,7 @@
 
 Status: ready-for-human
 
-Blocked by: macOS and Windows machines for acceptance.
+Work status: resolved
 
 Milestone: [Additional resource and client support](../../../docs/goal.md#m4--additional-resource-and-client-support)
 
@@ -20,7 +20,7 @@ Run and record the [shared checks](../spec.md#acceptance-on-each-platform) on Li
 
 ## Current evidence
 
-Linux passed the shared checks with a debug executable. Keep this ticket open for macOS, Windows and release installers.
+Linux passed the shared checks with a debug executable.
 
 - Ubuntu 26.04.1 x86_64, Xvfb, WebKitGTK 2.52.6. Ran `pnpm install --ignore-scripts`, `pnpm exec turbo run build --filter='@ofsdk/password-manager^...'`, then `pnpm --filter @ofsdk/password-manager desktop:build --debug --bundles deb`. After an interrupted build, resumed packaging with `--config '{"build":{"beforeBuildCommand":""}}'` using the completed Tauri static build. Extracted the Debian package with `dpkg-deb -x` and launched its binary with isolated XDG storage and no development server. No system install or network isolation.
 - Created a master password, vault and login. Restarted, verified the lock, unlocked, found the login, copied its username, pasted it into the name, saved and locked. The rebuilt package reopened locked and showed the edit after unlock. Keyboard input and Settings navigation worked. The initial build reported a false offline setup error. The Tauri build now skips browser service worker setup and the warning is gone.
@@ -33,3 +33,9 @@ Linux passed the shared checks with a debug executable. Keep this ticket open fo
 - Chromium extension build passed. Across an interrupted run and its continuation, 29 checks passed and one timed out. That check passed on retry with the startup check. The optional native shortcut check was skipped. Web and extension suites preceded the SDK change.
 - No macOS or Windows hosts were available. Release installers and system installation remain unverified.
 - Rust formatting and Clippy with the custom protocol passed. App lint and type checks passed. Chromium web build and all 9 offline checks passed. The parallel Vitest run passed 283 tests and timed out on 11. All 11 passed on focused single-worker reruns.
+
+## Comments
+
+Closed on 2026-12-30. Support is limited to Linux and Android for now. The Linux app is delivered. macOS and Windows acceptance was not run and is out of scope.
+
+Built the release Debian package and AppImage on Ubuntu 26.04 x86_64 with the CI build command. Both started and showed master password setup under Xvfb. The Debian package was extracted, not installed. Vault use and sync ran only with the debug executable.
