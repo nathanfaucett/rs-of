@@ -215,6 +215,23 @@ Run `pnpm --filter @ofsdk/password-manager test:offline` after preparing workspa
 
 The browser must allow IndexedDB, Web Crypto, and the relevant service-worker/cache APIs for offline delivery. SQL synchronization does not require Web Locks. Use HTTPS or a secure loopback development context.
 
+## Desktop builds
+
+Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/) for the target OS. Run the frontend setup through `pnpm frontend:prepare`. From the repository root, use these commands on the target OS.
+
+```sh
+pnpm --filter @ofsdk/password-manager desktop
+pnpm --filter @ofsdk/password-manager desktop:build
+```
+
+The first command starts Vite on loopback port 1420 and opens the development window. The second bundles the static app. Close the development window before you build. Find installers under `apps/password-manager/src-tauri/target/release/bundle`.
+
+- On Debian or Ubuntu, run `sudo apt install ./deb/*.deb` from the bundle directory.
+- On macOS, open the disk image in `dmg` and drag Password Manager to Applications.
+- On Windows, run the installer in `nsis`.
+
+The installed app starts from bundled files. It uses its own WebView storage. It does not import browser vaults. The vault format, public APIs, and sync protocols stay the same. Desktop builds are experimental. Sign-in and sync require separate qualification for each WebView origin.
+
 ## Chrome extension
 
 Create a master password in the popup on first use. After setup or unlock, choose a vault or create one with a name. The popup and full extension tab use the same worker unlock session.

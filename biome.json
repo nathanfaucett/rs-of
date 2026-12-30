@@ -94,6 +94,7 @@
       "!**/.tmp",
       "!**/.data",
       "!**/target",
+      "!**/src-tauri/gen/schemas",
       "!**/esm",
       "!**/types",
       "!**/pkg",

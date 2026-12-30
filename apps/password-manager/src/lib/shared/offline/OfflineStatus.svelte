@@ -11,7 +11,7 @@ if (!dev) {
         notifications,
         storage: "vault",
         update: "Lock your vault and close all app tabs, then reopen to use the new version.",
-        checkWorker: !isExtension,
+        checkWorker: !isExtension && !import.meta.env["TAURI"],
     });
 }
 </script>
