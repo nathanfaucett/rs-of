@@ -13,7 +13,7 @@ import { accountVault, bindAccountVault } from "./storage/account-vaults";
 import { importPassword, normalizeVaultName } from "./storage/crypto";
 import { localVaultDatabaseNames } from "./storage/local-databases";
 import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
-import { invalidateAutofill, refreshAutofill } from "./storage/mobile";
+import { autofillVault, invalidateAutofill, refreshAutofill } from "./storage/mobile";
 import { openWrappedVaultKey } from "./storage/protected-vault-key";
 import { openVaultDatabase } from "./storage/shared-database";
 import type { VaultIdentity } from "./storage/VaultRegistry";
@@ -172,9 +172,12 @@ export class VaultSession {
   }
 
   async setAccountScope(scope?: string) {
-    const changed = this.accountScope !== scope;
+    const previous = this.accountScope;
+    if (previous === scope) return;
     this.accountScope = scope;
-    if (changed) await invalidateAutofill();
+    // Restoring the same account at startup keeps the saved snapshot.
+    const owner = accountVault(autofillVault() ?? "")?.subject;
+    if (previous || (owner && owner !== scope)) await invalidateAutofill();
   }
 
   async setupMasterPassword(password: string, request: string = this.generation) {
@@ -452,7 +455,7 @@ export class VaultSession {
         guard();
       } else {
         profile.password = newPassword;
-        if (this.unlocked) await refreshAutofill(this.unlocked.handle, newPassword);
+        if (this.unlocked) void refreshAutofill(this.unlocked.handle, newPassword).catch(() => {});
       }
       profile.conflictingAccounts.clear();
       return this.activationStatus();
@@ -471,14 +474,14 @@ export class VaultSession {
       await this.openCommitDatabases();
       this.requireGeneration(request);
       this.requireProfile();
-      await refreshAutofill(handle, this.profile?.password);
-      this.requireGeneration(request);
       beforeActivate?.();
       this.activate(handle);
       activated = true;
     } finally {
       if (!activated) await handle.close();
     }
+    // Autofill is optional. A failed snapshot must not keep the User out of the vault.
+    void refreshAutofill(handle, this.profile?.password).catch(() => {});
     return this.activationStatus();
   }
 
@@ -574,7 +577,9 @@ export class VaultSession {
     const { unlocked } = this;
     if (unlocked !== null && unlocked.identity.databaseName === databaseName) {
       unlocked.handle.invalidateItemsCache();
-      void refreshAutofill(unlocked.handle, this.profile?.password).catch(() => {});
+      void invalidateAutofill()
+        .then(() => refreshAutofill(unlocked.handle, this.profile?.password))
+        .catch(() => {});
     }
     for (const listener of this.commitListeners) listener();
   }

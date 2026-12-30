@@ -12,7 +12,7 @@ import {
   LOCAL_IDENTITY_SUBJECT,
   readSharedVaultBinding,
 } from "$lib/vault/storage/local-shared-vaults";
-import { invalidateAutofill } from "$lib/vault/storage/mobile";
+import { autofillVault, invalidateMergedAutofill } from "$lib/vault/storage/mobile";
 import { openIdentityDatabase, openVaultDatabase } from "$lib/vault/storage/shared-database";
 import {
   PRIMARY_VAULT_DATABASE_NAME,
@@ -34,10 +34,11 @@ export async function syncDatabaseNames(): Promise<string[]> {
 
 export async function openSyncDatabase(name: string) {
   if (isIdentityDatabaseName(name)) {
+    const database = await openIdentityDatabase(name);
     return {
-      database: await openIdentityDatabase(name),
+      database,
       records: userIdentityHistoryRecords,
-      validate: validateIdentityDatabase,
+      validate: (stage: typeof database) => validateIdentityDatabase(database, stage),
     };
   }
   const binding = await readSharedVaultBinding(name);
@@ -49,11 +50,13 @@ export async function openSyncDatabase(name: string) {
       records: vaultHistoryRecords,
       async validate(stage: typeof database) {
         await validateVaultDatabase(stage);
-        await invalidateAutofill();
         const id = await readVaultId(stage);
         expected ??= await readVaultId(database);
         if (!id || (expected && id !== expected)) {
           throw new Error("The replica must contain exactly the bound vault.");
+        }
+        if (autofillVault() === name) {
+          await invalidateMergedAutofill(database, stage, vaultHistoryRecords);
         }
       },
     };
@@ -64,12 +67,15 @@ export async function openSyncDatabase(name: string) {
 }
 
 async function validateIdentityDatabase(
-  database: Awaited<ReturnType<typeof openIdentityDatabase>>
+  database: Awaited<ReturnType<typeof openIdentityDatabase>>,
+  stage: Awaited<ReturnType<typeof openIdentityDatabase>>
 ) {
-  if (!(await database.isSchemaInitialized(USER_IDENTITY_SCHEMA))) {
+  if (!(await stage.isSchemaInitialized(USER_IDENTITY_SCHEMA))) {
     throw new Error("This database is not a Password Manager User identity.");
   }
-  await invalidateAutofill();
+  if (await database.isSchemaInitialized(USER_IDENTITY_SCHEMA)) {
+    await invalidateMergedAutofill(database, stage, userIdentityHistoryRecords);
+  }
 }
 
 async function readVaultId(database: Awaited<ReturnType<typeof openVaultDatabase>>) {

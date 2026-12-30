@@ -32,7 +32,9 @@ pub fn update_autofill(
         *current = None;
         match fs::remove_file(path) {
             Ok(()) => {}
-            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            // iOS without the App Group has a non-directory parent and never saved a snapshot.
+            Err(error)
+                if matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory) => {}
             Err(_) => return Err("Cannot invalidate snapshot".into()),
         }
         *current = Some(revision);

@@ -3,7 +3,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
 
 
-    <queries><package android:name="com.android.chrome" /></queries>
+    <!-- Lets the Autofill service read the signing certificate of the app that it fills. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"
