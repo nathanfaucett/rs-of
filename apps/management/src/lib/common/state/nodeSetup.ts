@@ -197,9 +197,9 @@ function requireStatus(response: Response, expected: number, fallback: string): 
   throw new NodeSetupError(
     response.status,
     response.status === 401
-      ? "The Node setup code was not accepted."
+      ? "The Node setup code was not accepted. Enter the code from the file shown in the server terminal."
       : response.status === 403
-        ? "The Node does not allow setup from this app origin."
+        ? "The Node does not allow setup from this app origin. Open the Management URL configured for this Node."
         : response.status === 503
           ? "Node setup is unavailable. Check Node status and try again."
           : fallback

@@ -207,6 +207,17 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
       204
     );
   }
+  const remote = await storage(
+    `/selections?${new URLSearchParams({ deviceId: bId, userId, applicationId })}`,
+    management,
+    "GET"
+  );
+  assert.ok(remote.items.some((item) => item.resourceId === selected.id));
+  assert.equal(
+    remote.readiness.find((entry) => entry.resourceId === selected.id)?.readiness,
+    "unknown",
+    "saving a remote Selection does not verify its Replica"
+  );
   const replica = (node, id, extension = "redb") =>
     join(node.data, "replicas", "databases", userId, applicationId, `${id}.${extension}`);
   function transferCommand(command, path, ...values) {

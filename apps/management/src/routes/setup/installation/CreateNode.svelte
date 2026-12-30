@@ -21,7 +21,7 @@
     let administrator = $state("");
     let password = $state("");
     let intent = $state.raw<NodeCreateIntent | null>();
-    let busy = $state(false);
+    let progress = $state("");
     let waiting = $state(false);
     let needsCheck = $state(false);
     let error = $state("");
@@ -49,16 +49,16 @@
                 : "Cannot continue Node setup.";
     }
 
-    async function run(operation: () => Promise<void>) {
-        if (busy) return;
-        busy = true;
+    async function run(message: string, operation: () => Promise<void>) {
+        if (progress) return;
+        progress = message;
         error = "";
         try {
             await operation();
         } catch (cause) {
             report(cause);
         } finally {
-            busy = false;
+            progress = "";
         }
     }
 
@@ -93,7 +93,7 @@
     }
 
     function checkStatus() {
-        return run(inspect);
+        return run("Checking Node setup…", inspect);
     }
 
     function watch() {
@@ -104,7 +104,7 @@
                 if (status.state === "creating" && status.active) return;
                 stopWatching?.();
                 waiting = false;
-                void run(() => applyStatus(status));
+                void run("Checking Node setup…", () => applyStatus(status));
             },
             () => {
                 waiting = false;
@@ -146,7 +146,7 @@
         const retained = intent;
         const entered = password;
         password = "";
-        return run(() =>
+        return run("Creating the Installation…", () =>
             mutate(
                 () =>
                     createNode(
@@ -164,7 +164,7 @@
     function cancel() {
         const retained = intent;
         if (!retained) return;
-        return run(async () => {
+        return run("Canceling Create…", async () => {
             stopWatching?.();
             waiting = false;
             await mutate(async () => {
@@ -179,8 +179,8 @@
     <PageHeader title="Create an Installation" />
     <Card>
         {#if error}<Alert tone="danger">{error}</Alert>{/if}
-        {#if busy}
-            <Alert tone="info">Checking Node setup.</Alert>
+        {#if progress}
+            <Alert tone="info">{progress}</Alert>
         {:else if waiting || needsCheck}
             {#if waiting}
                 <Alert tone="info">Waiting for the Node to be ready.</Alert>

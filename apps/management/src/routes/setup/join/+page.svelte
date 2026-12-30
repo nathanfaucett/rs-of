@@ -33,21 +33,22 @@
     let usingHandoff = $state(false);
     let view = $state.raw<JoinView>({ stage: "setup" });
     let ready = $state(false);
-    let busy = $state(false);
+    let progress = $state("");
+    const busy = $derived(Boolean(progress));
     let error = $state("");
     let signedIn = $state(false);
     let client: OidcClient | undefined;
 
-    async function run(operation: () => Promise<void>) {
+    async function run(message: string, operation: () => Promise<void>) {
         if (busy) return;
-        busy = true;
+        progress = message;
         error = "";
         try {
             await operation();
         } catch (cause) {
             error = cause instanceof Error ? cause.message : "Join could not continue.";
         } finally {
-            busy = false;
+            progress = "";
         }
     }
 
@@ -86,13 +87,13 @@
 
     onMount(() => {
         if (location.protocol !== "https:") {
-            error = "Join requires an HTTPS app origin.";
+            error = "Open Management over HTTPS to join an Installation.";
             return;
         }
         code = nodeSetupCode("join");
         usingHandoff = Boolean(code);
         ready = true;
-        void run(async () => {
+        void run("Checking Join status…", async () => {
             const raw = sessionStorage.getItem(storageKey);
             const saved = raw ? JSON.parse(raw) as { helper: string; view: JoinView } : undefined;
             helper = node ?? saved?.helper ?? "";
@@ -110,7 +111,7 @@
     });
 
     async function prepare() {
-        await run(async () => {
+        await run("Preparing Join…", async () => {
             const action = node
                 ? { action: "prepare_unified" as const, installation: installation.trim().replace(/\/$/, ""), name: input.name, address: node }
                 : { action: "prepare" as const, intent: $state.snapshot(input) };
@@ -119,7 +120,7 @@
     }
 
     async function resume() {
-        await run(async () => {
+        await run("Resuming Join…", async () => {
             const current = await joinStatus(helper);
             const next = current.stage === "approved" ? current : await joinAction(helper, code, { action: "resume" });
             remember(next);
@@ -130,12 +131,15 @@
     async function signIn() {
         if (view.stage !== "prepared" && view.stage !== "pending") return;
         const { intent } = view;
-        await run(async () => {
+        await run("Signing in to the Installation…", async () => {
             if (intent.installation) {
                 if (!trusted) return;
                 try {
                     client = await signInForUnifiedJoin(intent, location.href, username, password);
                     signedIn = true;
+                } catch (cause) {
+                    const reason = cause instanceof Error ? cause.message : "Sign-in failed.";
+                    throw new Error(`${reason} Verify the Installation and administrator credentials before you sign in again.`);
                 } finally {
                     password = "";
                 }
@@ -146,13 +150,13 @@
                 client = await signInClient(intent);
                 await client.signin();
             } catch {
-                throw new Error("Cannot start sign-in with the selected Installation.");
+                throw new Error("Cannot start sign-in. Check the Installation URL and connection, then try again.");
             }
         });
     }
 
     async function pair(action: "request" | "approve") {
-        await run(async () => {
+        await run(action === "request" ? "Requesting pairing…" : "Approving this Device…", async () => {
             if (!client || !signedIn) return;
             let accessToken: string;
             try {
@@ -172,6 +176,7 @@
 <Page width="narrow">
     <PageHeader title="Join an existing Installation" />
     <Card>
+        {#if progress}<Alert tone="info">{progress}</Alert>{/if}
         {#if error}<Alert tone="danger">{error}</Alert>{/if}
         {#if view.stage === "approved"}
             <Alert tone="success">This Node joined as a Device.</Alert>
@@ -216,7 +221,7 @@
                 {:else}
                     <p>Selected Installation: <strong class="break-all">{view.intent.installation ?? view.intent.issuer}</strong></p>
                     {#if view.stage === "pending"}
-                        <Alert tone="info">Pairing is pending.</Alert>
+                        <Alert tone="info">Pairing is pending. Verify the Device keys before approval.</Alert>
                         <dl>
                             <dt>Joining Device</dt><dd>{view.intent.name}</dd>
                             <dt>Device record ID</dt><dd><code>{view.deviceId}</code></dd>
@@ -234,7 +239,7 @@
                     {:else}
                         {#if view.intent.installation}
                             <p>Accepting Device public key: <code class="break-all">{view.intent.acceptingPublicKey}</code></p>
-                            <label><input type="checkbox" bind:checked={trusted} /> I trust this Installation.</label>
+                            <label><input type="checkbox" bind:checked={trusted} disabled={busy} /> I trust this Installation.</label>
                             {#if trusted}
                                 <FormField label="Installation administrator">
                                     {#snippet children({ id })}

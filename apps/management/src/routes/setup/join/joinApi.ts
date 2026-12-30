@@ -54,14 +54,22 @@ function endpoint(base: string): string {
   return `${url.origin}/setup/join`;
 }
 
+async function fetchJoin(url: string, init: RequestInit): Promise<Response> {
+  try {
+    return await safeFetch(url, init);
+  } catch {
+    throw new Error("Cannot reach the Node. Check the connection and select Resume join.");
+  }
+}
+
 export async function joinStatus(base: string): Promise<JoinView> {
-  return readView(await safeFetch(endpoint(base), { mode: "cors" }));
+  return readView(await fetchJoin(endpoint(base), { mode: "cors" }));
 }
 
 export async function joinAction(base: string, code: string, action: Action): Promise<JoinView> {
   if (!/^[0-9a-f]{64}$/.test(code)) throw new Error("Enter the Node's exact setup code.");
   return readView(
-    await safeFetch(endpoint(base), {
+    await fetchJoin(endpoint(base), {
       method: "POST",
       headers: { Authorization: `Setup ${code}`, "Content-Type": "application/json" },
       body: JSON.stringify(action),
@@ -71,7 +79,10 @@ export async function joinAction(base: string, code: string, action: Action): Pr
 }
 
 async function readView(response: Response): Promise<JoinView> {
-  if (response.status === 401) throw new Error("Local setup admission was denied.");
+  if (response.status === 401)
+    throw new Error(
+      "Local setup admission was denied. Enter the current setup code from the Node operator."
+    );
   if (!response.ok)
     throw new Error((await response.text()) || "The join helper rejected this request.");
   const parsed = v.safeParse(viewSchema, await response.json());
