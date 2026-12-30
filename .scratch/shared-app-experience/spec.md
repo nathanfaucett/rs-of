@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 ## Problem Statement
 
 Users cannot always tell which data stays local, what sign-in or Room setup will share, or what to do when sync stops. Status icons give little visible detail on touch screens. A failed sign-in offers different recovery options in Password Manager and Logger. Shared controls also behave inconsistently: some collapsed navigation controls lose their accessible name, some grouped fields do not announce help or errors, and long dialogs depend on each app to fit the viewport.
@@ -82,3 +84,7 @@ Use existing browser entry points as the main test seam. Assert what a User can 
 - Start with shared settings feedback and the shared UI fixes. Follow with browser setup deduplication. No dependency on a SQL or File System protocol change; reuse the existing workspace packages, generated clients, and Chromium/Unified Node fixtures.
 - Current evidence: [shared UI](../../packages/ui/README.md), [SDK ownership and sync contracts](../../packages/sdk/README.md), [Password Manager workflows](../../apps/password-manager/README.md), [Logger workflows](../../apps/logger/README.md), and [Management Replica readiness](../../apps/management/src/lib/common/state/replicaReadiness.ts).
 - Source and test inspection support this spec. Browser suites and assistive-technology checks were not run during discovery.
+
+## Comments
+
+Resolved tickets 01–05. The existing data formats, storage keys, wire protocols, and sync policies remain unchanged. Package builds, affected lint and type checks, focused Chromium workflows, and the two-Node transfer check passed. Some browser checks required isolated retries. Password Manager folder deletion across handles and session watcher invalidation failed on both the original app and this branch. Screen-reader output and the full theme and viewport matrix remain unverified.

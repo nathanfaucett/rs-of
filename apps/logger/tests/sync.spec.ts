@@ -2169,6 +2169,12 @@ test("Logger isolates synced photos and offline edits between two accounts in on
         await cleanPage.evaluate(({ key, value }) => localStorage.setItem(key, value), clientEntry);
       }
     );
+    await expect(cleanB.page.getByText("Records: Synced", { exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(cleanB.page.getByText("Images: Synced", { exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
     await cleanB.page.goto(loggerOrigin);
     await cleanB.page.getByRole("link", { name: "Meals", exact: true }).click();
     await expect(
