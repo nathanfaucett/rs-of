@@ -15,7 +15,8 @@ const login = parse(LoginSchema, {
   updatedAt: now,
   uris: [{ uri: "https://example.org/login" }],
 });
+const encrypted = await snapshot(await importPassword("test master"), [login]);
 await writeFile(
   "src-tauri/autofill/tests/vault.json",
-  await snapshot(await importPassword("test master"), [login])
+  `${JSON.stringify(JSON.parse(encrypted), null, 2)}\n`
 );
