@@ -7,7 +7,7 @@
 
 use core::{
     convert::Infallible,
-    sync::atomic::{AtomicUsize, Ordering},
+    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 use std::sync::{Arc, Mutex};
 
@@ -28,6 +28,16 @@ const RECORDS: &[HistoryRecord<'_>] = &[HistoryRecord {
     envelope: &["body"],
     resolve_by: &[],
 }];
+
+const REFERENCES: HistoryRecord<'_> = HistoryRecord {
+    table: "a_refs",
+    identity: "id",
+    stable: &[],
+    envelope: &["item"],
+    resolve_by: &[],
+};
+
+const WITH_REFERENCES: &[HistoryRecord<'_>] = &[RECORDS[0], REFERENCES];
 
 /// Payload bytes moved by every session, in both directions.
 type Wire = Arc<AtomicUsize>;
@@ -89,6 +99,13 @@ struct Peer {
     /// Serves as Storage does, from a native Replica.
     native: bool,
     wire: Wire,
+    /// A replica that is written whenever the session checks its activity after a
+    /// publication was sent.
+    busy: Option<Database>,
+    published: AtomicBool,
+    writes: AtomicUsize,
+    /// Also admits the reference table, and requires every reference to resolve.
+    references: bool,
 }
 
 impl HistoryReplicaPeer for Peer {
@@ -96,6 +113,15 @@ impl HistoryReplicaPeer for Peer {
     type Channel = Channel;
 
     fn active(&self) -> bool {
+        if let Some(local) = &self.busy
+            && self.published.load(Ordering::Relaxed)
+        {
+            let write = self.writes.fetch_add(1, Ordering::Relaxed);
+            futures::executor::block_on(execute(
+                local,
+                &format!("INSERT INTO items VALUES ('busy-{write}', 'x')"),
+            ));
+        }
         true
     }
 
@@ -108,6 +134,10 @@ impl HistoryReplicaPeer for Peer {
         let (outbound, reply) = channel(64);
         let mut pipe = Pipe(outbound, inbound, Wire::clone(&self.wire));
         let remote = self.remote.clone();
+        if matches!(intent, ReplicaIntent::Publish { .. }) {
+            self.published.store(true, Ordering::Relaxed);
+        }
+        let references = self.references;
         let publication = match intent {
             ReplicaIntent::Pull { since, .. } if self.native => {
                 let served = spawn_local(async move {
@@ -169,9 +199,15 @@ impl HistoryReplicaPeer for Peer {
                     &mut pipe,
                     "client",
                     publication,
-                    RECORDS,
+                    if references { WITH_REFERENCES } else { RECORDS },
                     || Ok(()),
-                    |_| async { Ok(()) },
+                    |candidate| async move {
+                        if references {
+                            references_resolve(candidate).await
+                        } else {
+                            Ok(())
+                        }
+                    },
                     |error| error.to_string(),
                 )
                 .await
@@ -227,6 +263,10 @@ async fn replicas(rows: usize) -> (Database, Peer) {
         remote: copy(&local).await,
         native: false,
         wire: Wire::default(),
+        references: false,
+        busy: None,
+        published: AtomicBool::new(false),
+        writes: AtomicUsize::new(0),
     };
     (local, peer)
 }
@@ -343,6 +383,10 @@ async fn a_native_peer_compares_only_rows_changed_since_its_watermark() {
                 remote: native,
                 native: true,
                 wire: Wire::default(),
+                references: false,
+                busy: None,
+                published: AtomicBool::new(false),
+                writes: AtomicUsize::new(0),
             };
             reconcile(&local, &peer).await.expect("first round");
 
@@ -456,6 +500,10 @@ async fn a_first_upload_runs_the_validator() {
                 remote: Database::in_memory(),
                 native: false,
                 wire: Wire::default(),
+                references: false,
+                busy: None,
+                published: AtomicBool::new(false),
+                writes: AtomicUsize::new(0),
             };
 
             let error = local
@@ -483,13 +531,13 @@ async fn a_first_upload_runs_the_validator() {
 }
 
 /// 75 MiB of random bytes: above one session's 64 MiB budget, and incompressible.
-async fn fill_large(database: &Database) {
+async fn fill_large(database: &Database, rows: usize) {
     execute(
         database,
         "CREATE TABLE items (id TEXT PRIMARY KEY, body BLOB)",
     )
     .await;
-    for row in 0..600 {
+    for row in 0..rows {
         let body = (0..8 * 1024)
             .map(|_| uuid::Uuid::new_v4().simple().to_string())
             .collect::<String>();
@@ -515,12 +563,16 @@ async fn a_replica_above_one_session_budget_restores_from_storage() {
         .run_until(async {
             let directory = tempfile::tempdir().expect("directory");
             let native = Database::open(directory.path().join("native.redb")).expect("native");
-            fill_large(&native).await;
+            fill_large(&native, 600).await;
             let local = Database::in_memory();
             let peer = Peer {
                 remote: native,
                 native: true,
                 wire: Wire::default(),
+                references: false,
+                busy: None,
+                published: AtomicBool::new(false),
+                writes: AtomicUsize::new(0),
             };
 
             reconcile(&local, &peer).await.expect("restore");
@@ -536,14 +588,96 @@ async fn a_replica_above_one_session_budget_uploads_first() {
     LocalSet::new()
         .run_until(async {
             let local = Database::in_memory();
-            fill_large(&local).await;
+            fill_large(&local, 600).await;
             let peer = Peer {
                 remote: Database::in_memory(),
                 native: false,
                 wire: Wire::default(),
+                references: false,
+                busy: None,
+                published: AtomicBool::new(false),
+                writes: AtomicUsize::new(0),
             };
 
             reconcile(&local, &peer).await.expect("upload");
+
+            assert_converged(&local, &peer.remote).await;
+        })
+        .await;
+}
+
+/// A local write lands during every attempt to publish the candidate.
+#[tokio::test]
+async fn a_publication_that_never_lands_is_not_recorded_as_agreed() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, mut peer) = replicas(2).await;
+            execute(
+                &peer.remote,
+                "UPDATE items SET body = 'remote' WHERE id = '1'",
+            )
+            .await;
+            execute(&local, "UPDATE items SET body = 'local' WHERE id = '0'").await;
+            peer.busy = Some(local.clone());
+
+            let outcome = reconcile(&local, &peer).await;
+
+            let error = outcome.expect_err("an unpublished candidate is not agreed");
+            assert!(error.starts_with("Publication"), "{error}");
+            peer.busy = None;
+            reconcile(&local, &peer).await.expect("quiet round");
+            assert_converged(&local, &peer.remote).await;
+        })
+        .await;
+}
+
+/// Every reference names a stored item, so no part of an upload is valid alone.
+async fn references_resolve(candidate: Database) -> Result<(), String> {
+    let items = execute(&candidate, "SELECT id FROM items").await;
+    for reference in execute(&candidate, "SELECT item FROM a_refs").await {
+        if !items.contains(&reference) {
+            return Err("unresolved reference".into());
+        }
+    }
+    Ok(())
+}
+
+#[tokio::test]
+#[ignore = "capacity: moves 40 MiB of rows; run with --ignored"]
+async fn a_direct_peer_validates_an_upload_above_one_part_as_a_whole() {
+    LocalSet::new()
+        .run_until(async {
+            let local = Database::in_memory();
+            execute(
+                &local,
+                "CREATE TABLE a_refs (id TEXT PRIMARY KEY, item TEXT)",
+            )
+            .await;
+            fill_large(&local, 320).await;
+            execute(&local, "INSERT INTO a_refs VALUES ('first', '319')").await;
+            let peer = Peer {
+                remote: Database::in_memory(),
+                native: false,
+                wire: Wire::default(),
+                references: true,
+                busy: None,
+                published: AtomicBool::new(false),
+                writes: AtomicUsize::new(0),
+            };
+
+            local
+                .history_session()
+                .for_direct_peer()
+                .reconcile_replica(
+                    &peer,
+                    "scope".into(),
+                    "user".into(),
+                    Some("destination".into()),
+                    WITH_REFERENCES,
+                    references_resolve,
+                )
+                .await
+                .expect("upload");
 
             assert_converged(&local, &peer.remote).await;
         })

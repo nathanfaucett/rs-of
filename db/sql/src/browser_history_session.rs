@@ -14,7 +14,7 @@ use history::{
 use platform::{MaybeSend, MaybeSync};
 
 use super::replica_checkpoint::{Checkpoint, checkpoint_key};
-use super::staged_history::{DeltaRevisions, MIGRATIONS, Manifest, revision_of};
+use super::staged_history::{DeltaRevisions, MAX_REPLICA_BYTES, MIGRATIONS, Manifest, revision_of};
 use super::{Database, DatabaseBackend, HistoryRecord, HistorySession, StagedHistory};
 use crate::{Error, Uuid, error::from_engine};
 
@@ -71,12 +71,27 @@ async fn acknowledge<P: HistoryReplicaPeer>(
     Ok(receipt)
 }
 
+/// The limits of a session that carries a replica. A direct peer validates an upload as a
+/// whole, so it arrives in one session that holds the complete replica.
+fn session_config(direct: bool) -> SessionConfig {
+    if direct {
+        SessionConfig {
+            max_session_bytes: MAX_REPLICA_BYTES,
+            max_working_set_bytes: MAX_REPLICA_BYTES,
+            ..SessionConfig::default()
+        }
+    } else {
+        SessionConfig::default()
+    }
+}
+
 /// Sends `stage` as an upload or a compare publication.
 async fn send_stage<P: HistoryReplicaPeer>(
     stage: &Database,
     peer: &P,
     id: &str,
     intent: ReplicaIntent,
+    direct: bool,
 ) -> Result<Option<String>, ReplicaError<P::Error>> {
     let mut transport = open(peer, id, intent).await?;
     let failure = transport.failure_probe();
@@ -84,7 +99,7 @@ async fn send_stage<P: HistoryReplicaPeer>(
         .history_session()
         .exchange(
             &mut transport,
-            &SessionConfig::default(),
+            &session_config(direct),
             SyncRole::Initiator,
             move || {
                 ready(activity(peer).and_then(|()| {
@@ -107,7 +122,11 @@ async fn send_stage<P: HistoryReplicaPeer>(
 const UPLOAD_PART_BYTES: usize = 32 * 1024 * 1024;
 
 /// Splits an upload into sessions. Each part repeats the catalog that describes its rows.
-fn upload_parts(units: Vec<SyncStateUnit>) -> Vec<Vec<SyncStateUnit>> {
+/// A direct peer takes one part.
+fn upload_parts(units: Vec<SyncStateUnit>, direct: bool) -> Vec<Vec<SyncStateUnit>> {
+    if direct {
+        return vec![units];
+    }
     let (catalog, rows): (Vec<_>, Vec<_>) = units.into_iter().partition(|unit| {
         let SyncKey::Row { table, .. } = &unit.key;
         engine::catalog_table_for_storage(table).is_some() || table == MIGRATIONS
@@ -465,6 +484,7 @@ async fn send_publication<P: HistoryReplicaPeer>(
     scope: String,
     record: Publication,
     upload: &Database,
+    direct: bool,
 ) -> Result<(Vec<u8>, Option<String>), ReplicaError<P::Error>> {
     let (id, _, operation, expected, candidate) = record.clone();
     journal.0.insert(scope, record);
@@ -478,6 +498,7 @@ async fn send_publication<P: HistoryReplicaPeer>(
             expected,
             candidate,
         },
+        direct,
     )
     .await?;
     Ok((saved, cursor))
@@ -488,6 +509,7 @@ struct Destination<'a> {
     scope: &'a str,
     id: &'a str,
     login: &'a str,
+    direct: bool,
 }
 
 /// Publishes `parts` one after another over `held`, the rows the peer holds. An interrupted
@@ -525,6 +547,7 @@ async fn publish_parts<P: HistoryReplicaPeer>(
             destination.scope.into(),
             record,
             &upload,
+            destination.direct,
         )
         .await?;
         previous = Some(saved);
@@ -579,7 +602,7 @@ where
             })
             .await
         {
-            Ok(()) => break,
+            Ok(()) => return Ok(()),
             Err(
                 SyncError::DestinationChanged
                 | SyncError::Engine(engine::EngineError::TransactionConflict),
@@ -598,7 +621,8 @@ where
         };
         candidate = Candidate::new::<P, V, F>(database, &delta, records, validate).await?;
     }
-    Ok(())
+    // The next round reconciles again. Nothing is recorded as agreed.
+    Err(ReplicaError::Publication(SyncError::DestinationChanged))
 }
 
 impl HistorySession<'_> {
@@ -626,6 +650,7 @@ impl HistorySession<'_> {
         F: Future<Output = Result<(), P::Error>>,
     {
         let database = self.database;
+        let direct = matches!(self.origin, engine::CommitOrigin::LocalClient);
         check(peer)?;
         let mut previous = database.initial_restore_tag().await?;
         let mut journal: Journal = previous
@@ -682,15 +707,17 @@ impl HistorySession<'_> {
             let revision = upload.history_revision().await?;
             admit::<P, V, F>(&upload, revision, records, &validate).await?;
             agreed = upload.manifest().await.map_err(from_engine)?;
-            let mut parts = upload_parts(upload.pin_history().await?.units().to_vec()).into_iter();
+            let mut parts =
+                upload_parts(upload.pin_history().await?.units().to_vec(), direct).into_iter();
             let first = parts.next().unwrap_or_default();
             let held = manifest_of(&first).collect();
             let first = StagedHistory(first).into_memory_database().await?;
-            cursor = send_stage(&first, peer, &id, ReplicaIntent::Upload).await?;
+            cursor = send_stage(&first, peer, &id, ReplicaIntent::Upload, direct).await?;
             let destination = Destination {
                 scope: &scope,
                 id: &id,
                 login: &login,
+                direct,
             };
             let (saved, published) = publish_parts(
                 database,
@@ -713,11 +740,14 @@ impl HistorySession<'_> {
             restore_pristine(self, peer, delta, pinned, records, &validate).await?;
         } else if revisions.local != pinned {
             let candidate = Candidate::new::<P, V, F>(database, &delta, records, &validate).await?;
+            // The view reads through local data, so read it before a local write can land.
+            agreed = candidate.view.manifest().await.map_err(from_engine)?;
             if candidate.revision != pinned {
                 let destination = Destination {
                     scope: &scope,
                     id: &id,
                     login: &login,
+                    direct,
                 };
                 let mut held = revisions.local_rows;
                 held.retain(|key, _| !delta.absent.contains(key));
@@ -734,14 +764,13 @@ impl HistorySession<'_> {
                     &mut journal,
                     &destination,
                     held,
-                    upload_parts(candidate.upload(&delta)),
+                    upload_parts(candidate.upload(&delta), direct),
                 )
                 .await?;
                 previous = saved;
                 // Without one, the next round compares the published rows again.
                 cursor = published.or(cursor);
             }
-            agreed = candidate.view.manifest().await.map_err(from_engine)?;
             rebase_publication(self, peer, candidate, revisions.local, records, &validate).await?;
         } else {
             agreed = revisions.local_rows;
@@ -852,7 +881,7 @@ impl HistorySession<'_> {
             .history_session()
             .exchange(
                 transport,
-                &history::SessionConfig::default(),
+                &session_config(true),
                 history::SyncRole::Responder,
                 || ready(check()),
             )

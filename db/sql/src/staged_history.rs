@@ -273,7 +273,7 @@ pub struct DeltaRevisions {
 }
 
 /// Bounds history held in memory for one replica. Each sync session has its own, smaller budget.
-const MAX_REPLICA_BYTES: usize = 1 << 30;
+pub(super) const MAX_REPLICA_BYTES: usize = 1 << 30;
 
 /// Every row's canonical digest, read from persisted summaries.
 pub(super) type Manifest = BTreeMap<SyncKey, history::StateDigest>;

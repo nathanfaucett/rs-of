@@ -382,7 +382,7 @@ impl WriteTransaction for InMemoryKernelTransaction {
         }
         let mut state = state.write().await;
         if state.revision != revision {
-            return Err(EngineError::custom("Transaction conflict").into());
+            return Err(EngineError::TransactionConflict.into());
         }
         #[cfg(feature = "std")]
         let invalidations = {
