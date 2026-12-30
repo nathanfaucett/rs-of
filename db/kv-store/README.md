@@ -38,7 +38,7 @@ let store = kv::KvStore::new(tree, || uuid::Timestamp::now(uuid::NoContext));
 
 Use `KvStore::read_snapshot()` for related queries, summary pages, or export. Redb lets a writer commit while the snapshot stays open. IndexedDB reads fixed-revision pages and reports a conflict if a writer changes that revision between reads. Release the snapshot before waiting for the peer.
 
-Keys can hold up to 16 KiB of UTF-8 bytes. Each Generation stores its heads and history size separately from its native history. Equal summaries match without loading the document. For a known frontier, export only changes after its heads. For an unknown frontier or newer Generation, export complete history.
+Keys can hold up to 16 KiB of UTF-8 bytes. History limits for each Generation are in the [KV admission contract](../design.md). Each Generation stores its heads and history size separately from its native history. Equal summaries match without loading the document. For a known frontier, export only changes after its heads. For an unknown frontier or newer Generation, export complete history.
 
 A store handle reuses its random Automerge actor. A Generation keeps one compact snapshot and bounded incremental records. Compaction preserves native history and the winning tombstone. Discard and recreate development stores from the previous physical layout.
 
@@ -61,7 +61,7 @@ if let Some(snapshot) = snapshot {
 
 ## Native history and committed selection
 
-`KvTransaction::history(key)` reads the latest generation's ID, heads, and dependency-ordered native change summaries without exporting a snapshot. `histories()` does the same for the whole store. `export_changes(id, known_hashes)` exports missing `NativeChange { hash, deps, payload }` values from the reconstructed document, including changes inside snapshots or bundled physical incrementals. Physical record labels are not native Automerge hashes.
+`KvReadSnapshot::export_history(key, frontier)` exports the latest Generation: missing `NativeChange { hash, deps, payload }` values after a known frontier, or a snapshot of the complete history. Physical record labels are not native Automerge hashes.
 
 `import_changes(id, changes)` validates every claimed hash and dependency list, checks dependency order/completeness before writing, validates the complete candidate, then merges through the same store path as snapshots. It preserves latest-generation selection, stale-generation rejection, tombstone wins, and concurrent history. `ChangeApply::MissingDependencies` makes no writes for that call; callers must **roll back the enclosing batch** before snapshot recovery, since earlier operations in the same transaction may have written. All other errors likewise require caller rollback. Known history is silent.
 

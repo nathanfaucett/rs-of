@@ -7,13 +7,17 @@ use value::Value;
 pub const MAX_KEY_BYTES: usize = 16 * 1024;
 /// Maximum uncompressed bytes in one native Automerge change.
 pub const MAX_CHANGE_BYTES: usize = 2 * 1024 * 1024;
-/// Maximum uncompressed native history bytes for one Generation.
+/// Maximum uncompressed native history bytes that local edits can retain for one Generation.
 pub const MAX_HISTORY_BYTES: usize = 8 * 1024 * 1024;
-
-/// Maximum native operations retained for one Generation.
+/// Maximum native operations that local edits can retain for one Generation.
 pub const MAX_HISTORY_OPS: usize = 131_072;
-/// Maximum native changes retained for one Generation.
+/// Maximum native changes that local edits can retain for one Generation.
 pub const MAX_HISTORY_CHANGES: usize = 16_384;
+/// Bounds for a Generation after it merges concurrent edits, or gets its Tombstone. Each is
+/// sufficient for two full edit histories.
+pub const MAX_MERGED_HISTORY_BYTES: usize = 2 * MAX_HISTORY_BYTES;
+pub const MAX_MERGED_HISTORY_OPS: usize = 2 * MAX_HISTORY_OPS;
+pub const MAX_MERGED_HISTORY_CHANGES: usize = 2 * MAX_HISTORY_CHANGES;
 const TOMBSTONE_ROOM: usize = 1024;
 
 pub const fn validate_key(key: &str) -> BTreeResult<()> {
@@ -23,9 +27,17 @@ pub const fn validate_key(key: &str) -> BTreeResult<()> {
 pub const fn validate_value(value: &Value) -> BTreeResult<()> {
     match value {
         Value::Text(text) => limit("change bytes", text.len(), MAX_CHANGE_BYTES),
-        Value::Blob(bytes) => limit("Generation operations", bytes.len(), MAX_HISTORY_OPS - 1),
+        Value::Blob(bytes) => limit("change bytes", bytes.len(), MAX_CHANGE_BYTES),
         _ => Ok(()),
     }
+}
+
+/// What adds history: a local live edit, or a merge or Tombstone that must stay possible after
+/// two Replicas fill their histories.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Admission {
+    Edit,
+    Merge,
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -63,16 +75,21 @@ impl HistorySize {
         mut self,
         changes: &[Change],
         heads: usize,
-        tombstone: bool,
+        admission: Admission,
     ) -> BTreeResult<Self> {
-        let tombstone_room = if tombstone {
-            0
-        } else {
-            TOMBSTONE_ROOM + heads * 32
+        let (history_limit, operation_limit, change_limit) = match admission {
+            // Keep room for the Tombstone of this history.
+            Admission::Edit => (
+                MAX_HISTORY_BYTES.saturating_sub(TOMBSTONE_ROOM + heads * 32),
+                MAX_HISTORY_OPS - 1,
+                MAX_HISTORY_CHANGES - 1,
+            ),
+            Admission::Merge => (
+                MAX_MERGED_HISTORY_BYTES,
+                MAX_MERGED_HISTORY_OPS,
+                MAX_MERGED_HISTORY_CHANGES,
+            ),
         };
-        let history_limit = MAX_HISTORY_BYTES.saturating_sub(tombstone_room);
-        let operation_limit = MAX_HISTORY_OPS - usize::from(!tombstone);
-        let change_limit = MAX_HISTORY_CHANGES - usize::from(!tombstone);
 
         self.changes = increase(
             "Generation changes",

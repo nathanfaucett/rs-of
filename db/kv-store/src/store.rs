@@ -15,14 +15,15 @@ use uuid::{Timestamp, Uuid};
 use value::Value;
 
 use crate::{
-    ChangeApply, ChangeSummary, KvHistory, KvHistoryInventory, KvReadSnapshot, NativeChange,
+    ChangeApply, KvReadSnapshot, NativeChange,
     capacity::{
-        HistorySize, MAX_CHANGE_BYTES, MAX_HISTORY_BYTES, limit, validate_key, validate_value,
+        Admission, HistorySize, MAX_CHANGE_BYTES, MAX_MERGED_HISTORY_BYTES, MAX_MERGED_HISTORY_OPS,
+        limit, validate_key, validate_value,
     },
+    change_chunk::declared_operations,
     decode_document_id, encode_document_id,
     read_snapshot::{
-        StoredSummary, native_change, snapshot_parts, summary_document_id, summary_key,
-        visible_value,
+        StoredSummary, snapshot_parts, summary_document_id, summary_key, visible_value,
     },
     value_document::{new_document, read_document, write_live, write_tombstone},
 };
@@ -356,7 +357,7 @@ where
                 write_live(&mut document, value, expires_at)?;
                 let id = summary.id.clone();
                 return self
-                    .persist(id, document, current, (deltas, bytes), false)
+                    .persist(id, document, current, (deltas, bytes), Admission::Edit)
                     .await;
             }
             Some(decode_document_id(&summary.id)?.1)
@@ -370,7 +371,7 @@ where
             document,
             current,
             (0, 0),
-            false,
+            Admission::Edit,
         )
         .await
     }
@@ -396,21 +397,9 @@ where
             document,
             Some(summary),
             (deltas, bytes),
-            true,
+            Admission::Merge,
         )
         .await
-    }
-
-    /// Inspect only the latest generation of this logical key, without saving a snapshot.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for storage or document decoding failure.
-    pub async fn history(&self, key: &str) -> BTreeResult<Option<KvHistory>> {
-        self.latest(key)
-            .await?
-            .map(|(id, document)| history_parts(id, document))
-            .transpose()
     }
 
     /// Checks whether a generation contains the requested native changes.
@@ -438,80 +427,6 @@ where
                 .get_change_meta_by_hash(&ChangeHash(*hash))
                 .is_some()
         }))
-    }
-
-    /// Returns histories for the latest generation of every key.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for storage or document decoding failure.
-    pub async fn histories(&self) -> BTreeResult<Vec<KvHistory>> {
-        let read = self.read();
-        let rows = read.all_summaries();
-        pin_mut!(rows);
-        let mut histories = Vec::new();
-        while let Some(summary) = rows.next().await {
-            let summary = summary?;
-            let document = read.load(&summary).await?.0;
-            histories.push(history_parts(summary.id, document)?);
-        }
-        Ok(histories)
-    }
-
-    /// Returns the latest key inventories without decoding values or allocating dependencies.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for invalid identifiers or storage failure.
-    pub async fn inventories(
-        &self,
-        keys: Option<&[String]>,
-    ) -> BTreeResult<Vec<KvHistoryInventory>> {
-        if let Some(keys) = keys {
-            let mut inventories = Vec::new();
-            for key in keys {
-                if let Some((id, document)) = self.latest(key).await? {
-                    inventories.push(history_inventory(id, document));
-                }
-            }
-            return Ok(inventories);
-        }
-        let read = self.read();
-        let rows = read.all_summaries();
-        pin_mut!(rows);
-        let mut inventories = Vec::new();
-        while let Some(summary) = rows.next().await {
-            let summary = summary?;
-            let document = read.load(&summary).await?.0;
-            inventories.push(history_inventory(summary.id, document));
-        }
-        Ok(inventories)
-    }
-
-    /// Export native changes even when their only physical representation is a snapshot.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for invalid identifiers, storage failure, or document decoding failure.
-    pub async fn export_changes(
-        &self,
-        id: &[u8],
-        known: &[[u8; 32]],
-    ) -> BTreeResult<Vec<NativeChange>> {
-        let (key, _) = decode_document_id(id)?;
-        let read = self.read();
-        let Some(summary) = read.summary(&key).await?.filter(|summary| summary.id == id) else {
-            return Ok(Vec::new());
-        };
-        let (mut document, _, _) = read.load(&summary).await?;
-        read_document(&document)?;
-        let known = known.iter().collect::<BTreeSet<_>>();
-        Ok(document
-            .get_changes(&[])
-            .iter()
-            .filter(|change| !known.contains(&change.hash().0))
-            .map(native_change)
-            .collect())
     }
 
     /// Validate the entire candidate before writing. A gap leaves this transaction untouched.
@@ -543,6 +458,7 @@ where
             .iter()
             .map(|claimed| {
                 limit("change bytes", claimed.payload.len(), MAX_CHANGE_BYTES)?;
+                declared_operations(&claimed.payload, MAX_MERGED_HISTORY_OPS)?;
                 let change = Change::from_bytes(claimed.payload.clone())
                     .map_err(|_error| BTreeError::InvalidDocument)?;
                 if change.hash().0 != claimed.hash
@@ -567,9 +483,15 @@ where
         {
             return Ok(ChangeApply::MissingDependencies);
         }
-        let tombstone = read_document(&document)?.tombstone;
-        self.persist(id.to_vec(), document, current, (deltas, bytes), tombstone)
-            .await?;
+        read_document(&document)?;
+        self.persist(
+            id.to_vec(),
+            document,
+            current,
+            (deltas, bytes),
+            Admission::Merge,
+        )
+        .await?;
         Ok(ChangeApply::Applied)
     }
 
@@ -661,19 +583,19 @@ where
                 return Ok(());
             }
             document.merge(&mut incoming).map_err(BTreeError::custom)?;
-            let tombstone = read_document(&document)?.tombstone;
+            read_document(&document)?;
             return self
                 .persist(
                     key.id.clone(),
                     document,
                     current,
                     (deltas, bytes),
-                    tombstone,
+                    Admission::Merge,
                 )
                 .await;
         }
-        let tombstone = read_document(&incoming)?.tombstone;
-        self.persist(key.id.clone(), incoming, current, (0, 0), tombstone)
+        read_document(&incoming)?;
+        self.persist(key.id.clone(), incoming, current, (0, 0), Admission::Merge)
             .await
     }
 
@@ -710,7 +632,7 @@ where
         mut document: AutoCommit,
         current: Option<StoredSummary>,
         (deltas, bytes): (usize, usize),
-        tombstone: bool,
+        admission: Admission,
     ) -> BTreeResult<()> {
         let heads = document.get_heads();
         let retained = current.as_ref().filter(|summary| summary.id == id);
@@ -721,7 +643,7 @@ where
             let changes = document.get_changes(&summary.heads);
             let size = summary
                 .size
-                .with_changes(&changes, heads.len(), tombstone)?;
+                .with_changes(&changes, heads.len(), admission)?;
             let delta = changes
                 .iter()
                 .flat_map(|change| change.raw_bytes().iter().copied())
@@ -740,7 +662,7 @@ where
             let size = HistorySize::default().with_changes(
                 &document.get_changes(&[]),
                 heads.len(),
-                tombstone,
+                admission,
             )?;
             if let Some(current) = current {
                 self.remove_generation(&current.id).await?;
@@ -775,44 +697,12 @@ where
     }
 }
 
-fn history_parts(id: Vec<u8>, mut document: AutoCommit) -> BTreeResult<KvHistory> {
-    read_document(&document)?;
-    Ok(KvHistory {
-        id,
-        heads: document
-            .get_heads()
-            .into_iter()
-            .map(|hash| hash.0)
-            .collect(),
-        changes: document
-            .get_changes(&[])
-            .into_iter()
-            .map(|change| ChangeSummary {
-                hash: change.hash().0,
-                deps: change.deps().iter().map(|hash| hash.0).collect(),
-            })
-            .collect(),
-    })
-}
-
-fn history_inventory(id: Vec<u8>, mut document: AutoCommit) -> KvHistoryInventory {
-    KvHistoryInventory {
-        id,
-        head_digest: hash_heads(document.get_heads()),
-        hashes: document
-            .get_changes(&[])
-            .into_iter()
-            .map(|change| change.hash().0)
-            .collect(),
-    }
-}
-
 fn validate_snapshot(key: &DocumentChangeKey, payload: &[u8]) -> BTreeResult<AutoCommit> {
     decode_document_id(&key.id)?;
     if key.r#type != btree_automerge::DocumentType::Snapshot {
         return Err(BTreeError::InvalidDocument);
     }
-    limit("snapshot bytes", payload.len(), MAX_HISTORY_BYTES)?;
+    limit("snapshot bytes", payload.len(), MAX_MERGED_HISTORY_BYTES)?;
     let mut document = AutoCommit::load(payload).map_err(BTreeError::custom)?;
     if document.save() != payload || key.change_hash != hash_heads(document.get_heads()) {
         return Err(BTreeError::InvalidDocument);

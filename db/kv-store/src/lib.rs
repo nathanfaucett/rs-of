@@ -1,15 +1,15 @@
 mod capacity;
+mod change_chunk;
 mod document_id;
 
 pub use capacity::{
     MAX_CHANGE_BYTES, MAX_HISTORY_BYTES, MAX_HISTORY_CHANGES, MAX_HISTORY_OPS, MAX_KEY_BYTES,
+    MAX_MERGED_HISTORY_BYTES, MAX_MERGED_HISTORY_CHANGES, MAX_MERGED_HISTORY_OPS,
 };
+pub use change_chunk::declared_operations;
 mod history;
 
-pub use history::{
-    ChangeApply, ChangeSummary, HistoryExport, KvHistory, KvHistoryInventory, KvHistorySummary,
-    NativeChange,
-};
+pub use history::{ChangeApply, HistoryExport, KvHistorySummary, NativeChange};
 
 mod read_snapshot;
 mod store;

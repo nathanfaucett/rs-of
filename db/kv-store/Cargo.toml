@@ -31,6 +31,7 @@ futures = { version = "0.3", default-features = false, features = [
     "async-await",
     "std",
 ] }
+leb128 = { version = "0.2", default-features = false }
 log = { version = "0.4", default-features = false }
 uuid = { version = "1.29", default-features = false, features = ["v7", "std"] }
 
@@ -50,6 +51,7 @@ futures = { version = "0.3", default-features = false, features = [
     "std",
 ] }
 redb = { version = "4.3", default-features = false, features = ["uuid"] }
+sha2 = { version = "0.10", default-features = false }
 
 [lints]
 workspace = true

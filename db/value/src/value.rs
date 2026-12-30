@@ -19,10 +19,7 @@ use uuid::Uuid;
 use crate::JsonValue;
 
 #[derive(Debug, Default, Clone, serde::Serialize, serde::Deserialize)]
-#[cfg_attr(
-    feature = "automerge",
-    derive(autosurgeon::Hydrate, autosurgeon::Reconcile)
-)]
+#[cfg_attr(feature = "automerge", derive(autosurgeon::Hydrate))]
 #[cfg_attr(feature = "wasm", derive(tsify::Tsify))]
 pub enum Value {
     #[default]
@@ -34,7 +31,13 @@ pub enum Value {
     Float(f64),
     Text(String),
     Json(JsonValue),
-    Blob(Vec<u8>),
+    Blob(
+        #[cfg_attr(
+            feature = "automerge",
+            autosurgeon(hydrate = "crate::value_document::hydrate_bytes")
+        )]
+        Vec<u8>,
+    ),
 }
 
 impl From<()> for Value {

@@ -1,5 +1,8 @@
-use automerge::Change;
-use kv_store::{MAX_CHANGE_BYTES, MAX_HISTORY_BYTES, MAX_HISTORY_CHANGES, MAX_HISTORY_OPS};
+use btree::BTreeError;
+use kv_store::{
+    MAX_CHANGE_BYTES, MAX_MERGED_HISTORY_BYTES, MAX_MERGED_HISTORY_CHANGES, MAX_MERGED_HISTORY_OPS,
+    declared_operations,
+};
 
 use super::Error;
 
@@ -13,7 +16,7 @@ pub fn validate<E>(mut bytes: &[u8], single: bool) -> Result<usize, Error<E>> {
     let max = if single {
         MAX_CHANGE_BYTES
     } else {
-        MAX_HISTORY_BYTES
+        MAX_MERGED_HISTORY_BYTES
     };
     if bytes.len() > max {
         return Err(Error::Capacity {
@@ -43,22 +46,25 @@ pub fn validate<E>(mut bytes: &[u8], single: bool) -> Result<usize, Error<E>> {
         if single && !rest.is_empty() {
             return Err(Error::InvalidFrame);
         }
-        // Parse the individual change before reconstructing any document. A compact
-        // change can describe many operations even without a compressed chunk.
-        let change = Change::from_bytes(bytes[..size].to_vec())
-            .map_err(|error| Error::Validation(error.to_string()))?;
-        operations = operations.saturating_add(change.len());
+        // Read the declared operation count before any decode or reconstruction.
+        let declared = declared_operations(&bytes[..size], MAX_MERGED_HISTORY_OPS).map_err(
+            |error| match error {
+                BTreeError::Capacity { item, max } => Error::Capacity { item, max },
+                other => Error::Validation(other.to_string()),
+            },
+        )?;
+        operations = operations.saturating_add(declared);
         changes += 1;
-        if operations > MAX_HISTORY_OPS {
+        if operations > MAX_MERGED_HISTORY_OPS {
             return Err(Error::Capacity {
                 item: "Generation operations",
-                max: MAX_HISTORY_OPS,
+                max: MAX_MERGED_HISTORY_OPS,
             });
         }
-        if changes > MAX_HISTORY_CHANGES {
+        if changes > MAX_MERGED_HISTORY_CHANGES {
             return Err(Error::Capacity {
                 item: "Generation changes",
-                max: MAX_HISTORY_CHANGES,
+                max: MAX_MERGED_HISTORY_CHANGES,
             });
         }
         bytes = rest;

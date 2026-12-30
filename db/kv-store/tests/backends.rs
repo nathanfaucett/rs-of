@@ -199,18 +199,19 @@ fn current_summaries_and_a_short_page_skip_excluded_history() {
             .await
             .expect("long history");
         }
-        let (snapshot_key, payload) = tx
+        let (_, payload) = tx
             .export_snapshot("z")
             .await
             .expect("export large history")
             .expect("large history");
-        let document = AutoCommit::load(&payload).expect("decode large history");
+        let mut document = AutoCommit::load(&payload).expect("decode large history");
         assert_eq!(document.stats().num_changes, 24);
-        let bootstrap = tx
-            .export_changes(&snapshot_key.id, &[])
-            .await
-            .expect("native changes");
-        let initial_heads = [bootstrap[0].hash];
+        let bootstrap = document
+            .get_changes(&[])
+            .iter()
+            .map(|change| (change.hash().0, change.raw_bytes().to_vec()))
+            .collect::<Vec<_>>();
+        let initial_heads = [bootstrap[0].0];
         tx.commit().await.expect("commit keys");
 
         let view = store.read_snapshot().await.expect("open read snapshot");
@@ -226,7 +227,13 @@ fn current_summaries_and_a_short_page_skip_excluded_history() {
         else {
             panic!("expected native delta");
         };
-        assert_eq!(changes, bootstrap[1..]);
+        assert_eq!(
+            changes
+                .into_iter()
+                .map(|change| (change.hash, change.payload))
+                .collect::<Vec<_>>(),
+            bootstrap[1..]
+        );
         drop(view);
 
         let mut tx = tree.transaction().await.expect("open backend fixture");
