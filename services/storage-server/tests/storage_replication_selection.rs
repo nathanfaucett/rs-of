@@ -1604,6 +1604,17 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
         )
         .await;
     }
+    // The restart assertion needs the missed history, so wait for it before the grace period.
+    wait_for_readiness(
+        &router_two,
+        device_two,
+        user_two,
+        application_two,
+        "kv",
+        &resource_two.to_string(),
+        "synchronized",
+    )
+    .await;
     sleep(Duration::from_secs(10)).await;
 
     runtime_one
@@ -3368,8 +3379,19 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
     })
     .await
     .expect("restarted source checks local and peer Selection");
+    // The mesh can dial on its own ALPN, which this endpoint rejects. Only a
+    // completed handshake is a data connection for replication work.
+    let data_connection = async {
+        while let Some(incoming) = endpoint_two.accept().await {
+            if let Ok(accepting) = incoming.accept()
+                && accepting.await.is_ok()
+            {
+                return;
+            }
+        }
+    };
     assert!(
-        timeout(Duration::from_secs(2), endpoint_two.accept())
+        timeout(Duration::from_secs(2), data_connection)
             .await
             .is_err(),
         "the source must skip acknowledged terminal work after a cold restart",

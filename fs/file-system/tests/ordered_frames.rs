@@ -2,6 +2,7 @@ mod common;
 
 use common::allow_all;
 use std::{
+    cell::RefCell,
     env, fmt, fs,
     path::Path,
     sync::{
@@ -1759,4 +1760,91 @@ async fn retirement_of_an_absent_path_hides_a_concurrent_subtree() {
         ));
     }
     fs::remove_dir_all(root).expect("remove temporary Replicas");
+}
+
+thread_local! {
+    static LOADS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Records KV document loads. The test runtime runs both peers on one thread.
+struct LoadLog;
+
+impl log::Log for LoadLog {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target().starts_with("ofdb_kv_store")
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            LOADS.with_borrow_mut(|loads| loads.push(record.args().to_string()));
+        }
+    }
+
+    fn flush(&self) {}
+}
+
+fn take_loads() -> Vec<String> {
+    LOADS.take()
+}
+
+#[tokio::test]
+async fn established_checkpoints_load_only_edited_documents() {
+    log::set_logger(&LoadLog).expect("install the load log");
+    log::set_max_level(log::LevelFilter::Trace);
+    let mut counts = Vec::new();
+    for unrelated in [10, 100] {
+        let root = env::temp_dir().join(format!("offs-loads-{}", Uuid::now_v7()));
+        let left = FileSystem::open(root.join("left"), SOURCE.to_owned())
+            .await
+            .expect("left opens");
+        let right = FileSystem::open(root.join("right"), NATIVE.to_owned())
+            .await
+            .expect("right opens");
+        for replica in [&left, &right] {
+            replica
+                .set_residency("", Residency::Full)
+                .await
+                .expect("Full Replica");
+        }
+        for index in 0..unrelated {
+            left.create_dir(&format!("unrelated-{index:03}"))
+                .await
+                .expect("unrelated entry");
+        }
+        let mut left_changes = left.content_changes().await.expect("left checkpoint");
+        let mut right_changes = right.content_changes().await.expect("right checkpoint");
+        macro_rules! round {
+            () => {
+                metadata_manifest_count(&left, &right, &mut left_changes, &mut right_changes).await
+            };
+        }
+        assert_eq!(round!(), unrelated);
+        round!();
+        take_loads();
+
+        assert_eq!(round!(), 0);
+        assert_eq!(take_loads(), Vec::<String>::new(), "idle round");
+
+        let mut edits = Vec::new();
+        for (writer, path) in [(&left, "from-initiator"), (&right, "from-responder")] {
+            writer.create_dir(path).await.expect("one edit");
+            take_loads();
+            assert!(round!() <= 1, "only the edited key is described");
+            let loads = take_loads();
+            assert!(
+                !loads.is_empty() && loads.iter().all(|load| load.contains(path)),
+                "{loads:?}"
+            );
+            edits.push(loads.len());
+            round!();
+            take_loads();
+        }
+        counts.push(edits);
+        drop((left, right));
+        fs::remove_dir_all(root).expect("remove test replicas");
+    }
+    assert_eq!(
+        counts[0], counts[1],
+        "loads must not grow with unrelated keys"
+    );
 }

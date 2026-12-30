@@ -391,6 +391,10 @@ impl<T: BTreeRead<Vec<u8>, Vec<u8>>> KvReadSnapshot<T> {
     ///
     /// Returns an error for storage failure or history that does not match the summary.
     pub async fn load(&self, summary: &StoredSummary) -> BTreeResult<(AutoCommit, usize, usize)> {
+        log::trace!(
+            "load document {:?}",
+            decode_document_id(&summary.id).map(|(key, _)| key)
+        );
         let records = AutomergeChangeStore::new(&self.backend);
         let Some(ReconstructedDocument {
             doc: Some(mut document),

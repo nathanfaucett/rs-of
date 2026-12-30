@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     env,
     sync::{
         Arc,
@@ -458,6 +459,27 @@ async fn cancelled_sync_closes_its_peer_stream_and_releases_local_filesystem() {
     .expect("sync cancellation cleanup test timed out");
 }
 
+thread_local! {
+    static LOADS: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Records KV document loads. The test runtime runs both peers on one thread.
+struct LoadLog;
+
+impl log::Log for LoadLog {
+    fn enabled(&self, metadata: &log::Metadata<'_>) -> bool {
+        metadata.target().starts_with("ofdb_kv_store")
+    }
+
+    fn log(&self, record: &log::Record<'_>) {
+        if self.enabled(record.metadata()) {
+            LOADS.with_borrow_mut(|loads| loads.push(record.args().to_string()));
+        }
+    }
+
+    fn flush(&self) {}
+}
+
 /// Total connection bytes after the exchange stops sending.
 async fn quiet_bytes(connection: &iroh::endpoint::Connection) -> u64 {
     let total = || {
@@ -647,11 +669,14 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
         .expect("responder wakes an idle checked exchange");
 
         // The 1 MiB of unrelated keys dominates any broad comparison.
+        log::set_logger(&LoadLog).expect("install the load log");
+        log::set_max_level(log::LevelFilter::Trace);
         let mut before = quiet_bytes(&connection).await;
         for (writer, reader, path) in [
             (&left, &right, "one-initiator-edit"),
             (&right, &left, "one-responder-edit"),
         ] {
+            LOADS.take();
             writer.create_dir(path).await.expect("one edit");
             while reader.entry(path).await.is_err() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
@@ -663,6 +688,11 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
                 after - before
             );
             before = after;
+            let loads = LOADS.take();
+            assert!(
+                !loads.is_empty() && loads.iter().all(|load| load.contains(path)),
+                "{path} loaded {loads:?}"
+            );
         }
 
         let checks_before_revocation = authorization_checks.load(Ordering::SeqCst);

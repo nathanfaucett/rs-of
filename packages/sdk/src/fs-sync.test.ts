@@ -362,6 +362,43 @@ describe("watchFileSystemSync", () => {
     }
   });
 
+  it("restores the retry budget on a wake that arrives between retries", async () => {
+    const fs = new FakeFileSystem();
+    let attempts = 0;
+    let wake = () => {};
+    fs.exchangeMetadata = async () => {
+      if (++attempts <= 22) throw Object.assign(new Error("interrupted"), { kind: "connect" });
+    };
+    const onStatus = vi.fn();
+
+    vi.useFakeTimers();
+    const watcher = watchFileSystemSync(
+      fs as unknown as FileSystem,
+      {
+        peers: () => ["remote"],
+        watch(listener) {
+          wake = listener;
+          return () => {};
+        },
+        async connect() {
+          const [connection] = loopbackPair();
+          return { ...connection, role: "initiator", receive: async () => Uint8Array.of(0) };
+        },
+      },
+      { store: "test-store", signal: new AbortController().signal, onStatus }
+    );
+    try {
+      // Nineteen retries are spent while the peer is unreachable.
+      await vi.advanceTimersByTimeAsync(38_000);
+      wake();
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(attempts).toBeGreaterThan(22);
+    } finally {
+      await watcher.close();
+      vi.useRealTimers();
+    }
+  });
+
   it("reports pending content when no peer has it and detaches without deleting", async () => {
     const left = new FakeFileSystem();
     const right = new FakeFileSystem();

@@ -45,7 +45,7 @@ use tokio::{
     net::{TcpListener, TcpStream},
     sync::Mutex,
     task::JoinHandle,
-    time::{advance, pause, resume, timeout},
+    time::{advance, pause, resume, sleep, timeout},
 };
 use tokio_tungstenite::{
     MaybeTlsStream, WebSocketStream, connect_async,
@@ -807,5 +807,99 @@ async fn storage_rejects_metadata_with_invalid_provider_identity() {
         assert!(result.is_err());
         assert!(matches!(native.entry("bad").await, Err(Error::NotFound)));
     }
+    server.abort();
+}
+
+/// Loses the connection, without a close handshake, after the frames in `left`.
+#[derive(Clone)]
+struct LostConnection {
+    frames: ClientFrames,
+    left: Arc<StdMutex<usize>>,
+    after_range: bool,
+}
+
+impl OrderedFrames for LostConnection {
+    async fn send(&self, frame: Vec<u8>) -> Result<(), Error> {
+        self.frames.send(frame).await
+    }
+
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, Error> {
+        if *self.left.lock().expect("frame budget") == 0 {
+            return Err(Error::Offline);
+        }
+        let frame = self.frames.receive(max_bytes).await?;
+        let range_done = matches!(
+            decode_frame::<Error>(&frame, SyncConfig::default()),
+            Ok(KvMessage::RangeReceipt(_))
+        );
+        if !self.after_range || range_done {
+            let mut left = self.left.lock().expect("frame budget");
+            *left -= 1;
+        }
+        Ok(frame)
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn websocket_keeps_checkpoint_progress_across_lost_connections() {
+    let fixture = Fixture::new();
+    let id = fixture.ensure_pictures().await;
+    let (base, server) = fixture.websocket_server().await;
+    let url = format!("{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata");
+    let source = full_replica(fixture.root.join("source")).await;
+    let mut changes = source.content_changes().await.expect("open checkpoint");
+    let peer = fixture.endpoint.to_string();
+    macro_rules! exchange {
+        ($url:expr, $frames:expr) => {
+            Box::pin(exchange_ordered_metadata_selected(
+                &source,
+                peer.clone(),
+                $frames,
+                allow_all(),
+                SyncRole::Initiator,
+                SyncConfig::default(),
+                Some(&mut changes),
+            ))
+            .await
+        };
+    }
+    let first = ClientFrames::connect(&url).await;
+    exchange!(url, first.clone()).expect("first exchange");
+    let token = receipt_uuid(&first.receive(36).await.expect("metadata receipt"));
+    drop(first);
+    let url = format!("{url}&checkpoint={token}");
+    // More entries than one 256-entry inventory page, so a broad exchange has ranges.
+    for index in 0..300 {
+        source
+            .create_dir(&format!("offline-{index:03}"))
+            .await
+            .expect("offline entry");
+    }
+    // The first loss leaves a selected exchange. The second follows a completed range.
+    for (left, after_range) in [(1, false), (1, true)] {
+        let lost = LostConnection {
+            frames: ClientFrames::connect(&url).await,
+            left: Arc::new(StdMutex::new(left)),
+            after_range,
+        };
+        exchange!(url, lost).expect_err("connection lost");
+        sleep(Duration::from_millis(500)).await;
+    }
+    let trace = MetadataTrace {
+        frames: ClientFrames::connect(&url).await,
+        received: Arc::default(),
+    };
+    exchange!(url, trace.clone()).expect("resumed exchange");
+    let resumed = trace
+        .received
+        .lock()
+        .expect("metadata trace lock")
+        .iter()
+        .any(|message| matches!(message, KvMessage::Continue { point: Some(_), .. }));
+    assert!(resumed, "Storage keeps its range progress");
     server.abort();
 }

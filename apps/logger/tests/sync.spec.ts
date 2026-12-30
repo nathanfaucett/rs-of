@@ -2227,3 +2227,67 @@ test("Logger isolates synced photos and offline edits between two accounts in on
     await Promise.all(contexts.map((context) => context.close().catch(() => {})));
   }
 });
+
+test("Logger resumes signed-in File System sync after a lost metadata socket", async ({
+  browser,
+}) => {
+  const contexts: BrowserContext[] = [];
+  /** The checkpoint that each File System metadata socket supplied. */
+  const checkpoints: (string | null)[] = [];
+  let loseNext = false;
+  let lost: string | undefined;
+  try {
+    const source = await createSignedInProfile(
+      browser,
+      adminName,
+      adminPassword,
+      [],
+      contexts,
+      (page) =>
+        page.routeWebSocket(/\/storage\/filesystems\/[^/]+\/sync/, (socket) => {
+          const url = new URL(socket.url());
+          const server = socket.connectToServer();
+          if (url.searchParams.get("mode") !== "metadata") return;
+          const checkpoint = url.searchParams.get("checkpoint");
+          checkpoints.push(checkpoint);
+          if (!loseNext || !checkpoint) return;
+          loseNext = false;
+          lost = checkpoint;
+          // Lose the first server frame and the connection with it.
+          server.onMessage(() => {
+            void socket.close({ code: 4000 });
+            void server.close();
+          });
+        })
+    );
+    const { page } = source;
+    await page.goto(loggerOrigin);
+    await page.getByRole("button", { name: "New Log" }).click();
+    await page.getByRole("button", { name: /^Meals/ }).click();
+    const first = `before-loss-${randomUUID()}`;
+    await addOfflineMealPhoto(page, "red", first);
+    await expect
+      .poll(() => checkpoints.some((value) => value !== null), { timeout: 60_000 })
+      .toBe(true);
+
+    loseNext = true;
+    const second = `after-loss-${randomUUID()}`;
+    await addOfflineMealPhoto(page, "blue", second);
+    await expect
+      .poll(() => lost && checkpoints.filter((value) => value === lost).length, {
+        timeout: 60_000,
+      })
+      .toBeGreaterThan(1);
+
+    const restored = await createSignedInProfile(browser, adminName, adminPassword, [], contexts);
+    await restored.page.goto(loggerOrigin);
+    await restored.page.getByRole("main").getByRole("link", { name: /Meals/ }).first().click();
+    for (const caption of [first, second]) {
+      await expect(restored.page.getByRole("img", { name: caption, exact: true })).toBeVisible({
+        timeout: 90_000,
+      });
+    }
+  } finally {
+    await Promise.all(contexts.map((context) => context.close().catch(() => {})));
+  }
+});

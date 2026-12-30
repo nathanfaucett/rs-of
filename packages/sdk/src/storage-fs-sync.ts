@@ -49,6 +49,7 @@ export function watchStorageFileSystem(
   let watermark: string | undefined;
   let parked = false;
   let needsRound = true;
+  let retries = 0;
   let detected: string | undefined;
   const active = () => {
     try {
@@ -212,7 +213,7 @@ export function watchStorageFileSystem(
   }
 
   async function drain() {
-    let retries = 0;
+    retries = 0;
     try {
       while (pending && active()) {
         pending = false;
@@ -260,6 +261,7 @@ export function watchStorageFileSystem(
   function sync() {
     if (!active()) return;
     parked = false;
+    retries = 0;
     pending = true;
     running ??= Promise.resolve().then(drain);
   }
@@ -271,7 +273,11 @@ export function watchStorageFileSystem(
 
   function check() {
     if (!active() || parked || globalThis.document?.visibilityState === "hidden") return;
-    if (running !== undefined) return;
+    // An external event restores the retry budget, also while a retry waits.
+    if (running !== undefined) {
+      retries = 0;
+      return;
+    }
     if (needsRound) sync();
     else freshness.check();
   }

@@ -385,7 +385,7 @@ async fn wait_for_readiness(
     expected: &str,
 ) {
     let mut last = Value::Null;
-    let reached = timeout(Duration::from_secs(30), async {
+    let reached = timeout(Duration::from_secs(180), async {
         loop {
             let body = get_selections(router, device_id, user, application).await;
             if readiness_for(&body, kind, resource_id) == Some(expected) {

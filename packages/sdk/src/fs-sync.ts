@@ -209,6 +209,7 @@ export function watchFileSystemSync(
   const document = globalThis.document;
   let closed = false;
   let pending = false;
+  let retries = 0;
   let running: Promise<void> | undefined;
   type Cursor = Awaited<ReturnType<FileSystem["openContentCursor"]>>;
   const parked = new Set<string>();
@@ -287,7 +288,7 @@ export function watchFileSystemSync(
   }
 
   async function drain() {
-    let retries = 0;
+    retries = 0;
     try {
       while (pending && active()) {
         pending = false;
@@ -384,8 +385,10 @@ export function watchFileSystemSync(
     }
   }
 
+  // An external event restores the retry budget, also while a retry waits.
   function wake() {
     if (!active()) return;
+    retries = 0;
     pending = true;
     running ??= Promise.resolve().then(drain);
   }

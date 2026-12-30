@@ -373,3 +373,36 @@ it("parks a terminal metadata failure until a local edit and drops the used chec
     controller.abort();
   }
 });
+
+it("restores the retry budget on a local edit that arrives between retries", async () => {
+  vi.useFakeTimers();
+  const controller = new AbortController();
+  const fileSystem = new FakeFileSystem();
+  let attempts = 0;
+  const open = vi.fn(async (_id: string, target: FileSystemSyncTarget) => {
+    if (++attempts <= 10) throw new StorageOperationError(503, "unavailable");
+    return fakeConnection(target);
+  });
+  const statuses = vi.fn();
+  try {
+    watchStorageFileSystem(
+      { fileSystem: fileSystem as unknown as FileSystem, onStatus: statuses },
+      {
+        ensureFileSystem: async () => ({ id: "resource" }),
+        getFileSystemWatermark: async () => "initial",
+        openFileSystemSync: open,
+      } as unknown as StorageClient,
+      controller.signal,
+      () => {},
+      new StorageFreshness()
+    );
+    // Seven of eight retries are spent.
+    while (attempts < 7) await vi.advanceTimersByTimeAsync(50);
+    fileSystem.listener?.();
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(statuses).toHaveBeenLastCalledWith({ status: "synced" });
+  } finally {
+    controller.abort();
+    vi.useRealTimers();
+  }
+});

@@ -20,6 +20,7 @@ use tokio::{
     sync::Mutex,
     time::{Instant, sleep_until, timeout, timeout_at},
 };
+use tungstenite::error::ProtocolError;
 
 use uuid::Uuid;
 
@@ -339,6 +340,10 @@ impl OrderedFrames for SocketFrames {
                         return Err(error.into_inner().downcast::<tungstenite::Error>().map_or(
                             Error::Offline,
                             |error| match *error {
+                                // A lost connection, not a malformed frame.
+                                tungstenite::Error::Protocol(
+                                    ProtocolError::ResetWithoutClosingHandshake,
+                                ) => Error::Offline,
                                 tungstenite::Error::Capacity(_) => Error::SyncFrameTooLarge,
                                 tungstenite::Error::Protocol(_) | tungstenite::Error::Utf8(_) => {
                                     Error::InvalidSyncFrame("invalid WebSocket frame".into())
