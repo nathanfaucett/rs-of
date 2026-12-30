@@ -255,8 +255,19 @@ impl StorageProtocolHandler {
             .open_resource(&namespace, filesystem_id)
             .await
             .map_err(std::io::Error::other)?;
-        self.run_sync(file_system, transport, resource, connection)
-            .await
+        let mut changes = file_system.subscribe_metadata_changes();
+        let result = self
+            .run_sync(file_system, transport, resource, connection)
+            .await;
+        if result.as_ref().is_err_and(crate::sync_limits::is_terminal)
+            && matches!(
+                changes.recv().await,
+                Err(tokio::sync::broadcast::error::RecvError::Closed)
+            )
+        {
+            return Err(std::io::ErrorKind::Interrupted.into());
+        }
+        result
     }
 
     async fn run_sync(
@@ -298,7 +309,7 @@ impl StorageProtocolHandler {
                 .run_sync_with_verified(&file_system, control.clone(), on_verified);
         tokio::pin!(run);
         tokio::select! {
-            result = &mut run => result.map_err(std::io::Error::other),
+            result = &mut run => result.map_err(crate::sync_limits::filesystem_sync_error),
             result = catalog => {
                 transport.close();
                 control.cancel();
@@ -307,7 +318,7 @@ impl StorageProtocolHandler {
             },
             () = self.cancellation_token.cancelled() => {
                 control.cancel();
-                run.await.map_err(std::io::Error::other)
+                run.await.map_err(crate::sync_limits::filesystem_sync_error)
             }
         }
     }
@@ -436,6 +447,7 @@ impl StorageProtocolHandler {
         filesystem: Arc<FileSystem<EndpointId>>,
     ) -> OperationControl<EndpointId> {
         let handler = self.clone();
+        let generation = self.admission.generation();
         OperationControl::new(move |peer, operation| {
             let handler = handler.clone();
             let resource = resource.clone();
@@ -443,8 +455,10 @@ impl StorageProtocolHandler {
             let filesystem = Arc::clone(&filesystem);
             Box::pin(async move {
                 peer == connection.remote_id()
+                    && handler.admission.generation() == generation
                     && handler.authorize(&resource, &connection).await
                     && filesystem_residency::allows(&filesystem, &operation).await
+                    && handler.admission.generation() == generation
             })
         })
     }

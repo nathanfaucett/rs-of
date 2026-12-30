@@ -282,7 +282,7 @@ test("browser metadata deadline cancels a stalled receive", async ({ page }) => 
     await started;
   });
   await page.clock.fastForward(121_000);
-  expect(await page.evaluate(() => window.metadataDeadline)).toBe("rejected");
+  expect(await page.evaluate(() => window.metadataDeadline)).toBe("connect");
 });
 
 test("OPFS preserves concurrent parent and child files after reopen", async ({ page }) => {

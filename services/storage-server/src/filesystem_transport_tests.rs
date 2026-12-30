@@ -458,6 +458,24 @@ async fn cancelled_sync_closes_its_peer_stream_and_releases_local_filesystem() {
     .expect("sync cancellation cleanup test timed out");
 }
 
+/// Total connection bytes after the exchange stops sending.
+async fn quiet_bytes(connection: &iroh::endpoint::Connection) -> u64 {
+    let total = || {
+        let stats = connection.stats();
+        stats.udp_tx.bytes + stats.udp_rx.bytes
+    };
+    let mut last = total();
+    loop {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        let next = total();
+        // Acknowledgements and keep-alives are small.
+        if next - last < 512 {
+            return next;
+        }
+        last = next;
+    }
+}
+
 #[tokio::test]
 async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
     tokio::time::timeout(Duration::from_secs(60), async {
@@ -627,6 +645,25 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
         })
         .await
         .expect("responder wakes an idle checked exchange");
+
+        // The 1 MiB of unrelated keys dominates any broad comparison.
+        let mut before = quiet_bytes(&connection).await;
+        for (writer, reader, path) in [
+            (&left, &right, "one-initiator-edit"),
+            (&right, &left, "one-responder-edit"),
+        ] {
+            writer.create_dir(path).await.expect("one edit");
+            while reader.entry(path).await.is_err() {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            let after = quiet_bytes(&connection).await;
+            assert!(
+                after - before < 64 * 1024,
+                "{path} moved {} bytes",
+                after - before
+            );
+            before = after;
+        }
 
         let checks_before_revocation = authorization_checks.load(Ordering::SeqCst);
         allowed.store(false, Ordering::SeqCst);
@@ -1004,7 +1041,7 @@ async fn filesystem_iroh_round_deadline_closes_stalled_streams() {
             resume();
             assert!(!session.is_finished(), "idle responder keeps its stream");
             stalled_peer
-                .send(hello.to_vec())
+                .send(hello.clone())
                 .await
                 .expect("start responder round");
         }

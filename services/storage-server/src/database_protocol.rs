@@ -40,6 +40,7 @@ use tokio_util::sync::CancellationToken;
 
 use db::database_transport::DatabaseTransport;
 
+use crate::database_sessions::DatabaseSessions;
 use crate::local_replication_authorizer::{LocalReplicationAuthorizer, ReplicaResource};
 
 use crate::{
@@ -80,7 +81,7 @@ pub(crate) struct DatabaseProtocolHandler {
     server: Server,
     authorizer: LocalReplicationAuthorizer,
     databases: Arc<DatabaseRuntime>,
-    sessions: Arc<crate::database_sessions::DatabaseSessions>,
+    sessions: Arc<DatabaseSessions>,
     pub(crate) peer_connections: PeerConnections,
     pub(crate) readiness: ExchangeTracker,
     pub(crate) admission: crate::replication_admission::ReplicationAdmission,
@@ -355,12 +356,18 @@ impl DatabaseProtocolHandler {
             application_id: resource.application_id.parse().map_err(io::Error::other)?,
         };
         let kind = resource.kind;
+        let checkpoint_key = DatabaseSessions::key(connection.remote_id(), &resource);
+        let generation = self.admission.generation();
         let handler = self.clone();
         let authorize: FrameAuthorizer = Arc::new(move || {
             let handler = handler.clone();
             let resource = resource.clone();
             let connection = connection.clone();
-            Box::pin(async move { handler.authorize(&resource, &connection).await })
+            Box::pin(async move {
+                handler.admission.generation() == generation
+                    && handler.authorize(&resource, &connection).await
+                    && handler.admission.generation() == generation
+            })
         });
         let mut database_transport = DatabaseTransport::new(send, recv);
         if kind == DatabaseKind::Kv {
@@ -450,31 +457,31 @@ impl DatabaseProtocolHandler {
                     *subscription = kv.sync_changes().ok();
                 }
                 let before = kv.change_watermark();
-                let work = subscription
+                let wake_work = subscription
                     .as_mut()
                     .map(ofdb_sync::ChangeSubscription::pending);
-                let invalidations = work.as_ref().map_or_else(
-                    || vec![ofdb_kv::KvInvalidation::All],
-                    |work| kv.committed_invalidations(work),
-                );
+                let checkpoint = self.sessions.checkpoint(&checkpoint_key, generation, &kv)?;
                 let role = match role {
                     SyncRole::Initiator => ofdb_kv::history::SyncRole::Initiator,
                     SyncRole::Responder => ofdb_kv::history::SyncRole::Responder,
                 };
-                kv.exchange_history_selected(
-                    &mut KvAuthorizedTransport {
-                        transport: &mut transport,
-                    },
-                    role,
-                    ofdb_kv::SyncConfig {
-                        max_frame_bytes: KV_STREAM_FRAME_BYTES,
-                        ..crate::sync_limits::kv_sync_config()
-                    },
-                    &invalidations,
-                    || check_apply(authorize.clone(), self.cancellation_token.clone()),
-                )
-                .await
-                .map_err(kv_sync_error)?;
+                let result = checkpoint
+                    .exchange(
+                        &kv,
+                        &mut transport,
+                        role,
+                        ofdb_kv::SyncConfig {
+                            max_frame_bytes: KV_STREAM_FRAME_BYTES,
+                            ..crate::sync_limits::kv_sync_config()
+                        },
+                        || check_apply(authorize.clone(), self.cancellation_token.clone()),
+                    )
+                    .await
+                    .map_err(kv_sync_error);
+                if result.as_ref().is_err_and(crate::sync_limits::is_terminal) {
+                    self.sessions.discard_checkpoint(&checkpoint_key);
+                }
+                result?;
                 if let Some(after) = kv.change_watermark()
                     && before.as_deref() == Some(after.as_str())
                 {
@@ -486,7 +493,9 @@ impl DatabaseProtocolHandler {
                         after,
                     );
                 }
-                if let (Some(subscription), Some(work)) = (subscription.as_mut(), work.as_ref()) {
+                if let (Some(subscription), Some(work)) =
+                    (subscription.as_mut(), wake_work.as_ref())
+                {
                     subscription.acknowledge(work);
                 }
                 Ok(())
@@ -552,18 +561,6 @@ impl<T: SyncTransport<Error = io::Error> + Send> SyncTransport for AuthorizedTra
         self.transport.send(frame).await
     }
 }
-struct KvAuthorizedTransport<'a> {
-    transport: &'a mut AuthorizedTransport,
-}
-impl ofdb_kv::history::SyncTransport for KvAuthorizedTransport<'_> {
-    type Error = io::Error;
-    async fn receive(&mut self) -> io::Result<Vec<u8>> {
-        self.transport.receive().await
-    }
-    async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
-        self.transport.send(frame).await
-    }
-}
 async fn require_frame(authorize: &FrameAuthorizer) -> io::Result<()> {
     if authorize().await {
         Ok(())
@@ -607,6 +604,13 @@ fn kv_sync_error(error: ofdb_kv::history::Error<io::Error>) -> io::Error {
         Error::PreApply(_) | Error::Rejected(Rejection::Access) => io::ErrorKind::PermissionDenied,
         Error::Interrupted | Error::Rejected(Rejection::Interrupted) => io::ErrorKind::Interrupted,
         Error::Storage(_) | Error::Rejected(Rejection::Storage) => io::ErrorKind::Other,
+        Error::FrameTooLarge
+        | Error::SessionTooLarge { .. }
+        | Error::Capacity { .. }
+        | Error::Rejected(Rejection::Capacity) => io::ErrorKind::FileTooLarge,
+        Error::Validation(_) | Error::Rejected(Rejection::Validation) => {
+            io::ErrorKind::InvalidInput
+        }
         _ => io::ErrorKind::InvalidData,
     };
     io::Error::new(kind, error.to_string())

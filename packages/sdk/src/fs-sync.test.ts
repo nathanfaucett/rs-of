@@ -328,6 +328,7 @@ describe("watchFileSystemSync", () => {
   it("retries a closed transport while the peer is still approved", async () => {
     const fs = new FakeFileSystem();
     let connections = 0;
+    const cursors = vi.spyOn(fs, "openContentCursor");
     fs.exchangeMetadata = async (_peer, frames) => {
       if (connections === 1) {
         (frames as PeerConnection).close();
@@ -349,8 +350,12 @@ describe("watchFileSystemSync", () => {
       { store: "test-store", signal: new AbortController().signal, onStatus() {} }
     );
     try {
-      await vi.advanceTimersByTimeAsync(4_000);
+      await vi.advanceTimersByTimeAsync(60_000);
       expect(connections).toBe(2);
+      expect(cursors).toHaveBeenCalledTimes(1);
+      await fs.write("/local.txt", Uint8Array.of(1));
+      await vi.advanceTimersByTimeAsync(0);
+      expect(connections).toBe(3);
     } finally {
       await watcher.close();
       vi.useRealTimers();

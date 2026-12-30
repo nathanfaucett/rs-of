@@ -336,3 +336,40 @@ it.each(["", "   ", " logger-attachments", "logger-attachments ", 123 as unknown
     ).toThrow("File System name");
   }
 );
+
+it("parks a terminal metadata failure until a local edit and drops the used checkpoint", async () => {
+  const controller = new AbortController();
+  const fileSystem = new FakeFileSystem();
+  const open = vi.fn(async (_id: string, target: FileSystemSyncTarget) => fakeConnection(target));
+  const statuses = vi.fn();
+  try {
+    const watcher = watchStorageFileSystem(
+      { fileSystem: fileSystem as unknown as FileSystem, onStatus: statuses },
+      {
+        ensureFileSystem: async () => ({ id: "resource" }),
+        getFileSystemWatermark: async () => "initial",
+        openFileSystemSync: open,
+      } as unknown as StorageClient,
+      controller.signal,
+      () => {},
+      new StorageFreshness()
+    );
+    await watcher.finished();
+    open.mockRejectedValueOnce(new StorageOperationError(413, "metadata capacity"));
+    fileSystem.listener?.();
+    await watcher.finished();
+    expect(open).toHaveBeenCalledTimes(2);
+    expect(open.mock.calls[1]?.[1]).toEqual({ mode: "metadata", checkpoint });
+    expect(statuses).toHaveBeenLastCalledWith({
+      status: "error",
+      error: expect.objectContaining({ status: 413 }),
+    });
+
+    fileSystem.listener?.();
+    await watcher.finished();
+    expect(open.mock.calls[2]?.[1]).toEqual({ mode: "metadata" });
+    expect(statuses).toHaveBeenLastCalledWith({ status: "synced" });
+  } finally {
+    controller.abort();
+  }
+});

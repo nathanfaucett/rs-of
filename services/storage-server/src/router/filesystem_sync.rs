@@ -74,12 +74,15 @@ impl MetadataCheckpoints {
 
     async fn insert(
         &self,
+        token: Uuid,
         access: &Access,
         fs: &Arc<FileSystem<EndpointId>>,
         changes: ContentChanges,
-    ) -> Uuid {
-        let token = Uuid::now_v7();
+    ) {
         let mut checkpoints = self.0.lock().await;
+        if checkpoints.contains_key(&token) {
+            return;
+        }
         if checkpoints.len() == MAX_CHECKPOINTS {
             checkpoints.pop_first();
         }
@@ -93,7 +96,6 @@ impl MetadataCheckpoints {
                 changes,
             },
         );
-        token
     }
 }
 
@@ -124,7 +126,7 @@ pub struct SyncQuery {
 #[utoipa::path(
     get,
     path = "/storage/filesystems/{filesystem_id}/sync",
-    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata returns a UTF-8 UUID checkpoint in a binary frame after server publication. Supply it on the next metadata exchange for the same Replica. A missing or unavailable checkpoint triggers full reconciliation. Upload returns binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. An upload digest mismatch closes the socket with code 1007 without publication. Loss of access during exchange closes the socket with code 1008. Generated HTTP clients do not implement the exchange.",
+    description = "One binary offs exchange. Requires a User token with resource and audience storage:filesystems with read for download and both read and write for metadata and upload. Metadata returns a UTF-8 UUID checkpoint in a binary frame after server publication. Supply it on the next metadata exchange for the same Replica. A missing or unavailable checkpoint triggers full reconciliation. Upload returns binary byte 0 after server publication; download requires Full Residency at the server path and waits for binary byte 0 from the client after client publication. Terminal failures close the socket with code 1002 for malformed frames, 1007 for validation or digest mismatch, 1008 for denied access, or 1009 for capacity limits. Generated HTTP clients do not implement the exchange.",
     params(
         ("filesystem_id" = String, Path, description = "Filesystem ID in the verified User/Application namespace"),
         ("Upgrade" = String, Header, description = "websocket"),
@@ -330,6 +332,21 @@ impl OrderedFrames for SocketFrames {
                         return Ok(frame.to_vec());
                     }
                     Some(Ok(Message::Ping(_) | Message::Pong(_))) => {}
+                    Some(Ok(Message::Text(_))) => {
+                        return Err(Error::InvalidSyncFrame("expected a binary frame".into()));
+                    }
+                    Some(Err(error)) => {
+                        return Err(error.into_inner().downcast::<tungstenite::Error>().map_or(
+                            Error::Offline,
+                            |error| match *error {
+                                tungstenite::Error::Capacity(_) => Error::SyncFrameTooLarge,
+                                tungstenite::Error::Protocol(_) | tungstenite::Error::Utf8(_) => {
+                                    Error::InvalidSyncFrame("invalid WebSocket frame".into())
+                                }
+                                _ => Error::Offline,
+                            },
+                        ));
+                    }
                     _ => return Err(Error::Offline),
                 }
             }
@@ -385,17 +402,17 @@ async fn serve(
         timeout_at(deadline, frames.access.recheck())
             .await
             .map_err(|_| Error::Cancelled)??;
-        let mut changes = if matches!(mode, Mode::Metadata) {
+        let (retry_token, mut changes) = if matches!(mode, Mode::Metadata) {
             let cached = match checkpoint {
                 Some(token) => checkpoints.take(token, &frames.access, &fs).await,
                 None => None,
             };
-            Some(match cached {
-                Some(changes) => changes,
-                None => fs.content_changes().await?,
-            })
+            match cached {
+                Some(changes) => (checkpoint, Some(changes)),
+                None => (None, Some(fs.content_changes().await?)),
+            }
         } else {
-            None
+            (None, None)
         };
         let operation: FileFuture<'_, Result<(), Error>> = match (mode, path.as_deref()) {
             (Mode::Metadata, None) => Box::pin(exchange_ordered_metadata_selected(
@@ -423,11 +440,25 @@ async fn serve(
             )),
             _ => return Err(Error::InvalidPath),
         };
-        operation.await?;
+        if let Err(error) = operation.await {
+            if matches!(
+                error,
+                Error::Offline | Error::Cancelled | Error::Metadata(_)
+            ) && let (Some(token), Some(changes)) = (retry_token, changes)
+            {
+                checkpoints
+                    .insert(token, &frames.access, &fs, changes)
+                    .await;
+            }
+            return Err(error);
+        }
         match mode {
             Mode::Metadata => {
                 let changes = changes.expect("metadata exchange has a checkpoint");
-                let token = checkpoints.insert(&frames.access, &fs, changes).await;
+                let token = Uuid::now_v7();
+                checkpoints
+                    .insert(token, &frames.access, &fs, changes)
+                    .await;
                 frames.send(token.to_string().into_bytes()).await?;
             }
             Mode::Upload => frames.send(DONE.to_vec()).await?,
@@ -452,8 +483,13 @@ async fn serve(
         result = &mut exchange => {
             let (code, reason) = match result {
                 Ok(()) => (close_code::NORMAL, String::new()),
-                Err(error @ Error::PermissionDenied) => (close_code::POLICY, error.to_string()),
-                Err(error @ Error::ContentIntegrity) => (close_code::INVALID, error.to_string()),
+                Err(Error::PermissionDenied) => (close_code::POLICY, "File System access denied".into()),
+                Err(Error::ContentIntegrity) => (close_code::INVALID, "content digest mismatch".into()),
+                Err(Error::SyncValidation(_)) => (close_code::INVALID, "File System validation failed".into()),
+                Err(Error::InvalidSyncFrame(_)) => (close_code::PROTOCOL, "invalid File System sync frame".into()),
+                Err(Error::SyncFrameTooLarge | Error::SyncSessionTooLarge { .. }
+                    | Error::SyncCapacity { .. } | Error::ContentTooLarge) =>
+                    (close_code::SIZE, "File System sync capacity exceeded".into()),
                 Err(_) => return,
             };
             let _ = timeout_at(deadline, async {

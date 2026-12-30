@@ -24,6 +24,7 @@ impl From<Error> for JsValue {
             | Error::InvalidResourceId
             | Error::InvalidChunkSize
             | Error::InvalidScanCursor
+            | Error::ContentIntegrity
             | Error::SyncValidation(_) => "validation",
             Error::NotFound
             | Error::NotDirectory
@@ -32,8 +33,7 @@ impl From<Error> for JsValue {
             | Error::TypeConflict
             | Error::AlreadyExists
             | Error::StaleRevision
-            | Error::PermissionDenied
-            | Error::Cancelled => "rejected",
+            | Error::PermissionDenied => "rejected",
             Error::PassthroughWrite => "unsupported",
             Error::InvalidReadLength
             | Error::InvalidScanLimit
@@ -41,12 +41,11 @@ impl From<Error> for JsValue {
             | Error::SyncFrameTooLarge
             | Error::SyncCapacity { .. }
             | Error::ContentTooLarge => "limit-exceeded",
-            Error::Offline | Error::NoPeers | Error::NoReachableProvider => "connect",
+            Error::Offline | Error::Cancelled | Error::NoPeers | Error::NoReachableProvider => {
+                "connect"
+            }
             Error::InvalidSyncFrame(_) => "protocol",
-            Error::ContentUnavailable
-            | Error::ContentIntegrity
-            | Error::Io(_)
-            | Error::Metadata(_) => "storage",
+            Error::ContentUnavailable | Error::Io(_) | Error::Metadata(_) => "storage",
         };
         let value = js_error(kind, &error.to_string());
         if matches!(&error, Error::Io(io) if io.kind() == std::io::ErrorKind::WouldBlock) {

@@ -2,9 +2,10 @@
 
 use std::{
     env, fs,
+    mem::replace,
     path::PathBuf,
     sync::{
-        Arc,
+        Arc, Mutex as StdMutex,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -35,7 +36,7 @@ use of_model::{
     id::Id,
     idp::contract::introspection_response::IntrospectionResponse,
 };
-use ofdb_kv::history::{Message as KvMessage, encode_frame};
+use ofdb_kv::history::{Message as KvMessage, decode_frame, encode_frame};
 use ofdb_kv::{SyncConfig, SyncRole};
 use serde_json::Value;
 use storage_server::{IdpClient, IdpIntrospectionError, RouterState, resource_router};
@@ -404,6 +405,33 @@ async fn exchange_metadata(fs: &FileSystem<String>, url: &str, peer: &str) {
     receipt_uuid(&receipt);
 }
 
+#[derive(Clone)]
+struct MetadataTrace {
+    frames: ClientFrames,
+    received: Arc<StdMutex<Vec<KvMessage>>>,
+}
+
+impl OrderedFrames for MetadataTrace {
+    async fn send(&self, frame: Vec<u8>) -> Result<(), Error> {
+        self.frames.send(frame).await
+    }
+
+    async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, Error> {
+        let frame = self.frames.receive(max_bytes).await?;
+        if let Ok(message) = decode_frame::<Error>(&frame, SyncConfig::default()) {
+            self.received
+                .lock()
+                .expect("metadata trace lock")
+                .push(message);
+        }
+        Ok(frame)
+    }
+
+    fn check(&self) -> Result<(), Error> {
+        self.frames.check()
+    }
+}
+
 #[tokio::test]
 async fn filesystem_metadata_checkpoint_reconciles_only_pending_keys() {
     let fixture = Fixture::new();
@@ -420,18 +448,24 @@ async fn filesystem_metadata_checkpoint_reconciles_only_pending_keys() {
     }
     let mut changes = source.content_changes().await.expect("open checkpoint");
     let mut checkpoint = String::new();
-    for round in 0..3 {
-        if round == 2 {
+    let mut consumed = String::new();
+    for round in 0..5 {
+        if round == 3 {
             native
                 .write("pictures/0", b"remote edit")
                 .await
                 .expect("edit remote file");
         }
-        let frames = ClientFrames::connect(&format!("{url}{checkpoint}")).await;
+        let token = if round == 4 { &consumed } else { &checkpoint };
+        let frames = ClientFrames::connect(&format!("{url}{token}")).await;
+        let trace = MetadataTrace {
+            frames: frames.clone(),
+            received: Arc::default(),
+        };
         Box::pin(exchange_ordered_metadata_selected(
             &source,
             fixture.endpoint.to_string(),
-            frames.clone(),
+            trace.clone(),
             allow_all(),
             SyncRole::Initiator,
             SyncConfig::default(),
@@ -441,7 +475,25 @@ async fn filesystem_metadata_checkpoint_reconciles_only_pending_keys() {
         .expect("metadata exchange");
         let receipt = frames.receive(36).await.expect("metadata receipt");
         let next = receipt_uuid(&receipt);
-        checkpoint = format!("&checkpoint={next}");
+        consumed = replace(&mut checkpoint, format!("&checkpoint={next}"));
+        let received = trace.received.lock().expect("metadata trace lock");
+        assert!(matches!(
+            received.first(),
+            Some(KvMessage::Selection { all, .. }) if *all == (round == 0 || round == 4)
+        ));
+        if round == 2 || round == 3 {
+            let keys: Vec<_> = received
+                .iter()
+                .flat_map(|message| match message {
+                    KvMessage::Keys { keys, .. } => keys.as_slice(),
+                    _ => &[],
+                })
+                .map(String::as_str)
+                .collect();
+            let expected: &[&str] = if round == 2 { &[] } else { &["pictures/0"] };
+            assert_eq!(keys, expected);
+        }
+        drop(received);
     }
     assert_eq!(
         source
@@ -614,7 +666,7 @@ async fn websocket_metadata_deadline_closes_a_stalled_exchange() {
         config,
     )
     .expect("encode selection");
-    client.send(hello.to_vec()).await.expect("send hello");
+    client.send(hello.clone()).await.expect("send hello");
     assert_eq!(
         client.receive(hello.len()).await.expect("server hello"),
         hello
@@ -630,6 +682,35 @@ async fn websocket_metadata_deadline_closes_a_stalled_exchange() {
             .expect("deadline closes socket"),
         None | Some(Err(_))
     ));
+    server.abort();
+}
+
+#[tokio::test]
+async fn websocket_reports_malformed_and_oversized_metadata_frames() {
+    let fixture = Fixture::new();
+    let id = fixture.ensure_pictures().await;
+    let (base, server) = fixture.websocket_server().await;
+    let url = format!("{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata");
+    for (frame, expected) in [
+        (
+            Message::Text("not a binary frame".into()),
+            CloseCode::Protocol,
+        ),
+        (
+            Message::Binary(vec![0; file_system::MAX_FILESYSTEM_SYNC_FRAME_SIZE + 1].into()),
+            CloseCode::Size,
+        ),
+    ] {
+        let client = ClientFrames::connect(&url).await;
+        client.0.lock().await.send(frame).await.expect("send frame");
+        let message = timeout(Duration::from_secs(5), client.next_message())
+            .await
+            .expect("close deadline");
+        assert!(
+            matches!(message, Some(Ok(Message::Close(Some(ref frame)))) if frame.code == expected),
+            "expected {expected:?}, got {message:?}"
+        );
+    }
     server.abort();
 }
 
@@ -652,7 +733,7 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
         config,
     )
     .expect("encode selection");
-    client.send(hello.to_vec()).await.expect("send hello");
+    client.send(hello.clone()).await.expect("send hello");
     assert_eq!(
         client.receive(hello.len()).await.expect("server hello"),
         hello

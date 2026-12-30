@@ -6,7 +6,7 @@ use std::{
     sync::{Arc, Weak},
 };
 
-use ofdb_kv::{ChangeSubscription, ChangeWork, Database, KvInvalidation};
+use ofdb_kv::{ChangeSubscription, ChangeWork, Database, KvInvalidation, history::Continuation};
 use ofdb_platform::{MaybeSend, MaybeSync};
 use serde::{Serialize, de::DeserializeOwned};
 
@@ -21,6 +21,8 @@ const PAGE_SIZE: usize = 64;
 pub struct ContentChanges {
     owner: Weak<ManagedCopy>,
     subscription: ChangeSubscription,
+    continuation: Continuation,
+    retry_full: bool,
 }
 
 /// Current files selected at one metadata checkpoint.
@@ -52,13 +54,24 @@ impl ContentChanges {
             return Err(Error::PermissionDenied);
         }
         let work = self.subscription.pending();
-        let invalidations = database.committed_invalidations(&work);
+        let invalidations = if self.retry_full {
+            vec![KvInvalidation::All]
+        } else {
+            database.committed_invalidations(&work)
+        };
+        self.retry_full = true;
         Ok((work, invalidations))
+    }
+
+    #[doc(hidden)]
+    pub const fn metadata_continuation(&mut self) -> &mut Continuation {
+        &mut self.continuation
     }
 
     /// Acknowledges a completed metadata exchange.
     pub fn finish_metadata(&mut self, work: &ChangeWork) {
         self.subscription.acknowledge(work);
+        self.retry_full = false;
     }
 
     /// Advances progress through this checkpoint after content exchange succeeds.
@@ -109,6 +122,8 @@ where
         Ok(ContentChanges {
             owner: Arc::downgrade(&self.owner),
             subscription,
+            continuation: Continuation::default(),
+            retry_full: false,
         })
     }
 

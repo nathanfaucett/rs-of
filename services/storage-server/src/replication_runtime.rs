@@ -685,6 +685,17 @@ impl ReplicationHost {
                     "Storage {} sync with {peer} pending: {error}",
                     resource.kind
                 );
+                if resource.kind == "kv" && crate::sync_limits::is_terminal(&error) {
+                    if let Some(changes) = subscription.as_mut() {
+                        if !changes.changed().await {
+                            return false;
+                        }
+                    } else {
+                        core::future::pending::<()>().await;
+                    }
+                    retry = Duration::from_millis(250);
+                    continue;
+                }
             }
             tokio::time::sleep(jittered(retry)).await;
             retry = (retry * 2).min(Duration::from_secs(30));

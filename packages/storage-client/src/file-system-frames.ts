@@ -38,7 +38,12 @@ export function fileSystemFrames(socket: WebSocket, signal: AbortSignal): Storag
     "message",
     ({ data }) => {
       if (!(data instanceof ArrayBuffer) || data.byteLength > MAX_FRAME_BYTES) {
-        close(new Error("Invalid Storage File System sync frame"));
+        close(
+          new StorageOperationError(
+            data instanceof ArrayBuffer ? 413 : 400,
+            "Invalid Storage File System sync frame"
+          )
+        );
         return;
       }
       const frame = new Uint8Array(data);
@@ -46,7 +51,7 @@ export function fileSystemFrames(socket: WebSocket, signal: AbortSignal): Storag
         waiting.resolve(frame);
         waiting = undefined;
       } else if (inbox.length >= 128 || inboxBytes + frame.byteLength > MAX_INBOX_BYTES) {
-        close(new Error("Storage File System sync inbox limit exceeded"));
+        close(new StorageOperationError(413, "Storage File System sync inbox limit exceeded"));
       } else {
         inbox.push(frame);
         inboxBytes += frame.byteLength;
@@ -60,7 +65,12 @@ export function fileSystemFrames(socket: WebSocket, signal: AbortSignal): Storag
     ({ code, reason }) => {
       // A normal server close can follow a receipt before the local metadata commit ends.
       if (code === 1000) end();
-      else if (code === 1007) close(new Error(reason || "Invalid File System sync data"));
+      else if (code === 1002)
+        close(new StorageOperationError(400, reason || "Invalid File System sync frame"));
+      else if (code === 1007)
+        close(new StorageOperationError(422, reason || "Invalid File System sync data"));
+      else if (code === 1009)
+        close(new StorageOperationError(413, reason || "File System sync capacity exceeded"));
       else if (code === 1008)
         close(new StorageOperationError(403, reason || "File System sync access denied"));
       else close();

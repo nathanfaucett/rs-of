@@ -200,8 +200,10 @@ impl IrohFileTransport {
                 (Some(result), metadata.await)
             }
         };
-        if matches!(&metadata_result, Err(file_system::Error::Io(error)) if error.kind() == ErrorKind::TimedOut)
-        {
+        if metadata_result.as_ref().is_err_and(|error| {
+            let kind = crate::sync_limits::filesystem_error_kind(error);
+            kind == ErrorKind::TimedOut || crate::sync_limits::is_terminal_kind(kind)
+        }) {
             self.close();
             return metadata_result;
         }
@@ -244,6 +246,7 @@ impl IrohFileTransport {
             }
         };
         let rounds = async {
+            let mut checkpoint = fs.content_changes().await?;
             loop {
                 let first = if self.inner.initiator {
                     None
@@ -264,13 +267,14 @@ impl IrohFileTransport {
                 } else {
                     None
                 };
-                let exchange = file_system::exchange_ordered_metadata(
+                let exchange = file_system::exchange_ordered_metadata_selected(
                     fs,
                     self.inner.peer,
                     frames,
                     control.clone(),
                     role,
                     config,
+                    Some(&mut checkpoint),
                 );
                 tokio::pin!(exchange);
                 tokio::select! {

@@ -578,7 +578,7 @@ async fn kv_and_filesystem_member_access() {
             )
             .expect("encode selection");
             metadata_socket
-                .send(Message::Binary(hello.to_vec().into()))
+                .send(Message::Binary(hello.clone().into()))
                 .await
                 .expect("send metadata hello");
             assert_eq!(

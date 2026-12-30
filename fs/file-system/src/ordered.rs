@@ -16,7 +16,7 @@ use tokio::sync::{broadcast, mpsc};
 
 use ofdb_kv::{
     KvInvalidation, MAX_SYNC_FRAME_BYTES, SyncConfig, SyncError, SyncRole, SyncTransport, Value,
-    history::{CandidateValidator, LocalBindings, Message, Rejection},
+    history::{CandidateValidator, Continuation, LocalBindings, Message, Rejection},
 };
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 
@@ -215,6 +215,7 @@ struct MetadataFrames<'a, PeerId, F> {
     peer: PeerId,
     frames: F,
     control: &'a OperationControl<PeerId>,
+    continuation: Option<&'a mut Continuation>,
 }
 
 impl<PeerId, F> SyncTransport for MetadataFrames<'_, PeerId, F>
@@ -223,6 +224,10 @@ where
     F: OrderedFrames,
 {
     type Error = Error;
+
+    fn continuation(&mut self) -> Option<&mut Continuation> {
+        self.continuation.as_deref_mut()
+    }
 
     async fn send(&mut self, frame: Vec<u8>) -> Result<(), Error> {
         self.owner
@@ -318,8 +323,10 @@ where
     exchange_ordered_metadata_selected(fs, peer, frames, control, role, config, None).await
 }
 
-/// Reconciles both peers' pending metadata changes. A missing checkpoint, gap,
-/// or failed exchange requires full reconciliation. Use a separate checkpoint
+/// Reconciles both peers' pending metadata changes.
+///
+/// A missing checkpoint, gap, or failed exchange requires broad reconciliation.
+/// A retained checkpoint can resume at a verified range. Use a separate checkpoint
 /// for content selection.
 ///
 /// # Errors
@@ -342,7 +349,7 @@ where
     frames.check()?;
     config.max_frame_bytes = config.max_frame_bytes.min(MAX_FILESYSTEM_SYNC_FRAME_SIZE);
     let access = fs.owner.wait(control.wait(fs.access())).await???;
-    let (checkpoint, invalidations) = if let Some(changes) = changes {
+    let (mut checkpoint, invalidations) = if let Some(changes) = changes {
         #[cfg(target_arch = "wasm32")]
         access
             .database()
@@ -360,6 +367,9 @@ where
         peer: peer.clone(),
         frames: frames.clone(),
         control: &control,
+        continuation: checkpoint
+            .as_mut()
+            .map(|(changes, _)| changes.metadata_continuation()),
     };
     let validate = ValidateMetadata(&access);
     access

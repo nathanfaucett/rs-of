@@ -1,5 +1,6 @@
 import type { FileSystem, SyncTransport } from "@ofsdk/file-system";
 import type { FileSystemSyncTarget, StorageClient } from "@ofsdk/storage-client";
+import { StorageOperationError } from "@ofsdk/storage-client";
 import type { FileSystemSyncStatus } from "./fs-sync.js";
 import type { StorageFreshness } from "./storage-freshness.js";
 import { syncFailure, waitForSyncRetry } from "./sync-retry.js";
@@ -19,7 +20,8 @@ const done = Uint8Array.of(0);
 const isDone = (frame: Uint8Array) => frame.length === 1 && frame[0] === 0;
 
 async function receipt(frames: SyncTransport) {
-  if (!isDone(await frames.receive())) throw new Error("Invalid Storage File System sync receipt");
+  if (!isDone(await frames.receive()))
+    throw new StorageOperationError(400, "Invalid Storage File System sync receipt");
 }
 
 export function assertFileSystemName(name: string | undefined): void {
@@ -45,6 +47,7 @@ export function watchStorageFileSystem(
   let metadataCheckpoint: string | undefined;
   let resourceId: string | undefined;
   let watermark: string | undefined;
+  let parked = false;
   let needsRound = true;
   let detected: string | undefined;
   const active = () => {
@@ -110,7 +113,7 @@ export function watchStorageFileSystem(
         connection.close();
       }
     }
-    const checkpoint = verify ? undefined : metadataCheckpoint;
+    const checkpoint = metadataCheckpoint;
     metadataCheckpoint = undefined;
     try {
       await session(
@@ -119,13 +122,13 @@ export function watchStorageFileSystem(
           await fileSystem.exchangeMetadata(peer, frames, "initiator", cursor);
           const next = new TextDecoder().decode(await frames.receive());
           if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(next)) {
-            throw new Error("Invalid Storage File System metadata checkpoint");
+            throw new StorageOperationError(400, "Invalid Storage File System metadata checkpoint");
           }
           metadataCheckpoint = next;
         }
       );
     } catch (cause) {
-      metadataCheckpoint = undefined;
+      if (syncFailure(cause) === "transient") metadataCheckpoint = checkpoint;
       // An interrupted metadata apply can commit without advancing its change log.
       verifyAll = true;
       throw cause;
@@ -192,7 +195,7 @@ export function watchStorageFileSystem(
                 pending = true;
                 return;
               }
-              if (!failure || kind === "transient") failure = { cause };
+              if (!failure || syncFailure(failure.cause) === "transient") failure = { cause };
             }
           })
         );
@@ -233,6 +236,7 @@ export function watchStorageFileSystem(
                 cause instanceof Error ? cause : new Error("File System sync failed", { cause }),
             });
           const kind = syncFailure(cause);
+          parked = kind === "capacity" || kind === "protocol" || kind === "validation";
           if (active()) onSync?.();
           if (kind === "access") {
             lifetime.abort();
@@ -255,6 +259,7 @@ export function watchStorageFileSystem(
 
   function sync() {
     if (!active()) return;
+    parked = false;
     pending = true;
     running ??= Promise.resolve().then(drain);
   }
@@ -265,7 +270,7 @@ export function watchStorageFileSystem(
   }
 
   function check() {
-    if (!active() || globalThis.document?.visibilityState === "hidden") return;
+    if (!active() || parked || globalThis.document?.visibilityState === "hidden") return;
     if (running !== undefined) return;
     if (needsRound) sync();
     else freshness.check();
@@ -285,7 +290,7 @@ export function watchStorageFileSystem(
     unwatchRemote = freshness.watch({
       kind: "filesystem",
       storage: client,
-      id: () => (active() && !running ? resourceId : undefined),
+      id: () => (active() && !running && !parked ? resourceId : undefined),
       changed(revision) {
         if (revision === watermark) return;
         detected = revision;
@@ -312,6 +317,7 @@ export function watchStorageFileSystem(
     verify() {
       if (!active()) return;
       verifyAll = true;
+      metadataCheckpoint = undefined;
       sync();
     },
   };
