@@ -6,6 +6,7 @@ use tokio::sync::mpsc;
 
 use super::{DatabaseSessions, Key};
 use crate::database_protocol::{DatabaseKind, DatabaseResourceDescriptor};
+use crate::load_log_test_support::{record_loads, take_loads};
 
 const UNRELATED_KEYS: usize = 100;
 
@@ -56,10 +57,14 @@ struct Node {
 
 impl Node {
     fn new() -> Self {
+        Self::for_application("app")
+    }
+
+    fn for_application(application_id: &str) -> Self {
         let resource = DatabaseResourceDescriptor {
             kind: DatabaseKind::Kv,
             owner_subject: "owner".into(),
-            application_id: "app".into(),
+            application_id: application_id.into(),
             database_id: "db".into(),
         };
         Self {
@@ -175,6 +180,33 @@ async fn established_checkpoints_visit_only_edited_keys_on_both_roles() {
             .result
             .expect("settle");
     }
+}
+
+#[tokio::test]
+async fn idle_rounds_read_no_stored_documents_in_any_application() {
+    record_loads();
+    let applications = ["first", "second", "third"]
+        .map(|id| (Node::for_application(id), Node::for_application(id)));
+    for (left, right) in &applications {
+        for index in 0..UNRELATED_KEYS {
+            left.set(&format!("unrelated-{index:03}"), 0).await;
+        }
+        for _ in 0..2 {
+            round(left, right, 0, usize::MAX)
+                .await
+                .result
+                .expect("settle");
+        }
+    }
+    assert!(!take_loads().is_empty(), "the load log records exchanges");
+
+    for (left, right) in &applications {
+        round(left, right, 0, usize::MAX)
+            .await
+            .result
+            .expect("idle exchange");
+    }
+    assert_eq!(take_loads(), Vec::<String>::new());
 }
 
 #[tokio::test]
