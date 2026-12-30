@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 Blocked by: [02. Stream bounded KV continuations and enforce transport backpressure](02-bounded-continuations-and-transport-backpressure.md)
 
 Milestone: [Additional resource and client support](../../../docs/goal.md#m4--additional-resource-and-client-support)
