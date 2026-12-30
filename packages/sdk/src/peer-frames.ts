@@ -4,6 +4,9 @@ import type { SyncRole, SyncTransport } from "@ofsdk/file-system";
 const CHUNK = 16_384 - 4;
 const MAX_FRAME = 1_048_576;
 const MAX_QUEUE = 2 * MAX_FRAME;
+const MAX_FRAMES = 128;
+/** A message with this length tells the sender that the reader took one frame. */
+const READ = 0xffffffff;
 export interface PeerConnection extends SyncTransport {
   readonly role: SyncRole;
   readonly closed: AbortSignal;
@@ -21,6 +24,10 @@ export function frameConnection(
     partial: Uint8Array | undefined;
   let waiting: ((frame: Uint8Array) => void) | undefined,
     rejectRead: ((error: Error) => void) | undefined;
+  const unread: number[] = [];
+  let unreadBytes = 0,
+    wake: (() => void) | undefined,
+    sending = Promise.resolve();
   const fail = () => new Error("Peer transport closed");
   closed.addEventListener(
     "abort",
@@ -30,18 +37,57 @@ export function frameConnection(
       rejectRead?.(fail());
       waiting = undefined;
       rejectRead = undefined;
+      wake?.();
     },
     { once: true }
   );
+  const acknowledge = () => {
+    const message = new Uint8Array(4);
+    new DataView(message.buffer).setUint32(0, READ);
+    try {
+      channel.send(message);
+    } catch {
+      close();
+    }
+  };
+  const transmit = async (frame: Uint8Array) => {
+    const length = frame.length;
+    while (!closed.aborted && (unread.length >= MAX_FRAMES || unreadBytes + length > MAX_QUEUE))
+      await new Promise<void>((resolve) => (wake = resolve));
+    if (closed.aborted) throw fail();
+    unread.push(length);
+    unreadBytes += length;
+    try {
+      let i = 0;
+      do {
+        const part = frame.subarray(i, i + CHUNK);
+        const chunk = new Uint8Array(part.length + 4);
+        new DataView(chunk.buffer).setUint32(0, length);
+        chunk.set(part, 4);
+        channel.send(chunk);
+        i += CHUNK;
+      } while (i < length);
+    } catch {
+      close();
+      throw fail();
+    }
+  };
   channel.onmessage = ({ data }) => {
     if (closed.aborted) return;
     if (!(data instanceof ArrayBuffer) || data.byteLength < 4 || data.byteLength > CHUNK + 4)
       return close();
     const length = new DataView(data).getUint32(0);
+    if (length === READ) {
+      const read = unread.shift();
+      if (read === undefined || data.byteLength !== 4) return close();
+      unreadBytes -= read;
+      wake?.();
+      return;
+    }
     if (length > MAX_FRAME || data.byteLength - 4 !== Math.min(CHUNK, length - offset))
       return close();
     if (!partial) {
-      if (queue.length >= 128 || bytes + length > MAX_QUEUE) return close();
+      if (queue.length >= MAX_FRAMES || bytes + length > MAX_QUEUE) return close();
       partial = new Uint8Array(length);
     }
     if (partial.length !== length) return close();
@@ -56,6 +102,7 @@ export function frameConnection(
         waiting = undefined;
         rejectRead = undefined;
         done(frame);
+        acknowledge();
       } else {
         queue.push(frame);
         bytes += length;
@@ -67,31 +114,17 @@ export function frameConnection(
     closed,
     canApply: () => !closed.aborted,
     close,
-    async send(frame) {
-      const length = frame.byteLength;
-      if (
-        closed.aborted ||
-        !(frame instanceof Uint8Array) ||
-        length > MAX_FRAME ||
-        channel.bufferedAmount + length + 4 * Math.max(1, Math.ceil(length / CHUNK)) > MAX_QUEUE
-      ) {
+    send(frame) {
+      if (closed.aborted || !(frame instanceof Uint8Array) || frame.byteLength > MAX_FRAME) {
         close();
-        throw fail();
+        return Promise.reject(fail());
       }
-      try {
-        let i = 0;
-        do {
-          const part = frame.subarray(i, i + CHUNK);
-          const chunk = new Uint8Array(part.length + 4);
-          new DataView(chunk.buffer).setUint32(0, length);
-          chunk.set(part, 4);
-          channel.send(chunk);
-          i += CHUNK;
-        } while (i < length);
-      } catch {
-        close();
-        throw fail();
-      }
+      // The caller can reuse its buffer while this frame waits for the reader.
+      const copy = frame.slice();
+      // One frame at a time, so chunks of concurrent sends do not interleave.
+      const sent = sending.then(() => transmit(copy));
+      sending = sent.catch(() => {});
+      return sent;
     },
     async receive() {
       if (closed.aborted || waiting) {
@@ -101,6 +134,7 @@ export function frameConnection(
       const frame = queue.shift();
       if (frame) {
         bytes -= frame.length;
+        acknowledge();
         return frame;
       }
       return new Promise((resolve, reject) => {
