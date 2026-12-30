@@ -230,7 +230,7 @@ The first command starts Vite on loopback port 1420 and opens the development wi
 - On macOS, open the disk image in `dmg` and drag Password Manager to Applications.
 - On Windows, run the installer in `nsis`.
 
-The installed app starts from bundled files. It uses its own WebView storage. It does not import browser vaults. The vault format, public APIs, and sync protocols stay the same. Desktop builds are experimental. Linux sign-in reaches Management but cannot complete. Use the web app for signed-in sync. macOS and Windows remain unverified.
+The installed app starts from bundled files. It uses its own WebView storage. It does not import browser vaults. The vault format, public APIs, and sync protocols stay the same. Desktop builds are experimental. Linux sign-in requires a Management web build that distinguishes its own native host from other Tauri apps. Desktop sync is unverified. macOS and Windows remain unverified.
 
 For sign-in testing, set `PUBLIC_OIDC_APPLICATION_URI` at build time to the same Application URI as the web deployment. The packaged default is `https://password-manager.localhost:1355`. Keep the callback on the packaged origin.
 
@@ -247,6 +247,14 @@ pnpm exec tauri android build --debug --apk --target x86_64
 ```
 
 For an ARM64 phone, use `aarch64-linux-android` and `--target aarch64`. Open **Password Manager** from the launcher. The APK includes the static app and uses private WebView storage. It does not need a development server. Use test data only. Copy writes to the Android clipboard. The app does not clear it automatically. Android support is experimental. Sign-in and sync are unverified.
+
+### Experimental Android password filling
+
+Use Android 9 or later for Autofill and Android 14 or later for Credential Manager. In Android Settings, search for **Autofill** or **Passwords, passkeys & accounts** and enable Password Manager as the preferred service. Disable it there to stop filling.
+
+Open the vault to use for filling. Save a login with a username, password, and HTTPS website. Matching uses the exact origin in signed Google Chrome. Use Chrome 135 or later. In Chrome, open **Settings → Autofill Services** and select **Autofill using another service**. For a native app, add a website of the form `androidapp://com.example.app/<sha256>`. Replace the package and use the lowercase SHA-256 signing certificate digest without separators. Use a trusted app publisher's certificate. Package name alone does not qualify.
+
+Close Password Manager. Choose **Unlock Password Manager** in a login form or password request. Check the target, enter your master password, and select a username. Cancel to return without filling. The provider cannot save logins. An encrypted copy covers only the last opened vault. Reopen that vault after account changes or changes received while locked. Filling in a native app passed on an Android 14 emulator. Chrome websites and physical devices are unverified.
 
 ## Experimental iOS build
 
@@ -330,11 +338,3 @@ pnpm --filter @ofsdk/password-manager test:share
 Offline checks use a production build and a real service worker. They do not replace remote synchronization qualification. Record failures and qualification limits in CI results rather than claiming success from unit tests.
 
 `test:share` starts a fresh Unified Node and uses two distinct Users with different vault master passwords. In Chromium it tests a new full-access invitation, rejection of a duplicate invitation over an existing read-only grant, account vault switching and lock, and isolation from the owner's other vault. It also blocks Storage exchange while an edit reaches the locked member directly. The member then delivers that edit through the original Resource to a third, server-only profile. The test checks the reverse handoff and convergence after both Users edit offline. It does not qualify native, extension, or WAN sharing.
-
-### Experimental Android password filling
-
-Use Android 9 or later for Autofill and Android 14 or later for Credential Manager. In Android Settings, search for **Autofill** or **Passwords, passkeys & accounts** and enable Password Manager as the preferred service. Disable it there to stop filling.
-
-Open the vault to use for filling. Save a login with a username, password, and HTTPS website. Matching uses the exact origin in signed Google Chrome. For a native app, add a website of the form `androidapp://com.example.app/<sha256>`. Replace the package and use the lowercase SHA-256 signing certificate digest without separators. Use a trusted app publisher's certificate. Package name alone does not qualify.
-
-Close Password Manager. Choose **Unlock Password Manager** in a login form or password request. Check the target, enter your master password, and select a username. Cancel to return without filling. The provider cannot save logins. An encrypted copy covers only the last opened vault. Reopen that vault after account changes or changes received while locked. Device behavior is unverified.
