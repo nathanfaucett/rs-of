@@ -755,7 +755,6 @@ test("the in-page menu matches and fills only after a choice, including under st
     await popup.getByLabel("Name", { exact: true }).fill("Fixture account");
     await popup.getByLabel("Username", { exact: true }).fill("fixture-user");
     await popup.getByLabel("Password", { exact: true }).fill("fixture-password");
-    await popup.getByLabel("Confirm password", { exact: true }).fill("fixture-password");
     await popup.getByRole("button", { name: "Add website" }).click();
     await popup.getByLabel("Website 1", { exact: true }).fill(`${fixtures.origin}/csp-login`);
     await popup.getByLabel("Match rule 1").selectOption("exact");
@@ -878,7 +877,6 @@ test("a trusted same-document submit saves only on confirmation and keeps update
     await popup.getByRole("link", { name: "New login" }).click();
     await popup.getByLabel("Name", { exact: true }).fill("Unrelated vault item");
     await popup.getByLabel("Password", { exact: true }).fill("unrelated-fixture-password");
-    await popup.getByLabel("Confirm password", { exact: true }).fill("unrelated-fixture-password");
     await popup.getByRole("button", { name: "Create item" }).click();
     await expect(popup.getByText("Unrelated vault item", { exact: true }).first()).toBeVisible();
 
@@ -1075,7 +1073,6 @@ test("popup suggests logins for the active site and only fills a matching URL", 
     await popup.getByLabel("Name", { exact: true }).fill("Quick fixture account");
     await popup.getByLabel("Username", { exact: true }).fill("quick-user");
     await popup.getByLabel("Password", { exact: true }).fill("quick-password");
-    await popup.getByLabel("Confirm password", { exact: true }).fill("quick-password");
     await popup.getByRole("button", { name: "Add website" }).click();
     await popup.getByLabel("Website 1", { exact: true }).fill(`${fixtures.origin}/login`);
     await popup.getByLabel("Match rule 1").selectOption("exact");
@@ -1281,7 +1278,6 @@ test("browser-session unlock survives popup closure and real worker stop", async
     await popup.getByRole("link", { name: "New login" }).click();
     await popup.getByLabel("Name", { exact: true }).fill("Resume account");
     await popup.getByLabel("Password", { exact: true }).fill("resume-test-secret");
-    await popup.getByLabel("Confirm password", { exact: true }).fill("resume-test-secret");
     await popup.getByRole("button", { name: "Create item" }).click();
     await expect(popup.getByText("Resume account", { exact: true }).first()).toBeVisible();
     const stale = await sessionBinding(popup);
