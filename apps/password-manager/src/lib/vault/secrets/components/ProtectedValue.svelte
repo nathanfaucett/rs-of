@@ -1,7 +1,8 @@
 <script lang="ts">
+import { Eye, EyeOff } from "@lucide/svelte";
 import { Button } from "@ofsdk/ui";
-import { onDestroy, type Snippet } from "svelte";
-import { clipboardFeedback, copyValue } from "../clipboard";
+import type { Snippet } from "svelte";
+import CopyButton from "./CopyButton.svelte";
 
 let { label, value, protected: protectedValue = true, actions }: {
     label: string;
@@ -11,32 +12,25 @@ let { label, value, protected: protectedValue = true, actions }: {
 } = $props();
 
 let revealed = $state(false);
-let copying = $state(false);
-let copied = $state<boolean | null>(null);
-let active = true;
-onDestroy(() => { active = false; });
-
-async function copy() {
-    if (copying || value == null) return;
-    copying = true;
-    copied = null;
-    const result = await copyValue(value);
-    if (active) {
-        copied = result;
-        copying = false;
-    }
-}
+const revealLabel = $derived(`${revealed ? "Hide" : "Show"} ${label}`);
 </script>
 
-<fieldset class="flex min-w-0 flex-col gap-2">
-    <legend class="mb-0 max-w-full wrap-anywhere text-sm font-medium">{label}</legend>
-    <p class="mb-0 whitespace-pre-wrap break-all">{value == null ? "Not set" : protectedValue && !revealed ? "••••••••" : value === "" ? "Empty value" : value}</p>
-    <div class="flex flex-wrap gap-2">
-        {#if protectedValue && value != null}
-            <Button variant="secondary" size="md" class="h-auto min-h-9 max-w-full py-1.5 text-center wrap-anywhere whitespace-normal" type="button" aria-pressed={revealed} onclick={() => revealed = !revealed}>{revealed ? "Hide" : "Show"} {label}</Button>
+<fieldset class="relative min-w-0">
+    <legend class="mb-0 max-w-full wrap-anywhere text-sm font-medium text-muted-foreground">{label}</legend>
+    <div class="flex flex-wrap items-start gap-x-2">
+        <p class="mb-0 min-w-0 flex-[1_1_5rem] py-2.5 whitespace-pre-wrap break-all">{value == null ? "Not set" : value === "" ? "Empty value" : protectedValue && !revealed ? "••••••••" : value}</p>
+        {#if value}
+            <div class="ml-auto flex shrink-0">
+                {#if protectedValue}
+                    <Button variant="ghost" size="icon" class="size-11 p-0" type="button" aria-label={revealLabel} title={revealLabel}
+                        aria-pressed={revealed} onclick={() => revealed = !revealed}>
+                        {#if revealed}<EyeOff class="size-5" aria-hidden="true" />{:else}<Eye class="size-5" aria-hidden="true" />{/if}
+                    </Button>
+                {/if}
+                {@render actions?.()}
+                <!-- A fieldset starts its positioning area at the middle of the legend. -->
+                <CopyButton {label} {value} messageClass="-top-2.5 right-0" />
+            </div>
         {/if}
-        <Button variant="secondary" size="md" class="h-auto min-h-9 max-w-full py-1.5 text-center wrap-anywhere whitespace-normal" type="button" disabled={copying || value == null} onclick={() => void copy()}>Copy {label}</Button>
-        {@render actions?.()}
     </div>
-    {#if copied !== null}<p role={copied ? "status" : "alert"}>{clipboardFeedback(copied)}</p>{/if}
 </fieldset>
