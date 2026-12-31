@@ -2298,7 +2298,8 @@ test("Logger resumes signed-in File System sync after a lost metadata socket", a
 
     await waitForRemote(
       source.client,
-      (snapshot) => snapshot.entries.filter((row) => text(row, "log_id") === logId).length === 2,
+      (snapshot) =>
+        snapshot.entries.filter((row) => text(row, "log_id", "uuid") === logId).length === 2,
       "Storage did not receive both Entries"
     );
 
