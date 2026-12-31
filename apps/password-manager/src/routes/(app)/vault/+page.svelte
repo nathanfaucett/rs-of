@@ -24,8 +24,9 @@ $effect(() => {
 
 <svelte:head><title>Items | Password Manager</title></svelte:head>
 
-<div class="flex h-full min-w-0 flex-col">
+<div class="relative flex h-full min-w-0 flex-col">
 	{#if vaultData}
+		<h1 class="sr-only">Vault items</h1>
 		{#if application.syncError}
 			<Alert tone="danger" title="The server refused this change"
 				>{application.syncError} Your edit stays in this vault on this device, but the shared copy does not have it.</Alert
