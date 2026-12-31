@@ -2,12 +2,14 @@ import type { FileSystem } from "@ofsdk/file-system";
 import { checkSignalingUrl, parseSignalingUrl } from "@ofsdk/signaling-client";
 import type { Database, HistoryRecord } from "@ofsdk/sql";
 import { appName } from "./app-names.js";
+import { editGroup, openGroup } from "./application-group.js";
 import {
   type FileSystemPeer,
   fileSystemPeer,
   type WatchFileSystemSyncOptions,
   watchFileSystemSync,
 } from "./fs-sync.js";
+import { isPeerKey } from "./peer-identity.js";
 import { type PairingInvitation, PeerPairing } from "./peer-pairing.js";
 import { createRoomPhrase, deriveRoomId, normalizeRoomPhrase } from "./peer-room-id.js";
 import {
@@ -189,7 +191,7 @@ function combine(
 
 /**
  * Syncs one app's stores between a User's approved devices. It owns the saved Room binding,
- * approvals, connections, retries, and tab coordination; the app owns its stores.
+ * membership, connections, retries, and tab coordination; the app owns its stores.
  */
 export class DeviceSync {
   readonly appId: string;
@@ -304,7 +306,7 @@ export class DeviceSync {
     if (!room) throw new Error("Turn on device sync before adding a device.");
     return PeerPairing.invite({
       identity: store.identity,
-      approvals: store.approvals,
+      admit: (key) => this.#membership(key, "add", room.revision),
       signalingUrl: room.signalingUrl,
       phrase: room.phrase,
       ...(deviceName === undefined ? {} : { deviceName }),
@@ -323,7 +325,7 @@ export class DeviceSync {
     return PeerPairing.request(
       {
         identity: store.identity,
-        approvals: store.approvals,
+        admit: (key) => this.#membership(key, "add"),
         ...(deviceName === undefined ? {} : { deviceName }),
         ...(signal === undefined ? {} : { signal }),
         adopt: async (phrase) => {
@@ -348,14 +350,39 @@ export class DeviceSync {
     return (await this.#store()).identity.publicKey;
   }
 
-  /** Approves a key that the User compared by hand. The other device approves separately. */
+  async #membership(key: string, action: "add" | "remove", revision?: string) {
+    if (this.#stopped) throw new Error("Device sync has stopped.");
+    const store = await this.#store();
+    const bootstrap = await navigator.locks.request(this.#lock, { mode: "shared" }, async () => {
+      const { room } = await store.reloadSettings();
+      if (!room || (revision && room.revision !== revision))
+        throw new Error("Device group changed");
+      const self = store.identity.publicKey;
+      if (key === self || !isPeerKey(key)) throw new Error("Invalid Peer key");
+      if (await editGroup(this.appId, room, self, key, action)) return;
+      return room.revision;
+    });
+    if (!bootstrap) return;
+    await this.#change(async (store) => {
+      const { room } = await store.reloadSettings();
+      if (!room || room.revision !== bootstrap) throw new Error("Device group changed");
+      if (await editGroup(this.appId, room, store.identity.publicKey, key, action)) return;
+      if (room.inviter && room.inviter !== key) throw new Error("Waiting for the group invitation");
+      await store.updateSettings((saved) => ({
+        ...saved,
+        room: { ...room, inviter: action === "add" ? key : undefined },
+      }));
+    });
+  }
+
+  /** Confirm a manually compared key for this group. */
   async approveDevice(publicKey: string): Promise<void> {
-    await (await this.#store()).approvals.add(publicKey);
+    await this.#membership(publicKey, "add");
   }
 
   /** Ends the approval now, in every tab. An error means that the removal may not last. */
   async removeDevice(publicKey: string): Promise<void> {
-    await (await this.#store()).removeApproval(publicKey);
+    await this.#membership(publicKey, "remove");
   }
 
   #store(): Promise<BrowserPeerStore> {
@@ -396,9 +423,18 @@ export class DeviceSync {
         id,
         phrase,
         signalingUrl: url,
-        revision: crypto.randomUUID(),
+        revision: current?.id === id ? current.revision : crypto.randomUUID(),
+        ...(current?.id === id && current.inviter ? { inviter: current.inviter } : {}),
         ...(chosen === undefined ? {} : { details: chosen }),
       };
+      if (created)
+        await editGroup(
+          this.appId,
+          room,
+          store.identity.publicKey,
+          store.identity.publicKey,
+          "create"
+        );
       await store.updateSettings((saved) => {
         this.#requireRevision(saved.room, current?.revision);
         return { signalingUrl: saved.signalingUrl, room };
@@ -468,28 +504,26 @@ export class DeviceSync {
         defaultSignaling: active === fallback,
       });
       if (room) await this.#syncRoom(store, room, signal);
-      else await this.#idle(store, signal);
+      else await this.#idle(signal);
     } catch (cause) {
       if (!signal.aborted) this.#fail(cause);
     }
   }
 
-  async #idle(store: BrowserPeerStore, signal: AbortSignal): Promise<void> {
-    const unwatch = store.approvals.watch((keys) =>
-      this.#publish({
-        devices: keys.map((publicKey) => ({ publicKey, presence: "unknown", blocked: false })),
-      })
-    );
-    try {
-      await this.#options.unpaired?.(signal);
-      await aborted(signal);
-    } finally {
-      unwatch();
-    }
+  async #idle(signal: AbortSignal): Promise<void> {
+    this.#publish({ devices: [] });
+    await this.#options.unpaired?.(signal);
+    await aborted(signal);
   }
 
   async #syncRoom(store: BrowserPeerStore, room: PeerRoom, signal: AbortSignal): Promise<void> {
     const stores = this.#options.open ? await this.#options.open(room, signal) : this.#options;
+    const group = await openGroup(this.appId, room, store.identity.publicKey).catch(
+      async (error) => {
+        await stores.close?.();
+        throw error;
+      }
+    );
     const exchanges = new Set<Promise<void>>();
     const statuses = new Map<string, StoreSyncStatus>();
     const unreachable = new Set<string>();
@@ -543,6 +577,7 @@ export class DeviceSync {
               if (running++ === 0) failure = undefined;
               report("sql", name, "syncing");
               try {
+                await group.beforeData(transport, peer);
                 await exchangeSql(entry, transport, peer, scope);
                 entry.onSync?.();
               } catch (cause) {
@@ -559,11 +594,23 @@ export class DeviceSync {
           },
         };
       });
+      channels.unshift({
+        scope: { protocol: "of/device-group", kind: "sql", store: room.id, version: 1 },
+        watchChanges: group.watchChanges,
+        onTransport(transport, key) {
+          const exchange = group.exchange(transport, key);
+          exchanges.add(exchange);
+          return exchange.finally(() => {
+            transport.close();
+            exchanges.delete(exchange);
+          });
+        },
+      });
       const current = startDirectSyncSession({
         signalingUrl: room.signalingUrl,
         roomId: room.id,
         identity: store.identity,
-        approvals: store.approvals,
+        approvals: group.peers,
         stunServers: this.#stunServers,
         channels,
       });
@@ -573,10 +620,11 @@ export class DeviceSync {
           room: () => current.room,
           watchRoom: (listener) => current.watch(listener),
           identity: store.identity,
-          approvals: store.approvals,
+          approvals: group.peers,
           stunServers: this.#stunServers,
         }),
-        unreachable
+        unreachable,
+        group.beforeData
       );
       files = (stores.files ?? []).map((entry) => {
         const name = register("files", entry.name ?? "files");
@@ -606,6 +654,7 @@ export class DeviceSync {
       session?.stop();
       stopFiles.abort();
       await Promise.allSettled([...files, ...exchanges]);
+      await group.close();
       await stores.close?.();
     }
   }
@@ -668,12 +717,22 @@ async function exchangeSql(
 }
 
 /** Remembers the devices that files could not reach, until one connection works. */
-function trackUnreachable(peer: FileSystemPeer, unreachable: Set<string>): FileSystemPeer {
+function trackUnreachable(
+  peer: FileSystemPeer,
+  unreachable: Set<string>,
+  check: (connection: PeerConnection, key: string) => Promise<void>
+): FileSystemPeer {
   return {
     ...peer,
     async connect(remote, scope, signal) {
       try {
         const connection = await peer.connect(remote, scope, signal);
+        try {
+          await check(connection, remote);
+        } catch (error) {
+          connection.close();
+          throw error;
+        }
         unreachable.delete(remote);
         return connection;
       } catch (cause) {

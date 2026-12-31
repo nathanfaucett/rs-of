@@ -187,7 +187,7 @@ Open the app in two browsers or on two devices. Select **Add a device** in the f
 
 **What to sync.** `app.syncDevices` takes the open stores. `records` describes each SQL table: its ID column, and the `envelope` columns that must come from one device together when both devices edit a row. Pass `validate` to check incoming rows before they are applied. A sync brings a photo later than its note, so show notes that wait for one.
 
-**Pairing.** A Room is the private group of devices that sync. `createRoom` makes one, and `invite` offers it to one device through a link or QR code. Nothing syncs before the User confirms that device. `leaveRoom` turns sync off and keeps local data.
+**Pairing.** Devices meet in a Room. The app keeps membership in a separate SQL database. `createRoom` makes one, and `invite` offers it to one device through a link or QR code. After confirmation, the new device receives the group from its inviter. Members exchange membership changes before app data. Any member can add or remove another device. A removed device keeps its copy. Offline members can still sync with it until they learn of the removal. `leaveRoom` turns sync off and keeps local data.
 
 **Status.** `sync.watch` reports one state for the app and one for each store. Local work continues in every state:
 
@@ -203,7 +203,7 @@ Open the app in two browsers or on two devices. Select **Add a device** in the f
 | `signaling`  | The signaling server does not answer. Connected devices stay connected.   |
 | `error`      | A store failed. The entry in `stores` holds the error.                    |
 
-The SDK owns the Room, approvals, connections, retries, and coordination between tabs. When the stores depend on the app's state, pass `open(room)` instead of `sql` and `files`. Use `bind` to choose what a new Room syncs, and `unpaired` to run another kind of sync only while there is no Room. The type declarations describe these options.
+The SDK owns the Room, membership, connections, retries, and coordination between tabs. When the stores depend on the app's state, pass `open(room)` instead of `sql` and `files`. Use `bind` to choose what a new Room syncs, and `unpaired` to run another kind of sync only while there is no Room. The type declarations describe these options.
 
 ## Servers
 

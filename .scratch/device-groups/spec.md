@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: open
+Work status: in progress
 
 Milestones: M2 (applications) and M4 (Nodes) in the [product goal](../../docs/goal.md)
 
@@ -168,4 +168,4 @@ Pairing an application with a Node, one pairing for several applications, limiti
 - Storage opens Resource files in its own process and runs the native replication. This is the largest change.
 - SQL and KV have remote query interfaces, but these do not carry history exchange. The File System has no remote interface outside Storage.
 
-Findings come from reading source on 2026-12-31. No code has been changed or tested for this specification.
+The findings above describe the starting point. See the individual tickets for implementation and validation evidence.

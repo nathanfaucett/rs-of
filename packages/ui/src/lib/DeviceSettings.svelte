@@ -563,7 +563,7 @@
                 review = "";
                 pasted = "";
                 if (label.trim()) setDeviceLabel(key, label);
-                note("Device approved on this device only", "success");
+                note("Device key confirmed", "success");
             }
         } catch {
             fail(
@@ -702,7 +702,7 @@
     </p>
     {#if ready}
         {#if serverSyncNotice}<p class="text-sm">{serverSyncNotice}</p>{/if}
-        <p class="text-sm text-muted-foreground">When you add a device, both devices approve each other and join one Room. Their data then syncs directly.</p>
+        <p class="text-sm text-muted-foreground">Adding a device lets it sync all app data with every device in this group. Any member can add or remove devices.</p>
         {#if !room}
             <div class="flex flex-wrap gap-2">
                 <Button
@@ -1069,7 +1069,7 @@
                 <ConfirmDialog
                     bind:open={confirmRemoval}
                     title="Remove device"
-                    description="Removing a device stops exchange with it. It does not erase copies already on that device."
+                    description="This device keeps its data. Other members stop syncing with it when they learn of the removal. Offline members may still sync with it until then."
                     confirmLabel="Remove device"
                     busy={saving}
                     onconfirm={() => {
@@ -1248,8 +1248,8 @@
                         Manual device approval
                     </summary>
                     <p class="text-sm text-muted-foreground">
-                        Manual approval applies to this device only. Approve the
-                        other device separately.
+                        Compare keys on both devices. A new member can sync with
+                        every device in the group.
                     </p>
                     <label class="grid gap-1 text-sm">
                         This device’s public key

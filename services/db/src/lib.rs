@@ -42,3 +42,6 @@ pub mod local;
 
 #[cfg(feature = "native")]
 pub use local::{local_client, local_database, open_private_storage};
+
+#[cfg(feature = "device-group")]
+pub mod device_group;
