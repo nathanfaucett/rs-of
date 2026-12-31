@@ -1,4 +1,3 @@
-// biome-ignore lint/correctness/noUndeclaredDependencies: Playwright is declared at the workspace root.
 import { expect, test } from "@playwright/test";
 
 test("browser file system wakes a local change subscriber on writes", async ({ page }) => {

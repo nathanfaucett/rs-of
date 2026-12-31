@@ -1,4 +1,3 @@
-// biome-ignore lint/correctness/noUndeclaredDependencies: Playwright is declared at the workspace root.
 import { expect, test } from "@playwright/test";
 
 test("local file mutations survive offline reopen without a login", async ({ page, context }) => {

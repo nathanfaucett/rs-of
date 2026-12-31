@@ -21,16 +21,67 @@ jobs:
   fmt:
     name: Rust formatting
     runs-on: ubuntu-latest
-    needs: ci-image
-    defaults: &ci-shell
-      run:
-        shell: docker exec -i of-ci bash --noprofile --norc -eo pipefail {0}
     steps:
       - &checkout
         name: Checkout
         uses: actions/checkout@v4
         with:
           persist-credentials: false
+
+      - &install-rust
+        name: Install the pinned Rust toolchain
+        run: rustup toolchain install
+
+      - name: Check Rust formatting
+        run: cargo fmt --all -- --check
+
+  packages:
+    name: Frontend packages
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - *checkout
+
+      - &setup-node
+        uses: actions/setup-node@v4
+        with:
+          node-version-file: .nvmrc
+
+      - &setup-pnpm
+        uses: pnpm/action-setup@v4
+
+      - *install-rust
+
+      - name: Install WASM build prerequisites
+        run: sudo apt-get update && sudo apt-get install -y clang
+
+      # Jobs that need the packages restore this cache, so each package is built at most once per run.
+      - name: Cache package builds
+        uses: actions/cache@v4
+        with:
+          path: .turbo/cache
+          key: turbo-${{ github.sha }}
+          restore-keys: turbo-
+
+      - name: Build packages
+        run: |
+          pnpm install --frozen-lockfile --ignore-scripts
+          # Install the shared binary before parallel package builds invoke its wrapper.
+          pnpm rebuild wasm-pack
+          pnpm packages:prepare
+
+      - name: Remove cache entries that this commit does not use
+        run: node scripts/prune-turbo-cache.mjs
+
+  lint:
+    name: Cargo clippy
+    runs-on: ubuntu-latest
+    needs: ci-image
+    defaults: &ci-shell
+      run:
+        shell: docker exec -i of-ci bash --noprofile --norc -eo pipefail {0}
+    steps:
+      - *checkout
 
       - &ci-download
         name: Download CI image
@@ -53,6 +104,7 @@ jobs:
           mkdir -p "$HOME/.cache/of-ci"/{registry,git,store} "$RUNNER_TEMP/of-home"
           docker run -d --name of-ci --user "$(id -u):$(id -g)" \
             -e HOME=/of-home -e CARGO_HOME=/of-home/cargo -e CI=true \
+            -e CARGO_INCREMENTAL=0 -e CARGO_PROFILE_DEV_DEBUG=0 -e CARGO_PROFILE_TEST_DEBUG=0 \
             -e npm_config_store_dir=/of-home/store \
             -v "$RUNNER_TEMP/of-home:/of-home" -v "$RUNNER_TEMP:$RUNNER_TEMP:ro" \
             -v "$HOME/.cache/of-ci/registry:/of-home/cargo/registry" \
@@ -65,11 +117,32 @@ jobs:
           ' sh "$(id -u)" "$(id -g)"
           docker exec -u 0 of-ci chown "$(id -u):$(id -g)" /of-home/cargo
 
-      - name: Check Rust formatting
-        run: just fmt-check
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
+            target
+          key: ${{ runner.os }}-cargo-lint-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-lint-${{ hashFiles('rust-toolchain.toml') }}-
 
-  lint:
-    name: Cargo clippy
+      - name: Cargo clippy
+        run: just clippy
+
+      - name: Save Cargo cache
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+  cargo-tests:
+    name: Cargo tests
     runs-on: ubuntu-latest
     needs: ci-image
     defaults: *ci-shell
@@ -79,37 +152,16 @@ jobs:
       - *ci-load
       - *ci-start
 
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cache/of-ci/registry
             ~/.cache/of-ci/git
             target
-          key: ${{ runner.os }}-trixie-cargo-lint-${{ hashFiles('**/Cargo.lock') }}
-
-      - name: Cargo clippy
-        run: just clippy
-
-  cargo-tests:
-    name: Cargo tests
-    runs-on: ubuntu-latest
-    needs: [ci-image, fmt, lint, typescript, openapi]
-    defaults: *ci-shell
-    steps:
-      - *checkout
-      - *ci-download
-      - *ci-load
-      - *ci-start
-
-      - name: Cache cargo
-        uses: actions/cache@v4
-        with:
-          path: |
-            ~/.cache/of-ci/registry
-            ~/.cache/of-ci/git
-            target
-          key: ${{ runner.os }}-trixie-cargo-tests-small-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-tests-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-tests-${{ hashFiles('rust-toolchain.toml') }}-
 
       - &cache-pnpm
         name: Cache pnpm store
@@ -128,7 +180,17 @@ jobs:
         run: rustc --version && cargo --version && node --version && pnpm --version
 
       - name: Run workspace and feature-set tests
-        run: CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 just test
+        run: just test-rust
+
+      - name: Save Cargo cache
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   crap:
     name: CRAP
@@ -142,14 +204,16 @@ jobs:
       - *ci-load
       - *ci-start
 
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cache/of-ci/registry
             ~/.cache/of-ci/git
             target
-          key: ${{ runner.os }}-trixie-cargo-crap-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-crap-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-crap-${{ hashFiles('rust-toolchain.toml') }}-
 
       - *cache-pnpm
 
@@ -163,14 +227,13 @@ jobs:
           key: crap-baseline-${{ github.sha }}
           restore-keys: crap-baseline-
 
-      # Coverage instrumentation needs more than the default test thread stack.
       - name: Check CRAP regressions
         run: |
           gate=()
           if [ -f .crap/baseline.json ]; then gate=(--baseline .crap/baseline.json --fail-regression); fi
-          CARGO_INCREMENTAL=0 RUST_MIN_STACK=16777216 just crap "${gate[@]}"
+          just crap "${gate[@]}"
           mkdir -p .crap
-          cargo crap --workspace --lcov /tmp/lcov.info --format json --output .crap/baseline.json
+          cargo crap --workspace --lcov target/lcov.info --format json --output .crap/baseline.json
 
       - name: Save CRAP baseline
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
@@ -179,10 +242,20 @@ jobs:
           path: .crap
           key: crap-baseline-${{ github.sha }}
 
+      - name: Save Cargo cache
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
   typescript:
     name: TypeScript and Biome
     runs-on: ubuntu-latest
-    needs: ci-image
+    needs: [ci-image, packages]
     defaults: *ci-shell
     steps:
       - *checkout
@@ -191,22 +264,30 @@ jobs:
       - *ci-start
 
       - *cache-pnpm
+
+      - &restore-packages
+        name: Restore package builds
+        uses: actions/cache/restore@v4
+        with:
+          path: .turbo/cache
+          key: turbo-${{ github.sha }}
+          restore-keys: turbo-
 
       - *install-frontend-dependencies
 
       - name: Build frontend dependencies
         run: pnpm frontend:prepare
 
-      - name: Check TypeScript, Svelte, Biome, and formatting
-        run: pnpm check && pnpm lint
+      - name: Check TypeScript, Svelte, Biome, formatting, and documentation
+        run: just check-web
 
-      - name: Check documentation
-        run: pnpm check:docs
+      - name: Test packages
+        run: pnpm test:packages
 
   apps:
     name: Apps
     runs-on: ubuntu-latest
-    needs: [ci-image, fmt, lint, typescript, openapi]
+    needs: [ci-image, packages]
     defaults: *ci-shell
     steps:
       - *checkout
@@ -215,6 +296,8 @@ jobs:
       - *ci-start
 
       - *cache-pnpm
+
+      - *restore-packages
 
       - *install-frontend-dependencies
 
@@ -225,22 +308,16 @@ jobs:
         run: pnpm exec playwright install chromium
 
       - name: Test apps
-        run: pnpm --filter "./apps/*" run test
-
-      - name: Check apps
-        run: pnpm --filter "./apps/*" run check
+        run: pnpm test:apps
 
       - name: Build apps
-        run: pnpm --filter "./apps/*" run build
-
-      - name: Lint apps
-        run: pnpm --filter "./apps/*" run lint
+        run: just build-apps
 
   browser-tests:
     name: Browser suites
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [ci-image, fmt, lint, typescript, openapi]
+    needs: [ci-image, packages]
     defaults: *ci-shell
     steps:
       - *checkout
@@ -248,44 +325,47 @@ jobs:
       - *ci-load
       - *ci-start
 
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cache/of-ci/registry
             ~/.cache/of-ci/git
             target
-          key: ${{ runner.os }}-trixie-cargo-browser-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-browser-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-browser-${{ hashFiles('rust-toolchain.toml') }}-
 
       - *cache-pnpm
+
+      - *restore-packages
 
       - *install-frontend-dependencies
 
       - name: Build frontend dependencies
         run: pnpm frontend:prepare
-
-      - name: Build peer signaling server
-        run: cargo build --locked -p signaling-server
 
       - name: Install browser
         run: pnpm exec playwright install chromium
 
       - name: Run package browser suites
-        run: SIGNALING_SERVER_BIN=$(pwd)/target/debug/signaling-server pnpm test:browser
+        run: just test-browser
 
-      - name: Check that the published apps can share one origin
-        run: pnpm --filter @ofsdk/pages run test:origin
-
-      - name: Qualify packed SQL entry points
-        run: |
-          pnpm --filter @ofsdk/sql run test:package
-          SQL_TEST_ENTRY=@ofsdk/sql/browser pnpm --filter @ofsdk/sql run test:package
+      - name: Save Cargo cache
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   extension-acceptance:
     name: E2E integration tests (browser extension)
     runs-on: ubuntu-latest
     timeout-minutes: 30
-    needs: [ci-image, fmt, lint, typescript, openapi]
+    needs: [ci-image, packages]
     defaults: *ci-shell
     steps:
       - *checkout
@@ -293,16 +373,20 @@ jobs:
       - *ci-load
       - *ci-start
 
-      - name: Cache cargo
-        uses: actions/cache@v4
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v4
         with:
           path: |
             ~/.cache/of-ci/registry
             ~/.cache/of-ci/git
             target
-          key: ${{ runner.os }}-trixie-cargo-extension-${{ hashFiles('Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-extension-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-extension-${{ hashFiles('rust-toolchain.toml') }}-
 
       - *cache-pnpm
+
+      - *restore-packages
 
       - *install-frontend-dependencies
 
@@ -312,38 +396,52 @@ jobs:
       - name: Install browser
         run: pnpm exec playwright install chromium
 
-      - name: Run offline extension acceptance
-        run: pnpm --filter @ofsdk/password-manager run test:extension
+      - name: Run extension acceptance
+        run: just test-extension
 
-      - name: Run real-backend extension sync acceptance
-        run: pnpm --filter @ofsdk/password-manager run test:extension-sync
+      - name: Save Cargo cache
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   browser-vault-sync:
     name: E2E integration tests (vault sync and native replication)
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    needs: [fmt, lint, typescript, openapi]
+    needs: packages
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - *checkout
 
-      - &host-node
-        uses: actions/setup-node@v4
-        with:
-          node-version-file: .nvmrc
+      - *setup-node
+      - *setup-pnpm
+      - *install-rust
+      - *restore-packages
 
-      - &host-pnpm
-        uses: pnpm/action-setup@v4
+      - &restore-host-cargo
+        name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-vault-sync-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-vault-sync-${{ hashFiles('rust-toolchain.toml') }}-
 
       - &host-prerequisites
         name: Install native and WASM build prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install -y clang libdbus-1-dev libnss3-tools protobuf-compiler
-          rustup show active-toolchain
-          rustup target add wasm32-unknown-unknown
 
       - &host-frontend
         name: Build frontend dependencies from this checkout
@@ -354,9 +452,7 @@ jobs:
           pnpm frontend:prepare
 
       - name: Check production native SQL transfer
-        run: |
-          cargo build --locked -p unified-server --bin unified-server --example check-native-transfer --example sign-join-test-approval
-          node tests/system/unified-join.mjs target/debug/unified-server --transfer
+        run: pnpm test:native-transfer
 
       - &host-chromium
         name: Install Chromium
@@ -369,6 +465,16 @@ jobs:
         env:
           RUST_LOG: warn,storage_server=debug
         run: pnpm --filter @ofsdk/password-manager test:native-vault
+
+      - name: Save Cargo cache
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
       - name: Upload vault test failure context
         if: failure()
@@ -383,14 +489,18 @@ jobs:
     name: E2E integration tests (Logger sync and direct devices)
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    needs: [fmt, lint, typescript, openapi]
+    needs: packages
     env:
       CARGO_INCREMENTAL: "0"
       CARGO_PROFILE_DEV_DEBUG: "0"
     steps:
       - *checkout
-      - *host-node
-      - *host-pnpm
+      - *setup-node
+      - *setup-pnpm
+      - *install-rust
+      - *restore-packages
+      # The vault sync job builds the same server and saves this cache.
+      - *restore-host-cargo
       - *host-prerequisites
       - *host-frontend
       - *host-chromium
@@ -409,7 +519,7 @@ jobs:
     name: OpenAPI contracts and SDKs
     runs-on: ubuntu-latest
     timeout-minutes: 45
-    needs: ci-image
+    needs: [ci-image, packages]
     defaults: *ci-shell
     steps:
       - *checkout
@@ -420,7 +530,20 @@ jobs:
       - name: Check OpenAPI toolchain
         run: rustc --version && cargo --version && protoc --version
 
+      - name: Restore Cargo cache
+        id: cargo-cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
+            target
+          key: ${{ runner.os }}-cargo-openapi-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('Cargo.lock') }}
+          restore-keys: ${{ runner.os }}-cargo-openapi-${{ hashFiles('rust-toolchain.toml') }}-
+
       - *cache-pnpm
+
+      - *restore-packages
 
       - *install-frontend-dependencies
 
@@ -428,16 +551,21 @@ jobs:
         run: pnpm packages:prepare
 
       - name: Verify canonical contracts and generated SDKs
-        run: |
-          pnpm openapi:export
-          pnpm openapi
-          pnpm sdk:build
-          git status --short
-          git diff --exit-code
-          test -z "$(git status --porcelain)"
+        run: just openapi-check
+
+      - name: Save Cargo cache
+        if: github.ref == 'refs/heads/main' && steps.cargo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
+            target
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
   password-manager-apps:
     name: MR Test Build Password Manager apps
+    needs: packages
     if: github.event_name == 'pull_request' || github.ref != 'refs/heads/main'
     uses: ./.github/workflows/password-manager-apps.yml
 

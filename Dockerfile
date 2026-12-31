@@ -1,6 +1,6 @@
 ARG REVISION=unknown
 
-FROM rust:1.100-trixie AS build-base
+FROM rust:1.101.0-trixie AS build-base
 
 RUN apt-get update \
     && apt-get install -y --no-install-recommends \
