@@ -1,4 +1,4 @@
-import { CommitError, Database, Transaction } from "@ofsdk/sql";
+import { CommitError, Database, MigrationError, Transaction } from "@ofsdk/sql";
 import { expect, it, vi } from "vitest";
 import { attachmentPath } from "$lib/domain/attachment";
 import type { Entry } from "$lib/domain/entry";
@@ -9,7 +9,7 @@ import {
   readAttachmentContent,
 } from "./attachments";
 import { type EntryDraft, LoggerStore } from "./logger";
-import { LOGGER_SCHEMA, loggerHistoryRecords, validateLoggerDatabase } from "./schema";
+import { loggerHistoryRecords, loggerMigrations, validateLoggerDatabase } from "./schema";
 
 const occurredAt = "2026-06-15T12:00:00.000Z";
 
@@ -217,6 +217,15 @@ it("removal wins over a reference another replica kept", async () => {
   }
 });
 
+async function migrate(database: Database): Promise<void> {
+  const client = database.client();
+  try {
+    await client.migrate(loggerMigrations);
+  } finally {
+    client.close();
+  }
+}
+
 /** Exchange the two Databases both ways through the real direct-replica seam. */
 async function exchange(store: LoggerStore, remote: Database, scope: string): Promise<void> {
   const abort = new AbortController();
@@ -252,11 +261,52 @@ async function exchange(store: LoggerStore, remote: Database, scope: string): Pr
   );
 }
 
+it("rejects a database that ran different SQL for the same migration version", async () => {
+  const changed = await Database.inMemory();
+  const client = changed.client();
+  try {
+    await client.migrate(
+      Object.fromEntries(
+        Object.entries(loggerMigrations).map(([path, sql]) => [path, `${sql}-- changed\n`])
+      )
+    );
+    await expect(validateLoggerDatabase(changed)).rejects.toThrow(MigrationError);
+  } finally {
+    client.close();
+    changed.close();
+  }
+});
+
+it("syncs two independently created databases and opens them again", async () => {
+  const names = [crypto.randomUUID(), crypto.randomUUID()].map((id) => ({
+    databaseName: `logger-sync-${id}`,
+    fileSystemName: `logger-sync-files-${id}`,
+  }));
+  const open = () => Promise.all(names.map((name) => LoggerStore.open(name)));
+  let stores = await open();
+  try {
+    const logs: string[] = [];
+    for (const store of stores) logs.push((await fixture(store)).log.id);
+    const [first, second] = stores;
+    if (!first || !second) throw new Error("The test needs two stores.");
+    await exchange(first, second.database, "logger-independent");
+    await exchange(first, second.database, "logger-independent");
+    for (const store of stores) store.close();
+    stores = await open();
+    for (const store of stores) {
+      for (const id of logs) expect((await store.getLog(id))?.id).toBe(id);
+    }
+  } finally {
+    for (const store of stores) store.close();
+    for (const name of names) await closeAttachmentsFileSystem(name.fileSystemName);
+  }
+}, 30000);
+
 it("completes cleanup across a concurrent Entry deletion and edit through SQL sync", async () => {
   const store = await LoggerStore.open();
   const remote = await Database.open(`logger-conflict-${crypto.randomUUID()}`);
   try {
-    await remote.withSchemaTransaction(LOGGER_SCHEMA, async () => {});
+    await migrate(remote);
     const removed = await fixture(store);
     await exchange(store, remote, "logger-delete-edit");
     await store.deleteEntry(removed.entry.id);
@@ -307,7 +357,7 @@ it("keeps an unrelated Entry edit when another replica removes an image", async 
   const store = await LoggerStore.open();
   const remote = await Database.open(`logger-merge-${crypto.randomUUID()}`);
   try {
-    await remote.withSchemaTransaction(LOGGER_SCHEMA, async () => {});
+    await migrate(remote);
     const { log } = await fixture(store);
     const fields = await store.getFields(log.id);
     const text = fields.find((field) => field.kind === "multilineText");

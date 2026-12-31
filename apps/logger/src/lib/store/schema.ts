@@ -9,69 +9,11 @@ import { isValidTimeZone, parseDate } from "$lib/domain/time";
 /** Stable SQL Database name and Storage creation key for all Logger records. */
 export const LOGGER_DATABASE_NAME = "logger";
 
-export const LOGGER_SCHEMA = `
-CREATE TABLE IF NOT EXISTS logs (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  time_zone TEXT NOT NULL,
-  grouping TEXT NOT NULL DEFAULT 'day',
-  first_weekday INTEGER NOT NULL DEFAULT 1,
-  schedule TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS fields (
-  id TEXT PRIMARY KEY,
-  log_id TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  label TEXT NOT NULL,
-  help_text TEXT NOT NULL DEFAULT '',
-  required INTEGER NOT NULL DEFAULT 0,
-  ord INTEGER NOT NULL DEFAULT 0,
-  archived INTEGER NOT NULL DEFAULT 0,
-  config TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_fields_log ON fields(log_id);
-CREATE TABLE IF NOT EXISTS entries (
-  id TEXT PRIMARY KEY,
-  log_id TEXT NOT NULL,
-  occurred_at TEXT NOT NULL,
-  values TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_entries_log ON entries(log_id, occurred_at);
-CREATE TABLE IF NOT EXISTS summaries (
-  id TEXT PRIMARY KEY,
-  log_id TEXT NOT NULL,
-  occurred_at TEXT NOT NULL,
-  text TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_summaries_log ON summaries(log_id, occurred_at);
-CREATE TABLE IF NOT EXISTS attachments (
-  id TEXT PRIMARY KEY,
-  log_id TEXT NOT NULL,
-  entry_id TEXT,
-  field_id TEXT NOT NULL,
-  path TEXT NOT NULL UNIQUE,
-  media_type TEXT NOT NULL,
-  size_bytes INTEGER NOT NULL,
-  width INTEGER,
-  height INTEGER,
-  caption TEXT,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_attachments_log ON attachments(log_id);
-CREATE INDEX IF NOT EXISTS idx_attachments_entry ON attachments(entry_id);
-CREATE TABLE IF NOT EXISTS attachment_deletion_intents (
-  id TEXT PRIMARY KEY,
-  path TEXT NOT NULL
-);
-`;
+export const loggerMigrations = import.meta.glob<string>("./migrations/*.sql", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
 
 // No resolveBy: Logger rows are updated partially (e.g. only `archived`), and
 // the engine requires every resolve_by column to be co-written in one change.
@@ -111,6 +53,11 @@ export const loggerHistoryRecords: HistoryRecord[] = [
     table: "attachment_deletion_intents",
     identity: "id",
     envelope: ["path"],
+  },
+  {
+    table: "_ofdb_migrations",
+    identity: "id",
+    envelope: ["version", "description", "fingerprint", "execution_time"],
   },
 ];
 
@@ -269,18 +216,20 @@ function expectInteger(row: Row, column: string, what: string): number {
 // --- whole-database validation used by the synchronization stage ----------
 
 export async function validateLoggerDatabase(database: Database): Promise<void> {
-  const reference = await Database.inMemory();
-  const client = reference.client();
-  try {
-    await client.executeRaw(LOGGER_SCHEMA);
-    const staged = await database.stageHistory(reference, loggerHistoryRecords);
-    staged.close();
-  } finally {
-    client.close();
-    reference.close();
-  }
   const check = database.client();
   try {
+    // Rejects history that does not match the files.
+    await check.migrate(loggerMigrations);
+    const reference = await Database.inMemory();
+    const client = reference.client();
+    try {
+      await client.migrate(loggerMigrations);
+      const staged = await database.stageHistory(reference, loggerHistoryRecords);
+      staged.close();
+    } finally {
+      client.close();
+      reference.close();
+    }
     const logs = await check.execute("SELECT * FROM logs", decodeLog);
     for (const log of logs) {
       if (!groupings.includes(log.history.grouping)) throw new Error("Invalid Logger grouping.");

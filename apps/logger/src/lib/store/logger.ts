@@ -48,7 +48,7 @@ import {
   decodeLog,
   decodeSummary,
   LOGGER_DATABASE_NAME,
-  LOGGER_SCHEMA,
+  loggerMigrations,
 } from "./schema";
 
 const text = (value: string): SqlValue => ({ type: "text", value });
@@ -177,13 +177,15 @@ export class LoggerStore {
     const databaseName = options.databaseName ?? LOGGER_DATABASE_NAME;
     const fileSystemName = options.fileSystemName ?? attachmentsRoot;
     const database = await Database.open(databaseName);
+    const client = database.client();
     try {
-      await database.withSchemaTransaction(LOGGER_SCHEMA, async () => {});
-      const store = new LoggerStore(database, database.client(), fileSystemName);
+      await client.migrate(loggerMigrations);
+      const store = new LoggerStore(database, client, fileSystemName);
       // Resume the image half of removals committed before the last stop.
       await store.retryAttachmentDeletions().catch(() => {});
       return store;
     } catch (error) {
+      client.close();
       database.close();
       throw error;
     }
@@ -1105,4 +1107,4 @@ async function insertAttachment(
 }
 
 export { loggerHistoryRecords, validateLoggerDatabase } from "./schema";
-export { LOGGER_DATABASE_NAME, LOGGER_SCHEMA };
+export { LOGGER_DATABASE_NAME };
