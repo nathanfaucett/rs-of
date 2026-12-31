@@ -430,6 +430,8 @@ test("leaving an import asks first, and a lock during it adds nothing", async ({
   await unlockProfile(page, largeImportPassword);
   expect(dialogs).toHaveLength(2);
   await page.getByRole("button", { name: "Large import vault", exact: true }).click();
+  await expect(page).toHaveURL(/\/tools\/import$/);
+  await page.getByRole("link", { name: "Back to vault", exact: true }).click();
   await expect(page.getByRole("button", { name: "New item", exact: true })).toBeVisible();
   await expect(page.getByRole("button", { name: /^Login \d/ })).toHaveCount(0);
 
