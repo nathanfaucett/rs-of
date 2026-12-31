@@ -70,8 +70,7 @@ Failures that also occur with the original `storage-server` sources:
 
 Not qualified:
 
-- The rewritten Password Manager `native-vault-restart` and `native-vault-revocation` browser tests were not run.
-- The Management production build failed because the SDK WASM packages were not built and `wasm-pack` is not installed.
+- The Management production build failed because the SDK WASM packages were not built. They are built now, but the build was not repeated.
 - All six `system_create` scenarios failed before signing-key setup, while storing the setup Client secret. This host has no OS secret service.
 - Clippy with `-D warnings` stops on four existing lints in `services/db/src/device_group.rs`. Without that flag it reports nothing in the files this ticket changed.
 - Container images were not built.
@@ -89,3 +88,11 @@ Run on the final tree, with the same build settings. All passed:
 Issuer rotation still stops replication sessions at once: main's `affects_policy` filter ignores only `oauth2_` tables, and a test checks that rotation writes to another table.
 
 Not repeated after the merge: the ignored independent and `system_create` scenarios, the rest of the `storage-server` suite and the Management checks.
+
+**Browser tests failed.** No Password Manager `native-vault*` test has passed with this change, even with longer Playwright timeouts.
+
+- Most attempts stopped while a Management or Password Manager page loaded from its Vite development server, before any vault check.
+- `native-vault-restart` got furthest. It joined the Node, opened the replicated vault and published an edit from B to A. "Cloud sync: Synced" then did not return within 120 seconds. This is before the IdP stops, in a step that main also has. The cause is unknown, and there is no comparison run without this change, so a regression is possible.
+- The changed 503 checks were never reached.
+
+Before closing this ticket, run these three tests on CI or a faster host, with and without this change.
