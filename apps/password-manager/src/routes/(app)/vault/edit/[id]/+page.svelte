@@ -4,15 +4,20 @@ import { Button, PageHeader } from "@ofsdk/ui";;
 
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
+import { notifications } from "$lib/shared/state/notifications.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SecretEditor from "$lib/vault/secrets/components/SecretEditor.svelte";
 
-let { data, params } = $props();
+let { params } = $props();
 let vaultData = $derived(vaultStateModule.vaultData);
-let recordId = $derived<string | null>(data?.id ?? params.id);
 
 function returnToVault() {
     void goto(resolve("/vault"));
+}
+
+function reportMissing() {
+    notifications.add("Item not found", "It is not in this vault, or it is in Trash.", "error");
+    void goto(resolve("/vault"), { replaceState: true });
 }
 </script>
 
@@ -28,15 +33,9 @@ function returnToVault() {
                     </Button>
                 {/snippet}
             </PageHeader>
-            {#if recordId}
-                {#key recordId}
-                    <SecretEditor vault={vaultData.vault} recordId={recordId} onExit={returnToVault} />
-                {/key}
-            {:else}
-                <div class="flex items-center justify-center h-64">
-                    <p class="text-muted-foreground">Loading item...</p>
-                </div>
-            {/if}
+            {#key params.id}
+                <SecretEditor vault={vaultData.vault} recordId={params.id} onExit={returnToVault} onMissing={reportMissing} />
+            {/key}
         </div>
     {:else}
         <p class="text-center text-muted-foreground">Loading vault...</p>
