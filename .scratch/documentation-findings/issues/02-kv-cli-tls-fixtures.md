@@ -1,7 +1,7 @@
 # 02 — KV CLI TLS tests use a wrong fixture path
 
 Status: needs-triage
-Work status: open
+Work status: resolved
 
 Found during [verified documentation](../../documentation/spec.md). Documentation work did not change runtime or test code.
 
@@ -11,6 +11,8 @@ Found during [verified documentation](../../documentation/spec.md). Documentatio
 
 ## Acceptance checks
 
-- [ ] All six tests pass, and CI runs them with the `remote` feature.
+- [x] All six tests pass, and CI runs them with the `remote` and `redb` features.
 
 ## Comments
+
+- The fixture path is now `../test-fixtures`. Six CLI tests and two unit tests pass. `just test`, which CI runs, includes them.

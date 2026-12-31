@@ -53,6 +53,8 @@ test:
     cargo test -p device-service --features ofdb
     cargo test -p idp-service --features ofdb,local-private-keys
     cargo test -p storage-server --features sync
+    cargo test -p ofdb-kv-client-cli --features remote,redb
+    cargo test --manifest-path apps/management/src-tauri/Cargo.toml --target-dir target --lib
 
 clippy:
     cargo clippy --workspace --all-targets -- -D warnings

@@ -66,7 +66,9 @@ pub(super) async fn revoke(
             subject_token: Some(bearer.to_owned()), resource: Some(MANAGEMENT_APPLICATION_URI.to_owned()), ..Default::default()
         }).await.map_err(|error| format!("issuer audience exchange denied; target retained: {error}"))?;
     if token.access_token.is_empty() {
-        return Err("issuer did not return an authorized User access token; target retained".into());
+        return Err(
+            "issuer did not return an authorized User access token; target retained".into(),
+        );
     }
     let configuration = of_device_client::apis::configuration::Configuration {
         base_path: format!("{}/device", url.origin().ascii_serialization()),
@@ -76,10 +78,14 @@ pub(super) async fn revoke(
     };
     of_device_client::apis::default_api::revoke_device(
         &configuration,
-        of_device_client::apis::default_api::RevokeDeviceParams { id: member_id.to_string() },
+        of_device_client::apis::default_api::RevokeDeviceParams {
+            id: member_id.to_string(),
+        },
     )
     .await
-    .map_err(|error| format!("peer Device revocation incomplete; public target retained: {error}"))?;
+    .map_err(|error| {
+        format!("peer Device revocation incomplete; public target retained: {error}")
+    })?;
     let mut acknowledged = target;
     acknowledged["status"] = serde_json::json!("acknowledged");
     reset::publish(

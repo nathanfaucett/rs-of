@@ -329,20 +329,24 @@ jobs:
     steps:
       - *checkout
 
-      - uses: actions/setup-node@v4
+      - &host-node
+        uses: actions/setup-node@v4
         with:
           node-version-file: .nvmrc
 
-      - uses: pnpm/action-setup@v4
+      - &host-pnpm
+        uses: pnpm/action-setup@v4
 
-      - name: Install native and WASM build prerequisites
+      - &host-prerequisites
+        name: Install native and WASM build prerequisites
         run: |
           sudo apt-get update
           sudo apt-get install -y clang libdbus-1-dev libnss3-tools protobuf-compiler
           rustup show active-toolchain
           rustup target add wasm32-unknown-unknown
 
-      - name: Build frontend dependencies from this checkout
+      - &host-frontend
+        name: Build frontend dependencies from this checkout
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
           # Install the shared binary before parallel package builds invoke its wrapper.
@@ -354,7 +358,8 @@ jobs:
           cargo build --locked -p unified-server --bin unified-server --example check-native-transfer --example sign-join-test-approval
           node tests/system/unified-join.mjs target/debug/unified-server --transfer
 
-      - name: Install Chromium
+      - &host-chromium
+        name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Run browser vault sync acceptance
@@ -373,6 +378,27 @@ jobs:
           path: .tmp/password-manager-real-sync-results/**/error-context.md
           include-hidden-files: true
           retention-days: 7
+
+  logger-sync:
+    name: E2E integration tests (Logger sync)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    needs: [fmt, lint, typescript, openapi]
+    env:
+      CARGO_INCREMENTAL: "0"
+      CARGO_PROFILE_DEV_DEBUG: "0"
+    steps:
+      - *checkout
+      - *host-node
+      - *host-pnpm
+      - *host-prerequisites
+      - *host-frontend
+      - *host-chromium
+
+      - name: Run Logger sync acceptance
+        run: |
+          pnpm exec portless proxy start --port 1355
+          pnpm --filter @ofsdk/logger test:sync
 
   openapi:
     name: OpenAPI contracts and SDKs

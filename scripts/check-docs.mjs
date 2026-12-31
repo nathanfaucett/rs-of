@@ -103,11 +103,7 @@ const packages = new Map(
     .map((json) => [json.name, json])
 );
 const crates = new Map();
-// Outside the Cargo workspace; see the documentation findings.
-const unloadable = new Set(["apps/management/src-tauri/Cargo.toml"]);
-for (const manifest of manifests.filter(
-  (file) => file.endsWith("Cargo.toml") && !unloadable.has(file)
-)) {
+for (const manifest of manifests.filter((file) => file.endsWith("Cargo.toml"))) {
   if ([...crates.values()].some((crate) => crate.manifest_path === resolve(manifest))) continue;
   // A failure here stops the check with Cargo's own error.
   const metadata = JSON.parse(

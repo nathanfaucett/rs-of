@@ -1,6 +1,6 @@
 # Choose a persistence synchronization level
 
-This guide describes current behavior. Start at the highest level that fits your use case. An app can work offline without attaching sync.
+This guide describes current behavior. Start at the highest level that fits your use case. An app can work offline without attaching sync. For a new app, use `createOfflineApp` and `syncDevices` as in [Build an offline-first app](../packages/sdk/offline-app.md). They cover direct sync between paired devices. Use the lower levels in this guide for signed-in Storage or for your own transport.
 
 | Level              | Responsibility                                                                                                                                                                                              | Entry point                                                                                                                      |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
@@ -15,7 +15,7 @@ A local SQL commit subscription can see incoming history **after local apply**. 
 
 ## Exchange SQL history between two bound peers
 
-Use these three entry points for the same bidirectional SQL history v9 exchange between compatible, already-bound replicas. Run one initiator and one responder concurrently. Admit the peer and agree on the store before sending history. Do not use this bare exchange for unbound vault restore or application-validated publication.
+Use these three entry points for the same bidirectional SQL history v10 exchange between compatible, already-bound replicas. Run one initiator and one responder concurrently. Admit the peer and agree on the store before sending history. Do not use this bare exchange for unbound vault restore or application-validated publication.
 
 **Rust facade.** Enable `validated-history` in `ofdb-sql`. On each side, `transport` implements `ofdb_sql::history::SyncTransport` with ordered, bounded byte frames. Use the complementary `SyncRole::Responder` at the other end. The caller owns transport cleanup and `check_admission`, which returns `Result<(), String>` and must reject if the attempt is no longer permitted.
 

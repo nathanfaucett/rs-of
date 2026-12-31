@@ -651,35 +651,28 @@ impl Node {
         self.management_ready().await;
     }
 
-    async fn policy_permission(&self, authority: &str, subject: &str) {
-        let config = of_management_client::apis::configuration::Configuration {
+    async fn installation_evaluation_denied(&self, authority: &str, subject: &str) {
+        let config = ManagementConfiguration {
             client: self.http.clone(),
             base_path: self.management.clone(),
             bearer_access_token: Some(authority.into()),
             ..Default::default()
         };
-        let request: of_management_client::models::PermissionEvaluationRequest = serde_json::from_value(json!({
+        let request: PermissionEvaluationRequest = serde_json::from_value(json!({
             "requestId":"01234567-89ab-4cde-8fab-0123456789ab", "action":"devices_read", "subject":{"type":"user","id":subject}, "target":{"scope":"installation","resource":{"type":"device","id":null}}
         })).expect("generated permission request model");
         let result = management_api::evaluate_permission(
             &config,
             management_api::EvaluatePermissionParams {
-                permission_evaluation_request: request.clone(),
+                permission_evaluation_request: request,
             },
         )
-        .await
-        .unwrap_or_else(|error| {
-            panic!(
-                "authorized Management permission evaluation failed: {}",
-                match error {
-                    of_management_client::apis::Error::ResponseError(response) =>
-                        format!("HTTP {}", response.status),
-                    _ => "transport or decoding".into(),
-                }
-            )
-        });
-        assert!(result.allowed);
-        assert_eq!(*result.request, request);
+        .await;
+        assert!(
+            matches!(result, Err(of_management_client::apis::Error::ResponseError(response))
+                if response.status == reqwest::StatusCode::FORBIDDEN),
+            "User cannot assert the Installation scope"
+        );
     }
 
     async fn management_ready(&mut self) {
@@ -782,13 +775,8 @@ pub async fn shared_device_selection_blocker_scenario() {
         .await
         .expect("operator User identity");
     let management_token = node.exchange(&login, "idp-management", "").await;
-    let management = ManagementConfiguration {
-        client: node.http.clone(),
-        base_path: node.management.clone(),
-        bearer_access_token: Some(management_token.clone()),
-        ..Default::default()
-    };
-    assert_device_enrollment_permission(&management, &user.sub).await;
+    node.installation_evaluation_denied(&management_token, &user.sub)
+        .await;
 
     let device_token = node.exchange(&login, &node.device, "").await;
     let mut device = device_config(&node);
@@ -802,27 +790,6 @@ pub async fn shared_device_selection_blocker_scenario() {
         &approved_device_id,
     )
     .await;
-}
-
-async fn assert_device_enrollment_permission(management: &ManagementConfiguration, user_id: &str) {
-    let permission: PermissionEvaluationRequest = serde_json::from_value(json!({
-        "requestId":"01234567-89ab-4cde-8fab-0123456789ab",
-        "action":"devices_enroll",
-        "subject":{"type":"user","id":user_id},
-        "target":{"scope":"installation","resource":{"type":"device","id":null}}
-    }))
-    .expect("generated Management permission request");
-    assert!(
-        management_api::evaluate_permission(
-            management,
-            management_api::EvaluatePermissionParams {
-                permission_evaluation_request: permission,
-            },
-        )
-        .await
-        .expect("public Management Device-enrollment permission")
-        .allowed
-    );
 }
 
 async fn pair_and_approve_device(device: &DeviceConfiguration) -> String {
@@ -974,7 +941,7 @@ async fn use_node(node: &mut Node, resource_token: Option<&str>, retained: Optio
             .await
             .unwrap_or_else(|_| panic!("ordinary User info failed"));
         assert_ne!(user.sub, "");
-        node.policy_permission(
+        node.installation_evaluation_denied(
             &node.exchange(&token, "idp-management", "").await,
             &user.sub,
         )

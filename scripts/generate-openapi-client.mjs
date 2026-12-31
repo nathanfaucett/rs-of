@@ -326,7 +326,9 @@ try {
       for (const artifact of ["services/model/src/http/storage", "services/storage-client"])
         replacements.push([null, path.join(root, artifact)]);
     const crateName = name === "storage" ? "storage-api-client" : `${name}-client`;
-    replacements.push([path.join(rust, name), path.join(root, "services", crateName)]);
+    const crate = path.join(root, "services", crateName);
+    cpSync(path.join(crate, "README.md"), path.join(rust, name, "README.md"));
+    replacements.push([path.join(rust, name), crate]);
   }
   for (const name of names) {
     const source = path.join(rust, name, "src");

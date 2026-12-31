@@ -133,7 +133,7 @@ async fn remote_cli_verifies_tls_with_the_configured_ca() {
 
     let endpoint = format!("https://{address}");
     let ca_path = Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../test-fixtures/tls/ca.crt")
+        .join("../test-fixtures/tls/ca.crt")
         .into_os_string()
         .into_string()
         .expect("CA path is UTF-8");
@@ -192,7 +192,7 @@ async fn remote_cli_requires_and_accepts_a_client_certificate() {
     .expect("mTLS server starts");
 
     let endpoint = format!("https://{address}");
-    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../test-fixtures/kv-mtls");
+    let fixture = Path::new(env!("CARGO_MANIFEST_DIR")).join("../test-fixtures/kv-mtls");
     let ca = fixture
         .join("ca.crt")
         .into_os_string()

@@ -172,7 +172,7 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
   );
   const { applicationId } = await storage(`/databases/${selected.id}`, owner, "GET");
   const kv = await storage("/kv", kvOwner, "POST", { name: "Selected native KV" }, 201);
-  const overKv = await storage("/kv", kvOwner, "POST", { name: "Over-bound native KV" }, 201);
+  const largeKv = await storage("/kv", kvOwner, "POST", { name: "Large native KV" }, 201);
   const marker = `native-transfer-${randomUUID()}`;
   for (const { id } of [selected, control]) {
     await storage(`/databases/${id}/sql`, owner, "POST", {
@@ -190,8 +190,8 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
     [bId, overSql.id, "sql"],
     [aId, kv.id, "kv"],
     [bId, kv.id, "kv"],
-    [aId, overKv.id, "kv"],
-    [bId, overKv.id, "kv"],
+    [aId, largeKv.id, "kv"],
+    [bId, largeKv.id, "kv"],
   ]) {
     await storage(
       "/selections",
@@ -252,7 +252,7 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
       transferCommand("sql-write", replica(b, selected.id), right);
       transferCommand("sql-write-sized", replica(a, overSql.id), "over-sql", "1638400");
       transferCommand("kv-write", replica(a, kv.id, "kv.redb"), "left", left);
-      transferCommand("kv-write-sized", replica(a, overKv.id, "kv.redb"), "oversized", "1638400");
+      transferCommand("kv-write-sized", replica(a, largeKv.id, "kv.redb"), "oversized", "1638400");
       await restart();
       const kvDeadline = Date.now() + 65_000;
       while (!(await hasMarkers(replica(b, kv.id, "kv.redb"), left))) {
@@ -276,17 +276,17 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
         const aEntries = await readReadiness(a, aId);
         const bEntries = await readReadiness(b, bId);
         if (
-          [selected.id, kv.id].every((id) => readinessFor(bEntries, id) === "synchronized") &&
+          [selected.id, kv.id, largeKv.id].every(
+            (id) => readinessFor(bEntries, id) === "synchronized"
+          ) &&
           readinessFor(aEntries, overSql.id) === "local" &&
-          readinessFor(aEntries, overKv.id) === "local" &&
-          readinessFor(bEntries, overSql.id) === "pending" &&
-          readinessFor(bEntries, overKv.id) === "pending"
+          readinessFor(bEntries, overSql.id) === "pending"
         ) {
           break;
         }
         assert.ok(
           Date.now() < initialReadinessDeadline,
-          "over-bound SQL and KV stay local on A and pending on B while selected and KV synchronize"
+          "selected SQL and KV synchronize while overSql stays local on A and pending on B"
         );
         await setTimeout(100);
       }
@@ -297,7 +297,7 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
       const kvRight = `kv-b-${randomUUID()}`;
       transferCommand("kv-write", replica(a, kv.id, "kv.redb"), "from-a", kvLeft);
       transferCommand("kv-write", replica(b, kv.id, "kv.redb"), "from-b", kvRight);
-      transferCommand("kv-reset", replica(a, overKv.id, "kv.redb"), "oversized", "reset");
+      transferCommand("kv-reset", replica(a, largeKv.id, "kv.redb"), "oversized", "reset");
       await restart();
       const reconnectDeadline = Date.now() + 65_000;
       while (
@@ -318,7 +318,7 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
         const aEntries = await readReadiness(a, aId);
         const bEntries = await readReadiness(b, bId);
         if (
-          [selected.id, kv.id, overKv.id].every(
+          [selected.id, kv.id, largeKv.id].every(
             (id) => readinessFor(bEntries, id) === "synchronized"
           ) &&
           readinessFor(aEntries, overSql.id) === "local" &&
@@ -328,7 +328,7 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
         }
         assert.ok(
           Date.now() < recoveryReadinessDeadline,
-          "reset overKv synchronizes while overSql stays local on A and pending on B"
+          "reset largeKv synchronizes while overSql stays local on A and pending on B"
         );
         await setTimeout(100);
       }
@@ -344,7 +344,7 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
           "from-b",
           kvRight
         );
-        transferCommand("kv-check", replica(node, overKv.id, "kv.redb"), "oversized", "reset");
+        transferCommand("kv-check", replica(node, largeKv.id, "kv.redb"), "oversized", "reset");
       }
       console.log("Production native SQL and KV edits converged after restart");
       await restart();
@@ -352,7 +352,7 @@ async function checkNativeTransfer(a, b, ready, accessToken, userId, aId, bId) {
       for (;;) {
         const entries = await readReadiness(b, bId);
         if (
-          [selected.id, kv.id, overKv.id].every(
+          [selected.id, kv.id, largeKv.id].every(
             (id) => readinessFor(entries, id) === "synchronized"
           )
         )

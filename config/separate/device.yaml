@@ -5,6 +5,7 @@ data_dir: /app/data
 # Without an explicit root, first setup creates /app/data/replicas here.
 idp_api_base: http://127.0.0.1:3000
 storage_api_base: http://127.0.0.1:3002
+expected_issuer: http://127.0.0.1:3000
 identity_database:
   endpoint: http://127.0.0.1:8081
   deadline_ms: 10000
