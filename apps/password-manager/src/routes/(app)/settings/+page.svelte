@@ -6,7 +6,7 @@ import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
 import { normalizeNodeOrigin } from "$lib/auth/node-origin";
 import DeviceSettings from "$lib/devices/DeviceSettings.svelte";
-import { roomDatabase } from "$lib/devices/vault-binding";
+import { roomDatabase } from "$lib/devices/room-vault";
 import { isExtension } from "$lib/shared/runtime";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import AccountVaultSettings from "$lib/vault/components/AccountVaultSettings.svelte";
@@ -39,7 +39,17 @@ onMount(() => {
 });
 
 const available = $derived(vaults?.filter(vaultStateModule.canOpenVault) ?? []);
-const selected = $derived(roomDatabase(application.syncMode?.databaseName, vaultData?.vault.databaseName, available, isExtension));
+const selected = $derived(roomDatabase(application.roomDatabase, vaultData?.vault.databaseName, available, isExtension));
+
+let accountOwned = $state(false);
+$effect(() => {
+  const name = vaultData?.vault.databaseName;
+  let current = true;
+  void (name ? accountVault(name) : Promise.resolve(undefined)).then((binding) => {
+    if (current) accountOwned = binding !== undefined;
+  });
+  return () => { current = false; };
+});
 
 function vaultLabel(database: string) {
   const open = vaultData?.vault;
@@ -100,7 +110,7 @@ function vaultLabel(database: string) {
 				<LockSettingsControl settings={vaultData.lockSettings} onsave={vaultStateModule.saveLockSettings} />
 			</Card>
 
-			{#if isExtension || accountVault(vaultData.vault.databaseName)}
+			{#if isExtension || accountOwned}
 				<MemberManagement />
 			{/if}
 

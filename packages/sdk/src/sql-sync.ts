@@ -159,6 +159,7 @@ export function watchSqlSync(
     scope: string;
     login: string;
     records: readonly HistoryRecord[];
+    migrate?: (remote: Database) => Promise<unknown>;
     validate: (stage: Database) => Promise<unknown>;
     signal: AbortSignal;
     onStatus: (status: SqlNamedSyncStatus) => void;

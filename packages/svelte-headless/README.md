@@ -1,15 +1,19 @@
-# Svelte Headless [![npm](https://img.shields.io/npm/v/@ofsdk/svelte-headless)](https://www.npmjs.com/package/@ofsdk/svelte-headless) [![Web CI](https://github.com/aicacia/svelte-forms/actions/workflows/web.yml/badge.svg)](https://github.com/aicacia/svelte-headless/actions/workflows/web.yml)
+# Svelte Headless
 
-Svelte Headless utils
+Use these Svelte 5 helpers for shared UI state. Apps use them for notifications, theme, connectivity, browser storage, and return navigation.
 
-`prepareOffline` registers the app's service worker when online and checks the
-existing registration when offline. Pass the worker URL, registration options,
-and optionally an async asset check. The default sends `offline-status` and
-expects `{ complete: true }` from the active worker. The result reports
-`ready`, `incomplete`, `update-ready`, `unsupported`, or `failed` with its cause.
+Use the built workspace package from this checkout.
 
-Call `useOfflineNotices` during component setup to show readiness and network
-changes through `createNotifications()`. The app supplies its base path,
-storage label and update instructions. Set `checkWorker: false` for extension
-pages. Apps own their worker and cache policy. `isOnline()` reports browser
-connectivity, not server reachability.
+Install the [workspace dependencies](../../README.md#development) and run `pnpm --filter @ofsdk/svelte-headless build` from the repository root. Add this component to a Svelte 5 workspace app:
+
+```svelte
+<script lang="ts">
+  import { isOnline } from "@ofsdk/svelte-headless";
+</script>
+
+<p>{isOnline() ? "Online" : "Offline"}</p>
+```
+
+In a browser the text follows the browser's online and offline events. This reports connectivity hints. The module owns its page-lifetime listeners. The component needs no cleanup.
+
+Run `pnpm --filter @ofsdk/svelte-headless check` and `pnpm --filter @ofsdk/svelte-headless test` from the repository root.

@@ -2,6 +2,22 @@
 
 Shared UI components, design tokens, and base styles for the @ofsdk applications.
 
+Use the built workspace package from this checkout.
+
+## Usage
+
+Run `pnpm --filter @ofsdk/ui build` from the repository root. Render this in a Svelte workspace app to show a primary button. The button owns its component lifecycle.
+
+```svelte
+<script lang="ts">
+  import { Button } from "@ofsdk/ui";
+  import "@ofsdk/ui/tokens.css";
+  import "@ofsdk/ui/base.css";
+</script>
+
+<Button variant="primary">Continue</Button>
+```
+
 ## Components
 
 Presentational (styled markup over the shared tokens):
@@ -14,7 +30,7 @@ Presentational (styled markup over the shared tokens):
 
 Composite (application workflows with one shared implementation):
 
-- **DeviceSettings** — Shared Room setup, invitation and key approval, and device status. Apps supply the Room binding and run sync automatically. If the configured signaling server is missing or does not answer, Advanced connection settings opens. Starting direct sync requires a working signaling URL, but an invitation can supply its own. The form checks the signaling server before saving its base URL; the client adds the WebSocket path. Include the service mount path for Unified (`/signaling`), but not the WebSocket endpoint suffix. `unifiedSignalingUrl(origin)` suggests a base URL only when the build configures a Node origin.
+- **DeviceSettings** — Shared Room setup, invitation and key approval, and device status. Apps pass the `DeviceSync` from `@ofsdk/sdk` as `sync`. The default signaling server needs no setup. If the server does not answer, Advanced connection settings opens; **Use default server** removes a saved URL. An invitation supplies its own server. The form checks the signaling server before saving its base URL; the client adds the WebSocket path. Include the service mount path for Unified (`/signaling`), but not the WebSocket endpoint suffix. `unifiedSignalingUrl(origin)` returns the base URL of a configured Node, or an empty string.
 - **SyncStatus** — Use compact indicators in navigation. Settings shows both channel labels and any app-supplied progress for records and images. A completed exchange does not confirm that every Device has the current data.
 - **SigninCallback** — Shows sign-in progress, failure, and retry. Apps handle credentials and redirects. Only local-first apps supply a link back to local work.
 - **SyncServerSettings** — Shared sign-in, sign-out, and Node URL settings. If the configured Node fails discovery or its service health checks, Advanced server settings opens and sign-in stays disabled until the user saves a working URL. Local use stays available.
@@ -37,28 +53,6 @@ Interactive (built on [@ui-sdk/svelte](https://www.npmjs.com/package/@ui-sdk/sve
 
 - `cn(...inputs)` — Minimal class-merge helper (no external dependency)
 - `UiSdk` — Re-export of `@ui-sdk/svelte` for future headless primitives
-
-## Usage
-
-```ts
-import {
-  Alert,
-  Button,
-  Card,
-  Notifications,
-  Checkbox,
-  Dialog,
-  FormField,
-  Input,
-  Page,
-  PageHeader,
-  Select,
-  Textarea,
-  cn,
-} from "@ofsdk/ui";
-import "@ofsdk/ui/tokens.css";
-import "@ofsdk/ui/base.css";
-```
 
 ## UI SDK Integration
 

@@ -1,5 +1,5 @@
 import { bytesToHex } from "@noble/hashes/utils.js";
-import type { Client, Database } from "@ofsdk/sql";
+import { type Client, Database } from "@ofsdk/sql";
 import { openUserIdentity, type UserIdentity } from "../user-identity";
 import {
   createEncryptedVault,
@@ -10,13 +10,13 @@ import {
 } from "./encrypted-vault";
 import { bindAccountVault, forgetAccountVault } from "./storage/account-vaults";
 import { fromBase64 } from "./storage/crypto";
-import { deleteLocalVaultDatabase, localVaultDatabaseNames } from "./storage/local-databases";
+import { localVaultDatabaseNames } from "./storage/local-databases";
 import {
   forgetSharedVault,
   LOCAL_IDENTITY_SUBJECT,
   recordSharedVault,
 } from "./storage/local-shared-vaults";
-import { openVaultDatabase } from "./storage/shared-database";
+import { openVaultDatabase, retryRead } from "./storage/shared-database";
 import { createVaultRegistry, type VaultIdentity } from "./storage/VaultRegistry";
 import {
   dbParams,
@@ -123,7 +123,7 @@ export async function createVault(
         : credential;
     guard?.();
     if (subject !== LOCAL_IDENTITY_SUBJECT) {
-      bindAccountVault(databaseName, { subject, remoteName: databaseName });
+      await bindAccountVault(databaseName, { subject, remoteName: databaseName });
     }
     return await createEncryptedVault(
       vaultDatabase,
@@ -209,18 +209,22 @@ export async function listVaults(): Promise<VaultIdentity[]> {
   for (const databaseName of await localVaultDatabaseNames()) {
     const database = await openVaultDatabase(databaseName);
     try {
-      if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) continue;
-      const client = database.client();
-      try {
-        identities.push(...(await createVaultRegistry(client).listVaultIdentities(databaseName)));
-      } finally {
-        client.close();
-      }
+      identities.push(...(await retryRead(() => readVaultIdentities(database, databaseName))));
     } finally {
       database.close();
     }
   }
   return identities;
+}
+
+async function readVaultIdentities(database: Database, databaseName: string) {
+  if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) return [];
+  const client = database.client();
+  try {
+    return await createVaultRegistry(client).listVaultIdentities(databaseName);
+  } finally {
+    client.close();
+  }
 }
 
 /** Bind before opening the database so even an interrupted join resumes by Resource ID. */
@@ -240,8 +244,8 @@ export async function deleteVault(id: string): Promise<void> {
   const databaseName = identities.find((vault) => vault.id === id)?.databaseName;
   if (!databaseName) throw new Error(`Vault ${id} not found`);
   await forgetSharedVault(databaseName);
-  await deleteLocalVaultDatabase(databaseName);
-  forgetAccountVault(databaseName);
+  await Database.delete(databaseName);
+  await forgetAccountVault(databaseName);
 }
 
 export type { VaultHandle, VaultIdentity };

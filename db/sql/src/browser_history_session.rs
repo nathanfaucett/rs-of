@@ -14,7 +14,7 @@ use history::{
 use platform::{MaybeSend, MaybeSync};
 
 use super::replica_checkpoint::{Checkpoint, checkpoint_key};
-use super::staged_history::{DeltaRevisions, MAX_REPLICA_BYTES, MIGRATIONS, Manifest, revision_of};
+use super::staged_history::{DeltaRevisions, MAX_REPLICA_BYTES, Manifest, revision_of};
 use super::{Database, DatabaseBackend, HistoryRecord, HistorySession, StagedHistory};
 use crate::{Error, Uuid, error::from_engine};
 
@@ -35,6 +35,11 @@ pub trait HistoryReplicaPeer: MaybeSync {
         expected: HistoryRevision,
         candidate: HistoryRevision,
     ) -> Result<(), Self::Error>;
+    /// Upgrades a private copy of the peer's history before reconciliation, if its schema
+    /// differs from the local one. Run the application's migrations on it.
+    async fn migrate(&self, _remote: Database) -> Result<(), Self::Error> {
+        Ok(())
+    }
 }
 
 /// An admitted connection with a separate acknowledgment from the peer.
@@ -129,7 +134,7 @@ fn upload_parts(units: Vec<SyncStateUnit>, direct: bool) -> Vec<Vec<SyncStateUni
     }
     let (catalog, rows): (Vec<_>, Vec<_>) = units.into_iter().partition(|unit| {
         let SyncKey::Row { table, .. } = &unit.key;
-        engine::catalog_table_for_storage(table).is_some() || table == MIGRATIONS
+        engine::catalog_table_for_storage(table).is_some()
     });
     let mut parts = Vec::new();
     let mut part = catalog.clone();
@@ -333,12 +338,11 @@ where
 }
 
 /// Restores an empty replica. Nothing local needs reconciliation: the delta is the whole
-/// peer history.
+/// peer history. The next round uploads what a migration of it changed.
 async fn restore_pristine<P, V, F>(
     session: HistorySession<'_>,
     peer: &P,
     delta: RemoteDelta,
-    pinned: HistoryRevision,
     records: &[HistoryRecord<'_>],
     validate: &V,
 ) -> Result<(), ReplicaError<P::Error>>
@@ -349,12 +353,16 @@ where
 {
     let units = delta.units.into_values().collect();
     let snapshot = StagedHistory(units).into_memory_database().await?;
-    admit::<P, V, F>(&snapshot, pinned, records, validate).await?;
+    peer.migrate(snapshot.clone())
+        .await
+        .map_err(ReplicaError::Peer)?;
+    let revision = snapshot.history_revision().await?;
+    admit::<P, V, F>(&snapshot, revision, records, validate).await?;
     session
         .publish_local(
             &snapshot,
             history::history_revision(&[]),
-            pinned,
+            revision,
             None,
             || activity(peer),
         )
@@ -368,13 +376,14 @@ struct Candidate {
     /// The local database with the delta applied.
     view: Database,
     revision: HistoryRevision,
-    /// The reconciled state of every touched row, plus the catalog and migration ledger.
+    /// The reconciled state of every touched row, plus the catalog.
     units: Vec<SyncStateUnit>,
 }
 
 impl Candidate {
     async fn new<P, V, F>(
         database: &Database,
+        peer: &P,
         delta: &RemoteDelta,
         records: &[HistoryRecord<'_>],
         validate: &V,
@@ -384,7 +393,18 @@ impl Candidate {
         V: Fn(Database) -> F,
         F: Future<Output = Result<(), P::Error>>,
     {
-        let staged = database.stage_delta(delta, records).await?;
+        let staged = if database.schema_differs(delta).await? {
+            // The runner needs every row of the peer, so this round copies both histories.
+            let (local, remote) = database.delta_copies(delta).await?;
+            let remote = remote.into_memory_database().await?;
+            peer.migrate(remote.clone())
+                .await
+                .map_err(ReplicaError::Peer)?;
+            let local = local.into_memory_database().await?;
+            local.stage_history(&remote, records).await?
+        } else {
+            database.stage_delta(delta, records).await?
+        };
         let units = staged.units().to_vec();
         let view = database.candidate(staged).await?;
         let revision = view.history_revision().await?;
@@ -401,18 +421,15 @@ impl Candidate {
         })
     }
 
-    /// The rows the peer does not already hold, with the catalog that describes them.
-    fn upload(&self, delta: &RemoteDelta) -> Vec<SyncStateUnit> {
+    /// The rows that differ from `held`, the rows of the peer, with the catalog that
+    /// describes them.
+    fn upload(&self, held: &Manifest) -> Vec<SyncStateUnit> {
         self.units
             .iter()
             .filter(|unit| {
                 let SyncKey::Row { table, .. } = &unit.key;
                 engine::catalog_table_for_storage(table).is_some()
-                    || delta.absent.contains(&unit.key)
-                    || delta
-                        .units
-                        .get(&unit.key)
-                        .is_some_and(|remote| remote.digest != unit.digest)
+                    || held.get(&unit.key) != Some(&unit.digest)
             })
             .cloned()
             .collect()
@@ -697,7 +714,7 @@ where
                 .collect(),
             ..RemoteDelta::default()
         };
-        candidate = Candidate::new::<P, V, F>(database, &delta, records, validate).await?;
+        candidate = Candidate::new::<P, V, F>(database, peer, &delta, records, validate).await?;
     }
     // The next round reconciles again. Nothing is recorded as agreed.
     Err(ReplicaError::Publication(SyncError::DestinationChanged))
@@ -819,9 +836,10 @@ impl HistorySession<'_> {
                 .values()
                 .map(|unit| (unit.key.clone(), unit.digest))
                 .collect();
-            restore_pristine(self, peer, delta, pinned, records, &validate).await?;
+            restore_pristine(self, peer, delta, records, &validate).await?;
         } else if revisions.local != pinned {
-            let candidate = Candidate::new::<P, V, F>(database, &delta, records, &validate).await?;
+            let candidate =
+                Candidate::new::<P, V, F>(database, peer, &delta, records, &validate).await?;
             // The view reads through local data, so read it before a local write can land.
             agreed = candidate.view.manifest().await.map_err(from_engine)?;
             if candidate.revision != pinned {
@@ -839,6 +857,7 @@ impl HistorySession<'_> {
                         .values()
                         .map(|unit| (unit.key.clone(), unit.digest)),
                 );
+                let parts = upload_parts(candidate.upload(&held), direct);
                 let (saved, published) = publish_parts(
                     database,
                     peer,
@@ -846,7 +865,7 @@ impl HistorySession<'_> {
                     &mut journal,
                     &destination,
                     held,
-                    upload_parts(candidate.upload(&delta), direct),
+                    parts,
                 )
                 .await?;
                 previous = saved;

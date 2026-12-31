@@ -13,7 +13,6 @@ pub struct TombstoneClaims {
     pub schema_ids: Vec<Uuid>,
     pub columns: Vec<(String, u64, Vec<u8>, Value)>,
     pub mutated_columns: Vec<String>,
-    pub unedited_insert: bool,
 }
 
 impl TombstoneClaims {
@@ -114,15 +113,10 @@ impl TombstoneClaims {
             }
         }
         let mutated_columns: Vec<String> = mutated.into_iter().collect();
-        let unedited_insert = self.unedited_insert
-            && other.unedited_insert
-            && mutated_columns.is_empty()
-            && self.columns == other.columns;
         let mut merged = Self {
             schema_ids,
             columns,
             mutated_columns,
-            unedited_insert,
         };
         merged.canonicalize();
         merged

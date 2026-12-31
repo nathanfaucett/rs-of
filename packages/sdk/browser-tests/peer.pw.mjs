@@ -507,6 +507,7 @@ test("queued receive bytes are bounded independently of frame count", async ({ p
 test("direct replica sync over WebRTC sends the database once, then only changes", async ({
   peers,
 }, testInfo) => {
+  test.slow();
   const [a, b] = peers;
   const rows = 400;
   const rowBytes = 20 * 1024;

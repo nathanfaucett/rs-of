@@ -7,6 +7,7 @@
 
 use core::{
     convert::Infallible,
+    future::ready,
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     time::Duration,
 };
@@ -14,12 +15,12 @@ use std::sync::{Arc, Mutex};
 
 use futures::executor::block_on;
 use ofdb_sql::{
-    Database, HistoryRecord, HistoryReplicaChannel, HistoryReplicaPeer, ReplicaIntent,
+    Database, HistoryRecord, HistoryReplicaChannel, HistoryReplicaPeer, Migration, ReplicaIntent,
     ReplicaReceipt, Value,
     history::{
         HistoryPublication, HistoryRevision, PROTOCOL_VERSION, PullSide, SelectionMode,
-        SessionConfig, StateDigest, SyncError, SyncHello, SyncKey, SyncMessage, SyncTransport,
-        encode_frame, history_revision,
+        SessionConfig, StateDigest, SyncError, SyncHello, SyncKey, SyncMessage, SyncRole,
+        SyncTransport, encode_frame, history_revision,
     },
 };
 use tokio::{
@@ -177,6 +178,9 @@ struct Peer {
     stalled: bool,
     /// Also admits the reference table, and requires every reference to resolve.
     references: bool,
+    /// The application's migrations. With them, the peer applies publications as Storage does,
+    /// without a record policy.
+    plan: Vec<Migration>,
 }
 
 impl Peer {
@@ -192,6 +196,7 @@ impl Peer {
             pulls: AtomicUsize::new(0),
             stalled: false,
             references: false,
+            plan: Vec::new(),
         }
     }
 
@@ -305,6 +310,10 @@ impl HistoryReplicaPeer for Peer {
                 candidate,
             }),
         };
+        if !self.plan.is_empty() {
+            let served = spawn_local(receive_as_storage(remote, pipe, publication));
+            return Ok(self.channel(request, reply, served));
+        }
         let served = spawn_local(async move {
             remote
                 .history_session()
@@ -339,6 +348,39 @@ impl HistoryReplicaPeer for Peer {
     ) -> Result<(), String> {
         Ok(())
     }
+
+    async fn migrate(&self, remote: Database) -> Result<(), String> {
+        remote
+            .client()
+            .migrate(&self.plan)
+            .await
+            .map(|_| ())
+            .map_err(|error| error.to_string())
+    }
+}
+
+async fn receive_as_storage(
+    remote: Database,
+    mut pipe: Pipe,
+    publication: Option<HistoryPublication>,
+) -> Result<ReplicaReceipt, String> {
+    let stage = Database::in_memory();
+    stage
+        .history_session()
+        .exchange(
+            &mut pipe,
+            &SessionConfig::default(),
+            SyncRole::Responder,
+            || ready(Ok(())),
+        )
+        .await
+        .map_err(|error| format!("{error:?}"))?;
+    remote
+        .history_session()
+        .publish_stage(&stage, publication, || Ok(()))
+        .await
+        .map(|()| ReplicaReceipt::default())
+        .map_err(|error| format!("{error:?}"))
 }
 
 async fn execute(database: &Database, sql: &str) -> Vec<Vec<Value>> {
@@ -828,6 +870,154 @@ async fn a_new_login_replaces_the_checkpoint_of_the_old_one() {
             let returned = round("first").await;
 
             assert!(returned > idle, "the old entry was still there");
+        })
+        .await;
+}
+
+const MIGRATED: &[HistoryRecord<'_>] = &[
+    RECORDS[0],
+    HistoryRecord {
+        table: "_ofdb_migrations",
+        identity: "id",
+        stable: &[],
+        envelope: &["version", "description", "fingerprint", "execution_time"],
+        resolve_by: &[],
+    },
+];
+
+fn plan() -> Vec<Migration> {
+    vec![
+        Migration::new(
+            1,
+            "create items",
+            "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)",
+        ),
+        Migration::new(
+            2,
+            "add note",
+            "ALTER TABLE items ADD COLUMN note TEXT; UPDATE items SET note = 'backfilled'",
+        ),
+    ]
+}
+
+/// A Storage copy that an older application version wrote.
+async fn older_storage() -> Peer {
+    let remote = Database::in_memory();
+    remote
+        .client()
+        .migrate(&plan()[..1])
+        .await
+        .expect("apply old plan");
+    execute(&remote, "INSERT INTO items VALUES ('old', 'body')").await;
+    Peer {
+        plan: plan(),
+        ..Peer::new(remote)
+    }
+}
+
+async fn reconcile_migrated(local: &Database, peer: &Peer) {
+    local
+        .history_session()
+        .reconcile_replica(
+            peer,
+            "scope".into(),
+            "user".into(),
+            Some("destination".into()),
+            MIGRATED,
+            |candidate| async move {
+                let applied = candidate
+                    .client()
+                    .migrate(&plan())
+                    .await
+                    .map_err(|error| error.to_string())?
+                    .applied_versions;
+                applied
+                    .is_empty()
+                    .then_some(())
+                    .ok_or_else(|| "not upgraded".into())
+            },
+        )
+        .await
+        .map_err(|error| format!("{error:?}"))
+        .expect("reconcile");
+}
+
+async fn notes(database: &Database) -> Vec<Vec<Value>> {
+    execute(database, "SELECT id, note FROM items ORDER BY id").await
+}
+
+#[tokio::test]
+async fn a_newer_replica_upgrades_an_older_remote_copy() {
+    LocalSet::new()
+        .run_until(async {
+            let peer = older_storage().await;
+            let local = Database::in_memory();
+            local
+                .client()
+                .migrate(&plan())
+                .await
+                .expect("apply new plan");
+            execute(&local, "INSERT INTO items VALUES ('new', 'body', 'note')").await;
+
+            reconcile_migrated(&local, &peer).await;
+
+            assert_converged(&local, &peer.remote).await;
+            assert_eq!(
+                notes(&local).await,
+                [
+                    vec![Value::from("new"), Value::from("note")],
+                    vec![Value::from("old"), Value::from("backfilled")],
+                ]
+            );
+            let moved = peer.wire.load(Ordering::Relaxed);
+            reconcile_migrated(&local, &peer).await;
+            assert_converged(&local, &peer.remote).await;
+            assert!(peer.wire.load(Ordering::Relaxed) - moved < 4096, "idle");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn an_established_older_remote_copy_upgrades_without_losing_shared_rows() {
+    LocalSet::new()
+        .run_until(async {
+            let peer = older_storage().await;
+            let local = copy(&peer.remote).await;
+            local
+                .client()
+                .migrate(&plan())
+                .await
+                .expect("upgrade the local replica");
+            execute(&peer.remote, "INSERT INTO items VALUES ('late', 'body')").await;
+
+            reconcile_migrated(&local, &peer).await;
+
+            assert_converged(&local, &peer.remote).await;
+            assert_eq!(
+                notes(&peer.remote).await,
+                [
+                    vec![Value::from("late"), Value::from("backfilled")],
+                    vec![Value::from("old"), Value::from("backfilled")],
+                ]
+            );
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_pristine_restore_upgrades_an_older_remote_copy() {
+    LocalSet::new()
+        .run_until(async {
+            let peer = older_storage().await;
+            let local = Database::in_memory();
+
+            reconcile_migrated(&local, &peer).await;
+            let expected = [vec![Value::from("old"), Value::from("backfilled")]];
+            assert_eq!(notes(&local).await, expected);
+
+            reconcile_migrated(&local, &peer).await;
+            assert_converged(&local, &peer.remote).await;
+            assert_eq!(notes(&peer.remote).await, expected);
         })
         .await;
 }

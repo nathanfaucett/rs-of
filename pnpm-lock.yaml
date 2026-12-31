@@ -422,6 +422,9 @@ importers:
       '@biomejs/biome':
         specifier: ^2.6.12
         version: 2.6.12
+      '@playwright/test':
+        specifier: ^1.64.1
+        version: 1.64.1
       '@sveltejs/adapter-static':
         specifier: ^3.0.10
         version: 3.0.10(@sveltejs/kit@2.70.2(@sveltejs/vite-plugin-svelte@7.2.0(svelte@5.56.8)(vite@8.3.5(@types/node@26.1.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.0)))(svelte@5.56.8)(typescript@5.9.3)(vite@8.3.5(@types/node@26.1.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.0)))
@@ -504,6 +507,9 @@ importers:
       '@biomejs/biome':
         specifier: ^2.6.12
         version: 2.6.12
+      '@ofsdk/kv':
+        specifier: workspace:*
+        version: link:../../packages/kv
       '@ofsdk/storage-client':
         specifier: workspace:*
         version: link:../../packages/storage-client
@@ -883,6 +889,9 @@ importers:
       '@ofsdk/file-system':
         specifier: workspace:*
         version: link:../file-system
+      '@ofsdk/kv':
+        specifier: workspace:*
+        version: link:../kv
       '@ofsdk/oidc-client':
         specifier: workspace:*
         version: link:../oidc-client
@@ -917,6 +926,9 @@ importers:
       typescript:
         specifier: ^5.9.3
         version: 5.9.3
+      vite:
+        specifier: ^8.2.0
+        version: 8.3.5(@types/node@26.1.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.0)
       vitest:
         specifier: 4.1.10
         version: 4.1.10(@types/node@26.1.2)(@vitest/browser-playwright@4.1.10)(@vitest/browser@4.1.10)(@vitest/coverage-v8@4.1.10)(jsdom@27.4.0(@noble/hashes@2.5.0)(supports-color@10.2.2))(vite@8.3.5(@types/node@26.1.2)(jiti@2.7.0)(terser@5.51.4)(yaml@2.9.0))

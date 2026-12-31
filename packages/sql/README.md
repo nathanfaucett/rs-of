@@ -7,6 +7,31 @@ WASM, and the IndexedDB adapter. It has no runtime npm dependencies, server,
 identity provider, native module, or Node import. No worker or sync task starts
 automatically.
 
+## Read a row
+
+Install the [workspace tools and dependencies](../../README.md#development). From the repository root run `pnpm --filter @ofsdk/sql build`. Use the following in a browser TypeScript workspace consumer. The in-memory database starts empty and is discarded when closed.
+
+```ts
+import { Database } from "@ofsdk/sql";
+
+const database = await Database.inMemory();
+const client = database.client();
+try {
+  await client.executeRaw("CREATE TABLE entries (id INTEGER PRIMARY KEY, text TEXT)");
+  await client.executeRaw("INSERT INTO entries VALUES ($1, $2)", [
+    { type: "integer", value: "9223372036854775807" },
+    { type: "text", value: "YWJj" },
+  ]);
+  const results = await client.executeRaw("SELECT id,text FROM entries");
+  // results[0].rows[0] has the same two tagged values, not JS numbers or guessed blobs.
+} finally {
+  client.close();
+  database.close();
+}
+```
+
+Run the [browser example](example/README.md) to keep a record across reloads.
+
 ## Install the artifact
 
 Copy `ofdb-sql-0.1.0.tgz` and `SHA256SUMS` from the build output into the consuming
@@ -25,7 +50,7 @@ a build: retain its checksum. No database format migration is provided.
 
 ## Public interface
 
-```ts
+```text
 Database.open(name: string): Promise<Database>
 Database.inMemory(): Promise<Database>
 database.client(): Client
@@ -78,25 +103,6 @@ Deadline milliseconds must be a positive `bigint` within `u64`; `1000n` means on
 second. No default deadline or automatic retry is applied. The wrapper imports
 the generated WASM declarations directly, including `with_deadline(bigint)` and
 `clone_client()`. There is no hand-maintained binding signature interface.
-
-```ts
-import { Database } from "@ofsdk/sql";
-
-const database = await Database.inMemory();
-const client = database.client();
-try {
-  await client.executeRaw("CREATE TABLE entries (id INTEGER PRIMARY KEY, text TEXT)");
-  await client.executeRaw("INSERT INTO entries VALUES ($1, $2)", [
-    { type: "integer", value: "9223372036854775807" },
-    { type: "text", value: "YWJj" },
-  ]);
-  const results = await client.executeRaw("SELECT id,text FROM entries");
-  // results[0].rows[0] has the same two tagged values, not JS numbers or guessed blobs.
-} finally {
-  client.close();
-  database.close();
-}
-```
 
 For a table whose primary key is a single UUID column, omit that column or use
 `DEFAULT` on insert. Use `RETURNING` to get the generated UUIDv7. Explicit UUID
@@ -366,97 +372,11 @@ limited to one runtime. Native support and its limits are documented in the
 
 ## Lossless values
 
-Parameters and results use the existing owner codec,
-`ofdb_kv::{parse_value, encode_value}`. SQL does not implement another Rust codec.
-The TS boundary validates input and output; Rust validates parameters again.
-Plain values, unknown fields/tags, malformed payloads, overflow, and undefined
-values are rejected, not coerced. The SQL engine still checks schema constraints.
-
-| `type`    | `value`                                                                                 |
-| --------- | --------------------------------------------------------------------------------------- |
-| `null`    | Omit this field entirely                                                                |
-| `bool`    | Boolean                                                                                 |
-| `integer` | Signed i64 decimal string, e.g. `"-9223372036854775808"`                                |
-| `float`   | Exact IEEE-754 bits: 16 hexadecimal digits, e.g. `"8000000000000000"` for negative zero |
-| `text`    | String, including empty or base64-looking text                                          |
-| `blob`    | Standard padded base64 string, including `""` for empty bytes                           |
-| `uuid`    | Hyphenated UUID string; output is canonical lowercase                                   |
-| `type`    | `Null`, `Type`, `Uuid`, `Bool`, `Integer`, `Float`, `Text`, `Json`, or `Blob`           |
-| `json`    | A tagged `JsonValue`, described below                                                   |
-
-`JsonValue` uses `{type:"null"}`, `{type:"bool",value:boolean}`,
-`{type:"string",value:string}`, `{type:"i64",value:decimalString}`,
-`{type:"u64",value:decimalString}`, `{type:"f64",value:hexBits}`,
-`{type:"array",value:JsonValue[]}`, or
-`{type:"object",value:{[key:string]:JsonValue}}`. Numbers nested in JSON never pass
-through a JS number. Object keys, including `$number`, remain ordinary keys. This
-is the KV owner's collision-free tagged JSON format, **not** the SQL CLI's
-`$number` shorthand. Output normalizes representations; it preserves values and
-types, not the input spelling of numbers or UUIDs. The transport accepts all
-float bit patterns; database arithmetic is not a bit-preservation operation.
+See [tagged SQL values](values-and-lifecycle.md#lossless-values).
 
 ## Ownership and commit outcomes
 
-Use `Database.onCommit` for coalesced wakeups after IndexedDB confirms a change. Delivery is asynchronous. Use `Database.onLocalCommit` to observe only writes made by a client of this store, for example to schedule an upload.
-Subscribe before the first view read and reread current data on wakeup. The same
-store wakes across tabs and workers that share browser storage. Notices carry
-no SQL payloads. The reader checks the stored revision at subscription, on
-wakeup, and on page focus, page show, or return to a visible tab. Rollback,
-failed persistence, and unchanged transactions leave the revision unchanged.
-Call the returned function to unsubscribe. Closing the database stops its
-subscriptions. Independently owned clients can still read and write. Workers
-can call `checkForCommits()` on a host wake event to check for missed notices.
-
-For a view that stays open, keep the subscription and handles together:
-
-```ts
-import { Database, type Result } from "@ofsdk/sql";
-
-async function watchView(name: string, render: (rows: Result[]) => void) {
-  const db = await Database.open(name);
-  const client = db.client();
-  let active = true;
-  const refresh = async () => {
-    const rows = await client.executeRaw("SELECT id FROM items");
-    if (active) render(rows);
-  };
-  const stop = db.onCommit(() => void refresh().catch(console.error));
-  const close = () => {
-    active = false;
-    stop();
-    client.close();
-    db.close();
-  };
-  try {
-    await refresh();
-    return close;
-  } catch (error) {
-    close();
-    throw error;
-  }
-}
-```
-
-Call the returned close function when the view ends.
-
-- Each database, client, clone, deadline client, and transaction is an owned
-  handle. Close each handle in `finally`. `close()` is idempotent.
-- A database can close while its clients remain usable. A client can close while
-  its independently owned transactions or clones remain usable.
-- Closing rejects new operations immediately. An in-flight call retains its Rust
-  handle until it settles, then releases it. Closing does not cancel that call.
-- A transaction permits one operation at a time. Concurrent execute, commit, or
-  rollback attempts reject with a busy error, without consuming the transaction.
-- `commit()` and `rollback()` consume the transaction once started, including on
-  failure. Reuse rejects as closed. Closing an uncommitted transaction discards its
-  pending writes; it does not commit them.
-- Resolved `commit()` means the native IndexedDB transaction completed. A started
-  commit that rejects throws `CommitError` with `outcome: "unknown"` and an
-  underlying `cause`. Reopen and read before retrying. Timeout, page termination,
-  or a lost completion callback is not proof of rollback. Other operations throw
-  `SqlError`; raw WASM failures currently use its `internal` category.
-- The page can stop after native commit but before the caller sees completion.
-  No API can report an outcome to a page that no longer exists.
+See [handle cleanup, change notices, and commit outcomes](values-and-lifecycle.md#ownership-and-commit-outcomes).
 
 ## Browser and bundler requirements
 
@@ -516,6 +436,6 @@ It replaces only its generated
 Output: `packages/sql/artifacts/ofdb-sql-0.1.0.tgz`. The raw binary is
 `packages/sql/pkg/ofdb_sql_wasm_bg.wasm`. The browser suite also covers SQL history v10 synchronization between IndexedDB Databases. Application-level remote synchronization is not covered by this package suite. This qualification does not include other browser engines, continuous delivery, or multi-Device convergence.
 
-`Database.syncReplica(peer, options)` runs one authorized browser exchange through the Rust SQL facade. The peer adapter supplies named lookup, ordered byte frames, pinned revisions, and exact publication receipts. The caller supplies wakeups, an active-session fence, and any application history policy and validator. Every exchange, including one with an established destination, pulls only the rows that differ from the pinned peer snapshot, then stages and validates them privately before publication. A replica stores a checkpoint for each peer in IndexedDB, so the next exchange, also after a reload, compares only the rows that changed. A missing or stale checkpoint causes a full compare. A large replica moves to and from Storage in several sessions and upload parts, each within the 64 MiB session budget. A multipart upload is not atomic: an interrupted upload leaves the earlier parts on the peer, and the next exchange completes it. A direct peer receives an upload in one session, so its validator sees every row. A write to Storage during a paged pull does not restart it: the next pass compares the rows changed since the last one began. A direct peer gives no change position, so a write to it during a paged pull fails the round. The validator reads an overlay view: the local database with the staged rows. Local writes that commit during a publication do not abort it; the adapter reconciles them into the local replica and a later exchange uploads them. If a merge receipt is lost, it retains only the publication tuple in local SQL metadata. A later call resolves the exact operation before pulling current history; it does not replay the candidate.
+`Database.syncReplica(peer, options)` runs one authorized browser exchange through the Rust SQL facade. The peer adapter supplies named lookup, ordered byte frames, pinned revisions, and exact publication receipts. The caller supplies wakeups, an active-session fence, and any application history policy and validator. Every exchange, including one with an established destination, pulls only the rows that differ from the pinned peer snapshot, then stages and validates them privately before publication. A replica stores a checkpoint for each peer in IndexedDB, so the next exchange, also after a reload, compares only the rows that changed. A missing or stale checkpoint causes a full compare. A large replica moves to and from Storage in several sessions and upload parts, each within the 64 MiB session budget. A multipart upload is not atomic: an interrupted upload leaves the earlier parts on the peer, and the next exchange completes it. A direct peer receives an upload in one session, so its validator sees every row. A write to Storage during a paged pull does not restart it: the next pass compares the rows changed since the last one began. A direct peer gives no change position, so a write to it during a paged pull fails the round. The validator reads an overlay view: the local database with the staged rows. If the schema of the peer differs, `migrate(remote)` receives a private copy of its history first. Run the application's migrations there; the exchange publishes the result. Such a round holds both histories in memory. After a restore of older history, the next exchange uploads the upgrade. Local writes that commit during a publication do not abort it; the adapter reconciles them into the local replica and a later exchange uploads them. If a merge receipt is lost, it retains only the publication tuple in local SQL metadata. A later call resolves the exact operation before pulling current history; it does not replay the candidate.
 
-Call `Database.syncDirectReplica(connection, { scope, peerKey, records, validate })` on each of two IndexedDB handles. The caller admits the ordered connection, selects the handle and scope, and supplies the authenticated remote key. Both sides must select the same scope. The SQL owner uses that connection for one exchange; it does not discover peers, choose a fallback, or bind an application vault. The validator must reject invalid stages by throwing. Both sides apply the record policy. Pull reads one snapshot per discovery page, so a concurrent write on the serving side can fail the exchange; retry it. Compare publication commits history and its receipt together. After an interrupted compare, retry from the original initiator with the same scope and peer key to resolve the receipt.
+Call `Database.syncDirectReplica(connection, { scope, peerKey, records, migrate, validate })` on each of two IndexedDB handles. The caller admits the ordered connection, selects the handle and scope, and supplies the authenticated remote key. Both sides must select the same scope. The SQL owner uses that connection for one exchange; it does not discover peers, choose a fallback, or bind an application vault. The validator must reject invalid stages by throwing. Only the initiator runs `migrate`. A peer whose own database still has the older schema refuses the result until it runs its migrations. Both sides apply the record policy. Pull reads one snapshot per discovery page, so a concurrent write on the serving side can fail the exchange; retry it. Compare publication commits history and its receipt together. After an interrupted compare, retry from the original initiator with the same scope and peer key to resolve the receipt.

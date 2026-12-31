@@ -158,18 +158,21 @@ fn checkpoint_value(
     Ok(value.into())
 }
 
-struct PeerAdapter<'a>(&'a ReplicaPeer);
+struct PeerAdapter<'a> {
+    peer: &'a ReplicaPeer,
+    migrate: &'a Function,
+}
 
 impl HistoryReplicaPeer for PeerAdapter<'_> {
     type Error = JsValue;
     type Channel = Channel;
 
     fn active(&self) -> bool {
-        self.0.active()
+        self.peer.active()
     }
 
     async fn locate(&self, create: bool) -> Result<Option<String>, JsValue> {
-        Ok(JsFuture::from(self.0.locate(create)?).await?.as_string())
+        Ok(JsFuture::from(self.peer.locate(create)?).await?.as_string())
     }
 
     async fn open(&self, id: &str, intent: ReplicaIntent) -> Result<Channel, JsValue> {
@@ -189,7 +192,7 @@ impl HistoryReplicaPeer for PeerAdapter<'_> {
                 publication_value(&operation, expected, candidate)?,
             ),
         };
-        let session = JsFuture::from(self.0.open(id, intent, &publication, &checkpoint)?)
+        let session = JsFuture::from(self.peer.open(id, intent, &publication, &checkpoint)?)
             .await?
             .unchecked_into();
         Ok(Channel {
@@ -207,11 +210,15 @@ impl HistoryReplicaPeer for PeerAdapter<'_> {
         candidate: HistoryRevision,
     ) -> Result<(), JsValue> {
         JsFuture::from(
-            self.0
+            self.peer
                 .resolve(id, &publication_value(operation, expected, candidate)?)?,
         )
         .await?;
         Ok(())
+    }
+
+    async fn migrate(&self, remote: ofdb_sql::Database) -> Result<(), JsValue> {
+        with_stage(self.migrate, &remote).await
     }
 }
 
@@ -300,7 +307,7 @@ impl SqlDatabase {
                     .map_err(encoding_error)?,
                 &policy.records(&columns),
                 || check_direct(active),
-                |stage| async move { validate_stage(validate, &stage).await },
+                |stage| async move { with_stage(validate, &stage).await },
                 exchange_error,
             )
             .await
@@ -330,6 +337,7 @@ impl SqlDatabase {
         established: Option<String>,
         policy: String,
         direct_peer: bool,
+        migrate: &Function,
         validate: &Function,
     ) -> Result<Option<String>, JsValue> {
         let policy = crate::sql::HistoryPolicy::parse(&policy)?;
@@ -342,12 +350,12 @@ impl SqlDatabase {
         };
         session
             .reconcile_replica(
-                &PeerAdapter(peer),
+                &PeerAdapter { peer, migrate },
                 scope,
                 login,
                 established,
                 &policy.records(&columns),
-                |stage| async move { validate_stage(validate, &stage).await },
+                |stage| async move { with_stage(validate, &stage).await },
             )
             .await
             .map_err(replica_error)
@@ -373,10 +381,10 @@ fn exchange_error(error: ofdb_sql::history::SyncError<JsSqlHistoryTransportError
     crate::error::js_error(&error.kind(), &error.message())
 }
 
-async fn validate_stage(validate: &Function, database: &ofdb_sql::Database) -> Result<(), JsValue> {
+async fn with_stage(callback: &Function, database: &ofdb_sql::Database) -> Result<(), JsValue> {
     let stage: JsValue = SqlDatabase::from_database(database.clone()).into();
     JsFuture::from(Promise::resolve(
-        &validate.call1(&JsValue::UNDEFINED, &stage)?,
+        &callback.call1(&JsValue::UNDEFINED, &stage)?,
     ))
     .await?;
     Ok(())

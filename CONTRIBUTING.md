@@ -56,11 +56,13 @@ Use the tracked local Markdown issue tracker in `.scratch/` for durable work and
 
 Do not duplicate route tables, method inventories, or implementation-status tables across documents.
 
+Each directory with a `Cargo.toml` or `package.json` needs a `README.md`. CI runs `pnpm check:docs`. Run it after `pnpm frontend:prepare`. It checks README coverage, local links and heading anchors, the recipe, script, package and target names in shell examples, and the types of TypeScript and Svelte examples in READMEs and `docs/`. Each error names the check, the file, and the line. It does not run examples. Run changed examples yourself. Use a `text` fence for signatures and pseudocode.
+
 ## Validation by change
 
 | Change               | Required focused checks                                           | Broader checks when behavior or risk requires                                |
 | -------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Documentation only   | `git diff --check`                                                | Render or execute changed examples where practical                           |
+| Documentation only   | `git diff --check`, `pnpm check:docs`                             | Render or execute changed examples where practical                           |
 | Rust crate           | Focused crate tests, `cargo fmt --all -- --check`, focused Clippy | `just test` (workspace plus curated feature sets)                            |
 | TypeScript package   | Filtered build, test, lint, and type check                        | `pnpm check`, `pnpm lint`, `pnpm test`, dependent package checks             |
 | Public HTTP contract | OpenAPI export, generation, and SDK builds                        | Local unified composition and owner process tests                            |

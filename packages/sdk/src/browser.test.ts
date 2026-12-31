@@ -1,3 +1,4 @@
+import { OidcClient } from "@ofsdk/oidc-client";
 import { afterEach, expect, it, vi } from "vitest";
 import { createBrowserApplicationSdk, NodeSetupRequiredError } from "./index.js";
 
@@ -7,7 +8,10 @@ const settings = {
   name: "Example",
 };
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllGlobals();
+});
 
 it("distinguishes incomplete setup from an unavailable or invalid Node", async () => {
   const transport = vi.fn<typeof fetch>();
@@ -41,6 +45,43 @@ it("uses the configured fixed Client without waiting for Node discovery", async 
     storageBaseUrl: "https://data.test/storage",
   });
   expect(transport).not.toHaveBeenCalled();
+});
+
+it("separates the Applications of two apps on one origin", async () => {
+  vi.stubGlobal("fetch", vi.fn<typeof fetch>());
+  const uri = async (options: { redirectUri: string; applicationUri?: string }) => {
+    const create = vi.spyOn(OidcClient.prototype, "registeredClientId", "get");
+    create.mockReturnValue("fixed");
+    const sdk = await createBrowserApplicationSdk({
+      ...settings,
+      ...options,
+      clientId: "fixed",
+      idpBaseUrl: "https://identity.test/idp",
+      storageBaseUrl: "https://data.test/storage",
+    });
+    vi.spyOn(OidcClient.prototype, "getVerifiedIdentity").mockResolvedValue({
+      issuer: "https://identity.test/idp",
+      subject: "user",
+      accessToken: "token",
+      loginState: "state",
+      userInfo: { sub: "user" },
+    });
+    vi.spyOn(OidcClient.prototype, "getStoredTokenResponse").mockReturnValue({
+      state: "state",
+    } as never);
+    await sdk.restore();
+    return sdk.session.identity?.application;
+  };
+  expect(await uri({ redirectUri: "https://app.test/callback" })).toBe("https://app.test");
+  expect(await uri({ redirectUri: "https://app.test/logger/callback" })).toBe(
+    "https://app.test/logger"
+  );
+  expect(await uri({ redirectUri: "https://app.test/password-manager/callback/" })).toBe(
+    "https://app.test/password-manager"
+  );
+  expect(
+    await uri({ redirectUri: "https://app.test/logger/callback", applicationUri: "logger" })
+  ).toBe("logger");
 });
 
 const packaged = {

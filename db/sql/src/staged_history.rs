@@ -1,12 +1,11 @@
-use core::{cmp::Ordering, convert::Infallible, fmt, future::ready};
+use core::{convert::Infallible, fmt, future::ready};
 use std::{
     collections::{BTreeMap, BTreeSet},
     sync::Arc,
 };
 
 use engine::{
-    Engine, EngineError, InMemoryKernel, MutationSummary, RowCodec, RowMutation, RowReconciler,
-    TableStateView, Uuid, catalog_table_for_storage,
+    Engine, EngineError, InMemoryKernel, RowReconciler, TableStateView, catalog_table_for_storage,
 };
 use engine_automerge::AutomergeRowCodec;
 use history::{
@@ -350,8 +349,24 @@ impl Database {
         }
     }
 
-    /// Reconciles a peer delta with only the local rows that it touches, plus the catalog
-    /// and the migration ledger. Unchanged rows are neither read nor copied.
+    /// Whether the peer that sent `delta` holds different schema definitions.
+    pub(crate) async fn schema_differs(&self, delta: &RemoteDelta) -> Result<bool, Error> {
+        let catalog = |key: &SyncKey| {
+            let SyncKey::Row { table, .. } = key;
+            catalog_table_for_storage(table).is_some()
+        };
+        if delta.absent.iter().any(catalog) {
+            return Ok(true);
+        }
+        let local = self.manifest().await.map_err(from_engine)?;
+        Ok(delta
+            .units
+            .values()
+            .any(|unit| catalog(&unit.key) && local.get(&unit.key) != Some(&unit.digest)))
+    }
+
+    /// Reconciles a peer delta with only the local rows that it touches, plus the catalog.
+    /// Unchanged rows are neither read nor copied.
     pub(crate) async fn stage_delta(
         &self,
         delta: &RemoteDelta,
@@ -359,39 +374,59 @@ impl Database {
     ) -> Result<StagedHistory, Error> {
         conflict_stage(|| async {
             let records = record_policy(records)?;
-            let mut shared = BTreeSet::new();
-            let mut keys = delta.units.keys().cloned().collect::<BTreeSet<_>>();
-            keys.extend(delta.absent.iter().cloned());
-            for key in self.manifest().await?.into_keys() {
-                let SyncKey::Row { table, .. } = &key;
-                if catalog_table_for_storage(table).is_some() || table == MIGRATIONS {
-                    if !delta.units.contains_key(&key) && !delta.absent.contains(&key) {
-                        shared.insert(key.clone());
-                    }
-                    keys.insert(key);
-                }
-            }
-            let left = with_engine!(self, |engine| {
-                conflict_stage(|| {
-                    export_sync_state_keys_for(
-                        engine,
-                        keys.into_iter().collect(),
-                        MAX_REPLICA_BYTES,
-                    )
-                })
-                .await?
-            });
-            let mut right = left
-                .iter()
-                .filter(|unit| shared.contains(&unit.key))
-                .cloned()
-                .chain(delta.units.values().cloned())
-                .collect::<Vec<_>>();
-            right.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+            let (left, right) = self
+                .delta_sources(delta, |table| catalog_table_for_storage(table).is_some())
+                .await?;
             reconcile(left, right, &records).await
         })
         .await
         .map_err(from_engine)
+    }
+
+    /// Copies this database and the whole peer that sent `delta`.
+    pub(crate) async fn delta_copies(
+        &self,
+        delta: &RemoteDelta,
+    ) -> Result<(StagedHistory, StagedHistory), Error> {
+        conflict_stage(|| self.delta_sources(delta, |_table| true))
+            .await
+            .map(|(left, right)| (StagedHistory(left), StagedHistory(right)))
+            .map_err(from_engine)
+    }
+
+    /// Reads the local rows that `delta` touches, and the rows of the same keys on the peer.
+    /// Rows that both hold are read only from the tables that `shared` selects.
+    async fn delta_sources(
+        &self,
+        delta: &RemoteDelta,
+        shared: impl Fn(&str) -> bool,
+    ) -> Result<(Vec<SyncStateUnit>, Vec<SyncStateUnit>), EngineError> {
+        let mut keys = delta.units.keys().cloned().collect::<BTreeSet<_>>();
+        keys.extend(delta.absent.iter().cloned());
+        keys.extend(self.manifest().await?.into_keys().filter(|key| {
+            let SyncKey::Row { table, .. } = key;
+            shared(table)
+        }));
+        let left = with_engine!(self, |engine| {
+            conflict_stage(|| {
+                export_sync_state_keys_for(
+                    engine,
+                    keys.iter().cloned().collect(),
+                    MAX_REPLICA_BYTES,
+                )
+            })
+            .await?
+        });
+        let mut right = left
+            .iter()
+            .filter(|unit| {
+                !delta.units.contains_key(&unit.key) && !delta.absent.contains(&unit.key)
+            })
+            .cloned()
+            .chain(delta.units.values().cloned())
+            .collect::<Vec<_>>();
+        right.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+        Ok((left, right))
     }
 
     /// A view of this database with `staged` applied in memory. Nothing is copied or written.
@@ -466,15 +501,8 @@ impl Database {
 
     /// Captures each database separately and reconciles the snapshots in private memory.
     /// Neither source is written, including on failure. Both must have exactly the listed active
-    /// tables with matching schemas, after any migration fast-forward. Each snapshot and the result have the default history session
-    /// payload limit. This limit does not bound decoded memory.
-    ///
-    /// The runner's `_ofdb_migrations` rows must have identical history or be unedited,
-    /// independently applied copies of the same versions, descriptions and fingerprints.
-    /// One ledger can be a prefix of the other. The older side then takes the newer catalog.
-    /// The stage marks redundant copies deleted without removing their history. Previously staged
-    /// redundant tombstones are accepted only with the same canonical live copy. The caller must
-    /// still verify the ledger against its expected migration plan.
+    /// tables with matching schemas. Run the migrations of an older database on a private copy
+    /// first. Each snapshot and the result have the default history session payload limit. This limit does not bound decoded memory.
     ///
     /// This checks retained application IDs and the provenance of visible encrypted field tuples,
     /// not ciphertext authenticity, remote authorization, or source freshness.
@@ -483,7 +511,7 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Rejects invalid policy, incompatible schemas or migration history, unverifiable identities,
+    /// Rejects invalid policy, incompatible schemas, unverifiable identities,
     /// lost rows or tombstones, and live protected tuples that were not present in either live source.
     /// Split envelopes with conflicts require an explicit resolution policy and a unique,
     /// complete source for the canonical value. Resolution retains both sources' native changes.
@@ -576,10 +604,6 @@ async fn reconcile(
     let other = Engine::new(InMemoryKernel::new(), AutomergeRowCodec::new());
     conflict_stage(|| history::apply_sync_state_batch_for(&stage, left.to_vec())).await?;
     conflict_stage(|| history::apply_sync_state_batch_for(&other, right.to_vec())).await?;
-    let ledgers = migration_ledgers(&left, &right, &stage, &other).await?;
-    if let Some(ledgers) = &ledgers {
-        fast_forward(ledgers, (&left, &stage), (&right, &other)).await?;
-    }
     let (schemas, left_claims) =
         conflict_stage(|| observe(&stage, policy, &left_keys, Some(&left))).await?;
     let (right_schemas, right_claims) =
@@ -587,7 +611,6 @@ async fn reconcile(
     require_same_schema(&schemas, &right_schemas)?;
     verify_source_groups(&left, &left_claims, policy)?;
     verify_source_groups(&right, &right_claims, policy)?;
-    let mut redundant = ledgers.map_or_else(|| Ok(Vec::new()), redundant_migrations)?;
     drop(other);
 
     conflict_stage(|| history::apply_sync_state_batch_for(&stage, right.to_vec())).await?;
@@ -611,17 +634,6 @@ async fn reconcile(
         }
     }
     resolve_groups(&stage, resolutions).await?;
-    redundant.retain(|row| {
-        merged
-            .get(&SyncKey::Row {
-                table: MIGRATIONS.into(),
-                row: *row,
-            })
-            .is_some_and(|claim| claim.envelope.is_some())
-    });
-    if !redundant.is_empty() {
-        suppress_migrations(&stage, redundant).await?;
-    }
     let units = conflict_stage(|| export_sync_state_bounded_for(&stage, MAX_REPLICA_BYTES)).await?;
     if history_keys(&units) != keys {
         return Err(EngineError::InvalidQuery(
@@ -629,205 +641,6 @@ async fn reconcile(
         ));
     }
     Ok(StagedHistory(units))
-}
-
-pub(super) const MIGRATIONS: &str = "_ofdb_migrations";
-const INCOMPATIBLE_MIGRATIONS: EngineError =
-    EngineError::InvalidQuery("Incompatible migration history");
-
-fn migration_units(units: &[SyncStateUnit]) -> impl Iterator<Item = &SyncStateUnit> + Clone {
-    units.iter().filter(|unit| {
-        let SyncKey::Row { table, .. } = &unit.key;
-        table == MIGRATIONS
-    })
-}
-
-type Ledgers<'a> = (MigrationDefinitions<'a>, MigrationDefinitions<'a>);
-
-/// Decodes both ledgers when they differ. Shared versions must have one definition, and the
-/// shorter ledger must be an exact prefix of the longer one.
-async fn migration_ledgers<'a>(
-    left: &'a [SyncStateUnit],
-    right: &'a [SyncStateUnit],
-    stage: &Stage,
-    other: &Stage,
-) -> Result<Option<Ledgers<'a>>, EngineError> {
-    let left = migration_units(left);
-    let right = migration_units(right);
-    if left.clone().eq(right.clone()) {
-        return Ok(None);
-    }
-    let left = migration_definitions(stage, left).await?;
-    let right = migration_definitions(other, right).await?;
-    if left.is_empty()
-        || right.is_empty()
-        || left
-            .iter()
-            .zip(&right)
-            .any(|((version, left), (other, right))| version != other || left.0 != right.0)
-    {
-        return Err(INCOMPATIBLE_MIGRATIONS);
-    }
-    Ok(Some((left, right)))
-}
-
-/// Gives the replica with the shorter ledger the catalog of the longer one, so both sources
-/// are observed with the superset schema.
-async fn fast_forward(
-    (left, right): &Ledgers<'_>,
-    (left_units, stage): (&[SyncStateUnit], &Stage),
-    (right_units, other): (&[SyncStateUnit], &Stage),
-) -> Result<(), EngineError> {
-    let (units, older) = match left.len().cmp(&right.len()) {
-        Ordering::Less => (right_units, stage),
-        Ordering::Greater => (left_units, other),
-        Ordering::Equal => return Ok(()),
-    };
-    let catalog = units
-        .iter()
-        .filter(|unit| {
-            let SyncKey::Row { table, .. } = &unit.key;
-            catalog_table_for_storage(table).is_some()
-        })
-        .cloned()
-        .collect();
-    conflict_stage(|| history::apply_sync_state_batch_for(older, catalog)).await
-}
-
-fn redundant_migrations((left, right): Ledgers<'_>) -> Result<Vec<Uuid>, EngineError> {
-    let mut redundant = Vec::new();
-    for (version, (definition, first, left_rows)) in left {
-        let Some((other_definition, second, right_rows)) = right.get(&version) else {
-            continue;
-        };
-        if &definition != other_definition
-            || left_rows.iter().any(|(key, (unit, left_row))| {
-                right_rows.get(key).is_some_and(|(other, right_row)| {
-                    if unit.state.is_empty() == other.state.is_empty() {
-                        unit.digest != other.digest
-                    } else {
-                        left_row != right_row
-                    }
-                })
-            })
-        {
-            return Err(INCOMPATIBLE_MIGRATIONS);
-        }
-        if first.key != second.key {
-            let SyncKey::Row { row, .. } = (&first.key).max(&second.key);
-            redundant.push(*row);
-        }
-    }
-    Ok(redundant)
-}
-
-type MigrationRows<'a> = BTreeMap<SyncKey, (&'a SyncStateUnit, value::Row)>;
-type MigrationDefinitions<'a> =
-    BTreeMap<u32, ((String, Vec<u8>), &'a SyncStateUnit, MigrationRows<'a>)>;
-
-async fn migration_definitions<'a>(
-    stage: &Stage,
-    units: impl Iterator<Item = &'a SyncStateUnit>,
-) -> Result<MigrationDefinitions<'a>, EngineError> {
-    let units = units
-        .map(|unit| {
-            let SyncKey::Row { row, .. } = &unit.key;
-            (*row, unit)
-        })
-        .collect::<BTreeMap<_, _>>();
-    let view = stage
-        .read_transaction(|codec, tx| {
-            Box::pin(
-                async move { conflict_stage(|| codec.observe_table_state(tx, MIGRATIONS)).await },
-            )
-        })
-        .await?;
-    if view.columns
-        != [
-            "id",
-            "version",
-            "description",
-            "fingerprint",
-            "execution_time",
-        ]
-        || units.len() != view.rows.len()
-    {
-        return Err(INCOMPATIBLE_MIGRATIONS);
-    }
-    let mut definitions = BTreeMap::new();
-    for row in view.rows {
-        let unit = *units.get(&row.id).ok_or(INCOMPATIBLE_MIGRATIONS)?;
-        let [
-            Value::Uuid(_),
-            Value::Integer(version),
-            Value::Text(description),
-            Value::Blob(fingerprint),
-            Value::Integer(elapsed),
-        ] = row.row.values.as_slice()
-        else {
-            return Err(INCOMPATIBLE_MIGRATIONS);
-        };
-        let version = u32::try_from(*version).map_err(|_error| INCOMPATIBLE_MIGRATIONS)?;
-        let unedited = if row.deleted && unit.state.is_empty() {
-            AutomergeRowCodec::tombstone_is_unedited_insert(&unit.metadata)?
-        } else {
-            AutomergeRowCodec::is_unedited_insert(&unit.state, &view.columns)?
-        };
-        if !row.conflicts.is_empty()
-            || (!row.deleted && !unit.metadata.is_empty())
-            || !unedited
-            || version == 0
-            || fingerprint.len() != 32
-            || *elapsed < 0
-        {
-            return Err(INCOMPATIBLE_MIGRATIONS);
-        }
-        let definition = (description.clone(), fingerprint.clone());
-        let (existing, live, rows) = definitions
-            .entry(version)
-            .or_insert_with(|| (definition.clone(), None, MigrationRows::new()));
-        if *existing != definition || (!row.deleted && live.replace(unit).is_some()) {
-            return Err(INCOMPATIBLE_MIGRATIONS);
-        }
-        rows.insert(unit.key.clone(), (unit, row.row));
-    }
-    // A previous stage can leave redundant untouched inserts as tombstones. The same
-    // canonical minimum must still be the sole live copy on that side.
-    definitions
-        .into_iter()
-        .map(|(version, (definition, live, rows))| {
-            let live = live.ok_or(INCOMPATIBLE_MIGRATIONS)?;
-            if rows.first_key_value().map(|(key, _)| key) != Some(&live.key) {
-                return Err(INCOMPATIBLE_MIGRATIONS);
-            }
-            Ok((version, (definition, live, rows)))
-        })
-        .collect()
-}
-
-async fn suppress_migrations(stage: &Stage, redundant: Vec<Uuid>) -> Result<(), EngineError> {
-    let tables = [MIGRATIONS.to_string()];
-    conflict_stage(|| {
-        stage.mutate_tables(&tables, |codec, tx| {
-            Box::pin(async move {
-                let mut mutations = MutationSummary::default();
-                for row in redundant {
-                    let (old, new) = codec.delete_row(tx, MIGRATIONS, &row).await?;
-                    if old.is_none() {
-                        return Err(INCOMPATIBLE_MIGRATIONS);
-                    }
-                    mutations.record_row(RowMutation {
-                        table: MIGRATIONS.into(),
-                        row,
-                        old,
-                        new,
-                    });
-                }
-                Ok(((), mutations))
-            })
-        })
-    })
-    .await
 }
 
 fn history_keys(units: &[SyncStateUnit]) -> BTreeSet<SyncKey> {

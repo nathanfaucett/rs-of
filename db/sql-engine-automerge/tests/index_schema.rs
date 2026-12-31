@@ -42,7 +42,7 @@ impl RowCodec for CountingCodec {
         put_row<WriteTransaction>(transaction: &mut T, table: &str, row: Uuid, value: Row) -> ();
         remove_row<WriteTransaction>(transaction: &mut T, table: &str, row: &Uuid) -> Option<Row>;
         encode_row<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
-        conflicted_columns<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, tables: &[(Uuid, Row)], fields: &[Row]) -> Vec<usize>;
+        conflicted_columns<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, tables: &[(Uuid, Row)], fields: &[(Uuid, Row)]) -> Vec<usize>;
         conflict_values<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> Vec<(usize, Vec<Value>)>;
         encode_resolution<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
         merge_row<WriteTransaction>(transaction: &mut T, table: &str, row: Uuid, value: &[u8]) -> (Option<Row>, Option<Row>);

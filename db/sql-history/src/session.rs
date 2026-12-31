@@ -6212,7 +6212,7 @@ mod tests {
                 _t: &str,
                 _r: &Uuid,
                 _tr: &[(Uuid, value::Row)],
-                _tf: &[value::Row],
+                _tf: &[(Uuid, value::Row)],
             ) -> impl Future<Output = EngineResult<Vec<usize>>> + Send {
                 ready(Ok(Vec::new()))
             }

@@ -742,7 +742,7 @@ pub async fn columns<T: ReadTransaction, R: RowCodec>(
     table: &str,
 ) -> EngineResult<Vec<(String, ColumnSchema)>> {
     let table_id = lookup_table_id(transaction, codec, table).await?;
-    read_columns(transaction, codec, table, table_id, |_| {}).await
+    read_columns(transaction, codec, table, table_id, |_, _| {}).await
 }
 
 #[allow(
@@ -778,7 +778,7 @@ pub async fn observe_schema<T: ReadTransaction, R: RowCodec>(
         fields: states
             .iter()
             .filter(|(storage, _, _, deleted)| *storage == ENGINE_TABLE_FIELDS_STORAGE && !deleted)
-            .map(|(_, _, row, _)| row.clone())
+            .map(|(_, id, row, _)| (*id, row.clone()))
             .collect(),
     };
     let tables = names
@@ -899,7 +899,7 @@ pub async fn observe_schema<T: ReadTransaction, R: RowCodec>(
 
 pub struct CatalogSnapshot {
     pub tables: Vec<(Uuid, Row)>,
-    pub fields: Vec<Row>,
+    pub fields: Vec<(Uuid, Row)>,
 }
 
 impl CatalogSnapshot {
@@ -927,7 +927,7 @@ impl CatalogSnapshot {
         let fields = self
             .fields
             .iter()
-            .map(TableFieldRow::try_from)
+            .map(|(id, row)| Ok((*id, TableFieldRow::try_from(row)?)))
             .collect::<EngineResult<Vec<_>>>()?;
         Ok(TableSchema {
             name: name.to_string(),
@@ -964,32 +964,42 @@ async fn read_columns<T: ReadTransaction, R: RowCodec>(
     codec: &R,
     table: &str,
     table_id: Uuid,
-    mut observe: impl FnMut(&Row) + MaybeSend,
+    mut observe: impl FnMut(Uuid, &Row) + MaybeSend,
 ) -> EngineResult<Vec<(String, ColumnSchema)>> {
     let rows = codec.scan_row_states(transaction, ENGINE_TABLE_FIELDS_STORAGE);
     pin_mut!(rows);
     let mut fields = Vec::new();
     while let Some(row) = rows.next().await {
-        let (_, value, deleted) = row?;
+        let (id, value, deleted) = row?;
         if deleted {
             continue;
         }
-        observe(&value);
-        fields.push(TableFieldRow::try_from(&value)?);
+        observe(id, &value);
+        fields.push((id, TableFieldRow::try_from(&value)?));
     }
     Ok(columns_from_fields(table, table_id, fields))
 }
 
+/// Replicas that share a table can each add one column. The greatest identity selects its
+/// definition, as for tables and indices.
 fn columns_from_fields(
     table: &str,
     table_id: Uuid,
-    fields: Vec<TableFieldRow>,
+    fields: Vec<(Uuid, TableFieldRow)>,
 ) -> Vec<(String, ColumnSchema)> {
-    let mut result = Vec::new();
-    for field in fields {
-        if field.table_id != table_id || field.table != table {
-            continue;
+    let mut selected = BTreeMap::<String, (Uuid, TableFieldRow)>::new();
+    for (id, field) in fields {
+        if field.table_id == table_id
+            && field.table == table
+            && selected
+                .get(&field.name)
+                .is_none_or(|(selected_id, _)| id > *selected_id)
+        {
+            selected.insert(field.name.clone(), (id, field));
         }
+    }
+    let mut result = Vec::with_capacity(selected.len());
+    for (_, field) in selected.into_values() {
         let column = ColumnSchema {
             name: field.name.clone(),
             r#type: field.r#type,
@@ -1044,10 +1054,10 @@ pub async fn table_schema_with_fields<T: ReadTransaction, R: RowCodec>(
     codec: &R,
     name: &str,
     table_id: Uuid,
-) -> EngineResult<(TableSchema, Vec<Row>)> {
+) -> EngineResult<(TableSchema, Vec<(Uuid, Row)>)> {
     let mut fields = Vec::new();
-    let columns = read_columns(transaction, codec, name, table_id, |row| {
-        fields.push(row.clone());
+    let columns = read_columns(transaction, codec, name, table_id, |id, row| {
+        fields.push((id, row.clone()));
     })
     .await?;
     Ok((

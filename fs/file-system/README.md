@@ -8,13 +8,15 @@ Use the crate's Rustdoc and public integration tests as the API reference. `pack
 
 ## Quickstart
 
-Run the [local example](examples/local.rs) from the repository root.
+Use the repository Rust toolchain. Run the [local example](examples/local.rs) from the repository root.
 It opens a temporary native File System, sets Full Residency to permit writes,
 creates a directory and file, writes and reads content, then drops the handle.
 
 ```bash
-cargo run -p file-system --example local
+cargo run --locked -p file-system --example local
 ```
+
+The example checks that the read returns the bytes it wrote and removes the temporary directory.
 
 ## Synchronization and development
 

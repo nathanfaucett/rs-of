@@ -1,5 +1,19 @@
 # Unified development Node
 
+The Unified Node runs the IdP, Management, Device, Storage, and signaling services for local operators.
+
+## First check
+
+Use the repository Rust toolchain. Run from the repository root.
+
+```sh
+cargo test --locked -p unified-server --features test-fixtures --test composition
+```
+
+The tests start a loopback fixture process and check requests and restart with disposable state.
+
+## Reference
+
 Use the [default Portless workflow](../../README.md#local-backend). Both setup choices require Unix and run on the same local HTTPS origin. The browser and Rust must trust the Portless CA. Unified setup uses the private embedded key store and does not require an OS credential-store prompt. The Node data root contains private keys and service credentials. Keep any ZIP archive of the server setup private and include the configured Replica root if it is outside the data root.
 
 ## Set up and restart
@@ -13,13 +27,13 @@ Keep the data root and HTTPS origins unchanged on restart. `node-admission/state
 
 There is no in-place migration from the previous split-database layout, lock-file layout, other earlier setup formats, or seeded roots. The server rejects them without modification. Preserve the old root and use `just unified --data-dir <fresh-private-path>` for a new Node.
 
-The [Node setup contract](../../openapi/node.json) publishes IdP and Storage bases only after the Node verifies Create or verifies the selected Unified Node’s HTTPS descriptor, issuer metadata and accepting Device and records verified Device approval. Any browser origin can read the Node descriptor and events. The protected Join helper allows only the configured Management app origin and requires the Node code for writes. Pairing and approval also require an authorized User token. After Join, the descriptor points to the existing IdP and to Storage on the joined Node. The joined Node uses the authority for issuer keys, placement policy, and owner creation-key lookup. SQL history is served from the local Replica, not forwarded from the authority. A clean shutdown checkpoints local application authorization. Startup durably consumes that checkpoint before serving it. After an abrupt stop or failed checkpoint write, the joined Node needs fresh authority responses before it can serve offline access again. See [Password Manager automatic synchronization](../../apps/password-manager/README.md#automatic-synchronization) for the application workflow and limits.
+The [Node setup contract](../../openapi/node.json) publishes IdP and Storage bases only after the Node verifies Create or verifies the selected Unified Node’s HTTPS descriptor, issuer metadata and accepting Device and records verified Device approval. Any browser origin can read the Node descriptor and events. The protected Join helper allows only the configured Management app origin and requires the Node code for writes. Pairing and approval also require an authorized User token. After Join, the descriptor points to the existing IdP and to Storage on the joined Node. The joined Node uses the authority for issuer keys, placement policy, and owner creation-key lookup. SQL history is served from the local Replica, not forwarded from the authority. A clean shutdown checkpoints local application authorization. Startup durably consumes that checkpoint before serving it. After an abrupt stop or failed checkpoint write, the joined Node needs fresh authority responses before it can serve offline access again. See [Password Manager automatic synchronization](../../apps/password-manager/README.md#signed-in-storage-synchronization) for the application workflow and limits.
 
 Installation Devices are not Sync Server sign-in or Direct browser sync. Sync Server sign-in gives an application access to authorized remote Resources. Direct browser sync pairs browsers without joining an Installation.
 
 ## Peer signaling
 
-The Node serves the peer signaling endpoint at `/signaling/v1/ws` on the Node origin, with no separate signaling service. An application build that names this Node suggests that origin with `/signaling` as the signaling base URL; a build without a configured Node origin suggests nothing and the person enters their own. The client appends the `/v1/ws` path itself. Set the same trusted URL on both devices. Signaling does not require Node setup or sign-in. The [signaling authentication, limits, and wire protocol](../signaling-server/README.md) are the same as for the standalone process, including optional `SIGNAL_USERNAME` and `SIGNAL_PASSWORD`. `HOST` does not apply to Unified.
+The Node serves the peer signaling endpoint at `/signaling/v1/ws` on the Node origin, with no separate signaling service. An application with this Node as its Sync Server uses that origin with `/signaling` as its default signaling server. Without a Node, an application uses its own default. The client appends the `/v1/ws` path itself. An invitation carries the server to the other device. Signaling does not require Node setup or sign-in. The [signaling authentication, limits, and wire protocol](../signaling-server/README.md) are the same as for the standalone process, including optional `SIGNAL_USERNAME` and `SIGNAL_PASSWORD`. `HOST` does not apply to Unified.
 
 ## Device-local Replica storage
 

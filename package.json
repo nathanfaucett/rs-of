@@ -10,6 +10,7 @@
     "packages:prepare": "pnpm exec turbo run build --filter=./packages/*",
     "frontend:prepare": "pnpm packages:prepare && pnpm --filter @ofsdk/management --filter @ofsdk/password-manager --filter @ofsdk/logger --filter @ofsdk/pages run prepare",
     "coverage": "pnpm -r run coverage",
+    "check:docs": "pnpm --filter @ofsdk/tauri-plugin-fetch-api run build && node scripts/check-docs.mjs",
     "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",
     "format": "biome format .",

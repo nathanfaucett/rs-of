@@ -5,6 +5,7 @@ export type BrowserApplicationSdkOptions = {
   idpBaseUrl?: string;
   storageBaseUrl?: string;
   clientId?: string;
+  /** Defaults to the app's base URL, so two apps on one origin stay separate Applications. */
   applicationUri?: string;
   redirectUri: string;
   name: string;
@@ -34,6 +35,11 @@ function serviceBase(value: unknown): string {
   )
     throw new Error("Invalid service URL");
   return url.href.replace(/\/+$/, "");
+}
+
+/** The app's base URL. Its callback is directly below it. */
+function deployedBase(redirectUri: string): string {
+  return new URL(".", redirectUri.replace(/\/+$/, "")).href.replace(/\/+$/, "");
 }
 
 export async function discoverNodeServices(nodeOrigin: string) {
@@ -120,7 +126,7 @@ export async function createBrowserApplicationSdk({
       responseType: "code",
       requestTimeoutInSeconds: 10,
       registration: {
-        application: { uri: applicationUri ?? redirect.origin },
+        application: { uri: applicationUri ?? deployedBase(redirectUri) },
         ...fixed,
         clientName: name,
         scope: scopes,

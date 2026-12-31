@@ -200,7 +200,7 @@ mod tests {
             _table: &str,
             _row: &Uuid,
             _table_rows: &[(Uuid, Row)],
-            _table_fields: &[Row],
+            _table_fields: &[(Uuid, Row)],
         ) -> impl Future<Output = EngineResult<Vec<usize>>> {
             ready(Ok(Vec::new()))
         }

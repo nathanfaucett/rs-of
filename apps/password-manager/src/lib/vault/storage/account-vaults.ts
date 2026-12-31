@@ -1,6 +1,6 @@
+import type { LocalSettingsTransaction } from "@ofsdk/sdk";
+import { app } from "$lib/app";
 import { vaultDatabaseName } from "./vault-format";
-
-const prefix = "password-manager:owned-vault:";
 
 export type AccountVault = {
   subject: string;
@@ -8,14 +8,18 @@ export type AccountVault = {
   resourceId?: string;
 };
 
-export function accountVault(databaseName: string): AccountVault | undefined {
-  if (typeof localStorage === "undefined") return;
-  const value = localStorage.getItem(prefix + databaseName);
-  return value ? JSON.parse(value) : undefined;
+const settingKey = (databaseName: string) => `owned-vault:${databaseName}`;
+
+export function accountVault(databaseName: string): Promise<AccountVault | undefined> {
+  return app.local.get<AccountVault>(settingKey(databaseName));
 }
 
-export function bindAccountVault(databaseName: string, binding: AccountVault) {
-  const existing = accountVault(databaseName);
+async function claim(
+  settings: LocalSettingsTransaction,
+  databaseName: string,
+  binding: AccountVault
+) {
+  const existing = await settings.get<AccountVault>(settingKey(databaseName));
   if (
     existing &&
     (existing.subject !== binding.subject ||
@@ -24,31 +28,42 @@ export function bindAccountVault(databaseName: string, binding: AccountVault) {
   ) {
     throw new Error("This vault already belongs to another account or Resource.");
   }
-  localStorage.setItem(prefix + databaseName, JSON.stringify(binding));
+  await settings.set(settingKey(databaseName), binding);
 }
 
-export function restoreAccountVault(
+export function bindAccountVault(databaseName: string, binding: AccountVault): Promise<void> {
+  return app.local.update((settings) => claim(settings, databaseName, binding));
+}
+
+export async function restoreAccountVault(
   subject: string,
   remoteName: string,
   resourceId: string,
   localNames: Set<string>
-): string {
-  const existing = [...localNames].find((name) => {
-    const binding = accountVault(name);
-    return (
-      binding?.subject === subject &&
-      binding.remoteName === remoteName &&
-      (!binding.resourceId || binding.resourceId === resourceId)
-    );
+): Promise<string> {
+  const name = await app.local.update(async (settings) => {
+    let existing: string | undefined;
+    for (const local of localNames) {
+      const binding = await settings.get<AccountVault>(settingKey(local));
+      if (
+        binding?.subject === subject &&
+        binding.remoteName === remoteName &&
+        (!binding.resourceId || binding.resourceId === resourceId)
+      ) {
+        existing = local;
+        break;
+      }
+    }
+    // A different account or an unlinked local vault can already use the remote name.
+    const selected =
+      existing ?? (localNames.has(remoteName) ? vaultDatabaseName(resourceId) : remoteName);
+    await claim(settings, selected, { subject, remoteName, resourceId });
+    return selected;
   });
-  // A different account or an unlinked local vault can already use the remote name.
-  const name =
-    existing ?? (localNames.has(remoteName) ? vaultDatabaseName(resourceId) : remoteName);
-  bindAccountVault(name, { subject, remoteName, resourceId });
   localNames.add(name);
   return name;
 }
 
-export function forgetAccountVault(databaseName: string) {
-  if (typeof localStorage !== "undefined") localStorage.removeItem(prefix + databaseName);
+export async function forgetAccountVault(databaseName: string): Promise<void> {
+  await app.local.update((settings) => settings.delete(settingKey(databaseName)));
 }

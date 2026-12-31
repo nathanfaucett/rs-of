@@ -15,7 +15,7 @@ Cut over native Storage replication, Storage WebSocket SQL sync, `@ofsdk/storage
 - [x] Cut over `services/storage-server` (native Iroh database streams and `/storage/sync/ws`), `packages/storage-sync-client`, `packages/sql` (`directReplica`), and `packages/sdk` (`watchSqlSync`) to the new SQL sync framing and protocol, rejecting legacy peers explicitly and consuming only the public `ofdb-sql` `Database` and `Client` facades.
 - [x] Wire `Database::committed_invalidations` and retain per-peer `ChangeSubscription` / frontier checkpoints across sessions for **both** Initiator and Responder roles in native Storage replication, signed-in WebSocket sync (persisting replica/frontier bindings across browser reloads), and `directReplica` sessions. Map zero-change pending work to an empty selection so established idle rounds read 0 Automerge documents and transfer minimal control bytes.
 - [x] Suppress outbound sync wakeups on `RemoteSync` and `LocalMetadata` commits in both `StorageReplicationRuntime` and `watchSqlSync`, and return/store the post-publication remote watermark on browser uploads so neither local uploads nor incoming remote changes schedule a redundant bounce-back sync session.
-- [ ] Qualify end-to-end workflows with real-backend tests: two-Device native offline edit and convergence under exact Device Selection and revocation; Password Manager and Logger Chromium upload, cold restore, rolling migration upgrade, concurrent editing during sync, and split-envelope protection; and direct WebRTC browser peer sync without double full-DB transfers.
+- [ ] Qualify end-to-end workflows with real-backend tests: two-Device native offline edit and convergence under exact Device Selection and revocation; Password Manager and Logger Chromium upload, cold restore, schema upgrade on a private copy, concurrent editing during sync, and split-envelope protection; and direct WebRTC browser peer sync without double full-DB transfers.
 - [x] Update `db/design.md`, `services/storage-service/docs/sync-architecture.md`, `services/storage-server/REPLICATION.md`, `README.md`, and `openapi/storage.json` (plus generated Rust and TypeScript clients if HTTP/WS contracts changed) to reflect implemented behavior, with zero links to `.scratch` or `.tmp`.
 
 ## Scope and evidence
@@ -35,7 +35,7 @@ Not met, check 2:
 
 Not met, check 4:
 
-- No Chromium app test covers a rolling migration upgrade or split-envelope protection. Those are covered by `ofdb-sql` tests only.
+- No Chromium app test covers a schema upgrade or split-envelope protection. Those are covered by `ofdb-sql` tests only.
 - No test measures direct WebRTC transfer size.
 - The browser replica path holds at most 64 MiB per session. Convergence above 64 MiB is tested for native replication only.
 - Rows received over direct sync reach Storage on `attachment.sync()` (Password Manager) or the next local write or attach.
@@ -65,7 +65,7 @@ Limits:
 
 Check 4 stays open:
 
-- Rolling migration upgrade and split-envelope protection now have Chromium tests in `@ofsdk/sql`, not in the apps. The apps have no migrations.
+- Schema upgrade on a private copy and split-envelope protection now have Chromium tests in `@ofsdk/sql`, not in the apps. The apps have no migrations yet; SQL migrations tickets 02 and 03 add them.
 - WebRTC transfer is measured for 8,192,000 data bytes: 8,310,430 bytes on the first round, about 390 idle, about 44,700 for one edited row.
 - Password Manager `test:devices` fails 6 of 15, the same count as at base. Logger `test:sync` fails the File System test for many small files.
 - `storage_selection` and the `idp-service` feature build still fail, as at base.

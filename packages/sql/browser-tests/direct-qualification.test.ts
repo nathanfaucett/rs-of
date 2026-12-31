@@ -18,7 +18,12 @@ type Replica = Awaited<ReturnType<typeof window.sql.Database.open>>;
 declare global {
   interface Window {
     /** One direct replica round over in-memory frames. `initiator` pulls and publishes. */
-    directSync(initiator: Replica, responder: Replica, records: Records): Promise<void>;
+    directSync(
+      initiator: Replica,
+      responder: Replica,
+      records: Records,
+      migrate?: (remote: Replica) => Promise<unknown>
+    ): Promise<void>;
     run(database: Replica, sql: string): Promise<unknown[][]>;
   }
 }
@@ -34,7 +39,7 @@ async function installDirectSync(page: Page) {
         client.close();
       }
     };
-    window.directSync = async (initiator, responder, records) => {
+    window.directSync = async (initiator, responder, records, migrate = async () => {}) => {
       const abort = new AbortController();
       const pipes = [new TransformStream<Uint8Array>(), new TransformStream<Uint8Array>()] as const;
       const results = await Promise.allSettled(
@@ -61,6 +66,7 @@ async function installDirectSync(page: Page) {
               scope: "slot",
               peerKey: side === 0 ? "responder" : "initiator",
               records,
+              migrate,
               validate: async () => {},
             }
           );
@@ -72,7 +78,7 @@ async function installDirectSync(page: Page) {
   });
 }
 
-test("a replica behind by a migration upgrades from its direct peer", async ({ page }) => {
+test("an upgraded replica migrates a private copy of older peer history", async ({ page }) => {
   const outcome = await page.evaluate(async () => {
     const { Database } = window.sql;
     const records = [
@@ -91,40 +97,69 @@ test("a replica behind by a migration upgrades from its direct peer", async ({ p
     const second = {
       version: 2,
       description: "notes",
-      sql: "ALTER TABLE items ADD COLUMN note TEXT",
+      sql: "ALTER TABLE items ADD COLUMN note TEXT; UPDATE items SET note = 'backfilled'",
     };
-    const behind = await Database.open("rolling-behind");
-    const ahead = await Database.open("rolling-ahead");
+    const older = await Database.open("rolling-older");
+    const upgraded = await Database.open("rolling-upgraded");
     const migrate = async (database: Replica, plan: (typeof first)[]) => {
       const client = database.client();
       try {
-        await client.migrate(plan);
+        return (await client.migrate(plan)).appliedVersions;
       } finally {
         client.close();
       }
     };
     try {
-      await migrate(ahead, [first]);
-      await window.run(ahead, "INSERT INTO items VALUES ('shared', 'base')");
-      await window.directSync(behind, ahead, records);
-      await migrate(ahead, [first, second]);
-      await window.run(ahead, "UPDATE items SET note = 'upgraded' WHERE id = 'shared'");
-      await window.run(behind, "INSERT INTO items VALUES ('offline', 'kept')");
-      await window.directSync(behind, ahead, records);
-      // The upgraded ledger satisfies the newer application plan without reapplying it.
-      await migrate(behind, [first, second]);
+      await migrate(older, [first]);
+      await window.run(older, "INSERT INTO items VALUES ('shared', 'base')");
+      await window.directSync(upgraded, older, records);
+      await migrate(upgraded, [first, second]);
+      await window.run(older, "INSERT INTO items VALUES ('late', 'kept')");
+      const migrated: number[][] = [];
+      const peer = {
+        exchange: () =>
+          window.directSync(upgraded, older, records, async (remote) => {
+            migrated.push(await migrate(remote, [first, second]));
+          }),
+      };
+      // The peer's application still has the old schema, so it refuses the result.
+      const refused = await peer.exchange().then(
+        () => false,
+        () => true
+      );
+      const untouched = await window.run(older, "SELECT * FROM items ORDER BY id");
+      await migrate(older, [first, second]);
+      await peer.exchange();
+      const again = await migrate(upgraded, [first, second]);
       const query = "SELECT id, body, note FROM items ORDER BY id";
-      return { behind: await window.run(behind, query), ahead: await window.run(ahead, query) };
+      return {
+        migrated,
+        refused,
+        untouched,
+        again,
+        upgraded: await window.run(upgraded, query),
+        older: await window.run(older, query),
+      };
     } finally {
-      behind.close();
-      ahead.close();
+      older.close();
+      upgraded.close();
     }
   });
   const rows = [
-    ["offline", "kept", undefined],
-    ["shared", "base", "upgraded"],
+    ["late", "kept", "backfilled"],
+    ["shared", "base", "backfilled"],
   ];
-  expect(outcome).toEqual({ behind: rows, ahead: rows });
+  expect(outcome).toEqual({
+    migrated: [[2], []],
+    refused: true,
+    untouched: [
+      ["late", "kept"],
+      ["shared", "base"],
+    ],
+    again: [],
+    upgraded: rows,
+    older: rows,
+  });
 });
 
 test("direct sync never publishes a split encrypted envelope", async ({ page }) => {

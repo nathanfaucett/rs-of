@@ -1,5 +1,19 @@
 # Browser byte persistence
 
+Browser byte storage. See [db/sql-engine-indexeddb](../sql-engine-indexeddb/README.md) for the integration.
+
+## First check
+
+Use the repository Rust toolchain with the wasm32-unknown-unknown target. Install the pnpm workspace dependencies. Run from the repository root.
+
+```sh
+pnpm --filter @ofsdk/sql build:wasm
+```
+
+The build writes browser bindings to the consumer package. Run the consumer in a browser to check runtime behavior.
+
+## Reference
+
 `ofdb-btree-indexeddb` provides local, single-threaded `wasm32-unknown-unknown`
 IndexedDB storage in Window and Dedicated Worker contexts. It does not require a
 Tokio runtime, shared Wasm memory or cross-origin isolation. Native targets compile

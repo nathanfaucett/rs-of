@@ -13,7 +13,7 @@ cargo test -p idp-unified --test system_create create::root_is_private -- --exac
 Run the local unified-server composition tests:
 
 ```sh
-cargo test -p unified-server --test composition
+cargo test --locked -p unified-server --features test-fixtures --test composition
 ```
 
 The composition source starts the actual binary with fresh state. It covers local health/discovery, sign-in and PKCE flows, seeded Users, Resource use, restart, and HTTP/TLS variants. A passing run qualifies only that local composition path, not independent deployment or the target shared-Device model.

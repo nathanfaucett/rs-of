@@ -3,19 +3,20 @@ import {
   type ApplicationSyncStatus,
   checkNodeHealth,
   createBrowserApplicationSdk,
-  createRoomPhrase,
-  type DirectSyncScope,
-  type DirectSyncSession,
-  deriveRoomId,
-  getBrowserPeerStore,
+  type DeviceSync,
+  type DeviceSyncStatus,
+  defaultSignalingUrl,
   NodeSetupRequiredError,
-  type PeerConnection,
+  type PeerRoom,
+  parseStunServers,
   type ScopedStorage,
-  startDirectSyncSession,
+  type SyncedStores,
 } from "@ofsdk/sdk";
 import { DatabaseOperationError } from "@ofsdk/storage-client";
+import { deviceChannelStatus, unifiedSignalingUrl } from "@ofsdk/ui";
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
+import { app } from "$lib/app";
 import {
   claimedInvites,
   claimMemberGrant,
@@ -43,13 +44,7 @@ import {
   nodeOrigin as resolveNodeOrigin,
   saveNodeOrigin,
 } from "$lib/auth/node-origin";
-import {
-  claimVaultSyncMode,
-  readVaultSyncMode,
-  releaseVaultSyncMode,
-  roomDatabase,
-  type VaultSyncMode,
-} from "$lib/devices/vault-binding";
+import { requirePristineVault, roomDatabase, roomVault } from "$lib/devices/room-vault";
 import { listenToWorker, sendRequest } from "$lib/extension/client";
 import { isExtension } from "$lib/shared/runtime";
 import { notifications } from "$lib/shared/state/notifications.svelte";
@@ -78,8 +73,7 @@ import { openSyncDatabase } from "./sync-databases";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
 type Database = Awaited<ReturnType<typeof openVaultDatabase>>;
-type PeerStore = Awaited<ReturnType<typeof getBrowserPeerStore>>;
-type Status = "idle" | "connecting" | "syncing" | "synced" | "error" | "signaling";
+type Status = "idle" | "connecting" | "syncing" | "synced" | "error";
 type Connection = {
   generation: number;
   databaseName: string;
@@ -89,12 +83,6 @@ type Connection = {
   attachment?: Attachment;
   attaching?: Promise<void>;
 };
-type Direct = {
-  session: DirectSyncSession;
-  store: PeerStore;
-  scope: DirectSyncScope;
-  url: string;
-};
 /** The vault these member views belong to. The unlock state is not part of the scope. */
 type MemberScope = {
   vaultId: string;
@@ -102,11 +90,7 @@ type MemberScope = {
   entries: MemberView[];
 };
 
-let direct = $state.raw<Direct | undefined>(undefined);
-let deviceStartup: Promise<PeerStore> | undefined;
-let mode = $state.raw<VaultSyncMode | undefined>(undefined);
-let directStatus = $state<Status>("idle");
-let owner: "idle" | "syncing" | "synced" | "error" = "idle";
+let deviceStatus = $state.raw<DeviceSyncStatus | undefined>(undefined);
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
 const connections = new Map<string, Connection>();
@@ -272,7 +256,7 @@ async function ownedVaultResources(
     // A joined Node serves selected SQL Replicas by known creation key, not their catalog.
     const keys = new Set([identityName, PRIMARY_VAULT_DATABASE_NAME]);
     for (const name of localNames) {
-      const binding = accountVault(name);
+      const binding = await accountVault(name);
       if (binding?.subject === scope) keys.add(binding.remoteName);
     }
     const results = await Promise.all(
@@ -311,7 +295,7 @@ function restoreAccountVaults() {
     const vaults = owned.filter((resource) => resource.name && isVaultDatabaseName(resource.name));
     if (remoteIdentity || cachedIdentity) {
       for (const { id, name: remoteName } of vaults) {
-        if (remoteName) restoreAccountVault(scope, remoteName, id, localNames);
+        if (remoteName) await restoreAccountVault(scope, remoteName, id, localNames);
       }
     }
     catalogLoaded = true;
@@ -417,7 +401,7 @@ async function trackDatabases(restoredNames?: string[]) {
   const names = restoredNames ?? (await localVaultDatabaseNames());
   const targets = new Map<string, string | undefined>();
   for (const name of names) {
-    const binding = accountVault(name);
+    const binding = await accountVault(name);
     if (binding?.subject === scope) targets.set(name, binding.resourceId);
     if (!binding) {
       const shared = await readSharedVaultBinding(name);
@@ -461,137 +445,84 @@ async function refreshVaultSync() {
   }
 }
 
-/** One peer store per origin, shared by this coordinator and the Settings UI. */
-function deviceRuntime() {
-  deviceStartup ??= getBrowserPeerStore()
-    .then((store) => {
-      store.watchSettings(() => void syncDirectSettings());
-      return store;
-    })
-    .catch((cause: unknown) => {
-      deviceStartup = undefined;
-      throw cause;
-    });
-  return deviceStartup;
+async function selectedRoomDatabase(bound: string | undefined) {
+  const open = vaultStateModule.vaultData?.vault.databaseName;
+  const vaults =
+    bound || open || isExtension ? [] : (await listVaults()).filter(vaultStateModule.canOpenVault);
+  const name = roomDatabase(bound, open, vaults, isExtension);
+  if (!name) throw new Error("Unlock the vault you want to pair first.");
+  return name;
 }
 
-async function loadSyncMode() {
-  mode = await readVaultSyncMode();
-  if (mode?.kind === "direct") await deviceRuntime();
-  await syncDirectSettings();
-  return mode;
+/** Whether the local identity opens this vault, so its devices may share that identity. */
+async function usesLocalIdentity(databaseName: string): Promise<boolean> {
+  return (
+    !authenticated &&
+    !workerAuthenticated &&
+    !(await accountVault(databaseName)) &&
+    !(await readSharedVaultBinding(databaseName))
+  );
 }
 
-/** Runs the SDK session only for the Room this vault database is bound to. */
-async function syncDirectSettings() {
-  const bound = mode?.kind === "direct" ? mode : undefined;
-  if (!bound) {
-    stopDirect();
-    return;
-  }
-  const store = await deviceRuntime();
-  const { roomId, signalingUrl } = store.settings;
-  if (roomId !== bound.roomId || !signalingUrl) {
-    stopDirect();
-    return;
-  }
-  if (direct?.session && direct.scope.store === roomId && direct.url === signalingUrl) return;
-  stopDirect();
-  const scope: DirectSyncScope = {
-    protocol: "of/password-manager/vault",
-    kind: "sql",
-    store: roomId,
-    version: 2,
+async function openRoom(room: PeerRoom): Promise<SyncedStores> {
+  const bound = roomVault(room);
+  if (!bound) return {};
+  const { databaseName, offerLocalIdentity } = bound;
+  const options = await openSyncDatabase(databaseName);
+  return {
+    sql: [
+      {
+        ...options,
+        greeting: {
+          async offer() {
+            if (!offerLocalIdentity || !(await usesLocalIdentity(databaseName))) return null;
+            const identity = await readUserIdentity(LOCAL_IDENTITY_SUBJECT);
+            return identity ? { ...identity.record } : null;
+          },
+          async receive(value) {
+            const received = value as UserIdentityRecord | null;
+            if (
+              received?.subject !== LOCAL_IDENTITY_SUBJECT ||
+              offerLocalIdentity ||
+              !(await usesLocalIdentity(databaseName)) ||
+              (await readUserIdentity(LOCAL_IDENTITY_SUBJECT))
+            )
+              return;
+            await writeUserIdentity(received);
+          },
+        },
+        onSync: () => void vaultStateModule.refreshVaultSelector().catch(() => {}),
+      },
+    ],
+    close: () => options.database.close(),
   };
-  const session = startDirectSyncSession({
-    signalingUrl,
-    roomId,
-    identity: store.identity,
-    approvals: store.approvals,
-    scope,
-    onTransport: (transport, peer) => syncDirectVault(transport, peer, scope, bound),
-    onStatus: () => publishDirectStatus(),
-  });
-  direct = { session, store, scope, url: signalingUrl };
-  publishDirectStatus();
 }
 
-function stopDirect() {
-  direct?.session.stop();
-  direct = undefined;
-  owner = "idle";
-  publishDirectStatus();
-}
-
-/** Reports the last exchange outcome; the session keeps one attempt per approved Peer. */
-function publishDirectStatus() {
-  const current = direct;
-  directStatus = !current
-    ? "idle"
-    : current.session.status.signaling === "unreachable"
-      ? "signaling"
-      : current.session.status.state === "joining"
-        ? "connecting"
-        : owner;
-}
-
-/** Hands one admitted transport to the validated SQL replica workflow. */
-async function syncDirectVault(
-  transport: PeerConnection,
-  peer: string,
-  scope: DirectSyncScope,
-  bound: VaultSyncMode
-) {
-  const { databaseName } = bound;
-  owner = "syncing";
-  publishDirectStatus();
-  let database: Database | undefined;
-  try {
-    const owned = !!accountVault(databaseName);
-    const localOnly =
-      !owned &&
-      !authenticated &&
-      !workerAuthenticated &&
-      !(await readSharedVaultBinding(databaseName));
-    const identity = localOnly ? await readUserIdentity(LOCAL_IDENTITY_SUBJECT) : undefined;
-    const offer = localOnly && bound.offerLocalIdentity ? identity?.record : undefined;
-    await transport.send(new TextEncoder().encode(JSON.stringify(offer ?? null)));
-    const frame = await transport.receive();
-    transport.closed.throwIfAborted();
-    if (frame.byteLength > 4096) throw new Error("Invalid Room identity frame.");
-    const received = JSON.parse(
-      new TextDecoder("utf-8", { fatal: true }).decode(frame)
-    ) as UserIdentityRecord | null;
-    if (
-      localOnly &&
-      !bound.offerLocalIdentity &&
-      !identity &&
-      !authenticated &&
-      !workerAuthenticated &&
-      received?.subject === LOCAL_IDENTITY_SUBJECT
-    ) {
-      await writeUserIdentity(received);
+/** Syncs one vault with approved devices. Storage sync stays active next to it. */
+const deviceSync: DeviceSync = app.syncDevices({
+  signalingUrl: () =>
+    unifiedSignalingUrl(loadNodeOrigin() ?? env["PUBLIC_UNIFIED_ORIGIN"]) ||
+    env["PUBLIC_SIGNALING_URL"] ||
+    defaultSignalingUrl,
+  stunServers: parseStunServers(env["PUBLIC_STUN_SERVERS"]),
+  open: openRoom,
+  async bind({ created, current, details }) {
+    const databaseName = await selectedRoomDatabase(roomVault(current)?.databaseName);
+    if (details !== databaseName) {
+      throw new Error(
+        "The selected vault changed. Reload Settings and check the vault before pairing."
+      );
     }
-    const options = await openSyncDatabase(databaseName);
-    database = options.database;
-    transport.closed.throwIfAborted();
-    const { protocol, version, store } = scope;
-    await database.syncDirectReplica(transport, {
-      scope: `${protocol}/v${version}/${store}`,
-      peerKey: peer,
-      records: options.records,
-      validate: options.validate,
-    });
-    owner = "synced";
-  } catch {
-    owner = "error";
-  } finally {
-    transport.close();
-    database?.close();
-  }
-  publishDirectStatus();
-  if (owner === "synced") void vaultStateModule.refreshVaultSelector().catch(() => {});
-}
+    (await openVaultDatabase(databaseName)).close();
+    await requirePristineVault(databaseName);
+    if (isExtension) await sendRequest({ type: "sync:wake" });
+    const offerLocalIdentity = created && (await usesLocalIdentity(databaseName));
+    return { databaseName, ...(offerLocalIdentity ? { offerLocalIdentity } : {}) };
+  },
+});
+deviceSync.watch((next) => {
+  deviceStatus = next;
+});
 
 const MAX_SUBJECT_LENGTH = 255;
 const WAKEUP_EVENTS = ["online", "focus", "pageshow"];
@@ -754,8 +685,8 @@ function refreshMembers() {
   return memberRefresh;
 }
 
-function ownedMemberResource(storage: ScopedStorage, databaseName: string) {
-  const binding = accountVault(databaseName);
+async function ownedMemberResource(storage: ScopedStorage, databaseName: string) {
+  const binding = await accountVault(databaseName);
   if (!binding || binding.subject !== accountScope)
     throw new Error("Link the vault to this account first.");
   return binding.resourceId ?? memberResourceId(storage, binding.remoteName);
@@ -765,9 +696,10 @@ async function readAndWrapMembers() {
   if (!authenticated) return;
   const unlocked = vaultStateModule.vaultData;
   const scope = currentScope();
-  if (!scope || sharedBindings.has(scope.databaseName) || !accountVault(scope.databaseName)) return;
+  if (!scope || sharedBindings.has(scope.databaseName)) return;
   const vault = unlocked?.vault;
   try {
+    if (!(await accountVault(scope.databaseName))) return;
     const storage = await memberStorage();
     const resourceId = await ownedMemberResource(storage, scope.databaseName);
     const grants: MemberGrant[] = await listMemberGrants(storage, resourceId);
@@ -856,6 +788,8 @@ async function revokeMember(memberSubject: string) {
     const storage = await memberStorage();
     const resourceId = await ownedMemberResource(storage, scope.databaseName);
     await revokeMemberGrant(storage, resourceId, memberSubject);
+    // A refresh that listed the grant before this change would write it back.
+    while (memberRefresh !== undefined) await memberRefresh;
     writeMembers(scope, markRevoked(scope.entries, memberSubject));
     memberError = null;
   } catch (cause) {
@@ -884,10 +818,8 @@ function restore() {
         });
       }
       await refreshVaultSync();
-      await loadSyncMode();
       return;
     }
-    await loadSyncMode();
     await trackDatabases();
     const sdk = await getSdk();
     try {
@@ -949,8 +881,13 @@ export const application = {
   get setupUrl() {
     return setupUrl;
   },
-  get syncMode() {
-    return mode;
+  deviceSync,
+  get deviceStatus() {
+    return deviceChannelStatus(deviceStatus);
+  },
+  /** The vault database that this profile syncs with approved devices. */
+  get roomDatabase() {
+    return roomVault(deviceStatus?.room)?.databaseName;
   },
   get accountRestore() {
     return accountRestore;
@@ -997,12 +934,6 @@ export const application = {
   get inviteError() {
     return inviteError;
   },
-  get directStatus() {
-    return directStatus;
-  },
-  get directSession() {
-    return direct?.session;
-  },
   get nodeOrigin() {
     return resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]);
   },
@@ -1017,6 +948,7 @@ export const application = {
     startup = undefined;
     error = null;
     setupUrl = null;
+    deviceSync.refresh();
   },
   resetNodeOrigin() {
     if (authenticated || workerAuthenticated)
@@ -1026,10 +958,8 @@ export const application = {
     startup = undefined;
     error = null;
     setupUrl = null;
+    deviceSync.refresh();
   },
-  allowDirect,
-  startNewChain,
-  resetSyncChain,
   inviteMember,
   revokeMember,
   refreshMembers,
@@ -1054,7 +984,6 @@ export const application = {
     error = null;
     setupUrl = null;
     try {
-      await loadSyncMode();
       await (await getSdk()).signin();
     } catch (cause) {
       showAuthError(cause, "Could not start sign-in.");
@@ -1062,7 +991,6 @@ export const application = {
   },
   async handleSigninCallback(url: URL) {
     if (isExtension) throw new Error("Use the extension sign-in callback.");
-    await loadSyncMode();
     await (await getSdk()).handleSigninCallback(url);
     startup = Promise.resolve();
   },
@@ -1125,65 +1053,3 @@ function aggregate(values: Record<string, string>): Status {
           ? "synced"
           : "idle";
 }
-
-async function startNewChain(): Promise<string> {
-  const databaseName = await selectedRoomDatabase();
-  const store = await deviceRuntime();
-  await releaseVaultSyncMode();
-  const phrase = createRoomPhrase();
-  const roomId = await deriveRoomId(phrase);
-  await store.saveSettings({ ...store.settings, roomId });
-  await bindRoom(roomId, databaseName, true);
-  return phrase;
-}
-
-async function selectedRoomDatabase() {
-  const bound = mode?.databaseName;
-  const open = vaultStateModule.vaultData?.vault.databaseName;
-  const vaults =
-    bound || open || isExtension ? [] : (await listVaults()).filter(vaultStateModule.canOpenVault);
-  const name = roomDatabase(bound, open, vaults, isExtension);
-  if (!name) throw new Error("Unlock the vault you want to pair first.");
-  return name;
-}
-
-/** Drops the Room binding and the stored Room, so this browser can create or join one again. */
-async function resetSyncChain(): Promise<void> {
-  await releaseVaultSyncMode();
-  const store = await deviceRuntime();
-  await store.saveSettings({ ...store.settings, roomId: "" });
-  await loadSyncMode();
-  if (isExtension) await refreshVaultSync();
-}
-
-async function allowDirect(roomId: string, createdHere?: true, expectedDatabase?: string) {
-  const database = await selectedRoomDatabase();
-  if (expectedDatabase && expectedDatabase !== database) {
-    throw new Error(
-      "The selected vault changed. Reload Settings and check the vault before pairing."
-    );
-  }
-  await bindRoom(roomId, database, createdHere);
-}
-
-async function bindRoom(roomId: string, databaseName: string, createdHere?: true) {
-  const shared = await readSharedVaultBinding(databaseName);
-  const offerLocalIdentity =
-    createdHere && !authenticated && !workerAuthenticated && !shared && !accountVault(databaseName);
-  await deviceRuntime();
-  const database = await openVaultDatabase(databaseName);
-  database.close();
-  mode = await claimVaultSyncMode({
-    kind: "direct",
-    roomId,
-    databaseName,
-    ...(offerLocalIdentity ? { offerLocalIdentity: true } : {}),
-  });
-  if (isExtension) await sendRequest({ type: "sync:wake" });
-  await syncDirectSettings();
-}
-
-/**
- * Requests a sync now instead of waiting for a wakeup or a presence hint. A joined session
- * already keeps one attempt per approved Peer, so only a session without a Room restarts.
- */

@@ -6,6 +6,7 @@
  * and origin-local delivery state prevents duplicate delivery in one browser.
  */
 
+import { app } from "$lib/app";
 import { nextOccurrence, wallClockOf } from "$lib/domain";
 import { loggerState } from "$lib/state/logger.svelte";
 import {
@@ -15,8 +16,8 @@ import {
   requestPermission,
 } from "./notifications";
 
-const deliveredKey = "logger:reminder-delivered";
-const enabledKey = "logger:reminders-enabled";
+const deliveredKey = app.name("reminder-delivered");
+const enabledKey = app.name("reminders-enabled");
 const maxTimerDelay = 2_147_483_647; // setTimeout cap (~24.8 days)
 const deliveredCap = 500;
 

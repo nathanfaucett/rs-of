@@ -118,7 +118,7 @@ async function confirmDelete() {
     {/snippet}
   </PageHeader>
 
-  {#if !application.isAuthenticated && application.workspaceAccount && !application.syncMode}
+  {#if !application.isAuthenticated && application.workspaceAccount && !application.usesDevices}
     <p class="text-xs text-muted-foreground">
       Showing local data for <span class="font-medium text-foreground">{application.workspaceAccount.label}</span>. Manage accounts in <a class="underline underline-offset-4 hover:text-foreground" href={resolve("/settings")}>Settings</a>.
     </p>

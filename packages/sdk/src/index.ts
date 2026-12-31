@@ -26,6 +26,23 @@ export {
   ResourceKind,
   ResourceMemberRole,
 } from "@ofsdk/storage-client";
+export { createOfflineApp, OfflineApp } from "./app.js";
+export {
+  type AcceptOptions,
+  type BindRequest,
+  DeviceSync,
+  type DeviceSyncOptions,
+  type DeviceSyncStatus,
+  defaultSignalingUrl,
+  defaultStunServers,
+  type PairingOptions,
+  parseStunServers,
+  type RoomOptions,
+  type StoreSyncStatus,
+  type SyncedFileSystem,
+  type SyncedSqlDatabase,
+  type SyncedStores,
+} from "./device-sync.js";
 export {
   type FileSystemPeer,
   type FileSystemPeerOptions,
@@ -34,6 +51,7 @@ export {
   fileSystemPeer,
   watchFileSystemSync,
 } from "./fs-sync.js";
+export type { LocalSettings, LocalSettingsTransaction } from "./local-settings.js";
 export { PeerApprovals } from "./peer-approvals.js";
 export type { PeerIdentity } from "./peer-identity.js";
 export { hex } from "./peer-identity.js";
@@ -45,22 +63,7 @@ export {
   pairingQueryKey,
   parsePairingQuery,
 } from "./peer-pairing.js";
-export {
-  type ApprovedPeer,
-  type PeerPresenceOptions,
-  watchApprovedPeers,
-  watchPeerPresence,
-} from "./peer-presence.js";
-export {
-  createRoomPhrase,
-  deriveRoomId,
-  normalizeRoomPhrase,
-} from "./peer-room-id.js";
-export {
-  BrowserPeerStore,
-  getBrowserPeerStore,
-  type PeerStoreSettings,
-} from "./peer-store.js";
+export type { AppJson, PeerRoom } from "./peer-store.js";
 export type { AttachFileSystemOptions } from "./storage-fs-sync.js";
 export type { SqlNamedSyncStatus };
 export type ApplicationSyncStatus = SqlNamedSyncStatus & Readonly<{ databaseName: string }>;
@@ -72,6 +75,8 @@ export type AttachSqlDatabaseOptions = {
   /** Storage creation key and label; defaults to `database.storageName`. */
   creationKey?: string;
   records?: readonly HistoryRecord[];
+  /** Runs the application's migrations on a private copy of older remote history. */
+  migrate?: (remote: Database) => Promise<unknown>;
   validate?: (stage: Database) => Promise<unknown>;
 };
 
@@ -351,6 +356,7 @@ export class ApplicationSdk {
     resourceId,
     creationKey,
     records = [],
+    migrate,
     validate = async () => {},
   }: AttachSqlDatabaseOptions): {
     detach(): Promise<void>;
@@ -433,6 +439,7 @@ export class ApplicationSdk {
           ]),
           login: JSON.stringify([identity.clientId, loginState]),
           records,
+          ...(migrate && { migrate }),
           validate,
           signal,
           onStatus: report,
@@ -610,6 +617,7 @@ export {
 } from "./browser.js";
 export { checkNodeHealth } from "./node-health.js";
 export {
+  type DirectSyncChannel,
   type DirectSyncPeerStatus,
   type DirectSyncScope,
   type DirectSyncSession,
@@ -622,4 +630,5 @@ export {
   openPeerTransport,
   type PeerConnection,
   type PeerTransportOptions,
+  PeerUnreachableError,
 } from "./peer-transport.js";

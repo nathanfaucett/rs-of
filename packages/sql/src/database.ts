@@ -13,6 +13,7 @@ import {
 import { SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
 import { matchesSchema } from "./schema.js";
+import { deleteDatabase, listDatabases } from "./stored-databases.js";
 import type { SyncRole, SyncTransport } from "./sync.js";
 import type { Transaction } from "./transaction.js";
 import type { WasmSqlDatabase } from "./wasm.js";
@@ -70,6 +71,24 @@ export class Database {
   static async inMemory(): Promise<Database> {
     const { SqlDatabase: WasmSqlDatabase } = await loadWasm();
     return new Database(WasmSqlDatabase.in_memory());
+  }
+
+  /** Names of the databases stored on this origin, including those of other apps. */
+  static list(): Promise<string[]> {
+    return listDatabases();
+  }
+
+  /**
+   * Delete a stored database and its synchronization state. Close its handles in every tab
+   * first, because they stop working. Rejects while the outcome of a publication is unknown.
+   */
+  static async delete(name: string): Promise<void> {
+    assertDatabaseName(name);
+    try {
+      await deleteDatabase(name);
+    } catch (error) {
+      throw wrapError(error, SqlError);
+    }
   }
 
   /** The local storage name, or undefined for a disposable database. */
@@ -238,7 +257,7 @@ export class Database {
             tuple,
             historyPolicy(options.records),
             active,
-            Database.validateHistoryStage((stage) => options.validate(stage))
+            Database.withStage((stage) => options.validate(stage))
           )
         ),
       resolve: (tuple, active) =>
@@ -254,6 +273,7 @@ export class Database {
       login,
       established,
       records,
+      migrate = async () => {},
       validate,
       directPeer = false,
     }: {
@@ -263,6 +283,11 @@ export class Database {
       /** The peer is not Storage, so received rows count as local commits to upload. */
       directPeer?: boolean;
       records: readonly HistoryRecord[];
+      /**
+       * Upgrades a private copy of the peer's history when its schema differs. Run the
+       * application's migrations on it. The exchange publishes the result to the peer.
+       */
+      migrate?(remote: Database): Promise<unknown>;
       validate(stage: Database): Promise<unknown>;
     }
   ): Promise<string | undefined> {
@@ -274,7 +299,8 @@ export class Database {
         established,
         historyPolicy(records),
         directPeer,
-        Database.validateHistoryStage(validate)
+        Database.withStage(migrate),
+        Database.withStage(validate)
       )
     );
   }
@@ -364,11 +390,11 @@ export class Database {
     );
   }
 
-  private static validateHistoryStage(validate: (stage: Database) => Promise<unknown>) {
+  private static withStage(callback: (stage: Database) => Promise<unknown>) {
     return async (handle: WasmSqlDatabase) => {
       const stage = new Database(handle);
       try {
-        await validate(stage);
+        await callback(stage);
       } finally {
         stage.close();
       }

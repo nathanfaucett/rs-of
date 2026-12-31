@@ -13,7 +13,9 @@ Do not present target architecture as current behavior. Generated OpenAPI and cu
 
 ## Compatibility
 
-This project is unreleased. Break APIs freely. Do not add migrations, versioning, compatibility shims, legacy paths, or dual implementations. Delete and rewrite instead of preserving old behavior.
+This project is unreleased. Break APIs freely. Do not add compatibility shims, legacy paths, or dual implementations. Delete and rewrite instead of preserving old behavior.
+
+Libraries can support migrations and schema versions as features. In our apps and services, edit the existing migration or schema file in place instead of adding a new version. Resetting local development data is expected.
 
 ## Agent skills
 

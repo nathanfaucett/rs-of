@@ -38,7 +38,7 @@ The workflow builds the Pages index with the Pages base path, builds the managem
 
 ## Password Manager apps
 
-`password-manager-apps.yml` builds the Linux x86_64 packages and the Android APK. The Pages workflow publishes them on `main`. Pull requests build the same files as workflow artifacts. The apps use the Pages origin as their Application URI, the same as the published web app.
+`password-manager-apps.yml` builds the Linux x86_64 packages and the Android APK. The Pages workflow publishes them on `main`. Pull requests build the same files as workflow artifacts. The apps use the URL of the published web app as their Application URI, the same as that web app.
 
 Android accepts an update only if it has the same signing key as the installed app. Set these repository secrets to sign published APKs with a stable key:
 

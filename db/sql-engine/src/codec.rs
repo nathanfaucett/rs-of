@@ -11,7 +11,7 @@ use value::Row;
 use crate::{EngineResult, ReadTransaction, WriteTransaction};
 
 /// Complete live raw table/field catalogs from the same transaction operation as the scan.
-pub type RowCatalog<'a> = (&'a [(Uuid, Row)], &'a [Row]);
+pub type RowCatalog<'a> = (&'a [(Uuid, Row)], &'a [(Uuid, Row)]);
 
 pub trait RowCodec: MaybeSend + MaybeSync {
     fn ensure_table<T: WriteTransaction>(
@@ -102,7 +102,7 @@ pub trait RowCodec: MaybeSend + MaybeSync {
         table: &str,
         row: &Uuid,
         table_rows: &[(Uuid, Row)],
-        table_fields: &[Row],
+        table_fields: &[(Uuid, Row)],
     ) -> impl Future<Output = EngineResult<Vec<usize>>> + MaybeSend;
     fn conflict_values<T: ReadTransaction>(
         &self,

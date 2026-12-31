@@ -128,7 +128,7 @@ function sqlRows(result: { columns: string[]; rows: unknown[][] }): SqlRow[] {
 }
 
 async function readRemote(client: StorageClient): Promise<RemoteSnapshot | undefined> {
-  const resource = await client.findSqlDatabaseByCreationKey("logger");
+  const resource = await client.findSqlDatabaseByCreationKey("logger.records");
   if (!resource) return undefined;
   const result = await client.executeSql(
     resource.id,
@@ -590,7 +590,9 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
 
     const resources = await client.listDatabases();
     expect(
-      resources.filter((resource) => resource.name === "logger").map((resource) => resource.id)
+      resources
+        .filter((resource) => resource.name === "logger.records")
+        .map((resource) => resource.id)
     ).toEqual([firstUpload.resourceId]);
 
     const profileA = await createSignedInProfile(
@@ -729,7 +731,7 @@ async function expectStoredPhotos(
               bearerToken: () => identity.subjectToken as string,
             });
             const files = (await client.listFileSystems()).find(
-              ({ name }) => name === "logger-attachments"
+              ({ name }) => name === "logger.images"
             );
             if (!files) return false;
             const socket = await client.openSocket(files.id, AbortSignal.timeout(5_000));
@@ -1859,25 +1861,9 @@ test("Logger synchronizes number units and choice history with independent offli
 test("a Room claim and restart leave signed-in Storage exchange stopped", async ({ page }) => {
   await createDiaryLogAndEntry(page, `before-room-${randomUUID()}`);
   await signInFromLogger(page, adminName, adminPassword);
-  await page.getByText("Advanced connection settings", { exact: true }).click();
-  await page.getByRole("button", { name: "Save signaling URL" }).click();
-  await expect(page.getByText("Signaling URL saved")).toBeVisible();
-  // Leave a selected Room unbound so the final click only claims it, without saving settings first.
-  await page.evaluate(() => {
-    const put = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function (value, key) {
-      const request = put.call(this, value, key);
-      if (key === "loggerSyncMode") {
-        IDBObjectStore.prototype.put = put;
-        this.transaction.abort();
-      }
-      return request;
-    };
-  });
   await page.getByText("Use a sync code instead", { exact: true }).click();
-  await page.getByRole("button", { name: "Create a new room" }).click();
-  const allow = page.getByRole("button", { name: "Allow direct sync" });
-  await expect(allow).toBeEnabled();
+  const create = page.getByRole("button", { name: "Create a new room" });
+  await expect(create).toBeEnabled();
 
   const other = await page.context().newPage();
   try {
@@ -1904,7 +1890,7 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
         timeout: 60_000,
       })
       .toBe(true);
-    await allow.click();
+    await create.click();
     await expect(page.getByText("Device sync is on.")).toBeVisible();
     await expect(other.getByText("Device sync is on.")).toBeVisible();
     await expect.poll(() => sessions.every(({ closed }) => closed)).toBe(true);
@@ -1992,9 +1978,7 @@ async function expectStoredPhotoAbsent(
         clientId: identity.clientId as string,
         bearerToken: () => identity.subjectToken as string,
       });
-      const files = (await client.listFileSystems()).find(
-        ({ name }) => name === "logger-attachments"
-      );
+      const files = (await client.listFileSystems()).find(({ name }) => name === "logger.images");
       if (!files) return { missingFileSystem: true as const };
       const socket = await client.openSocket(files.id, AbortSignal.timeout(5_000));
       try {
@@ -2010,7 +1994,7 @@ async function expectStoredPhotoAbsent(
       path,
     }
   );
-  expect(response, "Expected logger-attachments File System to exist").not.toEqual({
+  expect(response, "Expected logger.images File System to exist").not.toEqual({
     missingFileSystem: true,
   });
   expect(response).toMatchObject({ type: "error" });

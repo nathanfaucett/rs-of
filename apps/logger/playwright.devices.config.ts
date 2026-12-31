@@ -16,6 +16,13 @@ export default defineConfig({
       env: { HOST: "127.0.0.1", PORT: DEVICES_SIGNAL_PORT },
       port: Number(DEVICES_SIGNAL_PORT),
     },
-    { command: `vite preview --host 127.0.0.1 --port ${DEVICES_WEB_PORT} --strictPort`, url },
+    {
+      command: `vite preview --host 127.0.0.1 --port ${DEVICES_WEB_PORT} --strictPort`,
+      env: {
+        PUBLIC_SIGNALING_URL: `ws://127.0.0.1:${DEVICES_SIGNAL_PORT}`,
+        PUBLIC_STUN_SERVERS: "none",
+      },
+      url,
+    },
   ],
 });

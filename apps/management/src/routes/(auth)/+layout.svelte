@@ -90,7 +90,7 @@
 
 <Sidebar
     label="Management"
-    collapsedKey="management:sidebar-collapsed"
+    collapsedKey="management.sidebar-collapsed"
     breakpoint="md"
     mainClass="@container/management wrap-anywhere py-5 focus-visible:-outline-offset-2 sm:py-8"
     {brand}

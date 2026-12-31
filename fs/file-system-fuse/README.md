@@ -1,5 +1,19 @@
 # `file-system-fuse`
 
+Linux mount adapter for Full Residency. See [services/storage-server](../../services/storage-server/README.md) for the integration.
+
+## First check
+
+Use the repository Rust toolchain. Use Linux. Real mounts also require /dev/fuse and mount permission. Run from the repository root.
+
+```sh
+cargo test --locked -p file-system-fuse --test validation
+```
+
+The tests check mount admission without a real mount.
+
+## Reference
+
 Linux FUSE adapter for an already opened `file-system::FileSystem`. The caller owns Catalog and Resource opening, authorization, synchronization, operation policy, and Residency. The adapter never opens transport or changes Residency.
 
 ## Current support

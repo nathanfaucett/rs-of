@@ -128,7 +128,7 @@ impl RowCodec for CountingCodec {
         table: &str,
         row: &Uuid,
         table_rows: &[(Uuid, Row)],
-        table_fields: &[Row],
+        table_fields: &[(Uuid, Row)],
     ) -> EngineResult<Vec<usize>> {
         self.reads.conflicts.fetch_add(1, Ordering::Relaxed);
         self.inner

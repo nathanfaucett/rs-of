@@ -4,12 +4,13 @@
 
 ## Quickstart
 
-Run the [in-memory example](examples/in_memory.rs) from the repository root.
-It opens a database, writes and reads a value, commits a transaction, and scans a key prefix.
+Use the repository Rust toolchain. Run the [in-memory example](examples/in_memory.rs) from the repository root.
 
 ```bash
-cargo run -p ofdb-kv --features in-memory --example in_memory
+cargo run --locked -p ofdb-kv --features in-memory --example in_memory
 ```
+
+The example writes and reads values, commits a transaction, and checks the result of a prefix scan. It exits without writing a file.
 
 ## Features
 

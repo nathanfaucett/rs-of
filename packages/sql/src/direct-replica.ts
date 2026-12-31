@@ -12,6 +12,8 @@ export interface DirectReplicaOptions {
   scope: string;
   peerKey: string;
   records: readonly HistoryRecord[];
+  /** Upgrades a private copy of an older peer's history. The initiator runs it. */
+  migrate?(remote: Database): Promise<unknown>;
   validate(stage: Database): Promise<unknown>;
 }
 

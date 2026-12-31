@@ -335,7 +335,11 @@ fn catalog_snapshot_preserves_largest_identity_defaults_and_stored_fallback() {
                 ValueType::Text,
                 Value::from("fresh-default"),
             ),
-        ];
+        ]
+        .into_iter()
+        .zip(200..)
+        .map(|(row, index)| (id(index), row))
+        .collect::<Vec<_>>();
         for (table_id, row) in &tables {
             codec
                 .put_row(
@@ -347,12 +351,12 @@ fn catalog_snapshot_preserves_largest_identity_defaults_and_stored_fallback() {
                 .await
                 .expect("competing live table definitions");
         }
-        for (index, row) in fields.iter().enumerate() {
+        for (field_id, row) in &fields {
             codec
                 .put_row(
                     &mut transaction,
                     engine::ENGINE_TABLE_FIELDS_STORAGE,
-                    id(200 + index as u64),
+                    *field_id,
                     row.clone(),
                 )
                 .await

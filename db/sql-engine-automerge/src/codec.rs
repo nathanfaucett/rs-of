@@ -271,13 +271,13 @@ impl AutomergeRowCodec {
                     table_id = Some(identity);
                 }
             }
-            let mut columns = Vec::new();
+            let mut selected = BTreeMap::<String, (Uuid, i64, Value)>::new();
             if let Some(table_id) = table_id {
                 let fields = match catalog {
                     Some((_, fields)) => Either::Left(futures_stream::iter(
                         fields
                             .iter()
-                            .map(|field| Ok((Uuid::nil(), field.clone(), false))),
+                            .map(|(id, field)| Ok((*id, field.clone(), false))),
                     )),
                     None => {
                         Either::Right(self.catalog_states(transaction, ENGINE_TABLE_FIELDS_STORAGE))
@@ -285,7 +285,7 @@ impl AutomergeRowCodec {
                 };
                 pin_mut!(fields);
                 while let Some(field) = fields.next().await {
-                    let (_, field, deleted) = field?;
+                    let (field_id, field, deleted) = field?;
                     if deleted
                         || field.values.first().and_then(Value::as_uuid).copied() != Some(table_id)
                     {
@@ -306,9 +306,19 @@ impl AutomergeRowCodec {
                         .get(4)
                         .cloned()
                         .ok_or_else(|| EngineError::custom("Invalid table field default"))?;
-                    columns.push((index, Column { id, default }));
+                    // The greatest identity selects the definition, as in the schema.
+                    if selected
+                        .get(&id)
+                        .is_none_or(|(selected_id, _, _)| field_id > *selected_id)
+                    {
+                        selected.insert(id, (field_id, index, default));
+                    }
                 }
             }
+            let mut columns = selected
+                .into_iter()
+                .map(|(id, (_, index, default))| (index, Column { id, default }))
+                .collect::<Vec<_>>();
             columns.sort_by(|(left_index, left), (right_index, right)| {
                 left_index
                     .cmp(right_index)
@@ -928,77 +938,6 @@ impl AutomergeRowCodec {
         Ok(ordered.save())
     }
 
-    /// Checks for one original SQL insert with optional catalog identity stamp, and no later edits.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the document cannot be decoded.
-    pub fn is_unedited_insert(state: &[u8], columns: &[String]) -> EngineResult<bool> {
-        let mut document = AutoCommit::load(state).map_err(EngineError::custom)?;
-        Ok(Self::is_unedited_insert_document(&mut document, columns))
-    }
-
-    /// Checks whether canonical tombstone metadata marks an unedited insert.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if metadata bytes are malformed.
-    pub fn tombstone_is_unedited_insert(metadata: &[u8]) -> EngineResult<bool> {
-        let parsed = RowMetadata::from_canonical_bytes(metadata)?;
-        Ok(parsed
-            .tombstone
-            .is_some_and(|claims| claims.unedited_insert && claims.mutated_columns.is_empty()))
-    }
-
-    fn is_unedited_insert_document(document: &mut AutoCommit, columns: &[String]) -> bool {
-        fn initial_puts(change: &Change) -> Option<BTreeSet<String>> {
-            let mut keys = BTreeSet::new();
-            for op in change.decode().operations {
-                let Key::Map(key) = op.key else {
-                    return None;
-                };
-                if op.obj != ObjectId::Root
-                    || op.insert
-                    || !matches!(op.action, OpType::Put(ScalarValue::Bytes(_)))
-                    || !keys.insert(key.to_string())
-                {
-                    return None;
-                }
-            }
-            Some(keys)
-        }
-
-        if !document.get_missing_deps(&[]).is_empty() {
-            return false;
-        }
-        let changes = document.get_changes(&[]);
-        match changes.as_slice() {
-            [insert] => {
-                if !insert.deps().is_empty() {
-                    return false;
-                }
-                initial_puts(insert).is_some_and(|keys| {
-                    keys.len() == columns.len() + 2
-                        && keys.contains(DOCUMENT_COLUMNS)
-                        && keys.contains(DOCUMENT_SCHEMA)
-                        && columns.iter().all(|column| keys.contains(column))
-                })
-            }
-            [insert, stamp] => {
-                if !insert.deps().is_empty() || stamp.deps() != [insert.hash()] {
-                    return false;
-                }
-                initial_puts(insert).is_some_and(|keys| {
-                    keys.len() == columns.len() + 1
-                        && keys.contains(DOCUMENT_COLUMNS)
-                        && columns.iter().all(|column| keys.contains(column))
-                }) && initial_puts(stamp)
-                    .is_some_and(|keys| keys.len() == 1 && keys.contains(DOCUMENT_SCHEMA))
-            }
-            _ => false,
-        }
-    }
-
     fn encode_row(&self, row: &Row, columns: &[Column]) -> EngineResult<AutoCommit> {
         let mut document = AutoCommit::new().with_actor(self.next_actor());
         Self::update_document(&mut document, row, columns)?;
@@ -1243,18 +1182,13 @@ impl AutomergeRowCodec {
         &self,
         transaction: &T,
         table: &str,
-    ) -> EngineResult<(Vec<Column>, BTreeSet<String>)> {
+    ) -> EngineResult<BTreeSet<String>> {
         if let Some(catalog) = catalog_table_for_storage(table) {
-            let columns: Vec<Column> = catalog
+            return Ok(catalog
                 .columns()
                 .iter()
-                .map(|name| Column {
-                    id: String::from(*name),
-                    default: Value::Null,
-                })
-                .collect();
-            let required = columns.iter().map(|col| col.id.clone()).collect();
-            return Ok((columns, required));
+                .map(|name| String::from(*name))
+                .collect());
         }
 
         let tables = self.catalog_states(transaction, ENGINE_TABLES_STORAGE);
@@ -1269,7 +1203,6 @@ impl AutomergeRowCodec {
                 table_id = Some(identity);
             }
         }
-        let mut indexed_cols = Vec::new();
         let mut required = BTreeSet::new();
         if let Some(table_id) = table_id {
             let fields = self.catalog_states(transaction, ENGINE_TABLE_FIELDS_STORAGE);
@@ -1286,20 +1219,9 @@ impl AutomergeRowCodec {
                     .get(2)
                     .and_then(Value::to_text)
                     .ok_or_else(|| EngineError::custom("Invalid table field name"))?;
-                let position = field
-                    .values
-                    .get(5)
-                    .and_then(Value::to_integer)
-                    .ok_or_else(|| EngineError::custom("Invalid table field column index"))?;
-                let default = field
-                    .values
-                    .get(4)
-                    .cloned()
-                    .ok_or_else(|| EngineError::custom("Invalid table field default"))?;
                 if field.values.get(6).and_then(Value::to_bool) == Some(true) {
-                    required.insert(id.clone());
+                    required.insert(id);
                 }
-                indexed_cols.push((position, Column { id, default }));
             }
             let indices = self.catalog_states(transaction, ENGINE_INDICES_STORAGE);
             pin_mut!(indices);
@@ -1346,13 +1268,7 @@ impl AutomergeRowCodec {
                 }
             }
         }
-        indexed_cols.sort_by(|(left_index, left), (right_index, right)| {
-            left_index
-                .cmp(right_index)
-                .then_with(|| left.id.cmp(&right.id))
-        });
-        let columns: Vec<Column> = indexed_cols.into_iter().map(|(_, col)| col).collect();
-        Ok((columns, required))
+        Ok(required)
     }
 
     async fn extract_tombstone_claims<T: ReadTransaction>(
@@ -1361,17 +1277,13 @@ impl AutomergeRowCodec {
         table: &str,
         document: &mut AutoCommit,
     ) -> EngineResult<TombstoneClaims> {
-        let (catalog_columns, required) =
-            self.required_tombstone_columns(transaction, table).await?;
-        let active_columns = Self::document_columns_for(document, &catalog_columns)?;
-        let column_names: Vec<String> = active_columns.iter().map(|c| c.id.clone()).collect();
+        let required = self.required_tombstone_columns(transaction, table).await?;
         let schema_ids = {
             let mut ids = Self::document_schema_ids(document)?;
             ids.sort_unstable();
             ids.dedup();
             ids
         };
-        let unedited_insert = Self::is_unedited_insert_document(document, &column_names);
 
         let mut seen_values: BTreeMap<String, Vec<u8>> = BTreeMap::new();
         let mut mutated: BTreeSet<String> = BTreeSet::new();
@@ -1448,7 +1360,6 @@ impl AutomergeRowCodec {
             schema_ids,
             columns: claims_cols,
             mutated_columns: mutated.into_iter().collect(),
-            unedited_insert,
         };
         claims.canonicalize();
         Ok(claims)
@@ -1782,7 +1693,7 @@ impl RowCodec for AutomergeRowCodec {
         table: &str,
         row: &Uuid,
         table_rows: &[(Uuid, Row)],
-        table_fields: &[Row],
+        table_fields: &[(Uuid, Row)],
     ) -> EngineResult<Vec<usize>> {
         let table_name = table;
         let id = Self::document_id(row);

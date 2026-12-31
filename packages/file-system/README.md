@@ -20,16 +20,20 @@ default page size of 256 entries.
 
 ## Usage
 
+Run the [build](#build-and-checks) from the repository root. Use a fresh browser origin with IndexedDB and OPFS.
+
 ```ts
 import { FileSystem } from "@ofsdk/file-system";
 
 const fileSystem = await FileSystem.openLocal("example");
-await fileSystem.createDir("/documents");
-await fileSystem.write("/documents/hello.txt", new TextEncoder().encode("Hello, world!"));
-
-const content = await fileSystem.read("/documents/hello.txt");
-console.log(new TextDecoder().decode(content));
-fileSystem.close();
+try {
+  await fileSystem.createDir("documents");
+  await fileSystem.write("documents/hello.txt", new TextEncoder().encode("Hello, world!"));
+  const content = await fileSystem.read("documents/hello.txt");
+  console.log(new TextDecoder().decode(content)); // Hello, world!
+} finally {
+  fileSystem.close();
+}
 ```
 
 `onMetadataChange(listener)` observes coalesced local metadata changes in this
@@ -40,7 +44,7 @@ unsubscribes. Use it to wake synchronization; do not treat it as an event
 stream.
 
 Use `retireFile` only for an immutable file path that must never be reused. It
-records a [permanent marker](../../fs/README.md#catalog-reconciliation-and-path-deletion)
+records a [permanent marker](../../fs/behavior.md#catalog-reconciliation-and-path-deletion)
 even if the file has not arrived. Use ordinary `delete` for reusable paths.
 
 ## Browser peer synchronization
@@ -110,7 +114,7 @@ offline reopen, and digest rejection and retry during sync.
 
 ## Related
 
-- [File System operation matrix](../../fs/README.md#file-system-operations-by-environment)
+- [File System operation matrix](../../fs/behavior.md#file-system-operations-by-environment)
 - [Rust file system crate](../../fs/file-system/README.md)
 - [Package index](../README.md)
 
