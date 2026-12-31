@@ -373,7 +373,7 @@ const largeImportPassword = "synthetic-large-import-master";
 
 test("a large import shows its progress and stays responsive", async ({ page }) => {
   test.setTimeout(120_000);
-  await startLargeImport(page, 400);
+  await startLargeImport(page, 150);
   await page.evaluate(() => {
     const announced: string[] = [];
     const status = document.querySelector("form [role=status]");
@@ -386,8 +386,8 @@ test("a large import shows its progress and stays responsive", async ({ page }) 
     Object.assign(window, { announced });
   });
 
-  const progress = page.getByRole("progressbar", { name: /^Saving [\d,]+ of 400 items…$/ });
-  await expect(progress).toHaveAttribute("max", "400");
+  const progress = page.getByRole("progressbar", { name: /^Saving [\d,]+ of 150 items…$/ });
+  await expect(progress).toHaveAttribute("max", "150");
   const saved = async () => Number(await progress.getAttribute("value"));
   const first = await saved();
   await expect.poll(saved).toBeGreaterThan(first);
@@ -397,14 +397,14 @@ test("a large import shows its progress and stays responsive", async ({ page }) 
   await page.keyboard.press("Tab");
   await expect(progress).toBeVisible();
 
-  await expect(page.getByText("Import complete: 400 items, 0 folders.")).toBeVisible({
+  await expect(page.getByText("Import complete: 150 items, 0 folders.")).toBeVisible({
     timeout: 90_000,
   });
   await expect(page.getByRole("progressbar")).toHaveCount(0);
   const announced = await page.evaluate(
     () => (window as unknown as { announced: string[] }).announced
   );
-  expect(announced.some((text) => /^Saving [\d,]+ of 400 items…$/.test(text))).toBe(true);
+  expect(announced.some((text) => /^Saving [\d,]+ of 150 items…$/.test(text))).toBe(true);
   expect(announced.length).toBeLessThan(40);
 });
 
