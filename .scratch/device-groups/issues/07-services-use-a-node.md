@@ -37,3 +37,11 @@ Give each service a configured Node endpoint and a pinned service identity. Node
 - Close affected streams on withdrawal of a grant or service key. Recheck before applying a staged write. A new service connection starts with no open handles. Never reconnect an outstanding write to another Node automatically.
 
 Measure the existing browser tests first with a fixed data set. Repeat on the same host with a separate Node and with in-process dispatch. Record first restore and incremental sync time, bytes, peak memory, and the result of disconnecting before and after publication. Include a denied service key, revoked grant during transfer, missing content, and a restart against a second fully synchronized Node.
+
+### Implementation and qualification plan
+
+Use the private service identity to select a fixed set of stores before dispatch. IdP gets identity SQL and signing KV, Management gets policy SQL, Device gets group SQL, and Storage gets catalog and grant data plus authorized Resource sessions. Reject bare loopback HTTP for a separate Node even though the existing remote SQL configuration permits it. Bind in-process callers to the same permissions when constructing their service handles. A Node peer credential alone grants none of these permissions.
+
+Keep the SQL history session on the Node. After a disconnect, use `publication_receipt` for a read-only lookup and `resolve_publication` on the original Node to settle a missing acknowledgement before retrying. Preserve the exact operation identity. Never infer that a timeout means the write did not commit. Use the KV history continuation for interrupted KV rounds. Adapt `offs` ordered frames and file sessions for metadata and revision-bound content, retaining their frame limits and cancellation behavior.
+
+Capture the Logger browser suite's small-file restore and incremental content metrics before changing service dispatch. Run the same cases with both deployments, preserving corpus, browser version, and worker count. Exercise SQL restore with the Password Manager production restart case. Record separate service and Node peak memory for the split deployment. Keep measurements in temporary test artifacts and report any unavailable baseline explicitly.
