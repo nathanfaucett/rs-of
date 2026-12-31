@@ -595,8 +595,8 @@ mod tests {
         assert_eq!(
             client
                 .device_base_url
-                .join("devices/endpoints")
-                .expect("join approved Device endpoints")
+                .join("devices")
+                .expect("join Device list route")
                 .path(),
             "/device/devices"
         );

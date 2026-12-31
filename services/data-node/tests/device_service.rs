@@ -2,7 +2,7 @@
 #![cfg(unix)]
 
 use std::{
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, ErrorKind, Read},
     path::Path,
     process::{Child, ChildStdout, Command, Stdio},
     sync::Arc,
@@ -389,12 +389,12 @@ impl Notes {
     }
 
     async fn holds(&self, node: &Node, entry: &str) -> bool {
-        let Some(store) = node
-            .databases
-            .open_existing(&self.owner, self.id)
-            .expect("database")
-        else {
-            return false;
+        let store = match node.databases.open_existing(&self.owner, self.id) {
+            Ok(Some(store)) => store,
+            Ok(None) => return false,
+            // The catalog arrives before the content.
+            Err(error) if error.kind() == ErrorKind::NotFound => return false,
+            Err(error) => panic!("database: {error}"),
         };
         let query = format!("SELECT id FROM notes WHERE id = '{entry}'");
         let result = store.client().execute_sql(&query, None).await;

@@ -25,3 +25,11 @@ A new Node gets everything by default. An administrator can limit it to chosen A
 Data outside a narrower rule stays on disk until 09. Residency does not change.
 
 ## Comments
+
+### From 04
+
+- The Device service stores and syncs rules, but nothing applies them. A Node with a rule learns the group and gets no Resources. Remove that block, and the warning in `SyncRuleFields.svelte`, when rules apply.
+- A Node with a rule must read the group from full members and never send group changes.
+- Rule IDs are only checked for form, count and duplicates. A rule can name an Application or User that does not exist.
+- Unified replicates to full members without Selection. `LocalReplicationAuthorizer` still has the Selection mode, `StorageRuntime::set_policy_changes` and `idp_service::ofdb::is_token_state` for it. Only Storage tests use them now. Delete them with Selection, together with `management.replication.*` scopes.
+- A connection hint that a joined Node learns is only the address of the Node that invited it. With three Nodes the group has a star shape until each `network.json` lists the others.

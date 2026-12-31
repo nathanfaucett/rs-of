@@ -15,12 +15,95 @@
           },
           "registration": {}
         },
-        "required": [
-          "operation",
-          "recipient",
-          "registration",
-          "challenge"
-        ],
+        "required": ["operation", "recipient", "registration", "challenge"],
+        "type": "object"
+      },
+      "ConfirmDeviceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "publicKey": {
+            "description": "The key that the person compared.",
+            "type": "string"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/SyncRule"
+          }
+        },
+        "required": ["publicKey", "rule"],
+        "type": "object"
+      },
+      "Device": {
+        "description": "A trusted Node of the Installation.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "publicKey": {
+            "description": "Public key of the Node.",
+            "type": "string"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/SyncRule"
+          },
+          "servicesNode": {
+            "description": "Whether the services use this Node. It cannot be limited or removed.",
+            "type": "boolean"
+          }
+        },
+        "required": ["id", "publicKey", "name", "rule", "servicesNode"],
+        "type": "object"
+      },
+      "DeviceInvitation": {
+        "description": "An open invitation. Its ID becomes the device ID.",
+        "properties": {
+          "expiresAt": {
+            "description": "Unix time in seconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "request": {
+            "$ref": "#/components/schemas/DeviceRequest"
+          }
+        },
+        "required": ["id", "expiresAt"],
+        "type": "object"
+      },
+      "DeviceList": {
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/Device"
+            },
+            "type": "array"
+          },
+          "invitations": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceInvitation"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["devices", "invitations"],
+        "type": "object"
+      },
+      "DeviceRequest": {
+        "description": "The new Node that used an invitation and waits for confirmation.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "publicKey": {
+            "description": "Compare this key with the key that the new Node shows.",
+            "type": "string"
+          }
+        },
+        "required": ["publicKey", "name"],
         "type": "object"
       },
       "HealthResponse": {
@@ -29,17 +112,13 @@
             "$ref": "#/components/schemas/HealthStatus"
           }
         },
-        "required": [
-          "database"
-        ],
+        "required": ["database"],
         "type": "object"
       },
       "HealthStatus": {
         "oneOf": [
           {
-            "enum": [
-              "healthy"
-            ],
+            "enum": ["healthy"],
             "type": "string"
           },
           {
@@ -48,9 +127,7 @@
                 "type": "string"
               }
             },
-            "required": [
-              "unhealthy"
-            ],
+            "required": ["unhealthy"],
             "type": "object"
           }
         ]
@@ -103,10 +180,7 @@
           {
             "properties": {
               "password": {
-                "type": [
-                  "string",
-                  "null"
-                ]
+                "type": ["string", "null"]
               }
             },
             "type": "object"
@@ -134,13 +208,26 @@
             "type": "array"
           }
         },
-        "required": [
-          "operation",
-          "owner",
-          "clients",
-          "facts",
-          "registered"
-        ],
+        "required": ["operation", "owner", "clients", "facts", "registered"],
+        "type": "object"
+      },
+      "InviteDeviceResponse": {
+        "description": "A new one-time invitation.",
+        "properties": {
+          "expiresAt": {
+            "description": "Unix time in seconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "invitation": {
+            "description": "Give this code to the new Node. It is not shown again.",
+            "type": "string"
+          }
+        },
+        "required": ["id", "invitation", "expiresAt"],
         "type": "object"
       },
       "OwnerSetupStatus": {
@@ -161,12 +248,7 @@
             "type": "string"
           }
         },
-        "required": [
-          "stage",
-          "state",
-          "ready",
-          "owners"
-        ],
+        "required": ["stage", "state", "ready", "owners"],
         "type": "object"
       },
       "Registration": {
@@ -183,12 +265,39 @@
           },
           "registration": {}
         },
-        "required": [
-          "operation",
-          "recipient",
-          "registration",
-          "challenge"
-        ],
+        "required": ["operation", "recipient", "registration", "challenge"],
+        "type": "object"
+      },
+      "RenameDeviceRequest": {
+        "additionalProperties": false,
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        },
+        "required": ["name"],
+        "type": "object"
+      },
+      "SyncRule": {
+        "additionalProperties": false,
+        "description": "What a Node gets. If both lists have entries, a Resource must match both.",
+        "properties": {
+          "applications": {
+            "description": "Chosen Applications. Empty means every Application.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "users": {
+            "description": "Chosen Users. Empty means every User.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["applications", "users"],
         "type": "object"
       },
       "VersionResponse": {
@@ -210,164 +319,8 @@
             "type": "string"
           }
         },
-        "required": [
-          "name",
-          "version",
-          "build"
-        ],
+        "required": ["name", "version", "build"],
         "type": "object"
-      },
-      "SyncRule": {
-        "type": "object",
-        "required": [
-          "applications",
-          "users"
-        ],
-        "properties": {
-          "applications": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "users": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        },
-        "additionalProperties": false
-      },
-      "Device": {
-        "type": "object",
-        "required": [
-          "id",
-          "publicKey",
-          "name",
-          "rule",
-          "servicesNode"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "publicKey": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "rule": {
-            "$ref": "#/components/schemas/SyncRule"
-          },
-          "servicesNode": {
-            "type": "boolean"
-          }
-        }
-      },
-      "DeviceRequest": {
-        "type": "object",
-        "required": [
-          "publicKey",
-          "name"
-        ],
-        "properties": {
-          "publicKey": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          }
-        }
-      },
-      "DeviceInvitation": {
-        "type": "object",
-        "required": [
-          "id",
-          "expiresAt"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "expiresAt": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "request": {
-            "$ref": "#/components/schemas/DeviceRequest"
-          }
-        }
-      },
-      "DeviceList": {
-        "type": "object",
-        "required": [
-          "devices",
-          "invitations"
-        ],
-        "properties": {
-          "devices": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Device"
-            }
-          },
-          "invitations": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/DeviceInvitation"
-            }
-          }
-        }
-      },
-      "InviteDeviceResponse": {
-        "type": "object",
-        "required": [
-          "id",
-          "invitation",
-          "expiresAt"
-        ],
-        "properties": {
-          "id": {
-            "type": "string"
-          },
-          "invitation": {
-            "type": "string"
-          },
-          "expiresAt": {
-            "type": "integer",
-            "format": "int64"
-          }
-        }
-      },
-      "ConfirmDeviceRequest": {
-        "type": "object",
-        "required": [
-          "publicKey",
-          "rule"
-        ],
-        "properties": {
-          "publicKey": {
-            "type": "string"
-          },
-          "rule": {
-            "$ref": "#/components/schemas/SyncRule"
-          }
-        },
-        "additionalProperties": false
-      },
-      "RenameDeviceRequest": {
-        "type": "object",
-        "required": [
-          "name"
-        ],
-        "properties": {
-          "name": {
-            "type": "string"
-          }
-        },
-        "additionalProperties": false
       }
     },
     "securitySchemes": {
@@ -398,6 +351,255 @@
   },
   "openapi": "3.1.0",
   "paths": {
+    "/devices": {
+      "get": {
+        "description": "Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.",
+        "operationId": "list_devices",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeviceList"
+                }
+              }
+            },
+            "description": "Trusted Nodes and open invitations"
+          },
+          "401": {
+            "description": "Invalid access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ]
+      },
+      "post": {
+        "description": "Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.",
+        "operationId": "invite_device",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteDeviceResponse"
+                }
+              }
+            },
+            "description": "Invitation to give to the new Node"
+          },
+          "401": {
+            "description": "Invalid access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "409": {
+            "description": "Too many open invitations"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ]
+      }
+    },
+    "/devices/{id}": {
+      "delete": {
+        "description": "Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.",
+        "operationId": "remove_device",
+        "parameters": [
+          {
+            "description": "Device ID or invitation ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Node removed or invitation withdrawn"
+          },
+          "401": {
+            "description": "Invalid access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Node is not a member"
+          },
+          "409": {
+            "description": "The services use this Node, so it cannot be removed"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ]
+      },
+      "patch": {
+        "description": "Renames a Node. Requires the Installation permission management.devices.rename.",
+        "operationId": "rename_device",
+        "parameters": [
+          {
+            "description": "Device ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Node renamed"
+          },
+          "400": {
+            "description": "Invalid name"
+          },
+          "401": {
+            "description": "Invalid access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Node is not a member"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ]
+      }
+    },
+    "/devices/{id}/confirm": {
+      "post": {
+        "description": "Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.",
+        "operationId": "confirm_device",
+        "parameters": [
+          {
+            "description": "Invitation ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmDeviceRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The Node is trusted and has the group"
+          },
+          "400": {
+            "description": "Invalid Sync Rule"
+          },
+          "401": {
+            "description": "Invalid access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "No Node with this key waits on this invitation"
+          },
+          "409": {
+            "description": "The Node is already a member, or did not complete pairing"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ]
+      }
+    },
+    "/devices/{id}/rule": {
+      "put": {
+        "description": "Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.",
+        "operationId": "set_device_rule",
+        "parameters": [
+          {
+            "description": "Device ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Sync Rule stored"
+          },
+          "400": {
+            "description": "Invalid Sync Rule"
+          },
+          "401": {
+            "description": "Invalid access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Node is not a member"
+          },
+          "409": {
+            "description": "The services use this Node, so it cannot be limited"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ]
+      }
+    },
     "/health": {
       "get": {
         "operationId": "health",
@@ -447,9 +649,7 @@
             "setup_code": []
           }
         ],
-        "tags": [
-          "owner_setup"
-        ]
+        "tags": ["owner_setup"]
       }
     },
     "/setup/owner/cancel": {
@@ -484,9 +684,7 @@
             "setup_code": []
           }
         ],
-        "tags": [
-          "owner_setup"
-        ]
+        "tags": ["owner_setup"]
       }
     },
     "/setup/owner/challenge": {
@@ -520,12 +718,8 @@
             "description": "Owner unavailable"
           }
         },
-        "security": [
-          {}
-        ],
-        "tags": [
-          "owner_setup"
-        ]
+        "security": [{}],
+        "tags": ["owner_setup"]
       }
     },
     "/setup/owner/create": {
@@ -563,9 +757,7 @@
             "setup_code": []
           }
         ],
-        "tags": [
-          "owner_setup"
-        ]
+        "tags": ["owner_setup"]
       }
     },
     "/setup/owner/intent": {
@@ -597,9 +789,7 @@
             "setup_code": []
           }
         ],
-        "tags": [
-          "owner_setup"
-        ]
+        "tags": ["owner_setup"]
       }
     },
     "/setup/owner/public": {
@@ -620,9 +810,7 @@
             "description": "Public owner metadata not yet available"
           }
         },
-        "tags": [
-          "owner_setup"
-        ]
+        "tags": ["owner_setup"]
       }
     },
     "/setup/owner/register": {
@@ -656,12 +844,8 @@
             "description": "Owner unavailable"
           }
         },
-        "security": [
-          {}
-        ],
-        "tags": [
-          "owner_setup"
-        ]
+        "security": [{}],
+        "tags": ["owner_setup"]
       }
     },
     "/setup/owner/status": {
@@ -682,9 +866,7 @@
             "description": "Admission unavailable (empty body), or current owner readiness failed (nonsecret status with ready:false)"
           }
         },
-        "tags": [
-          "owner_setup"
-        ]
+        "tags": ["owner_setup"]
       }
     },
     "/version": {
@@ -702,218 +884,6 @@
             "description": "Version"
           }
         }
-      }
-    },
-    "/devices": {
-      "get": {
-        "description": "list",
-        "operationId": "list_devices",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceList"
-                }
-              }
-            },
-            "description": "Trusted Nodes and open invitations"
-          },
-          "401": {
-            "description": "Invalid access token"
-          },
-          "403": {
-            "description": "Permission denied"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      },
-      "post": {
-        "description": "invite",
-        "operationId": "invite_device",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/InviteDeviceResponse"
-                }
-              }
-            },
-            "description": "Invitation"
-          },
-          "401": {
-            "description": "Invalid access token"
-          },
-          "403": {
-            "description": "Permission denied"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/{id}": {
-      "delete": {
-        "operationId": "remove_device",
-        "parameters": [
-          {
-            "description": "Device ID or invitation ID",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "204": {
-            "description": "ok"
-          },
-          "401": {
-            "description": "Invalid access token"
-          },
-          "403": {
-            "description": "Permission denied"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      },
-      "patch": {
-        "operationId": "rename_device",
-        "parameters": [
-          {
-            "description": "Device ID",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/RenameDeviceRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "ok"
-          },
-          "401": {
-            "description": "Invalid access token"
-          },
-          "403": {
-            "description": "Permission denied"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/{id}/confirm": {
-      "post": {
-        "operationId": "confirm_device",
-        "parameters": [
-          {
-            "description": "Invitation ID",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/ConfirmDeviceRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "ok"
-          },
-          "401": {
-            "description": "Invalid access token"
-          },
-          "403": {
-            "description": "Permission denied"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/{id}/rule": {
-      "put": {
-        "operationId": "set_device_rule",
-        "parameters": [
-          {
-            "description": "Device ID",
-            "in": "path",
-            "name": "id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/SyncRule"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "ok"
-          },
-          "401": {
-            "description": "Invalid access token"
-          },
-          "403": {
-            "description": "Permission denied"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
       }
     }
   },

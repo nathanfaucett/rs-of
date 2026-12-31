@@ -107,11 +107,14 @@
             <legend class="px-1 text-sm font-semibold">{group.title}</legend>
             <div class="flex max-h-48 flex-col gap-2 overflow-y-auto">
                 {#each group.options as option (option.id)}
-                    <label class="flex items-center gap-2 text-sm">
+                    <label
+                        class="flex items-center gap-2 text-sm"
+                        for="rule-{group.key}-{option.id}"
+                    >
                         <Checkbox
+                            id="rule-{group.key}-{option.id}"
                             checked={rule[group.key].includes(option.id)}
                             {disabled}
-                            aria-label={option.name}
                             onCheckedChange={(checked) =>
                                 choose(group.key, option.id, checked === true)}
                         />

@@ -203,11 +203,7 @@ function requireStatus(response: Response, expected: number, fallback: string): 
 export async function startNodeSetup(code: string): Promise<void> {
   const node = unifiedNode();
   const response = await postNodeSetup("choice", code, "create");
-  requireStatus(
-    response,
-    204,
-    "The Node could not start setup. Check Node status and try again."
-  );
+  requireStatus(response, 204, "The Node could not start setup. Check Node status and try again.");
   if (node && node === unifiedNode()) handoff = { node, code };
 }
 

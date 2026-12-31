@@ -19,16 +19,6 @@ async function serveDevices(page: Page, issuer: string) {
     invitations: [] as object[],
     writes: [] as [string, string, unknown][],
   };
-  await page.addInitScript((authority) => {
-    localStorage.setItem(
-      `oidc.token:${authority}:response`,
-      JSON.stringify({
-        access_token: "session",
-        token_type: "Bearer",
-        access_token_expires_at: Date.now() + 3_600_000,
-      })
-    );
-  }, issuer);
   await page.route("**/idp/**", (route) => {
     const { pathname } = new URL(route.request().url());
     if (pathname.endsWith("/.well-known/openid-configuration"))
@@ -36,7 +26,7 @@ async function serveDevices(page: Page, issuer: string) {
     if (pathname.endsWith("/oauth2/token"))
       return route.fulfill({
         json: {
-          access_token: "device",
+          access_token: "token",
           token_type: "Bearer",
           expires_in: 3600,
           issued_token_type: "urn:ietf:params:oauth:token-type:access_token",
@@ -59,7 +49,6 @@ async function serveDevices(page: Page, issuer: string) {
     if (method === "POST" && path === "") {
       state.invitations = [{ id: invitationId, expiresAt }];
       return route.fulfill({
-        
         json: { id: invitationId, invitation: "invitation-code", expiresAt },
       });
     }
@@ -84,6 +73,9 @@ async function serveDevices(page: Page, issuer: string) {
 test("an administrator invites, confirms and removes a Node", async ({ page, baseURL }) => {
   const state = await serveDevices(page, `${baseURL}/idp`);
   await page.goto("/devices");
+  await page.getByLabel("Username").fill("administrator");
+  await page.getByLabel("Password").fill("password");
+  await page.getByRole("button", { name: "Sign in" }).click();
   const ownRow = page.getByRole("row", { name: /My Node/ });
   await expect(ownRow.getByRole("button", { name: "Rename" })).toBeVisible();
   await expect(ownRow.getByRole("button", { name: "Remove device" })).toHaveCount(0);

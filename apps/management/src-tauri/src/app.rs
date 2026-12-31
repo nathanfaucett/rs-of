@@ -1,6 +1,5 @@
 use std::{fs, io, path::Path};
 
-use serde_json::Value;
 use tauri::{AppHandle, Manager, Wry, async_runtime::Mutex};
 
 use crate::{native_host::NativeHost, setup_reset as reset};

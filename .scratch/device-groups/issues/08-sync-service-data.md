@@ -24,6 +24,12 @@ An operator can move the services to another Node after a failure. Users keep th
 
 ## Scope and evidence
 
-Needs a security review before merging. The new host for the services needs the services secret; include this in the failover steps. Replace the public-data sync in `installation_security.rs`, which only tests use, and the invariants in the IdP security document in the same change.
+Needs a security review before merging. The new host for the services needs the services secret; include this in the failover steps. 04 deleted the public-data sync in `installation_security.rs`. Replace the invariants in the IdP security document in the same change.
 
 ## Comments
+
+### From 04
+
+- `IdpHistory` and `ManagementHistory` have no runtime user now. Use them for this ticket or delete them. The `idp_security_sync` and `management_security_sync` actions are also unused.
+- The UI does not yet say what a removed Node keeps of accounts and keys, because Nodes do not hold them. It says that the Node keeps its data.
+- `idp-service` setup still registers the unused `management.device.lookup` scope.

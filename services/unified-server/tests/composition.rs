@@ -237,8 +237,8 @@ async fn assert_local_surface(
     entries.sort();
     assert_eq!(
         entries,
-        vec!["replicas", "unified.redb"],
-        "local restart must retain separate control and Replica stores"
+        vec!["node", "replicas", "unified.redb"],
+        "local restart must retain separate Node, control and Replica stores"
     );
     #[cfg(unix)]
     {
@@ -792,7 +792,6 @@ impl OwnerFixture {
         let base = format!("http://{address}");
         let idp_base = format!("{base}/idp");
         let device_base = format!("{base}/device");
-        let storage_base = format!("{base}/storage");
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(20))

@@ -60,3 +60,9 @@ Checked against source on 2026-12-31. This settles the open design question.
 `services/db/src/remote.rs` accepts plaintext loopback today. Remove that for connections to a Node.
 
 The browser baseline was stopped during its first build because other builds were using the host. No measurement exists yet. Take it from commit `cb12a103` on an idle host before comparing.
+
+### From 04
+
+- The Device service drives `data_node::NodeGroup` in its own process. It is the interface that needs a remote form: list, invite, confirm, rename, set rule, remove and the services' own Node.
+- 04 deleted the Password Manager `native-vault` browser tests and `tests/system/unified-join.mjs`, because they set up a second server with Join. Browser qualification through a second Node is open and belongs here.
+- Only `unified-server` and `device-server` create a Node for the services. They keep it in the Node data directory and in `<data_dir>/node`.

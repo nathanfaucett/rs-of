@@ -1346,6 +1346,35 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-node"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "bytes",
+ "env_logger",
+ "file-system",
+ "futures",
+ "iroh",
+ "iroh-chain",
+ "log",
+ "of-db",
+ "of-device-client",
+ "of-idp-client",
+ "of-model",
+ "ofdb-kv",
+ "ofdb-sql",
+ "ofdb-sync",
+ "postcard",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "storage-service",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "dbus"
 version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1459,6 +1488,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "config",
+ "data-node",
  "device-service",
  "env_logger",
  "http",
@@ -1468,7 +1498,6 @@ dependencies = [
  "log",
  "management-service",
  "of-db",
- "of-idp-client",
  "of-model",
  "ofdb-sql",
  "reqwest 0.12.28",
@@ -1487,23 +1516,10 @@ dependencies = [
 name = "device-service"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "chrono",
- "idp-service",
- "iroh",
- "iroh-chain",
- "of-db",
  "of-idp-client",
  "of-model",
- "ofdb-kv",
- "ofdb-sql",
  "reqwest 0.12.28",
- "serde",
  "serde_json",
- "thiserror 2.0.27",
- "tokio",
- "utoipa",
- "uuid",
 ]
 
 [[package]]
@@ -2881,7 +2897,6 @@ dependencies = [
  "http",
  "idp-service",
  "iroh",
- "iroh-chain",
  "key",
  "log",
  "management-service",
@@ -3568,12 +3583,8 @@ dependencies = [
  "axum",
  "device-server",
  "idp-server",
- "idp-service",
- "iroh",
- "keyring-core",
  "log",
  "management-server",
- "of-device-client",
  "of-idp-client",
  "of-model",
  "reqwest 0.12.28",
@@ -6601,11 +6612,10 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
- "bytes",
  "config",
+ "data-node",
  "device-service",
  "file-system",
- "futures",
  "http",
  "idp-service",
  "iroh",
@@ -6614,7 +6624,6 @@ dependencies = [
  "log",
  "management-service",
  "of-db",
- "of-device-client",
  "of-idp-client",
  "of-model",
  "ofdb-kv",

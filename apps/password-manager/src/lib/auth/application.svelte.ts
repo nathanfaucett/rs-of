@@ -62,10 +62,7 @@ import {
   readSharedVaultBinding,
 } from "$lib/vault/storage/local-shared-vaults";
 import { openVaultDatabase } from "$lib/vault/storage/shared-database";
-import {
-  isVaultDatabaseName,
-  vaultDatabaseName,
-} from "$lib/vault/storage/vault-format";
+import { isVaultDatabaseName, vaultDatabaseName } from "$lib/vault/storage/vault-format";
 import { joinSharedVault, listVaults, type VaultIdentity } from "$lib/vault/vault";
 import { openSyncDatabase } from "./sync-databases";
 
