@@ -80,6 +80,7 @@ Use a Unix host with the [development toolchain](../../CONTRIBUTING.md), `wasm-p
 
 ```sh
 pnpm install --frozen-lockfile --ignore-scripts
+pnpm rebuild wasm-pack
 pnpm frontend:prepare
 pnpm exec playwright install chromium
 pnpm --filter @ofsdk/password-manager test:sync
@@ -123,6 +124,7 @@ Use the toolchain versions in `rust-toolchain.toml`, `.nvmrc`, and the root cont
 
 ```bash
 pnpm install --frozen-lockfile --ignore-scripts
+pnpm rebuild wasm-pack
 pnpm frontend:prepare
 pnpm --filter @ofsdk/password-manager dev
 ```
