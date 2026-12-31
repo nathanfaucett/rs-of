@@ -280,10 +280,7 @@ mod tests {
         )
         .expect("authenticated Management client");
         assert_eq!(
-            client
-                .devices()
-                .await
-                .expect_err("missing list permission"),
+            client.devices().await.expect_err("missing list permission"),
             "IdP returned an unauthorized Storage service token"
         );
         server.abort();
@@ -391,13 +388,9 @@ mod tests {
             *evidence.lock().expect("replace endpoint denial") = (status, "{}".into());
             client.devices().await.unwrap_err();
         }
-        *evidence.lock().expect("learn endpoint revocation") =
-            (StatusCode::OK, list(Vec::new()));
+        *evidence.lock().expect("learn endpoint revocation") = (StatusCode::OK, list(Vec::new()));
         assert_eq!(
-            client
-                .devices()
-                .await
-                .expect("current empty membership"),
+            client.devices().await.expect("current empty membership"),
             []
         );
         server.abort();

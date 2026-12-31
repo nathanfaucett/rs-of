@@ -166,10 +166,10 @@ async function readRemote(client: StorageClient): Promise<RemoteSnapshot | undef
   };
 }
 
-function text(row: SqlRow, column: string): string {
+function text(row: SqlRow, column: string, type: "text" | "uuid" = "text"): string {
   const cell = row[column];
-  if (cell?.type !== "text" || typeof cell.value !== "string") {
-    throw new Error(`Expected remote SQL text column ${column}`);
+  if (cell?.type !== type || typeof cell.value !== "string") {
+    throw new Error(`Expected remote SQL ${type} column ${column}`);
   }
   return cell.value;
 }
@@ -350,9 +350,11 @@ async function signInFromLogger(page: Page, usernameValue: string, passwordValue
 }
 
 function changedEntryValues(before: RemoteSnapshot, after: RemoteSnapshot): boolean {
-  const previous = new Map(before.entries.map((row) => [text(row, "id"), text(row, "values")]));
+  const previous = new Map(
+    before.entries.map((row) => [text(row, "id", "uuid"), text(row, "values")])
+  );
   return after.entries.some((row) => {
-    const prior = previous.get(text(row, "id"));
+    const prior = previous.get(text(row, "id", "uuid"));
     return prior !== undefined && prior !== text(row, "values");
   });
 }
@@ -1285,7 +1287,14 @@ test("signed-in Storage restores and verifies many small files after a disconnec
     await openScaleGate(clean.page, name);
     const restore = await measureScaleGate(clean.page, "verify");
     expect(restore.rounds.map(({ visited }) => visited)).toEqual([count + 1, count + 1]);
-    expect(restore.rounds.map(({ tokenRequests }) => tokenRequests)).toEqual([66, 66]);
+    // Each selection page has 64 paths, and the directory uses one of them. Its files need one
+    // token per batch of 4. Each round also needs one for the Resource and one for metadata.
+    // Only the first round reads a watermark.
+    const batches = 16 * 4 + 1;
+    expect(restore.rounds.map(({ tokenRequests }) => tokenRequests)).toEqual([
+      batches + 3,
+      batches + 2,
+    ]);
     expect(restore.sessions.filter(({ mode }) => mode === "download")).toHaveLength(count);
     expect(restore.sessions.filter(({ mode }) => mode === "upload")).toHaveLength(count);
 
@@ -1315,10 +1324,13 @@ test("signed-in Storage restores and verifies many small files after a disconnec
       target.evaluate(async (count) => {
         const cursor = await window.fs.openContentCursor();
         try {
-          const { files } = await window.fs.selectContent(cursor, true);
-          const present = new Set(
-            files.filter(({ hasContent }) => hasContent).map(({ path }) => path)
-          );
+          const present = new Set<string>();
+          let more: boolean | undefined;
+          do {
+            const selection = await window.fs.selectContent(cursor, true);
+            for (const { path, hasContent } of selection.files) if (hasContent) present.add(path);
+            more = selection.more;
+          } while (more);
           const restored = [];
           for (let index = 0; index < count; index++) {
             const path = `images/${index}.bin`;
@@ -1461,7 +1473,11 @@ test("signed-in File System selects incremental revisions and recovers interrupt
     ]);
 
     expect(observations.rounds.slice(0, 3).map(({ selections }) => selections)).toEqual([
-      [{ full: true, files: count, visited: count + 1 }],
+      // A page has 64 paths. The directory uses one of them.
+      [
+        { full: true, files: count - 1, visited: count },
+        { full: true, files: 1, visited: 1 },
+      ],
       [{ full: false, files: 0, visited: 0 }],
       [{ full: false, files: 1, visited: 1 }],
     ]);
@@ -2261,6 +2277,9 @@ test("Logger resumes signed-in File System sync after a lost metadata socket", a
     await page.goto(loggerOrigin);
     await page.getByRole("button", { name: "New Log" }).click();
     await page.getByRole("button", { name: /^Meals/ }).click();
+    await expect(page.getByRole("heading", { name: "Meals", exact: true })).toBeVisible();
+    const logPath = new URL(page.url()).pathname;
+    const logId = logPath.split("/").at(-1);
     const first = `before-loss-${randomUUID()}`;
     await addOfflineMealPhoto(page, "red", first);
     await expect
@@ -2276,9 +2295,17 @@ test("Logger resumes signed-in File System sync after a lost metadata socket", a
       })
       .toBeGreaterThan(1);
 
+    await waitForRemote(
+      source.client,
+      (snapshot) =>
+        snapshot.entries.filter((row) => text(row, "log_id", "uuid") === logId).length === 2,
+      "Storage did not receive both Entries"
+    );
+
     const restored = await createSignedInProfile(browser, adminName, adminPassword, [], contexts);
     await restored.page.goto(loggerOrigin);
-    await restored.page.getByRole("main").getByRole("link", { name: /Meals/ }).first().click();
+    // Earlier tests in this serial suite also create a Meals Log.
+    await restored.page.getByRole("main").locator(`a[href="${logPath}"]`).click();
     for (const caption of [first, second]) {
       await expect(restored.page.getByRole("img", { name: caption, exact: true })).toBeVisible({
         timeout: 90_000,

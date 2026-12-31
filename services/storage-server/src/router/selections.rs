@@ -286,10 +286,7 @@ async fn require_management_permission(state: &ResourceState, actor: Id) -> Resu
     }
 }
 
-async fn require_device(
-    state: &ResourceState,
-    device_id: Id,
-) -> Result<Device, StatusCode> {
+async fn require_device(state: &ResourceState, device_id: Id) -> Result<Device, StatusCode> {
     state
         .router
         .device_client

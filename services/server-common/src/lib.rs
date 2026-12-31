@@ -17,12 +17,11 @@ pub use setup::serve_setup_verified;
 pub use setup::{
     HostSettings, IndependentCreateCommand, IndependentCreateControl, IndependentCreateHost,
     IndependentCreateIntent, IndependentCreateRequest, IndependentOwnerPublic,
-    IndependentRegistrar, IndependentSecretLoader, IndependentSetupHost,
-    LocalTls, LocalTlsConfig, SetupAdmission, SetupAdmissionError, SetupAdmissionHistory,
-    SetupScope, TlsListener, absolute, create_private_directory, present, private_options,
-    random_capability, read_private, require_absent, require_private, routes, serve_setup,
-    setup_admission_middleware, setup_files, setup_origin, setup_origin_guard, setup_router,
-    sync_ancestry, uninstall_local_ca,
+    IndependentRegistrar, IndependentSecretLoader, IndependentSetupHost, LocalTls, LocalTlsConfig,
+    SetupAdmission, SetupAdmissionError, SetupAdmissionHistory, SetupScope, TlsListener, absolute,
+    create_private_directory, present, private_options, random_capability, read_private,
+    require_absent, require_private, routes, serve_setup, setup_admission_middleware, setup_files,
+    setup_origin, setup_origin_guard, setup_router, sync_ancestry, uninstall_local_ca,
 };
 
 #[cfg(all(unix, feature = "independent", feature = "testing"))]

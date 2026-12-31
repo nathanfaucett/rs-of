@@ -425,7 +425,9 @@ pub(super) async fn normal_use(
         .expect("Management Device listing after Create");
     assert_eq!(response.status(), StatusCode::OK);
     let management_devices: serde_json::Value = response.json().await.expect("Device records");
-    let management_devices = management_devices["devices"].as_array().expect("Device list");
+    let management_devices = management_devices["devices"]
+        .as_array()
+        .expect("Device list");
     assert_eq!(
         management_devices.len(),
         1,

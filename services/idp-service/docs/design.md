@@ -2,7 +2,7 @@
 
 The IdP provides conventional OAuth 2.0 and OpenID Connect. Definitions are in the [IdP glossary](../GLOSSARY.md); security invariants are in [local security](local-security.md). Exact HTTP routes and schemas belong to [the IdP OpenAPI contract](../../../openapi/idp.json).
 
-The accepted target is the `rs-of` canonical monorepo, but migration is incomplete. See the [current-versus-target vision](../../../docs/goal.md) and [target architecture](../../../docs/architecture.md).
+This document describes current behavior. In the [target architecture](../../../docs/architecture.md#nodes), issuer keys are data on a Node, encrypted with a secret that only the services have.
 
 For implementation navigation, see [runtime IdP route registration](../../idp-server/src/router/openapi_router.rs), [unified owner composition](../../unified-server/src/runtime.rs), and [system tests](../../../tests/system/README.md).
 
@@ -44,6 +44,6 @@ Consume authorization codes and rotate refresh tokens atomically and durably on 
 
 Only the issuer can consume grants or issue replacements. A relying Node can continue to verify an unexpired access token using a retained trusted key during a partition. Raw codes, raw tokens, password verifiers, and private keys are never synchronization payloads.
 
-## Current migration boundary
+## Devices and replication
 
 Device owns the Node group of the Installation. Storage owns Resource Selection and native replication between Nodes. See the [native replication lifecycle](../../storage-server/REPLICATION.md).

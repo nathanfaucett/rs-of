@@ -10,7 +10,6 @@ use std::{
 use db::{
     DatabaseTransport,
     device_group::{Change, Data, Device, Group, protocol},
-    ofdb::initialize,
 };
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, SecretKey,
@@ -18,7 +17,7 @@ use iroh::{
     endpoint::{Connection, RecvStream, SendStream, presets},
 };
 use iroh_chain::{EndpointIdStore, Server};
-use ofdb_sql::{Database, SessionConfig, SyncRole, SyncTransport};
+use ofdb_sql::{Database, Migration, SessionConfig, SyncRole, SyncTransport};
 use serde::{Deserialize, Serialize};
 use storage_service::{
     database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
@@ -28,7 +27,7 @@ use uuid::Uuid;
 
 use crate::{
     local_replication_authorizer::{Access, ReplicaResource, valid_resource},
-    pairing::{Invite, PendingInvite, Pairing, PairingError},
+    pairing::{Invite, Pairing, PairingError, PendingInvite},
     replication_admission::ReplicationAdmission,
 };
 
@@ -170,7 +169,11 @@ impl NodeGroup {
         fs::create_dir_all(root)?;
         let local = key.public().to_string();
         let database = Database::open(root.join(GROUP_FILE)).map_err(io::Error::other)?;
-        initialize(&database.client(), protocol().schema)
+        let migrations =
+            Migration::from_files(protocol().migrations).expect("group migrations are valid");
+        database
+            .client()
+            .migrate(&migrations)
             .await
             .map_err(io::Error::other)?;
         let group = Group::read(&database).await.map_err(io::Error::other)?;
@@ -200,7 +203,11 @@ impl NodeGroup {
         Self::with_database(root, key, database).await
     }
 
-    async fn with_database(root: &Path, key: SecretKey, database: Database) -> io::Result<Arc<Self>> {
+    async fn with_database(
+        root: &Path,
+        key: SecretKey,
+        database: Database,
+    ) -> io::Result<Arc<Self>> {
         let group = Group::read(&database).await.map_err(io::Error::other)?;
         let endpoint = NodeEndpoint::bind(root, key).await?;
         let node = Arc::new(Self {
@@ -410,7 +417,8 @@ impl NodeGroup {
             .map_err(|error| PairingError::Storage(error.to_string()))?;
         state.network = network;
         drop(state);
-        self.addresses.set_endpoint_info(endpoint_addr(peer, &addresses));
+        self.addresses
+            .set_endpoint_info(endpoint_addr(peer, &addresses));
         Ok(())
     }
 
@@ -623,11 +631,16 @@ impl NodeGroup {
     ) -> io::Result<()> {
         snapshot
             .history_session()
-            .exchange(wire, &SessionConfig::default(), SyncRole::Responder, || async {
-                let state = self.state.lock().await;
-                self.check(&state.group, peer)
-                    .map_err(|error| error.to_string())
-            })
+            .exchange(
+                wire,
+                &SessionConfig::default(),
+                SyncRole::Responder,
+                || async {
+                    let state = self.state.lock().await;
+                    self.check(&state.group, peer)
+                        .map_err(|error| error.to_string())
+                },
+            )
             .await
             .map_err(io::Error::other)?;
         wire.receive().await?;
@@ -706,4 +719,3 @@ impl NodeGroup {
         self.admit(connection, &wire.receive().await?).await
     }
 }
-

@@ -167,6 +167,7 @@ fn engine_error(error: EngineError) -> QueryServiceError {
         EngineError::TranslateError(error) => QueryServiceError::Invalid(error.to_string()),
         EngineError::Unsupported(message) => QueryServiceError::Unsupported(message),
         EngineError::InvalidQuery(message) => QueryServiceError::Rejected(message.into()),
+        EngineError::TransactionConflict => QueryServiceError::Conflict(error.to_string()),
         error => QueryServiceError::Internal(error.to_string()),
     }
 }

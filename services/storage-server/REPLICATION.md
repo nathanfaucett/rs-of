@@ -26,6 +26,8 @@ A persisted Resource Tombstone schedules a separate delivery to each authorized 
 
 A policy invalidation fences accepted streams and outbound work before a new admission plan is published. Stale plans cannot reopen admission. Removed-peer and canceled jobs are joined; feed closure stops the supervisor.
 
+In a Node, only a committed change of the Node group fences replication. Commits to the control database do not. A host without a Node group tells which tables of its control database can change policy; tables for authorization codes, consents, and refresh tokens do not.
+
 Handshake admission, endpoint allowlisting, and queued bytes do not authorize later mutation. Transport, frame, send, receive, and apply paths recheck current trusted policy at their execution boundaries. An admitted operation may finish; learned denial blocks later operations.
 
 The Device API does not expose Resource Selection. Storage owns SQL, KV, and filesystem Selection. Management shows readiness for the Node that serves the Selection request. A remote Node has unknown readiness. An unchanged local state through a successful exchange can report synchronized. A Full filesystem also requires locally readable current file revisions. Passthrough requires a reachable provider. A learned removal cancels exchanges with the removed Node, including one in progress.

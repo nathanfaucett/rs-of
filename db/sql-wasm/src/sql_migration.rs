@@ -1,42 +1,47 @@
-use ofdb_sql::{Client, Error, ErrorKind, Migration, MigrationError, MigrationPhase};
-use serde_json::{Value as Json, json};
+use std::collections::BTreeMap;
+
+use ofdb_sql::{
+    Client, Error, ErrorKind, Migration, MigrationError, MigrationPhase, MigrationResult,
+    Transaction,
+};
+use serde_json::json;
 use wasm_bindgen::JsValue;
 
-pub(crate) async fn migrate(client: &Client, text: &str) -> Result<String, JsValue> {
-    let plan = parse_plan(text).map_err(to_js)?;
-    let result = client.migrate(&plan).await.map_err(to_js)?;
-    Ok(json!({
+pub(crate) async fn migrate(client: &Client, files: &str) -> Result<String, JsValue> {
+    let migrations = parse_files(files).map_err(to_js)?;
+    let result = client.migrate(&migrations).await.map_err(to_js)?;
+    Ok(result_json(&result))
+}
+
+pub(crate) async fn migrate_transaction(
+    transaction: &mut Transaction,
+    files: &str,
+) -> Result<String, JsValue> {
+    let migrations = parse_files(files).map_err(to_js)?;
+    let result = transaction.migrate(&migrations).await.map_err(to_js)?;
+    Ok(result_json(&result))
+}
+
+fn parse_files(text: &str) -> Result<Vec<Migration>, MigrationError> {
+    let files: BTreeMap<String, String> =
+        serde_json::from_str(text).map_err(|_| MigrationError {
+            version: None,
+            phase: MigrationPhase::Plan,
+            source: Error::new(ErrorKind::Validation, "invalid migration input"),
+        })?;
+    Migration::from_files(
+        files
+            .iter()
+            .map(|(path, sql)| (path.as_str(), sql.as_str())),
+    )
+}
+
+fn result_json(result: &MigrationResult) -> String {
+    json!({
         "currentVersion": result.current_version,
         "appliedVersions": result.applied_versions,
     })
-    .to_string())
-}
-
-fn parse_plan(text: &str) -> Result<Vec<Migration>, MigrationError> {
-    let invalid = || MigrationError {
-        version: None,
-        phase: MigrationPhase::Plan,
-        source: Error::new(ErrorKind::Validation, "invalid migration input"),
-    };
-    let value: Json = serde_json::from_str(text).map_err(|_| invalid())?;
-    value
-        .as_array()
-        .ok_or_else(invalid)?
-        .iter()
-        .map(|item| {
-            let version = item
-                .get("version")
-                .and_then(Json::as_u64)
-                .and_then(|version| u32::try_from(version).ok())
-                .ok_or_else(invalid)?;
-            let description = item
-                .get("description")
-                .and_then(Json::as_str)
-                .ok_or_else(invalid)?;
-            let sql = item.get("sql").and_then(Json::as_str).ok_or_else(invalid)?;
-            Ok(Migration::new(version, description, sql))
-        })
-        .collect()
+    .to_string()
 }
 
 fn to_js(error: MigrationError) -> JsValue {

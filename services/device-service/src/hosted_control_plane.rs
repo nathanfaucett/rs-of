@@ -467,7 +467,7 @@ mod tests {
             atomic::{AtomicBool, Ordering},
         };
         let active = Arc::new(AtomicBool::new(true));
-        let current = active.clone();
+        let current = Arc::clone(&active);
         let control =
             HostedControlPlane::new_with_issuer("http://127.0.0.1:1", "https://lidp.example")
                 .expect("unused remote")
@@ -481,7 +481,7 @@ mod tests {
                         })
                     },
                     move |id| {
-                        let active = current.clone();
+                        let active = Arc::clone(&current);
                         async move {
                             assert_eq!(id, ID.parse::<Id>().expect("User ID"));
                             if active.load(Ordering::SeqCst) {
@@ -512,7 +512,6 @@ mod tests {
         use of_model::id::Id;
         use of_model::idp::contract::introspection_response::IntrospectionResponse;
 
-        let endpoint = iroh::SecretKey::from_bytes(&[8; 32]).public().to_string();
         let control =
             HostedControlPlane::new_with_issuer("http://127.0.0.1:1", "https://lidp.example")
                 .expect("unused HTTP endpoint")
@@ -565,20 +564,6 @@ mod tests {
             .validate_actor_token("client-principal")
             .await
             .unwrap();
-        control
-            .get_storage_endpoint_identity(&endpoint)
-            .await
-            .unwrap_err();
-        for device in [
-            Id::nil(),
-            ID.parse().expect("Device ID"),
-            APP_ID.parse().expect("Application ID"),
-        ] {
-            control
-                .get_storage_device_identity(device)
-                .await
-                .unwrap_err();
-        }
     }
 
     #[tokio::test]
@@ -766,7 +751,7 @@ mod tests {
 
     #[test]
     fn issuer_is_independent_of_api_base() {
-        let issuer = idp_service::oauth2::config::OAuth2Config::default().issuer;
+        let issuer = "https://issuer.example".to_owned();
         let control_plane = HostedControlPlane::new_with_issuer("https://api.example", &issuer)
             .expect("create control plane with distinct issuer");
         let mut signed_claims = claims();

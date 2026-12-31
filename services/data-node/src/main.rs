@@ -28,9 +28,9 @@ fn main() -> io::Result<()> {
             println!("Compare this key in Management, then confirm the device there.");
             let (root, invitation, name) =
                 (root.to_owned(), invitation.to_owned(), name.to_owned());
-            block_on(async move {
-                data_node::join(Path::new(&root), key, &invitation, &name).await
-            })?;
+            block_on(
+                async move { data_node::join(Path::new(&root), key, &invitation, &name).await },
+            )?;
             println!("Pairing complete");
             Ok(())
         }

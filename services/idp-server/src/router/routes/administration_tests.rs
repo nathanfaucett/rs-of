@@ -167,7 +167,7 @@ async fn register_application_client(fixture: &OwnerFixture, application_uri: &s
     }
 }
 
-async fn cleanup(fixture: OwnerFixture, router: Router) {
+fn cleanup(fixture: OwnerFixture, router: Router) {
     drop(router);
     let root = fixture.root.clone();
     drop(fixture);
@@ -289,7 +289,7 @@ fn initial_operator_lists_login_infrastructure_mixed_and_empty_client_pages() {
             client_page(call(&router, &token, management_application, 2, 1).await).await,
             [] as [of_model::idp::contract::ClientRegistration; 0]
         );
-        cleanup(fixture, router).await;
+        cleanup(fixture, router);
     });
 }
 
@@ -359,6 +359,6 @@ fn application_only_policy_cannot_omit_infrastructure_clients_from_a_mixed_page(
                 .status(),
             StatusCode::FORBIDDEN
         );
-        cleanup(fixture, router).await;
+        cleanup(fixture, router);
     });
 }

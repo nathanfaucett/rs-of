@@ -30,10 +30,10 @@ Removal of a Node prevents later authorized work when learned. It does not trans
 
 ## ofdb and transport boundaries
 
-Consume only public `ofdb-sql` and `ofdb-kv` facades in the target: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Do not build service authorization on internal engine transactions or redb APIs. The current dependency migration is incomplete.
+Consume only the public `ofdb-sql` and `ofdb-kv` facades: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Do not build service authorization on internal engine transactions or redb APIs.
 
 Filesystem metadata completion is not proof of Full-content backup. Passthrough reads require a currently authorized Full peer. WebSocket attachment is not proof of a completed owner exchange, durable replica identity, or backup.
 
 ## Evidence boundary
 
-Focused tests do not qualify WAN behavior, real OS credential stores, rendered applications, every crash point, offline convergence, or complete revocation. Ticket 07 tests cover connected-peer SQL for multiple Users on one Device only. GitHub Actions records results for each tested commit. Do not present a past run as current evidence.
+Focused tests do not qualify WAN behavior, real OS credential stores, rendered applications, every crash point, offline convergence, or complete revocation. GitHub Actions records results for each tested commit. Do not present a past run as current evidence.

@@ -1,11 +1,11 @@
-import { errorKind, SqlError } from "./error.js";
+import { type DbError, errorKind, SqlError, wrapError } from "./error.js";
 
-/** One forward SQL batch. Versions start at one and must be contiguous. */
-export interface Migration {
-  readonly version: number;
-  readonly description: string;
-  readonly sql: string;
-}
+/**
+ * SQL text by path. The last path segment must be `<version>_<description>.sql`:
+ * a positive `u32` version, then lowercase ASCII letters, digits, and underscores.
+ * Files run in version order. Versions must be unique; gaps are permitted.
+ */
+export type MigrationFiles = Readonly<Record<string, string>>;
 
 export interface MigrationResult {
   readonly currentVersion: number;
@@ -32,4 +32,26 @@ export class MigrationError extends SqlError {
     this.phase = details.phase;
     this.outcome = details.outcome ?? undefined;
   }
+}
+
+export async function runMigrations(
+  files: MigrationFiles,
+  run: (files: string) => Promise<string>
+): Promise<MigrationResult> {
+  try {
+    return JSON.parse(await run(JSON.stringify(files))) as MigrationResult;
+  } catch (error) {
+    throw wrapMigrationError(error);
+  }
+}
+
+function wrapMigrationError(error: unknown): DbError {
+  if (
+    error instanceof globalThis.Error &&
+    "migration" in error &&
+    typeof error.migration === "string"
+  ) {
+    return new MigrationError(error as globalThis.Error & { migration: string });
+  }
+  return wrapError(error, SqlError);
 }

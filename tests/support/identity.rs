@@ -22,12 +22,7 @@ use of_model::idp::contract::{
     PermissionEvaluationRequest, PermissionEvaluationResponse, PermissionSubject, PermissionTarget,
     TokenEndpointAuthMethod,
 };
-use std::{
-    any::Any,
-    collections::HashMap,
-    fs,
-    sync::Arc,
-};
+use std::{any::Any, collections::HashMap, fs, sync::Arc};
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct PermissionFixture {
     pub(crate) local_signer: idp_service::oauth2::NodeSignerBinding,
@@ -51,11 +46,10 @@ pub async fn seed_idp(
         ..Default::default()
     };
     config.oauth2.issuer = issuer.into();
-    seed_idp_with_config(root, &config, endpoint_id).await
+    seed_idp_with_config(&config, endpoint_id).await
 }
 
 pub async fn seed_idp_with_config(
-    root: &std::path::Path,
     config: &idp_server::AppConfig,
     endpoint_id: &str,
 ) -> PermissionFixture {

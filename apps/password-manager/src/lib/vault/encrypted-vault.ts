@@ -178,8 +178,8 @@ export class VaultHandle implements VaultHandleLike {
     const ciphertext = await this.wrapVaultKey(publicKey);
     await this.write(generation, () =>
       this.database.write(
-        "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
-        [crypto.randomUUID(), this.id, ciphertext],
+        "INSERT INTO protected_vault_keys (vault_id, ciphertext) VALUES (?, ?)",
+        [this.id, ciphertext],
         () => {
           this.assertUnlocked(generation);
           guard();
@@ -576,8 +576,8 @@ export async function createEncryptedVault(
           params: [id, vaultName, createdAt],
         },
         {
-          sql: "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
-          params: [crypto.randomUUID(), id, ciphertext],
+          sql: "INSERT INTO protected_vault_keys (vault_id, ciphertext) VALUES (?, ?)",
+          params: [id, ciphertext],
         },
       ],
       guard

@@ -248,13 +248,9 @@ async fn pull_once<P: HistoryReplicaPeer>(
     peer: &P,
     id: &str,
     checkpoint: Option<&Checkpoint>,
+    local: &Manifest,
 ) -> Result<Pulled, ReplicaError<P::Error>> {
-    let mut selection = match checkpoint {
-        Some(checkpoint) => {
-            Some(checkpoint.selection(&database.manifest().await.map_err(from_engine)?))
-        }
-        None => None,
-    };
+    let mut selection = checkpoint.map(|checkpoint| checkpoint.selection(local));
     let mut since = checkpoint.and_then(|checkpoint| checkpoint.cursor.clone());
     let agreed = checkpoint.map(Checkpoint::revision);
     let mut delta = RemoteDelta::default();
@@ -293,23 +289,35 @@ async fn pull_once<P: HistoryReplicaPeer>(
     ))
 }
 
+/// Pulls repeated because of local writes before the next sync round takes over.
+const PULL_ATTEMPTS: usize = 4;
+
 async fn pull<P: HistoryReplicaPeer>(
     database: &Database,
     peer: &P,
     id: &str,
-    checkpoint: Option<&Checkpoint>,
+    mut checkpoint: Option<&Checkpoint>,
 ) -> Result<Pulled, ReplicaError<P::Error>> {
-    let mut pulled = pull_once(database, peer, id, checkpoint).await?;
-    // A checkpoint that no longer describes the peer misses rows. Compare everything.
-    if checkpoint.is_some() && pulled.revisions.remote != pulled.pinned {
-        pulled = pull_once(database, peer, id, None).await?;
+    let mut attempts = 0;
+    loop {
+        let local = database.manifest().await.map_err(from_engine)?;
+        let pulled = pull_once(database, peer, id, checkpoint, &local).await?;
+        if pulled.revisions.remote == pulled.pinned {
+            return Ok(pulled);
+        }
+        if pulled.revisions.local != revision_of(&local) {
+            // The delta describes the peer relative to rows that a local write has changed.
+            attempts += 1;
+            if attempts == PULL_ATTEMPTS {
+                return Err(ReplicaError::Publication(SyncError::DestinationChanged));
+            }
+        } else if checkpoint.take().is_none() {
+            return Err(ReplicaError::Protocol(
+                "SQL snapshot did not match its pinned revision",
+            ));
+        }
+        // Otherwise the checkpoint no longer describes the peer and misses rows. Compare everything.
     }
-    if pulled.revisions.remote != pulled.pinned {
-        return Err(ReplicaError::Protocol(
-            "SQL snapshot did not match its pinned revision",
-        ));
-    }
-    Ok(pulled)
 }
 
 /// Applies the record policy and the validator to a complete history that needs no

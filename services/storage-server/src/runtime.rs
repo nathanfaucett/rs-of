@@ -52,9 +52,14 @@ impl StorageRuntime {
     }
 
     /// Install merged IdP/Management changes before starting replication.
-    pub fn set_policy_changes(&mut self, subscription: ::ofdb_sync::ChangeSubscription) {
+    /// `affects_policy` tells whether a table or an index can change replication policy.
+    pub fn set_policy_changes(
+        &mut self,
+        subscription: ::ofdb_sync::ChangeSubscription,
+        affects_policy: impl Fn(&str) -> bool + Send + 'static,
+    ) {
         if let Some(replication) = self.replication.as_mut() {
-            replication.set_policy_changes(subscription);
+            replication.set_policy_changes(subscription, affects_policy);
         }
     }
 

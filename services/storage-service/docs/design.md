@@ -1,19 +1,19 @@
 # Storage design
 
-Storage provides offline-first database and filesystem Resources. Definitions are in the [Storage glossary](../GLOSSARY.md); required protections are in [security](security.md). Current source structure is not proof of target completion or runtime qualification.
+Storage provides offline-first database and filesystem Resources. Definitions are in the [Storage glossary](../GLOSSARY.md); required protections are in [security](security.md). This document describes current behavior.
 
-## Target model
+## Ownership
 
-The accepted `rs-of` target assigns ownership as follows:
-
+- Storage owns Resource catalogs, Resource namespaces, Resource Grants, Resource access, Selection, and native replication.
 - Device owns Device records, endpoint identity, approval/revocation, and configuration.
 - Management owns roles and permissions and authorizes administration. It does not own Device records.
-- Storage owns Resource catalogs, Resource namespaces, Resource Grants, Resource access, Selection, and native replication.
-- IdP owns User identity, OAuth/OIDC grants, and Node Signer trust.
+- IdP owns User identity, OAuth/OIDC grants, and signing trust.
 
 A Device is an Installation-level approved endpoint. With permission, it may hold replicas for multiple Users and Applications. Selection maps a Resource to a Device as desired replication state. It does not change Resource ownership or grant access by itself.
 
-Current contracts use Installation-level Device records. Legacy User ownership, transfer, cleanup, and Device-owned Selection contracts are removed. Storage-owned SQL, KV, and filesystem Selection are implemented. Focused tests cover exact CRUD authorization, connected-peer SQL/KV replication, local filesystem namespace isolation/deselection/Residency boundaries, and Storage-authorized connected-peer filesystem metadata exchange. Broader filesystem synchronization, offline convergence, and complete revocation are not qualified. See [target architecture](../../../docs/architecture.md).
+Focused tests cover exact CRUD authorization, connected-peer SQL/KV replication, local filesystem namespace isolation/deselection/Residency boundaries, and Storage-authorized connected-peer filesystem metadata exchange. Broader filesystem synchronization, offline convergence, and complete revocation are not qualified.
+
+In the [target architecture](../../../docs/architecture.md#nodes), Sync Rules on the Node group replace Selection, Nodes own their replication, and services hold no data.
 
 ## Resource isolation
 
@@ -47,7 +47,7 @@ Full/Passthrough Residency is local filesystem policy, not Selection or synchron
 
 Storage owns domain catalogs and access decisions. ofdb owns SQL/KV persistence and synchronization; offs owns filesystem persistence and synchronization. Transport and domain adapters must not become alternate persistence engines.
 
-The target public ofdb boundary is only `ofdb-sql` and `ofdb-kv`: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Services must not import internal engine or redb crates. Current dependencies are not fully migrated.
+The public ofdb boundary is only `ofdb-sql` and `ofdb-kv`: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Services must not import internal engine or redb crates.
 
 One server process does not require one physical database file or one shared database host.
 

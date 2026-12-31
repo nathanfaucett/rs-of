@@ -158,14 +158,9 @@ impl LocalReplicationAuthorizer {
                     .into_iter()
                     .find(|device| device.public_key == endpoint.to_string())
                     .ok_or(PolicyError::Denied)?;
-                let selections = databases
-                    .selections()
-                    .list_device(device.id)
-                    .map_err(|_| {
-                        PolicyError::Unavailable(
-                            "Storage Selection catalog is unavailable".to_owned(),
-                        )
-                    })?;
+                let selections = databases.selections().list_device(device.id).map_err(|_| {
+                    PolicyError::Unavailable("Storage Selection catalog is unavailable".to_owned())
+                })?;
                 let mut resources = Vec::with_capacity(selections.len());
                 for selection in selections {
                     let scope = ResourceNamespace {
@@ -272,9 +267,7 @@ impl LocalReplicationAuthorizer {
             return Err(PolicyError::Denied);
         };
         let policy = resolve(endpoint).await?;
-        if policy.endpoint_id != endpoint
-            || policy.device_id.is_nil()
-        {
+        if policy.endpoint_id != endpoint || policy.device_id.is_nil() {
             return Err(PolicyError::Denied);
         }
         Ok(policy)

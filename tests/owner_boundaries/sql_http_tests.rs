@@ -167,11 +167,8 @@ async fn restart(mut f: Fixture) -> Fixture {
         .expect("reopen Storage owner"),
     );
     f.storage_listener = crate::support::native::Listener::start(storage_server::resource_router(
-        storage_server::RouterState::new(
-            "https://storage.test",
-            f.endpoint.to_string(),
-        )
-        .with_idp_client(f.client.clone()),
+        storage_server::RouterState::new("https://storage.test", f.endpoint.to_string())
+            .with_idp_client(f.client.clone()),
         Some(f.databases.clone()),
         Some(f.files.clone()),
     ))
@@ -288,11 +285,8 @@ async fn disconnected_nodes_derive_the_same_identity_and_learned_tombstones_win(
         .expect("independent offline Node root"),
     );
     let mut other = crate::support::native::Listener::start(storage_server::resource_router(
-        storage_server::RouterState::new(
-            "https://storage.test",
-            f.endpoint.to_string(),
-        )
-        .with_idp_client(f.client.clone()),
+        storage_server::RouterState::new("https://storage.test", f.endpoint.to_string())
+            .with_idp_client(f.client.clone()),
         Some(other_runtime.clone()),
         None,
     ))
@@ -748,11 +742,8 @@ async fn response_revalidation_runs_after_commit_without_holding_the_sql_owner()
     });
     f.storage_listener.stop().await;
     f.storage_listener = crate::support::native::Listener::start(storage_server::resource_router(
-        storage_server::RouterState::new(
-            "https://storage.test",
-            f.endpoint.to_string(),
-        )
-        .with_idp_client(client),
+        storage_server::RouterState::new("https://storage.test", f.endpoint.to_string())
+            .with_idp_client(client),
         Some(f.databases.clone()),
         Some(f.files.clone()),
     ))

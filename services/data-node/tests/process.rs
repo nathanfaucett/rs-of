@@ -10,13 +10,10 @@ use std::{
     time::Duration,
 };
 
-use db::{
-    device_group::{Change, Device, Group, protocol},
-    ofdb::initialize,
-};
+use db::device_group::{Change, Device, Group, protocol};
 use file_system::FileSystemId;
 use iroh::{Endpoint, EndpointAddr, EndpointId, SecretKey, endpoint::presets};
-use ofdb_sql::Database;
+use ofdb_sql::{Database, Migration};
 use storage_service::{
     ResourceOwner, database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
 };
@@ -125,6 +122,11 @@ async fn run_pair(roots: [&Path; 2]) {
     }
 }
 
+async fn create_schema(group: &Database) {
+    let migrations = Migration::from_files(protocol().migrations).expect("migrations");
+    group.client().migrate(&migrations).await.expect("schema");
+}
+
 async fn approve(group: &Database, service: &str, key: &str) {
     Group::change(
         group,
@@ -166,9 +168,7 @@ async fn provision(roots: [&Path; 2], keys: &[String; 2], group: &Database) {
 
 async fn group_of(keys: &[&str]) -> Database {
     let group = Database::in_memory();
-    initialize(&group.client(), protocol().schema)
-        .await
-        .expect("schema");
+    create_schema(&group).await;
     for key in keys {
         approve(&group, keys[0], key).await;
     }
@@ -387,9 +387,7 @@ async fn group_denial_case() {
     }});
     fs::write(root.join("network.json"), config.to_string()).expect("network");
     let group = Database::open(root.join("group.redb")).expect("group");
-    initialize(&group.client(), protocol().schema)
-        .await
-        .expect("schema");
+    create_schema(&group).await;
     approve(&group, &local, &local).await;
     approve(&group, &local, &trusted.public().to_string()).await;
     approve(&group, &local, &removed.public().to_string()).await;

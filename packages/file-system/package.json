@@ -16,6 +16,7 @@
     "build:wasm": "cd ../../fs/file-system-wasm && wasm-pack build --target web --out-dir ../../packages/file-system/pkg --features browser --locked",
     "build:ts": "tsc -p tsconfig.json",
     "clean": "shx rm -rf esm types pkg tsconfig.tsbuildinfo",
+    "test": "playwright test --config browser-tests/playwright.config.mjs",
     "check": "tsc -p tsconfig.json --noEmit",
     "lint": "biome check --error-on-warnings .",
     "lint:fix": "biome check --write .",
@@ -24,6 +25,7 @@
   },
   "devDependencies": {
     "@biomejs/biome": "^2.6.12",
+    "@playwright/test": "^1.64.1",
     "shx": "^0.4.0",
     "typescript": "^5.9.3",
     "wasm-pack": "^0.13.0"

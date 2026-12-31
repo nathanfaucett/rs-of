@@ -66,10 +66,7 @@ mod tests {
             crate::provision_initial_administrator(
                 &engine.client(),
                 user,
-                &[
-                    IdentityAction::DevicesRead,
-                    IdentityAction::DevicesEnroll,
-                ],
+                &[IdentityAction::DevicesRead, IdentityAction::DevicesEnroll],
             )
             .await
             .expect("explicit local grants");

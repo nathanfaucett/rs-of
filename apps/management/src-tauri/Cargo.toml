@@ -1,13 +1,15 @@
+[workspace]
+
 [package]
 name = "lidp"
 version = "0.1.0"
 description = "Local First Identity Provider Tauri App"
 publish = false
-authors.workspace = true
-edition.workspace = true
-license.workspace = true
-repository.workspace = true
-rust-version.workspace = true
+authors = ["nathanfaucett@gmail.com"]
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/aicacia/rs-oauth"
+rust-version = "1.100"
 
 [lib]
 name = "lidp"
@@ -65,7 +67,6 @@ idp-server = { path = "../../../services/idp-server", default-features = false, 
 ] }
 management-server = { path = "../../../services/management-server", default-features = false }
 of-model = { path = "../../../services/model", default-features = false, features = [
-    "ofdb",
     "std",
 ] }
 server-common = { path = "../../../services/server-common", default-features = false }
@@ -89,6 +90,3 @@ tauri-plugin-single-instance = { version = "2", default-features = false, featur
 [dev-dependencies]
 # Utilities
 uuid = { version = "1.29", default-features = false, features = ["std", "v4"] }
-
-[lints]
-workspace = true

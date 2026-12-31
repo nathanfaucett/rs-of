@@ -345,6 +345,7 @@ async fn build_storage_runtime_with_database(
             .database
             .sync_changes()
             .expect("subscribe to current Management policy"),
+        |_| true,
     );
     if start_replication {
         runtime
@@ -1300,7 +1301,11 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
     let server_two = Server::new(endpoint_two.clone(), EndpointIdStore::default());
     let directory = DeviceDirectory::default();
     for (device_id, endpoint) in [(device_one, &endpoint_one), (device_two, &endpoint_two)] {
-        directory.devices.write().await.insert(device_id, endpoint.id().to_string());
+        directory
+            .devices
+            .write()
+            .await
+            .insert(device_id, endpoint.id().to_string());
     }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -1745,7 +1750,11 @@ async fn storage_runtime_reports_sql_and_kv_readiness_across_restart_and_reconne
     }
     let directory = DeviceDirectory::default();
     for (device_id, endpoint) in [(device_one, &endpoint_one), (device_two, &endpoint_two)] {
-        directory.devices.write().await.insert(device_id, endpoint.id().to_string());
+        directory
+            .devices
+            .write()
+            .await
+            .insert(device_id, endpoint.id().to_string());
     }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -2238,7 +2247,11 @@ async fn storage_runtime_keeps_filesystem_selection_namespace_and_local_residenc
     lookup.set_endpoint_info(endpoint.addr());
     let server = Server::new(endpoint.clone(), EndpointIdStore::default());
     let directory = DeviceDirectory::default();
-    directory.devices.write().await.insert(device_id, endpoint.id().to_string());
+    directory
+        .devices
+        .write()
+        .await
+        .insert(device_id, endpoint.id().to_string());
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("Device mock listener");
@@ -2709,7 +2722,11 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
         (device_two, &endpoint_two),
         (unselected_device, &unselected_endpoint),
     ] {
-        directory.devices.write().await.insert(device_id, endpoint.id().to_string());
+        directory
+            .devices
+            .write()
+            .await
+            .insert(device_id, endpoint.id().to_string());
     }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -3322,7 +3339,11 @@ async fn storage_runtime_reports_filesystem_readiness_and_materializes_offline_c
 
     let directory = DeviceDirectory::default();
     for (device_id, endpoint) in [(device_one, &endpoint_one), (device_two, &endpoint_two)] {
-        directory.devices.write().await.insert(device_id, endpoint.id().to_string());
+        directory
+            .devices
+            .write()
+            .await
+            .insert(device_id, endpoint.id().to_string());
     }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await

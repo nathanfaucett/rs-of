@@ -970,7 +970,9 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
             .bearer_auth(&admin_token)
     };
     let listed = response_json(devices()).await;
-    let device_id = listed["devices"][0]["id"].as_str().expect("services Node ID");
+    let device_id = listed["devices"][0]["id"]
+        .as_str()
+        .expect("services Node ID");
     let device_url = format!("{device_base}/devices/{device_id}");
     let restricted_login = fixture
         .sign_in("restricted-user", "restricted-password")

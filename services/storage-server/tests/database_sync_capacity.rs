@@ -232,6 +232,7 @@ async fn build_runtime(
             .database
             .sync_changes()
             .expect("subscribe policy changes"),
+        |_| true,
     );
     if start_replication {
         runtime
@@ -599,7 +600,11 @@ async fn storage_runtime_streams_large_kv_and_isolates_over_limit_sql() {
     }
     let directory = DeviceDirectory::default();
     for (device_id, endpoint) in [(device_one, &endpoint_one), (device_two, &endpoint_two)] {
-        directory.devices.write().await.insert(device_id, endpoint.id().to_string());
+        directory
+            .devices
+            .write()
+            .await
+            .insert(device_id, endpoint.id().to_string());
     }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await

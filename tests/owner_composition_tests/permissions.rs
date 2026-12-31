@@ -236,13 +236,9 @@ async fn independent_permission_management_https_child() {
         config.oauth2.issuer = issuer.clone();
         config.oauth2.local_signer = Some(fixture.local_signer.clone());
         config.server.prefix = Some("/idp".into());
-        let runtime = idp_server::build_runtime(
-            &config,
-            idp_engine.client(),
-            None,
-        )
-        .await
-        .expect("production independent IdP runtime without local Management policy");
+        let runtime = idp_server::build_runtime(&config, idp_engine.client(), None)
+            .await
+            .expect("production independent IdP runtime without local Management policy");
         let control_plane = HostedControlPlane::new_with_issuer(&idp_base, &issuer)
             .expect("independent Management IdP binding")
             .with_idp_service_client("management-idp", "management-idp-secret", "idp-services")

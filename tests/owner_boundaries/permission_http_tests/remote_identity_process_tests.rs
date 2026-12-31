@@ -357,12 +357,7 @@ fn remote_identity_child() {
                 config.oauth2.issuer = issuer;
                 config.server.prefix = Some("/idp".into());
                 let transport = iroh::SecretKey::generate().public().to_string();
-                let mut fixture = seed_idp_with_config(
-                    &root,
-                    &config,
-                    &transport,
-                )
-                .await;
+                let mut fixture = seed_idp_with_config(&config, &transport).await;
                 let client = idp_server::identity_client(&config)
                     .await
                     .expect("configured remote IdP startup");

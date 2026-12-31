@@ -67,25 +67,19 @@ The [signaling server](services/signaling-server/README.md) supplies Room presen
 ## Development
 
 ```bash
-# Rust
-just build
-just test
-just clippy
-just crap
-
-# TypeScript dependencies
-pnpm install --frozen-lockfile --ignore-scripts
-pnpm rebuild wasm-pack
-
-# Frontend dependency builds (WASM and generated clients)
-pnpm frontend:prepare
+just doctor             # Report missing tools and libraries
+just setup              # Install dependencies and build the frontend packages
+just check              # Formatting, lint, and types
+just test               # All package, app, Rust, and browser suites
+just test @ofsdk/sdk    # One package
+just test ofdb-btree    # One crate
 ```
 
-`pnpm frontend:prepare` builds workspace packages and prepares the apps. It needs `wasm-pack` and the `wasm32-unknown-unknown` Rust target. Turborepo runs the `build` task for each package under `packages/`, uses the workspace dependency graph, and keeps a local-only cache in `.turbo/cache` (no remote cache). Use change-appropriate focused checks during development. See [Contributing](CONTRIBUTING.md).
+Run `just` to list every recipe. CI runs the same recipes. See [Contributing](CONTRIBUTING.md) for the checks each change needs.
 
-`pnpm rebuild wasm-pack` installs the shared binary first, so that parallel package builds do not install it at the same time.
+`pnpm frontend:prepare` builds all workspace package artifacts (WASM and TypeScript outputs). It needs `wasm-pack` and the `wasm32-unknown-unknown` Rust target. Turborepo runs the `build` task for each package under `packages/`, uses the workspace dependency graph, and keeps a local-only cache in `.turbo/cache` (no remote cache).
 
-Apps and packages import the generated output of their workspace dependencies (`dist/`, `esm/`, `types/`), not the source. `pnpm packages:prepare` rebuilds those TypeScript workspace dependencies. The root `dev` and `build` scripts run it first. Run `pnpm packages:prepare` by hand after you change code under `packages/` and before `pnpm check` or `pnpm test`.
+Apps and packages import the generated output of their workspace dependencies (`dist/`, `esm/`, `types/`), not the source. `pnpm packages:prepare` rebuilds those TypeScript workspace dependencies. The root `dev`, `build`, `check`, and `test` scripts and the `just check` and `just test` recipes rebuild stale packages first. Run `pnpm packages:prepare` by hand only before you run a script inside one package.
 
 GitHub Pages publishes Management, Password Manager, Logger, and their available downloads at `https://nathanfaucett.github.io/rs-of/`. The Pages root lists each app from its `apps/<app>/pages.json`; see [docs/pages.md](docs/pages.md).
 

@@ -167,6 +167,8 @@ impl DesktopOwners {
                     break serving;
                 }
                 tokio::select! {
+                    // Shutdown also drops the Device worker's sender.
+                    biased;
                     () = stop.cancelled() => return Ok(()),
                     changed = receiver.changed() => changed.map_err(io::Error::other)?,
                 }

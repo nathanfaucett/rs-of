@@ -177,6 +177,7 @@ impl Pairing {
             name: clean_name(&request.name),
             addresses: request.addresses,
         });
+        drop(exchanges);
     }
 
     pub fn take(

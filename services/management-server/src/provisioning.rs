@@ -319,10 +319,7 @@ mod initial_administrator_tests {
             provision_initial_administrator(
                 Arc::clone(&engine),
                 user,
-                &[
-                    IdentityAction::DevicesRead,
-                    IdentityAction::DevicesEnroll
-                ]
+                &[IdentityAction::DevicesRead, IdentityAction::DevicesEnroll]
             )
             .await
             .is_err()

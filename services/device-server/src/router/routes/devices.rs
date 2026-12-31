@@ -162,7 +162,9 @@ pub async fn rename_device(
     authorize(&state, &actor, IdentityAction::DevicesRename, Some(id)).await?;
     let name = request.name.trim();
     if name.is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
-        return Err(invalid("Device name must be 1 to 512 bytes without control characters").into());
+        return Err(
+            invalid("Device name must be 1 to 512 bytes without control characters").into(),
+        );
     }
     state.nodes.rename(&id.to_string(), name.to_owned()).await?;
     Ok(StatusCode::NO_CONTENT)
@@ -241,7 +243,11 @@ async fn authorize(
 }
 
 fn device(member: Member) -> Result<Device, ErrorResponse> {
-    let ids = |ids: &[String]| ids.iter().map(|id| parse_id(id)).collect::<Result<Vec<_>, _>>();
+    let ids = |ids: &[String]| {
+        ids.iter()
+            .map(|id| parse_id(id))
+            .collect::<Result<Vec<_>, _>>()
+    };
     Ok(Device {
         id: parse_id(&member.id)?,
         rule: SyncRule {

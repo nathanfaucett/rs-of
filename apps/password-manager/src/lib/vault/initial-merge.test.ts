@@ -5,8 +5,7 @@ import { openUserIdentity } from "../user-identity";
 import { createEncryptedVault, unlockEncryptedVault } from "./encrypted-vault";
 import type { Secret } from "./secrets/secret";
 import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
-import { initializeVaultDatabase } from "./storage/shared-database";
-import { dbParam, parseText, vaultHistoryRecords } from "./storage/vault-format";
+import { dbParam, parseText, vaultHistoryRecords, vaultMigrations } from "./storage/vault-format";
 import { localDatabase } from "./vault";
 
 afterEach(clearStorage);
@@ -19,8 +18,9 @@ it("stages independent same-name Vaults with their original encrypted records an
     for (const [index, source] of sources.entries()) {
       const databaseName = `fixture-${index}`;
       const password = "fixture password";
-      const client = await initializeVaultDatabase(source);
+      const client = source.client();
       try {
+        await client.migrate(vaultMigrations);
         const { publicKey } = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, password);
         const vault = await createEncryptedVault(
           localDatabase(client),
@@ -62,8 +62,9 @@ it("stages independent same-name Vaults with their original encrypted records an
     const candidate = await left.stageHistory(right, vaultHistoryRecords);
     try {
       const revision = await candidate.historyRevision();
-      const client = await initializeVaultDatabase(candidate);
+      const client = candidate.client();
       try {
+        await client.migrate(vaultMigrations);
         expect(await candidate.historyRevision()).toEqual(revision);
         const ids = await client.execute("SELECT id FROM vaults ORDER BY id", (row) =>
           parseText(row, "id")
@@ -136,8 +137,9 @@ it.each(["folder deletion", "split envelope conflict"])(
   async (scenario) => {
     const left = await Database.inMemory();
     const databaseName = `fixture-${crypto.randomUUID()}`;
-    const client = await initializeVaultDatabase(left);
+    const client = left.client();
     try {
+      await client.migrate(vaultMigrations);
       const { publicKey } = await openUserIdentity(LOCAL_IDENTITY_SUBJECT, "fixture password");
       const original = await createEncryptedVault(
         localDatabase(client),

@@ -137,9 +137,7 @@ pub async fn put_file_system_residency(
             recheck_resource_action(&state, &headers, &auth, &scope, KIND, id.as_uuid(), true)
                 .await
                 .map_err(ResidencyUpdateError)?;
-            require_target(&state, runtime, &scope, id)
-                .await
-                .map_err(ResidencyUpdateError)
+            require_target(runtime, &scope, id).map_err(ResidencyUpdateError)
         })
         .await
         .map_err(|error| error.0)?;

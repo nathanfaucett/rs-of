@@ -58,7 +58,7 @@ use crate::libsql_backend::{LibsqlBackend, LibsqlTransaction, unsupported as lib
 #[derive(Clone)]
 pub struct Client {
     backend: Backend,
-    request_deadline: Option<Duration>,
+    pub(crate) request_deadline: Option<Duration>,
 }
 
 #[derive(Clone)]
@@ -108,7 +108,9 @@ impl fmt::Debug for Client {
 #[derive(Debug)]
 pub struct Transaction {
     backend: TransactionBackend,
-    request_deadline: Option<Duration>,
+    pub(crate) request_deadline: Option<Duration>,
+    /// Set while `migrate` runs. A failed or cancelled call leaves it set.
+    pub(crate) migration_incomplete: bool,
 }
 
 enum TransactionBackend {
@@ -289,7 +291,7 @@ impl Transaction {
         clippy::map_err_ignore,
         reason = "an elapsed deadline has one stable timeout error"
     )]
-    async fn run<F, T>(deadline: Option<Duration>, operation: F) -> Result<T, QueryError>
+    pub(crate) async fn run<F, T>(deadline: Option<Duration>, operation: F) -> Result<T, QueryError>
     where
         F: Future<Output = Result<T, QueryError>>,
     {
@@ -497,9 +499,17 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// Preserves the error kind and marks the durable outcome as unknown.
-    /// Check committed state before retrying a mutation.
+    /// Preserves the error kind and marks the durable outcome as unknown, except for
+    /// `Conflict`, which proves that nothing was applied. Check committed state before
+    /// retrying a mutation with an unknown outcome.
+    /// After an incomplete `migrate`, returns `Rejected` and discards the transaction.
     pub async fn commit(self) -> Result<(), QueryError> {
+        if self.migration_incomplete {
+            return Err(QueryError::new(
+                QueryErrorKind::Rejected,
+                "transaction contains an incomplete migration",
+            ));
+        }
         let deadline = self.request_deadline;
         #[cfg(feature = "libsql")]
         let is_libsql = matches!(&self.backend, TransactionBackend::Libsql(_));
@@ -525,7 +535,9 @@ impl Transaction {
         })
         .await
         .map_err(|error| {
-            if !is_libsql || error.kind == QueryErrorKind::Timeout {
+            if error.kind != QueryErrorKind::Conflict
+                && (!is_libsql || error.kind == QueryErrorKind::Timeout)
+            {
                 error.with_unknown_commit_outcome()
             } else {
                 error
@@ -826,6 +838,7 @@ impl Client {
             Ok(Transaction {
                 backend,
                 request_deadline: self.request_deadline,
+                migration_incomplete: false,
             })
         })
         .await
@@ -919,7 +932,7 @@ impl Client {
         })
     }
 
-    pub(crate) async fn run<F, T>(&self, operation: F) -> Result<T, QueryError>
+    async fn run<F, T>(&self, operation: F) -> Result<T, QueryError>
     where
         F: Future<Output = Result<T, QueryError>>,
     {

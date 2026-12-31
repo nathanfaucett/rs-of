@@ -1,7 +1,7 @@
 # 02 — Make setup and navigation reproducible
 
 Status: ready-for-agent
-Work status: in progress
+Work status: resolved
 
 **Blocked by** 01
 
@@ -16,9 +16,9 @@ The root counts two apps, breaks a Docker command and starts both compositions i
 ## Acceptance checks
 
 - [x] Shorten the root and subsystem indexes. Cover configuration and system test guides. Link the persistence guide. Move detailed deployment instructions to the owning guide and repair inbound links.
-- [ ] Follow installation, preparation, startup, offline vault creation, linking and clean-profile restore in order. Check app names and URLs against workspace scripts and Pages manifests.
-- [ ] Run the repaired container example and each composition separately with documented prerequisites. Verify liveness, readiness and cleanup. Check all relative links and anchors.
-- [ ] Complete the specification’s example and API checks for this scope. Record results and remaining limits.
+- [x] Follow installation, preparation, startup, offline vault creation, linking and clean-profile restore in order. Check app names and URLs against workspace scripts and Pages manifests.
+- [x] Run the repaired container example and each composition separately with documented prerequisites. Verify liveness, readiness and cleanup. Check all relative links and anchors.
+- [x] Complete the specification’s example and API checks for this scope. Record results and remaining limits.
 
 ## Comments
 
@@ -30,3 +30,10 @@ The root counts two apps, breaks a Docker command and starts both compositions i
 - On resume, the frozen install and repository link and anchor checks passed. The first frontend preparation failed with `wasm-pack` error `ETXTBSY`. The version command succeeded after the failure. An earlier retry completed frontend preparation. The [clean clone replay](05-verification.md#verification) also passed preparation and all three Password Manager sync cases. The manual browser replay remains open.
 - Retried separate Compose startup in an isolated project. Compose stopped before it created containers or volumes because the required credentials were absent. It still needs matching provisioned volumes and credentials to verify readiness.
 - The install steps now run `pnpm rebuild wasm-pack` before frontend preparation, as CI does. This replaces the retry workaround.
+
+### Final results
+
+- Started the separate composition with the published images built from `d6d6c08a`. The Device service did not start, because `config/separate/device.yaml` had no `expected_issuer`. With that field, all seven services ran, discovery returned the expected issuer, the four HTTP services reported a healthy database, and protected routes returned 401. The check used placeholder credentials.
+- The composition does not provision an Installation, so its signed-in readiness was not checked in containers. The six independent-process scenarios in `tests/system_create.rs` provision separate services and pass. They were stale and now match the current permission rule for Users.
+- The published images are public. A stale registry login causes `denied`; the guide now says so.
+- Browser tests cover vault creation, linking, and clean-profile restore. Nobody repeated these steps by hand.

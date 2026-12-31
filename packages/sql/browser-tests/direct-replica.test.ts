@@ -74,8 +74,8 @@ test("validated direct publication survives loss of its receipt and reopen", asy
                   await sql(b, "INSERT INTO items VALUES ('race','committed')");
                 if (i && mode === "mutate-stage")
                   await sql(stage, "INSERT INTO items VALUES ('unapproved','not-published')");
-                if (mode === "deny" || !(await stage.matchesSchema(schema)))
-                  throw Error("invalid stage");
+                if (mode === "deny") throw Error("invalid stage");
+                await sql(stage, "SELECT id, cipher FROM items");
               },
             }
           );

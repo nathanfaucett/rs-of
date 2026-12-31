@@ -1,11 +1,13 @@
-import { SqlError, wrapError } from "./error.js";
+import { DbError, SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
-import { type Migration, MigrationError, type MigrationResult } from "./migration.js";
+import { type MigrationFiles, type MigrationResult, runMigrations } from "./migration.js";
 import type { QueryParams, Result } from "./result.js";
 import { decodeResults, encodeParams } from "./result.js";
 import { parseRows, type RowParser } from "./select.js";
 import { Transaction } from "./transaction.js";
 import type { WasmSqlClient } from "./wasm.js";
+
+const MAX_CONFLICT_RETRIES = 16;
 
 /** SQL query handle — the only API for SQL reads and writes. */
 export class Client {
@@ -53,21 +55,9 @@ export class Client {
     }
   }
 
-  /** Apply the complete migration list. Each pending version commits with its history record. */
-  async migrate(migrations: readonly Migration[]): Promise<MigrationResult> {
-    try {
-      const raw = await this.handle.run((wasm) => wasm.migrate(JSON.stringify(migrations)));
-      return JSON.parse(raw) as MigrationResult;
-    } catch (error) {
-      if (
-        error instanceof globalThis.Error &&
-        "migration" in error &&
-        typeof error.migration === "string"
-      ) {
-        throw new MigrationError(error as globalThis.Error & { migration: string });
-      }
-      throw wrapError(error, SqlError);
-    }
+  /** Apply the complete set of SQL files. Each pending version commits with its history record. */
+  async migrate(files: MigrationFiles): Promise<MigrationResult> {
+    return runMigrations(files, (json) => this.handle.run((wasm) => wasm.migrate(json)));
   }
 
   /** Start a transaction that holds statements until commit or rollback. */
@@ -77,6 +67,29 @@ export class Client {
       return new Transaction(wasm);
     } catch (error) {
       throw wrapError(error, SqlError);
+    }
+  }
+
+  /**
+   * Run `action` in a transaction and commit it. Another commit, such as a sync, can replace
+   * the snapshot. Nothing is applied then, and `action` runs again in a fresh transaction.
+   * Keep other side effects and slow work out of `action`.
+   */
+  async withTransaction<T>(action: (transaction: Transaction) => Promise<T>): Promise<T> {
+    for (let retries = 0; ; retries++) {
+      const transaction = await this.transaction();
+      try {
+        const result = await action(transaction);
+        await transaction.commit();
+        return result;
+      } catch (error) {
+        // A started commit has already consumed the transaction.
+        await transaction.rollback().catch(() => {});
+        const conflict = error instanceof DbError && error.kind === "conflict";
+        if (!conflict || retries === MAX_CONFLICT_RETRIES) throw error;
+      } finally {
+        transaction.close();
+      }
     }
   }
 

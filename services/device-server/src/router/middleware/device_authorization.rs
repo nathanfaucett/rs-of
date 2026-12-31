@@ -54,10 +54,10 @@ where
     }
 }
 
-/// Validates the bearer token with the IdP. The caller must check its audience and principal.
+/// Validates the bearer token with the `IdP`. The caller must check its audience and principal.
 ///
 /// # Errors
-/// Returns an error if the token is missing or rejected, or the IdP is unavailable.
+/// Returns an error if the token is missing or rejected, or the `IdP` is unavailable.
 pub async fn validate_token(
     state: &RouterState,
     headers: &HeaderMap,
@@ -119,9 +119,7 @@ mod tests {
             .err()
             .expect("rejected claims");
         claims.aud = audience.into();
-        DeviceAuthorization::from_claims(&claims, audience)
-            .ok()
-            .expect("User claims for this API");
+        DeviceAuthorization::from_claims(&claims, audience).expect("User claims for this API");
         claims.principal_type = PrincipalType::Client;
         DeviceAuthorization::from_claims(&claims, audience)
             .err()

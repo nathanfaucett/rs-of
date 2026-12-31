@@ -6,14 +6,7 @@
 
 use std::{collections::HashMap, env, fs, sync::Arc};
 
-use axum::{
-    Json, Router,
-    body::Body,
-    extract::State,
-    http::Request,
-    routing::get,
-    routing::post,
-};
+use axum::{Json, Router, body::Body, extract::State, http::Request, routing::get, routing::post};
 use db::adapters::EmbeddedDatabase;
 use management_service::{
     ManagementService,
@@ -227,10 +220,7 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     let mock_router = Router::new()
         .route("/idp/oauth2/token", post(issue_device_token))
         .route("/device/devices", get(list_devices))
-        .with_state((
-            device_id,
-            iroh::SecretKey::generate().public().to_string(),
-        ));
+        .with_state((device_id, iroh::SecretKey::generate().public().to_string()));
     let mock_server = tokio::spawn(async move {
         axum::serve(mock_listener, mock_router)
             .await

@@ -3,6 +3,7 @@ use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 use iroh::EndpointId;
 use iroh::protocol::Router as ProtocolRouter;
 use iroh_chain::Server;
+use ofdb_sync::StorageInvalidation;
 use storage_service::{
     database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
 };
@@ -250,13 +251,21 @@ impl StorageReplicationRuntime {
     }
 
     /// Install the merged IdP/Management committed-change subscription before starting.
-    pub fn set_policy_changes(&mut self, mut subscription: ::ofdb_sync::ChangeSubscription) {
+    /// `affects_policy` tells whether a table or an index can change replication policy.
+    pub fn set_policy_changes(
+        &mut self,
+        mut subscription: ::ofdb_sync::ChangeSubscription,
+        affects_policy: impl Fn(&str) -> bool + Send + 'static,
+    ) {
         if let Some(task) = self.policy_task.take() {
             task.abort();
         }
         let catalog_changes = self.changes.clone();
         let admission = self.host.database.admission.clone();
         let lifetime = self.lifetime.clone();
+        // Every commit so far is covered by this fence.
+        let baseline = subscription.pending();
+        subscription.acknowledge(&baseline);
         admission.fence();
         catalog_changes.send_replace(true);
         self.policy_task = Some(tokio::spawn(async move {
@@ -268,6 +277,9 @@ impl StorageReplicationRuntime {
                 };
                 if !wake_changed {
                     break;
+                }
+                if !policy_committed(&mut subscription, &affects_policy) {
+                    continue;
                 }
                 admission.fence();
                 catalog_changes.send_modify(|_| {});
@@ -471,6 +483,23 @@ impl StorageReplicationRuntime {
         self.host.server.close().await;
         Ok(())
     }
+}
+
+/// Consumes the pending commits, and tells whether one of them can change policy.
+fn policy_committed(
+    subscription: &mut ::ofdb_sync::ChangeSubscription,
+    affects_policy: impl Fn(&str) -> bool,
+) -> bool {
+    let work = subscription.pending();
+    subscription.acknowledge(&work);
+    work.invalidations()
+        .iter()
+        .any(|invalidation| match invalidation {
+            StorageInvalidation::All => true,
+            StorageInvalidation::Table(table) | StorageInvalidation::Key { table, .. } => {
+                affects_policy(table)
+            }
+        })
 }
 
 async fn refresh_device_peers(

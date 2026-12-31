@@ -153,13 +153,9 @@ async fn run_separate_permission_acceptance(scenario: Scenario) {
     if matches!(scenario, Scenario::Lifecycle) {
         run_lifecycle_http_checks(&client, &idp_base, &management_base, &fixture).await;
         let actor = user_token(&client, &idp_base, "administrator", "idp-services").await;
-        let unconfigured = idp_server::build_runtime(
-            &config,
-            idp_engine.client(),
-            None,
-        )
-        .await
-        .expect("build without permission relationship");
+        let unconfigured = idp_server::build_runtime(&config, idp_engine.client(), None)
+            .await
+            .expect("build without permission relationship");
         let response = unconfigured
             .router()
             .oneshot(

@@ -2,12 +2,14 @@
 
 Management desktop host and local owner setup. See the [native setup handoff](NATIVE-SETUP.md).
 
-## Build blocker
+This crate is its own Cargo workspace, so root `--workspace` commands do not include it. `just test` runs its tests.
 
-The root Cargo workspace omits this host. The command below reproduces the manifest error from the repository root.
+## First check
+
+Use the repository Rust toolchain. On Linux, install the Tauri system libraries. Run from the repository root.
 
 ```sh
-cargo test --manifest-path apps/management/src-tauri/Cargo.toml --lib
+cargo test --manifest-path apps/management/src-tauri/Cargo.toml --target-dir target --lib
 ```
 
-Host tests also require the repository Rust toolchain, the Linux Tauri system libraries, and a built Management frontend.
+The tests use temporary roots. They start a local HTTPS host, close it, reset it, and check that retained state survives. They do not open a window or change operating system trust.

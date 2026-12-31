@@ -98,7 +98,7 @@ pub async fn build_node_idp(
     config.oauth2.local_signer = Some(binding);
     let permissions = LocalPermissions::new(engine.clone());
     let keys = PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?;
-    let state = build_state_with_keys(&config, engine, None, None, Some(permissions), keys).await?;
+    let state = build_state_with_keys(&config, engine, Some(permissions), keys).await?;
     ensure_operator(&state, &spec).await?;
     if !provision
         && let Ok(retained) = state

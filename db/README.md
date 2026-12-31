@@ -5,7 +5,7 @@ Use the [SQL facade](sql/README.md) for relational data or the [KV facade](kv/RE
 Run a focused check from the repository root with the project Rust toolchain:
 
 ```sh
-cargo test --locked -p ofdb-sql -p ofdb-kv
+cargo test --locked -p ofdb-sql -p ofdb-kv --features ofdb-sql/in-memory,ofdb-sql/sql,ofdb-kv/in-memory
 ```
 
 The tests use disposable data. For browser use, see the [SQL](../packages/sql/README.md) and [KV](../packages/kv/README.md) packages.

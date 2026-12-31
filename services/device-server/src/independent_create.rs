@@ -167,9 +167,7 @@ pub async fn run_owner_setup(
             node = Some(opened);
             verify(&group, &record).await?;
             public(&control, &intent, &record).await?;
-            router = Some(
-                build(&config, &control, &intent, &record, Arc::clone(&group)).await?,
-            );
+            router = Some(build(&config, &control, &intent, &record, Arc::clone(&group)).await?);
             observe(&control, group, &record)?;
             control
                 .restore(router.as_ref().expect("router").router())

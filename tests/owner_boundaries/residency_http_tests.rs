@@ -18,11 +18,8 @@ use crate::support::native::{Fixture, Gate, Listener};
 
 async fn start_storage(fixture: &mut Fixture) {
     fixture.storage_listener.stop().await;
-    let state = RouterState::new(
-        "https://storage.test",
-        fixture.endpoint.to_string(),
-    )
-    .with_idp_client(fixture.client.clone());
+    let state = RouterState::new("https://storage.test", fixture.endpoint.to_string())
+        .with_idp_client(fixture.client.clone());
     fixture.storage_listener = Listener::start(
         openapi_router(state.clone(), "/storage")
             .split_for_parts()

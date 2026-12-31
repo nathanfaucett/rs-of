@@ -1,5 +1,6 @@
-import { CommitError, SqlError, wrapError } from "./error.js";
+import { CommitError, errorKind, SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
+import { type MigrationFiles, type MigrationResult, runMigrations } from "./migration.js";
 import type { QueryParams, Result } from "./result.js";
 import { decodeResults, encodeParams } from "./result.js";
 import { parseRows, type RowParser } from "./select.js";
@@ -51,12 +52,24 @@ export class Transaction {
     }
   }
 
-  /** Consumes the transaction. Rejection does not prove rollback: reopen and read. */
+  /**
+   * Apply the complete set of SQL files in this transaction. Does not commit.
+   * A `Plan` error changes nothing. After any other error, the transaction cannot commit.
+   */
+  async migrate(files: MigrationFiles): Promise<MigrationResult> {
+    return runMigrations(files, (json) => this.handle.run((wasm) => wasm.migrate(json), true));
+  }
+
+  /**
+   * Consumes the transaction. A `conflict` proves that nothing was applied. A `CommitError`
+   * does not prove rollback: reopen and read.
+   */
   async commit(): Promise<void> {
     const wasm = this.handle.take();
     try {
       await wasm.commit();
     } catch (error) {
+      if (errorKind(error) === "conflict") throw wrapError(error, SqlError);
       throw new CommitError(error);
     }
   }

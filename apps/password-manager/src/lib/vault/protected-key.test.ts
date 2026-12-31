@@ -22,7 +22,10 @@ it("refuses a protected key copied from another vault", async () => {
   try {
     const rows = await sourceClient.client.execute(
       "SELECT id, vault_id, ciphertext FROM protected_vault_keys WHERE vault_id = ?",
-      parseProtectedVaultKey,
+      (row) => {
+        expect(row["id"]?.type).toBe("uuid");
+        return parseProtectedVaultKey(row);
+      },
       dbParams(sourceId)
     );
     const row = rows[0];
@@ -38,8 +41,8 @@ it("refuses a protected key copied from another vault", async () => {
       dbParams(targetId)
     );
     await targetClient.client.executeRaw(
-      "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
-      dbParams(crypto.randomUUID(), targetId, ciphertext)
+      "INSERT INTO protected_vault_keys (vault_id, ciphertext) VALUES (?, ?)",
+      dbParams(targetId, ciphertext)
     );
   } finally {
     targetClient.close();

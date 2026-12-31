@@ -88,25 +88,46 @@ pub async fn serve(
         prepare_root(&root)?;
         let database = open_database(&root).await?;
         let store = SetupStore::open(&database).await?;
-        let node = NodeSetup::open(&root, &ui_origin, &public_base_url, store.clone(), shutdown.clone())?;
+        let node = NodeSetup::open(
+            &root,
+            &ui_origin,
+            &public_base_url,
+            store.clone(),
+            shutdown.clone(),
+        )?;
         let mut selection = node.choice();
-        published.send_replace(Some(node.router(Router::new()).fallback_service(unavailable.clone())));
+        published.send_replace(Some(
+            node.router(Router::new())
+                .fallback_service(unavailable.clone()),
+        ));
         tokio::select! {
             () = shutdown.cancelled() => return Ok(()),
             result = jobs.join_next() => return flatten(result),
             value = selection.wait_for(Option::is_some) => drop(value.map_err(io::Error::other)?),
         }
         let (create, commands) = NodeCreate::open(node.clone(), store).await?;
-        published.send_replace(Some(node.router(create.router()).merge(create.owner_routes(unavailable))));
-        jobs.spawn(create.run(NodeRuntime {
-            replica_storage: replica_storage(&root)?,
-            root: root.clone(), base: public_base_url, ui: ui_public_uri, client, database,
-        }, commands, shutdown.clone()));
+        published.send_replace(Some(
+            node.router(create.router())
+                .merge(create.owner_routes(unavailable)),
+        ));
+        jobs.spawn(create.run(
+            NodeRuntime {
+                replica_storage: replica_storage(&root)?,
+                root: root.clone(),
+                base: public_base_url,
+                ui: ui_public_uri,
+                client,
+                database,
+            },
+            commands,
+            shutdown.clone(),
+        ));
         tokio::select! {
             () = shutdown.cancelled() => Ok(()),
             result = jobs.join_next() => flatten(result),
         }
-    }.await;
+    }
+    .await;
     shutdown.cancel();
     drain(&mut jobs, result).await
 }

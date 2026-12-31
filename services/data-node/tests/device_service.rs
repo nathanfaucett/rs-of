@@ -33,7 +33,7 @@ use of_model::{
 use ofdb_sql::Database;
 use serde_json::{Value, json};
 use storage_service::ResourceOwner;
-use tokio::{runtime::Builder, time::sleep};
+use tokio::{runtime::Builder, task::spawn_blocking, time::sleep};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
@@ -79,7 +79,7 @@ fn claims(sub: &str, principal_type: PrincipalType, aud: &str, scope: &[&str]) -
     }
 }
 
-/// The IdP answers for these bearer tokens: `user:ID`, `other-audience:ID` and `storage:SCOPE`.
+/// The `IdP` answers for these bearer tokens: `user:ID`, `other-audience:ID` and `storage:SCOPE`.
 fn introspect(token: &str) -> Result<IntrospectionResponse, String> {
     let claims = match token.split_once(':') {
         Some(("user", id)) => claims(id, PrincipalType::User, API, &[]),
@@ -144,11 +144,11 @@ impl Services {
             directory,
             node,
             router,
-            management_application,
             management: ManagementService::new(
                 DbPermissionRepo::new(identity.clone()),
                 DbRoleRepo::new(identity),
             ),
+            management_application,
             administrator: format!("user:{administrator}"),
             shutdown,
         }
@@ -377,18 +377,18 @@ impl Notes {
         }
     }
 
-    async fn write(&self, node: &Node, note: &str) {
+    async fn write(&self, node: &Node, entry: &str) {
         node.databases
             .open_existing(&self.owner, self.id)
             .expect("database")
             .expect("local copy")
             .client()
-            .execute_sql(&format!("INSERT INTO notes (id) VALUES ('{note}')"), None)
+            .execute_sql(&format!("INSERT INTO notes (id) VALUES ('{entry}')"), None)
             .await
             .expect("write");
     }
 
-    async fn holds(&self, node: &Node, note: &str) -> bool {
+    async fn holds(&self, node: &Node, entry: &str) -> bool {
         let Some(store) = node
             .databases
             .open_existing(&self.owner, self.id)
@@ -396,15 +396,15 @@ impl Notes {
         else {
             return false;
         };
-        let query = format!("SELECT id FROM notes WHERE id = '{note}'");
+        let query = format!("SELECT id FROM notes WHERE id = '{entry}'");
         let result = store.client().execute_sql(&query, None).await;
         result.is_ok_and(|result| result[0].rows.len() == 1)
     }
 
-    async fn arrives(&self, node: &Node, note: &str) {
+    async fn arrives(&self, node: &Node, entry: &str) {
         let end = Instant::now() + DEADLINE;
-        while !self.holds(node, note).await {
-            assert!(Instant::now() < end, "{note} did not arrive");
+        while !self.holds(node, entry).await {
+            assert!(Instant::now() < end, "{entry} did not arrive");
             sleep(Duration::from_millis(50)).await;
         }
     }
@@ -449,10 +449,8 @@ fn a_new_node_joins_with_an_invitation_that_an_administrator_confirms() {
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
         let key = joiner.key.clone();
-        let (joined, printed) = tokio::task::spawn_blocking(move || joiner.finish())
-            .await
-            .expect("join");
-        assert!(joined, "{printed}");
+        let (complete, printed) = spawn_blocking(move || joiner.finish()).await.expect("join");
+        assert!(complete, "{printed}");
         assert!(printed.contains("Pairing complete"), "{printed}");
         let list = services.list().await;
         assert_eq!(list["invitations"], json!([]));
@@ -490,10 +488,8 @@ fn an_invitation_works_once_and_only_for_the_compared_key() {
 
         let second = tempfile::tempdir().expect("second machine");
         let reused = Joiner::start(second.path(), &code, "Second");
-        let (joined, printed) = tokio::task::spawn_blocking(move || reused.finish())
-            .await
-            .expect("join");
-        assert!(!joined);
+        let (complete, printed) = spawn_blocking(move || reused.finish()).await.expect("join");
+        assert!(!complete);
         assert!(
             printed.contains("Invitation is no longer available"),
             "{printed}"
@@ -508,10 +504,8 @@ fn an_invitation_works_once_and_only_for_the_compared_key() {
             .admin(Method::DELETE, &format!("/devices/{id}"), Value::Null)
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT);
-        let (joined, printed) = tokio::task::spawn_blocking(move || joiner.finish())
-            .await
-            .expect("join");
-        assert!(!joined);
+        let (complete, printed) = spawn_blocking(move || joiner.finish()).await.expect("join");
+        assert!(!complete);
         assert!(printed.contains("Pairing rejected"), "{printed}");
         assert!(!first.path().join("group.redb").exists());
         let (status, _) = services
@@ -783,16 +777,32 @@ fn each_operation_needs_its_own_permission() {
             }
         }
         let administrator = services.administrator.replace("user:", "other-audience:");
-        for token in ["unknown", administrator.as_str(), "storage:management.device.list"] {
+        for token in [
+            "unknown",
+            administrator.as_str(),
+            "storage:management.device.list",
+        ] {
             for (_, method, path, body, _) in &operations[1..] {
                 let (status, _) = services
                     .call(token, method.clone(), path, body.clone())
                     .await;
-                assert_eq!(status, StatusCode::UNAUTHORIZED, "{token} on {method} {path}");
+                assert_eq!(
+                    status,
+                    StatusCode::UNAUTHORIZED,
+                    "{token} on {method} {path}"
+                );
             }
         }
+        services.stop().await;
+    });
+}
 
-        // Storage reads the Nodes, but not the open invitations.
+#[test]
+fn storage_reads_the_nodes_but_not_the_open_invitations() {
+    on_large_stack(async || {
+        let services = Services::start().await;
+        services.invite().await;
+        let administrator = services.administrator.replace("user:", "other-audience:");
         let (status, list) = services
             .call(
                 "storage:management.device.list",

@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{env, fs, sync::Arc};
 
 use axum::{
     body::Body,
@@ -6,12 +6,13 @@ use axum::{
 };
 use data_node::NodeGroup;
 use iroh::SecretKey;
+use of_model::id::Id;
 use ofdb_sql::Database;
 use tower::ServiceExt;
 
 #[tokio::test]
 async fn local_constructor_serves_without_setup_or_schema_changes() {
-    let root = std::env::temp_dir().join(format!("device-local-{}", of_model::id::Id::now_v7()));
+    let root = env::temp_dir().join(format!("device-local-{}", Id::now_v7()));
     let identity = Database::in_memory();
     let nodes = NodeGroup::create(&root, SecretKey::generate(), "Server")
         .await
@@ -39,5 +40,5 @@ async fn local_constructor_serves_without_setup_or_schema_changes() {
         .await
         .expect_err("Device must not initialize Identity schema");
     nodes.server().close().await;
-    std::fs::remove_dir_all(root).expect("remove Node data");
+    fs::remove_dir_all(root).expect("remove Node data");
 }

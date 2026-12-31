@@ -72,7 +72,7 @@ Use the multi-context layout rooted at `GLOSSARY-MAP.md`. See `docs/agents/domai
 
 Use focused tests while working. Select final validation by change and risk; see `CONTRIBUTING.md`.
 
-- Rust behavior: focused tests plus the curated feature sets (`just test`) and Clippy.
+- Rust behavior: focused tests plus the curated feature sets (`just test-rust`) and Clippy.
 - TypeScript: filtered build, test, lint, and type check, then affected dependents.
 - Public contracts: OpenAPI/generated-client checks and real-owner tests.
 - Browser or synchronization behavior: package browser tests plus local composition or system process tests; unit tests alone are insufficient.

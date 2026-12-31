@@ -65,7 +65,6 @@ async fn concurrent_calls(client: &Client) {
 }
 
 #[test]
-#[ignore = "pre-existing disabled test"]
 fn embedded_concurrent_calls_apply_each_version_once() {
     block_on(concurrent_calls(&Database::in_memory().client()));
 }
@@ -120,6 +119,7 @@ mod remote {
         match error.kind {
             ErrorKind::Rejected => QueryServiceError::Rejected(error.message),
             ErrorKind::Storage => QueryServiceError::Storage(error.message),
+            ErrorKind::Conflict => QueryServiceError::Conflict(error.message),
             _ => QueryServiceError::Internal(error.message),
         }
     }
@@ -414,8 +414,8 @@ mod remote {
             .expect_err("stale revision rejects commit");
         assert_eq!(error.version, Some(2));
         assert_eq!(error.phase, MigrationPhase::Commit);
-        assert_eq!(error.source.kind, ErrorKind::Storage);
-        assert!(error.commit_outcome_unknown());
+        assert_eq!(error.source.kind, ErrorKind::Conflict);
+        assert!(!error.commit_outcome_unknown());
         assert_applied_once(&client).await;
         client
             .execute_sql("INSERT INTO items VALUES (2,20,21)", None)

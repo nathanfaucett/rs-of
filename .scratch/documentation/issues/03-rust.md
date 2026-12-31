@@ -1,7 +1,7 @@
 # 03 — Document Rust components through real callers
 
 Status: ready-for-agent
-Work status: in progress
+Work status: resolved
 
 **Blocked by** None
 
@@ -16,9 +16,9 @@ The inventory found gaps across database engines, service owners and native host
 ## Acceptance checks
 
 - [x] Inventory all Cargo manifests across database, filesystem, networking, services and app hosts. Add missing guides and revise existing ones, including CLI tools, WASM crates and fixtures.
-- [ ] Show public facade use, required features and target constraints. Show an actual integration and test for each internal crate. Keep authorization in the service layer.
-- [ ] Run doctests, CLI examples and focused consumer checks under the stated features. Verify service instructions with real processes. Record platform gaps per crate.
-- [ ] Complete the specification’s example and API checks for this scope. Record results and remaining limits.
+- [x] Show public facade use, required features and target constraints. Show an actual integration and test for each internal crate. Keep authorization in the service layer.
+- [x] Run doctests, CLI examples and focused consumer checks under the stated features. Verify service instructions with real processes. Record platform gaps per crate.
+- [x] Complete the specification’s example and API checks for this scope. Record results and remaining limits.
 
 ## Comments
 
@@ -42,3 +42,11 @@ The inventory found gaps across database engines, service owners and native host
 - The staged whitespace check and relative link path check passed. Workspace metadata confirms package, test target, example, and feature names for the first checks.
 - The Unified composition and remaining Cargo commands were still compiling or waiting for the build lock when stopped. Their acceptance stays open.
 - Per-document command coverage and logs are in `.tmp/documentation-rust/` in the implementation worktree. Remaining examples, browser behavior, service deployment and platform qualification stay open.
+
+### Final results
+
+- Ran the documented Rust commands, including the ignored FUSE mount tests, the Redis CLI test, ten PostgreSQL tests against PostgreSQL 17, four libSQL tests against sqld, and the signaling server with and without credentials. All pass.
+- The PostgreSQL wire example queried a table that did not exist. It now creates one.
+- `tests/system/unified-join.mjs --transfer` expected a 1.6 MB KV value to stay pending. KV sync now streams it, so the scenario expects it to synchronize.
+- Limits: iOS and macOS were not checked. CI does not check the two Rust examples in guides.
+- Two documented commands passed but ran no tests. The database command now enables the features it needs. The FUSE guide cited a Storage mount test that was removed on 2026-12-06; the command and its results are gone, and the guide states the gap.

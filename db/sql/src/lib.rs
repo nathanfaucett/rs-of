@@ -10,10 +10,11 @@
 //! - Read the schema with `Client::schema` and run typed statements with `Client::execute`.
 //!   Use `translate_and_execute`, `translate_and_execute_with_params`, or
 //!   `translate_and_select` with a translator. With `sql`, use `execute_sql` for SQL text
-//!   or `migrate` for explicit application migrations. `PostgresStatement::translate`
+//!   or `migrate` for explicit application migrations. `migrations!` reads them from SQL
+//!   files. `PostgresStatement::translate`
 //!   translates a typed statement to PostgreSQL SQL.
 //! - Start an explicit `Transaction` with `Client::transaction`. Execute typed or translated
-//!   statements in it, set native read limits with `set_read_limits`, then `commit` or
+//!   statements in it, apply migrations with `migrate`, set native read limits with `set_read_limits`, then `commit` or
 //!   `rollback` the transaction.
 //! - Inspect CRDT conflicts with `row_conflicts` and `row_conflict_values` on a `Client`
 //!   or `Transaction`. `Client` also provides `row_conflicts_batch` and `resolve_row`.
@@ -94,6 +95,18 @@ mod error;
     )
 ))]
 mod migration;
+#[cfg(all(
+    feature = "sql",
+    any(
+        feature = "remote",
+        feature = "postgres",
+        feature = "libsql",
+        feature = "redb",
+        feature = "in-memory",
+        all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
+    )
+))]
+mod migration_files;
 
 #[cfg(all(
     feature = "sql",

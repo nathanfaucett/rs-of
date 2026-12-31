@@ -277,6 +277,7 @@ fn error_message(error: &Error, severity: &str) -> ErrorResponse {
             ErrorKind::Protocol => "08P01",
             ErrorKind::Timeout => "57014",
             ErrorKind::LimitExceeded => "54000",
+            ErrorKind::Conflict => "40001",
         }
     };
     wire_error(code, &error.message, severity)

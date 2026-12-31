@@ -1,7 +1,7 @@
 # Verified documentation for offline-first applications
 
 Status: ready-for-agent
-Work status: open
+Work status: resolved
 
 Milestone [M1 — Canonical foundation](../../docs/goal.md#m1--canonical-foundation). This work explains the M2 and M3 workflows without declaring either complete.
 

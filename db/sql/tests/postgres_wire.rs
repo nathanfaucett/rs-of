@@ -170,7 +170,7 @@ async fn transactions_keep_a_snapshot_and_rollback_failed_blocks() {
 }
 
 #[tokio::test]
-async fn failed_commit_preserves_the_facade_outcome_classification() {
+async fn stale_commit_reports_a_serialization_failure() {
     let service = Service::start().await;
     let first = service.connect().await;
     let second = service.connect().await;
@@ -188,7 +188,7 @@ async fn failed_commit_preserves_the_facade_outcome_classification() {
     .await;
     query(&first, "COMMIT").await;
 
-    rejects(&second, "COMMIT", &SqlState::TRANSACTION_RESOLUTION_UNKNOWN).await;
+    rejects(&second, "COMMIT", &SqlState::T_R_SERIALIZATION_FAILURE).await;
     assert_eq!(titles(&second).await, ["first", "winner"]);
 }
 
