@@ -6,6 +6,7 @@ import { beforeNavigate } from "$app/navigation";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { generatePassword } from "../generate-password";
+import { uriMatchLabels } from "../secret";
 import type { EditableKind } from "../secret-draft";
 import { typedFields } from "../typed-fields";
 import { createLocalSecretWorkflow } from "../workflow.svelte";
@@ -125,12 +126,9 @@ async function handleSave() {
                                     {#snippet children(control)}
                                         <Select {...control} bind:value={uri.match}>
                                             <option value={null}>No rule</option>
-                                            <option value="domain">Domain</option>
-                                            <option value="host">Host</option>
-                                            <option value="startsWith">Starts with</option>
-                                            <option value="exact">Exact</option>
-                                            <option value="regex">Regex</option>
-                                            <option value="never">Never</option>
+                                            {#each Object.entries(uriMatchLabels) as [match, label] (match)}
+                                                <option value={match}>{label}</option>
+                                            {/each}
                                         </Select>
                                     {/snippet}
                                 </FormField>
