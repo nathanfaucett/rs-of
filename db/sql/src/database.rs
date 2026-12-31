@@ -128,7 +128,7 @@ pub enum EmbeddedTransaction {
         >,
     ),
     #[cfg(feature = "in-memory")]
-    InMemory(EngineTransaction<InMemoryKernel, AutomergeRowCodec>),
+    InMemory(Box<EngineTransaction<InMemoryKernel, AutomergeRowCodec>>),
 }
 
 impl EmbeddedTransaction {
@@ -382,6 +382,48 @@ impl Database {
         engine_redb::remove_retired(path)
     }
 
+    /// Returns configured local row write limits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the native resource is unavailable.
+    pub fn row_write_limits(&self) -> SqlResult<engine::RowWriteLimits> {
+        match &self.backend {
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(resource) => resource
+                .inspect(engine::Engine::row_write_limits)
+                .map_err(native_error),
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => Ok(engine.row_write_limits()),
+            #[cfg(feature = "in-memory")]
+            DatabaseBackend::InMemory(engine) => Ok(engine.row_write_limits()),
+        }
+    }
+
+    /// Updates local row write limits for subsequent SQL writes on this database handle.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the native resource is unavailable.
+    pub fn set_row_write_limits(&self, limits: engine::RowWriteLimits) -> SqlResult<()> {
+        match &self.backend {
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(resource) => resource
+                .inspect(|engine| engine.set_row_write_limits(limits))
+                .map_err(native_error),
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => {
+                engine.set_row_write_limits(limits);
+                Ok(())
+            }
+            #[cfg(feature = "in-memory")]
+            DatabaseBackend::InMemory(engine) => {
+                engine.set_row_write_limits(limits);
+                Ok(())
+            }
+        }
+    }
+
     /// Returns an opaque process-local watermark for a native SQL copy.
     ///
     /// # Errors
@@ -407,9 +449,8 @@ impl Database {
     }
 
     /// Creates the sync-owned lifecycle for committed changes, including remote apply.
-    /// `ChangeSubscription::events` returns a stream of committed changes.
+    /// Use `ChangeSubscription::changed`, `pending`, and `acknowledge` to observe committed changes.
     /// Merge with a KV subscription to reconcile both stores in one callback.
-    /// Dropping the stream cancels its in-flight work.
     ///
     /// # Errors
     ///
@@ -425,6 +466,82 @@ impl Database {
                 )
             })
             .map(|signal| signal.subscribe().into())
+    }
+
+    /// Subscribes only to non-empty local-client commits (excluding `RemoteSync` and `LocalMetadata`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if this database has no committed-change subscription.
+    #[cfg(feature = "sync")]
+    pub fn subscribe_local_commits(&self) -> io::Result<sync::ChangeSubscription> {
+        self.changes
+            .clone()
+            .ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::Unsupported,
+                    "committed changes require a persistent database",
+                )
+            })
+            .map(|signal| signal.subscribe_local_commits().into())
+    }
+
+    /// The rows changed since `watermark`, or `None` if this copy cannot tell.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database catalog cannot be read.
+    #[cfg(all(feature = "redb", feature = "validated-history"))]
+    pub(crate) async fn changes_since(
+        &self,
+        watermark: &str,
+    ) -> SqlResult<Option<history::SyncSelection>> {
+        let Some(revision) = watermark
+            .rsplit_once(':')
+            .filter(|(epoch, _)| *epoch == self.change_epoch.to_string())
+            .and_then(|(_, revision)| revision.parse().ok())
+        else {
+            return Ok(None);
+        };
+        let Some(signal) = &self.changes else {
+            return Ok(None);
+        };
+        let mut changes = sync::ChangeSubscription::from(signal.subscribe_since(revision));
+        self.committed_invalidations(&changes.pending())
+            .await
+            .map(Some)
+    }
+
+    /// Translates captured `ChangeWork` into a `SyncSelection`.
+    ///
+    /// Empty work after an established cursor returns an empty `SyncSelection::Selected`.
+    /// Ring gaps, new subscriptions, and catalog DDL return `SyncSelection::All`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database catalog cannot be read.
+    #[cfg(feature = "validated-history")]
+    pub async fn committed_invalidations(
+        &self,
+        work: &sync::ChangeWork,
+    ) -> SqlResult<history::SyncSelection> {
+        let invalidations = database_call!(self, |engine| {
+            Box::pin(engine_automerge::committed_invalidations(engine, work)).await
+        })?;
+        let mut tables = Vec::new();
+        let mut rows = Vec::new();
+        for invalidation in invalidations {
+            match invalidation {
+                engine_automerge::SqlInvalidation::All => {
+                    return Ok(history::SyncSelection::All);
+                }
+                engine_automerge::SqlInvalidation::Table(table) => tables.push(table),
+                engine_automerge::SqlInvalidation::Row { table, row } => {
+                    rows.push(history::SyncKey::Row { table, row });
+                }
+            }
+        }
+        Ok(history::SyncSelection::Selected { tables, rows })
     }
 
     /// Observe durable IndexedDB mutations from this WASM runtime, including tombstones.
@@ -464,6 +581,32 @@ impl Database {
         }
     }
 
+    /// Calls `inspect` synchronously while the IndexedDB logical commit revision is fixed.
+    /// # Errors
+    /// Returns an error for another backend or on a failed revision read.
+    #[cfg(all(
+        feature = "wasm",
+        feature = "indexeddb",
+        target_arch = "wasm32",
+        target_os = "unknown"
+    ))]
+    pub async fn inspect_logical_commit_revision<T: 'static>(
+        &self,
+        local_only: bool,
+        inspect: impl FnOnce(u64) -> T + 'static,
+    ) -> SqlResult<T> {
+        match &self.backend {
+            DatabaseBackend::IndexedDb(engine) => engine
+                .kernel()
+                .inspect_logical_revision(local_only, inspect)
+                .await
+                .map_err(from_engine),
+            _ => Err(from_engine(engine::EngineError::Unsupported(
+                "Logical commit revision requires IndexedDB",
+            ))),
+        }
+    }
+
     /// Opens origin-scoped browser persistence. Never falls back to memory.
     /// Transactions materialize the whole database; stale writes fail without retry.
     #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
@@ -471,13 +614,13 @@ impl Database {
         let kernel = IndexedDbKernel::open(name).await.map_err(from_engine)?;
         let engine = Engine::new(kernel, AutomergeRowCodec::new());
         #[cfg(feature = "sync")]
-        let changes = engine.change_signal().clone();
+        let changes = engine.change_signal();
         Ok(Self {
             backend: DatabaseBackend::IndexedDb(engine),
             #[cfg(feature = "redb")]
             change_epoch: uuid::Uuid::new_v4(),
             #[cfg(feature = "sync")]
-            changes: Some(changes),
+            changes,
         })
     }
 
@@ -524,14 +667,14 @@ impl Database {
         .map_err(native_error)?;
         #[cfg(feature = "sync")]
         let changes = resource
-            .inspect(|engine| engine.change_signal().clone())
+            .inspect(engine::Engine::change_signal)
             .map_err(native_error)?;
         Ok(Self {
             backend: DatabaseBackend::File(resource),
             #[cfg(feature = "redb")]
             change_epoch: uuid::Uuid::new_v4(),
             #[cfg(feature = "sync")]
-            changes: Some(changes),
+            changes,
         })
     }
 
@@ -591,14 +734,14 @@ impl Database {
         .map_err(native_error)?;
         #[cfg(feature = "sync")]
         let changes = resource
-            .inspect(|engine| engine.change_signal().clone())
+            .inspect(engine::Engine::change_signal)
             .map_err(native_error)?;
         Ok(Self {
             backend: DatabaseBackend::File(resource),
             #[cfg(feature = "redb")]
             change_epoch: uuid::Uuid::new_v4(),
             #[cfg(feature = "sync")]
-            changes: Some(changes),
+            changes,
         })
     }
 
@@ -607,12 +750,14 @@ impl Database {
     pub fn in_memory() -> Self {
         let kernel = InMemoryKernel::new();
         let engine = Engine::new(kernel, AutomergeRowCodec::new());
+        #[cfg(feature = "sync")]
+        let changes = engine.change_signal();
         Self {
             backend: DatabaseBackend::InMemory(engine),
             #[cfg(feature = "redb")]
             change_epoch: uuid::Uuid::new_v4(),
             #[cfg(feature = "sync")]
-            changes: None,
+            changes,
         }
     }
 
@@ -636,7 +781,7 @@ impl Database {
             DatabaseBackend::InMemory(engine) => engine
                 .transaction()
                 .await
-                .map(EmbeddedTransaction::InMemory)
+                .map(|tx| EmbeddedTransaction::InMemory(Box::new(tx)))
                 .map_err(from_engine),
         }
     }
@@ -1013,9 +1158,21 @@ fn native_error(error: io::Error) -> QueryError {
 mod checked_history_session;
 #[cfg(feature = "validated-history")]
 /// Checked SQL history workflows over caller-owned transports.
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub struct HistorySession<'a> {
     database: &'a Database,
+    origin: engine::CommitOrigin,
+}
+
+#[cfg(feature = "validated-history")]
+impl HistorySession<'_> {
+    /// Marks rows received in this session as new to Storage. They count as local commits, so
+    /// a Storage sync uploads them. Without this they are not sent back to their source.
+    #[must_use]
+    pub const fn for_direct_peer(mut self) -> Self {
+        self.origin = engine::CommitOrigin::LocalClient;
+        self
+    }
 }
 
 #[cfg(feature = "validated-history")]
@@ -1023,26 +1180,40 @@ impl Database {
     /// Starts checked history workflows without configuring staging or publication storage.
     #[must_use]
     pub const fn history_session(&self) -> HistorySession<'_> {
-        HistorySession { database: self }
+        HistorySession {
+            database: self,
+            origin: engine::CommitOrigin::RemoteSync,
+        }
     }
 }
 
 #[cfg(all(
-    feature = "wasm",
-    feature = "indexeddb",
-    target_arch = "wasm32",
-    target_os = "unknown"
+    feature = "validated-history",
+    any(
+        feature = "in-memory",
+        all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
+    )
 ))]
 #[path = "browser_history_session.rs"]
 mod browser_history_session;
 #[cfg(all(
-    feature = "wasm",
-    feature = "indexeddb",
-    target_arch = "wasm32",
-    target_os = "unknown"
+    feature = "validated-history",
+    any(
+        feature = "in-memory",
+        all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
+    )
+))]
+#[path = "replica_checkpoint.rs"]
+mod replica_checkpoint;
+#[cfg(all(
+    feature = "validated-history",
+    any(
+        feature = "in-memory",
+        all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
+    )
 ))]
 pub use browser_history_session::{
-    HistoryReplicaChannel, HistoryReplicaPeer, PublicationFence, ReplicaError, ReplicaIntent,
+    HistoryReplicaChannel, HistoryReplicaPeer, ReplicaError, ReplicaIntent, ReplicaReceipt,
 };
 
 #[cfg(feature = "validated-history")]

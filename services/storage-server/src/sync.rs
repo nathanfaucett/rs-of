@@ -41,12 +41,13 @@ use crate::{
 pub const MAX_FRAME_PAYLOAD: u32 = 1024 * 1024;
 pub const MAX_SESSION_BYTES: u64 = DEFAULT_MAX_SESSION_BYTES as u64;
 pub const FRAMING_VERSION: u8 = 1;
+pub const SYNC_PROTOCOL_VERSION: u16 = 3;
 const PUBLISH_AUTH_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ProtocolId {
-    OfdbSqlV9,
+    OfdbSqlV10,
     Other(String),
 }
 
@@ -104,6 +105,7 @@ pub enum AbortReason {
     DestinationHasHistory,
     DestinationChanged,
     PublicationAlreadyUsed,
+    UnsupportedProtocol,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -120,11 +122,14 @@ pub enum SyncMessage {
     Ping,
     Pong,
     FirstUpload(AttachRequest),
-    FirstUploadPublished,
-    RevisionedPull(AttachRequest),
-    SnapshotRevision(HistoryRevision),
+    /// Carries the post-publication change watermark when this publication alone advanced it.
+    FirstUploadPublished(Option<String>),
+    /// Carries the watermark of the initiator's last pull, so only later changes are compared.
+    RevisionedPull(AttachRequest, Option<String>),
+    /// Carries the change watermark that the snapshot covers.
+    SnapshotRevision(HistoryRevision, Option<String>),
     ComparePublish(AttachRequest, HistoryPublication),
-    ComparePublished(HistoryPublication),
+    ComparePublished(HistoryPublication, Option<String>),
     CheckPublication(AttachRequest, HistoryPublication),
     PublicationStatus(bool),
     ResolvePublication(AttachRequest, HistoryPublication),
@@ -483,7 +488,7 @@ impl SyncTransport for WebSocketTransport<'_> {
             self.check().await?;
             match message {
                 SyncMessage::OwnerMessage {
-                    protocol_id: ProtocolId::OfdbSqlV9,
+                    protocol_id: ProtocolId::OfdbSqlV10,
                     payload,
                 } if payload.len() <= MAX_FRAME_PAYLOAD as usize => return Ok(payload),
                 SyncMessage::OwnerMessage { .. } => {
@@ -513,7 +518,7 @@ impl SyncTransport for WebSocketTransport<'_> {
         }
         self.wire
             .send(SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSqlV9,
+                protocol_id: ProtocolId::OfdbSqlV10,
                 payload: frame,
             })
             .await
@@ -535,21 +540,21 @@ async fn handle_socket(socket: WebSocket, state: Arc<SyncState>) {
     .await;
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 enum Intent {
     Exchange,
     FirstUpload,
-    RevisionedPull,
+    RevisionedPull(Option<String>),
     Compare(HistoryPublication),
     Check(HistoryPublication),
     Resolve(HistoryPublication),
 }
 
 impl Intent {
-    fn direction_is_valid(self, direction: AttachDirection) -> bool {
+    fn direction_is_valid(&self, direction: AttachDirection) -> bool {
         match self {
             Self::Exchange => true,
-            Self::RevisionedPull => direction == AttachDirection::Pull,
+            Self::RevisionedPull(_) => direction == AttachDirection::Pull,
             _ => direction == AttachDirection::Bidirectional,
         }
     }
@@ -558,25 +563,26 @@ impl Intent {
 async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(), AbortReason> {
     let hello = match wire.receive().await {
         Ok(SyncMessage::Hello(hello))
-            if hello.protocol_version == 1
-                && hello.supported_protocols.contains(&ProtocolId::OfdbSqlV9) =>
+            if hello.protocol_version == SYNC_PROTOCOL_VERSION
+                && hello.supported_protocols.contains(&ProtocolId::OfdbSqlV10) =>
         {
             hello
         }
+        Ok(SyncMessage::Hello(_)) => return Err(AbortReason::UnsupportedProtocol),
         _ => return Err(AbortReason::MalformedMessage),
     };
     wire.send(SyncMessage::Hello(Hello {
-        protocol_version: 1,
+        protocol_version: SYNC_PROTOCOL_VERSION,
         manifest: Vec::new(),
         store_identity: hello.store_identity.clone(),
-        supported_protocols: vec![ProtocolId::OfdbSqlV9],
+        supported_protocols: vec![ProtocolId::OfdbSqlV10],
     }))
     .await
     .map_err(|_| AbortReason::MalformedMessage)?;
     let (request, intent) = match wire.receive().await {
         Ok(SyncMessage::AttachRequest(request)) => (request, Intent::Exchange),
         Ok(SyncMessage::FirstUpload(request)) => (request, Intent::FirstUpload),
-        Ok(SyncMessage::RevisionedPull(request)) => (request, Intent::RevisionedPull),
+        Ok(SyncMessage::RevisionedPull(request, since)) => (request, Intent::RevisionedPull(since)),
         Ok(SyncMessage::ComparePublish(request, publication)) => {
             (request, Intent::Compare(publication))
         }
@@ -629,7 +635,7 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
         Intent::Check(_) | Intent::Resolve(_) => state
             .databases
             .open_existing_for_receipt(&auth.owner, auth.store_id),
-        Intent::RevisionedPull | Intent::Compare(_) => state
+        Intent::RevisionedPull(_) | Intent::Compare(_) => state
             .databases
             .open_existing_for_pull(&auth.owner, auth.store_id),
         Intent::Exchange if auth.direction == AttachDirection::Pull => state
@@ -742,6 +748,7 @@ async fn exchange_attached_history(
             Intent::Compare(publication) => Some(publication),
             _ => None,
         };
+        let before = database.change_watermark().ok().flatten();
         let receipt = database
             .history_session()
             .receive_publication(&mut transport, &config, publication, check, || {
@@ -749,29 +756,36 @@ async fn exchange_attached_history(
             })
             .await
             .map_err(exchange_abort)?;
+        let watermark = published_watermark(
+            before.as_deref(),
+            database.change_watermark().ok().flatten(),
+        );
         transport
             .wire
-            .send(
-                receipt.map_or(SyncMessage::FirstUploadPublished, |receipt| {
-                    SyncMessage::ComparePublished(receipt)
-                }),
-            )
+            .send(match receipt {
+                Some(receipt) => SyncMessage::ComparePublished(receipt, watermark),
+                None => SyncMessage::FirstUploadPublished(watermark),
+            })
             .await
             .map_err(|_| AbortReason::BackendUnavailable)?;
     } else if authorization.expected.direction == AttachDirection::Pull {
-        let (_, revision) = database
+        let since = match &intent {
+            Intent::RevisionedPull(since) => since.as_deref(),
+            _ => None,
+        };
+        let (_, revision, watermark) = database
             .history_session()
-            .serve_pull(&mut transport, &config)
+            .serve_pull(&mut transport, &config, since)
             .await
             .map_err(exchange_abort)?;
-        if matches!(intent, Intent::RevisionedPull) {
+        if matches!(intent, Intent::RevisionedPull(_)) {
             authorization
                 .check_publish()
                 .await
                 .map_err(|_| AbortReason::Unauthorized)?;
             transport
                 .wire
-                .send(SyncMessage::SnapshotRevision(revision))
+                .send(SyncMessage::SnapshotRevision(revision, watermark))
                 .await
                 .map_err(|_| AbortReason::BackendUnavailable)?;
         }
@@ -783,6 +797,18 @@ async fn exchange_attached_history(
             .map_err(exchange_abort)?;
     }
     Ok(())
+}
+
+/// A publisher may record the watermark as seen only if no other commit is inside it.
+fn published_watermark(before: Option<&str>, after: Option<String>) -> Option<String> {
+    fn split(watermark: &str) -> Option<(&str, u64)> {
+        let (epoch, revision) = watermark.rsplit_once(':')?;
+        Some((epoch, revision.parse().ok()?))
+    }
+    let after = after?;
+    let (epoch, revision) = split(before?)?;
+    let (published_epoch, published) = split(&after)?;
+    (epoch == published_epoch && published.checked_sub(revision)? <= 1).then_some(after)
 }
 
 fn exchange_abort(error: SyncError<io::Error>) -> AbortReason {

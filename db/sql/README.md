@@ -268,16 +268,16 @@ upgrades. Replication and sync policy are outside this operation.
 
 ## History synchronization and commit subscriptions
 
-With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscription>` for supported SQL backends. Use `events()` to observe committed changes, `merge()` to combine SQL and KV notifications, and `closed()` to observe backend closure. No synchronization runner or task starts automatically. Callers schedule history sessions and provide authorized transport, peer selection, and remote wakeups.
+With `sync`, `Database::sync_changes()` returns `std::io::Result<ChangeSubscription>` for supported SQL backends. Use `changed()` to wait for wakeups, `pending()` and `acknowledge()` to track revision-backed invalidations, `merge()` to combine SQL and KV notifications, and `closed()` to observe backend closure. No synchronization runner or task starts automatically. Callers schedule history sessions and provide authorized transport, peer selection, and remote wakeups.
 
 ### History sessions
 
-History sessions require `validated-history` (included by `wasm` and `native-stage`). SQL wire **v9** is incompatible with earlier versions. `Database::history_session().exchange(...)` uses file staging for dedicated Replicas and bounded memory staging for other stores, including browsers. It checks caller admission before applying history. On native Redb, `serve_pull` on the same interface delivers a read-only snapshot and returns its exact revision. The caller authorizes admission and supplies a transport that checks each read and send. Use a fresh transport after interruption and reconcile again; earlier complete apply batches can remain committed.
+History sessions require `validated-history` (included by `wasm` and `native-stage`). SQL wire **v10** is incompatible with earlier versions. `Database::history_session().exchange(...)` uses file staging for dedicated Replicas and bounded memory staging for other stores, including browsers. It checks caller admission before applying history. On native Redb, `serve_pull` on the same interface delivers a read-only snapshot and returns its exact revision. The caller authorizes admission and supplies a transport that checks each read and send. Use a fresh transport after interruption and reconcile again; earlier complete apply batches can remain committed.
 
 The session also receives first uploads and compare publications, looks up receipts,
 and resolves uncertain publications. On browsers, replica reconciliation validates a
 private stage, fences publication against local writes, and resolves any pending
-operation before staging again. A receipt confirms a commit; SQL v9 completion alone
+operation before staging again. A receipt confirms a commit; SQL v10 completion alone
 does not. Receipt records and browser journal encoding retain their existing formats.
 
 ```rust,ignore
@@ -288,7 +288,8 @@ database.history_session().exchange(
     SyncRole::Initiator,
     || async { Ok(()) }, // use real caller admission/cancellation
 ).await?;
-let events = peer_changes.events();
+let work = peer_changes.pending();
+peer_changes.acknowledge(&work);
 ```
 
 Selection is not authorization. Restricted history, value, and candidate policies use the table-scoped validated APIs. The engine owns `RowReconciler` history/state capabilities; SQL sync owns protocol units and orchestration. Sessions are not globally frozen or atomic. SQL frames and apply batches are limited to 1 MiB; `max_session_bytes` defaults to 64 MiB, and transports must bound reads before buffering.
@@ -343,7 +344,7 @@ test harness used 16 MiB. No default-stack guarantee is claimed.
 
 ### Browser checked synchronization
 
-Add `validated-history` to `indexeddb` to use `Database::history_session().exchange(...)` for a broad SQL history v9 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol carries metadata digests and multi-frame manifests and row inventories; native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
+Add `validated-history` to `indexeddb` to use `Database::history_session().exchange(...)` for a broad SQL history v10 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol carries metadata digests and multi-frame manifests and row inventories; native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
 
 Sessions reuse bounded memory staging (`SessionConfig::max_session_bytes`, default
 64 MiB) and existing checked atomic apply. File stage types and stage-directory
@@ -358,7 +359,7 @@ atomicity, history checks and derived-index maintenance.
 and incoming replication. Issued persistence completion publishes independently
 of the caller future, including query deadline expiry or session cancellation.
 Failed, rolled-back, read-only, and net byte no-op commits remain silent. Keep one
-independent subscription per peer and use `events()` to observe committed changes.
+independent subscription per peer and use `changed()`, `pending()`, and `acknowledge()` to observe committed changes.
 
 Notifications reach handles for the same store in one WASM runtime. Supply
 remote wakeups or periodically request All for changes outside that runtime.

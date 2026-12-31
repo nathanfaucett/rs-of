@@ -118,6 +118,8 @@ export function open(name, kind) {
       meta.put(format, "format");
       meta.put(kind, "kind");
       meta.put("0", "revision");
+      meta.put("0", "logical_revision");
+      meta.put("0", "local_revision");
     };
     request.onsuccess = () => {
       db = request.result;
@@ -244,27 +246,6 @@ function valid(marker, revision, kind, expectedKind) {
   if (BigInt(revision) > 18446744073709551615n) throw failure("IndexedDB revision out of range");
 }
 
-/** Checks logical table presence at the caller's revision. */
-export function hasTable(db, name, expected) {
-  return new Promise((resolve, reject) => {
-    ensureOpen(db);
-    const tx = db.transaction(["meta", "tables"], "readonly");
-    const [marker, revision, kind] = metadata(tx.objectStore("meta"));
-    const present = tx.objectStore("tables").get(name);
-    observe(tx, resolve, reject, () => {
-      try {
-        valid(marker.result, revision.result, kind.result, connections.get(db).kind);
-        if (revision.result !== expected) throw "ofdb-revision-conflict";
-        return present.result === true;
-      } catch (error) {
-        reject(error);
-      }
-    });
-  }).catch((error) => {
-    throw storageError(error, "read table name");
-  });
-}
-
 /** Inspect the commit revision while the readonly transaction excludes writers. */
 export function inspectRevision(db, inspect) {
   return new Promise((resolve, reject) => {
@@ -282,6 +263,35 @@ export function inspectRevision(db, inspect) {
     };
   }).catch((error) => {
     throw storageError(error, "inspect revision");
+  });
+}
+
+/**
+ * Inspect a logical commit revision while the readonly transaction excludes writers.
+ * With localOnly, commits that applied another replica's changes are not counted.
+ */
+export function inspectLogicalRevision(db, inspect, localOnly) {
+  return new Promise((resolve, reject) => {
+    ensureOpen(db);
+    const tx = db.transaction("meta", "readonly");
+    const meta = tx.objectStore("meta");
+    const [marker, revision, kind] = metadata(meta);
+    const logical = meta.get(localOnly ? "local_revision" : "logical_revision");
+    observe(tx, resolve, reject, () => undefined);
+    logical.onsuccess = () => {
+      try {
+        valid(marker.result, revision.result, kind.result, connections.get(db).kind);
+        const value = logical.result === undefined ? "0" : logical.result;
+        if (typeof value !== "string" || !/^(0|[1-9][0-9]*)$/.test(value))
+          throw failure("Unsupported IndexedDB metadata format");
+        if (BigInt(value) > 18446744073709551615n) throw failure("IndexedDB revision out of range");
+        inspect(value);
+      } catch (error) {
+        reject(error);
+      }
+    };
+  }).catch((error) => {
+    throw storageError(error, "inspect logical revision");
   });
 }
 
@@ -323,36 +333,84 @@ function wakeSqlReaders(db) {
   }
 }
 
+function asBytes(value) {
+  if (value instanceof Uint8Array) return value;
+  if (ArrayBuffer.isView(value)) {
+    return new Uint8Array(value.buffer, value.byteOffset, value.byteLength);
+  }
+  if (value instanceof ArrayBuffer) return new Uint8Array(value);
+  return null;
+}
+
+function sameRecordValue(existing, desired) {
+  if (desired === null) return existing === undefined;
+  const current = asBytes(existing);
+  const next = asBytes(desired);
+  if (current === null || next === null || current.byteLength !== next.byteLength) {
+    return false;
+  }
+  for (let i = 0; i < current.byteLength; i++) {
+    if (current[i] !== next[i]) return false;
+  }
+  return true;
+}
+
 /**
- * Atomically applies Rust's staged delta if the stored revision matches expected,
- * then increments the revision. Metadata-dependent writes are queued synchronously
- * inside the last metadata request's active success event, never after an await.
+ * Atomically checks net changes and applies Rust's staged delta if the stored revision
+ * matches expected, incrementing the revision only when a table or record actually changes.
+ * Reads are queued together in the single readwrite transaction; dependent writes are
+ * queued synchronously in the final read's success event, never after an await.
  * Table removal only deletes the name: Rust must supply deletions for its records.
  * Once invoked, ignoring the Promise does not cancel the transaction.
  * @param {IDBDatabase} db Open, registered connection.
  * @param {string} expected Base revision as a canonical decimal u64 string.
  * @param {TableChange[]} tables Table-name additions (true) and removals (false).
  * @param {RecordChange[]} records Byte upserts or deletions (null value).
- * @returns {Promise<void>} Resolves only after transaction completion. Rejects with
- * 'ofdb-revision-conflict' on mismatch, or a normalized storage error on failure;
- * an aborted transaction commits none of its changes.
+ * @param {boolean} emitTableInvalidations Whether net table changes are returned.
+ * @param {boolean} [emitLogical=true] Whether logical invalidations, logical_revision, and reader wakeups run.
+ * @param {boolean} [local=true] Whether this commit is a local client write.
+ * @returns {Promise<[string[], [string, Uint8Array][], boolean]>} Net changed table names, record
+ * keys, and whether the revision advanced, after transaction completion. Rejects with 'ofdb-revision-conflict' on mismatch, or a
+ * normalized storage error on failure; an aborted transaction commits none of its changes.
  */
-export function commit(db, expected, tables, records) {
+export function commit(
+  db,
+  expected,
+  tables,
+  records,
+  emitTableInvalidations,
+  emitLogical = true,
+  local = true
+) {
   return new Promise((resolve, reject) => {
     ensureOpen(db);
     const tx = db.transaction(stores, "readwrite");
     let commitFailure;
+    let logicalMutated = false;
+    let mutated = false;
+    const changedTables = [];
+    const changedRecords = [];
     observe(
       tx,
       resolve,
       (error) => reject(commitFailure || error),
-      () => wakeSqlReaders(db)
+      () => {
+        if (logicalMutated) wakeSqlReaders(db);
+        return [changedTables, changedRecords, mutated];
+      }
     );
     const meta = tx.objectStore("meta");
+    const names = tx.objectStore("tables");
+    const bytes = tx.objectStore("records");
     const [marker, revision, kind] = metadata(meta);
-    // Metadata requests are queued together. Dependents are queued synchronously
-    // in the final request's active success event, never after an await.
-    revision.onsuccess = () => {
+    const logical = meta.get("logical_revision");
+    const localRevision = meta.get("local_revision");
+    const tableReads = tables.map(([name]) => names.get(name));
+    const recordReads = records.map(([table, key]) => bytes.get([table, key]));
+    const reads = [marker, kind, revision, logical, localRevision, ...tableReads, ...recordReads];
+    let pending = reads.length;
+    const onRead = () => {
+      if (--pending !== 0) return;
       try {
         valid(marker.result, revision.result, kind.result, connections.get(db).kind);
         if (revision.result !== expected) {
@@ -360,25 +418,60 @@ export function commit(db, expected, tables, records) {
           tx.abort();
           return;
         }
+        const recordWrites = [];
+        for (let i = 0; i < records.length; i++) {
+          const [table, key, value, isLogical = true] = records[i];
+          if (!sameRecordValue(recordReads[i].result, value)) {
+            recordWrites.push([table, key, value]);
+            if (emitLogical && isLogical) changedRecords.push([table, key]);
+          }
+        }
+        const tableWrites = [];
+        if (emitTableInvalidations || recordWrites.length > 0) {
+          for (let i = 0; i < tables.length; i++) {
+            const [name, present, isLogical = true] = tables[i];
+            if ((tableReads[i].result === true) !== present) {
+              tableWrites.push([name, present]);
+              if (emitLogical && emitTableInvalidations && isLogical && !present)
+                changedTables.push(name);
+            }
+          }
+        }
+        if (tableWrites.length === 0 && recordWrites.length === 0) return;
         if (BigInt(expected) === 18446744073709551615n)
           throw failure("IndexedDB revision exhausted");
-        const names = tx.objectStore("tables");
-        for (const [name, present] of tables) {
+        for (const [name, present] of tableWrites) {
           if (present) names.put(true, name);
           else names.delete(name);
         }
-        const bytes = tx.objectStore("records");
-        for (const [table, key, value] of records) {
+        for (const [table, key, value] of recordWrites) {
           const id = [table, key];
           if (value === null) bytes.delete(id);
           else bytes.put(value, id);
         }
         meta.put((BigInt(expected) + 1n).toString(), "revision");
+        mutated = true;
+        if (emitLogical && (changedTables.length > 0 || changedRecords.length > 0)) {
+          const next = (stored) => {
+            const current = stored === undefined ? "0" : stored;
+            if (
+              typeof current !== "string" ||
+              !/^(0|[1-9][0-9]*)$/.test(current) ||
+              BigInt(current) >= 18446744073709551615n
+            )
+              throw failure("IndexedDB revision out of range");
+            return (BigInt(current) + 1n).toString();
+          };
+          meta.put(next(logical.result), "logical_revision");
+          if (local) meta.put(next(localRevision.result), "local_revision");
+          logicalMutated = true;
+        }
       } catch (error) {
         commitFailure = error;
         tx.abort();
       }
     };
+    for (const request of reads) request.onsuccess = onRead;
   }).catch((error) => {
     throw storageError(error, "commit");
   });
@@ -397,8 +490,8 @@ export function rangePage(db, table, lower, upper, lowerOpen, upperOpen, expecte
     // Binary keys sort before arrays in IndexedDB.
     const end = upper === undefined ? [table, []] : [table, upper];
     const bounds = IDBKeyRange.bound(start, end, lowerOpen, upperOpen);
-    const keys = [];
-    const values = [];
+    let keys = [];
+    let values = [];
     let pageBytes = 0;
     let more = false;
     let readFailure;
@@ -408,7 +501,19 @@ export function rangePage(db, table, lower, upper, lowerOpen, upperOpen, expecte
         if (expected !== undefined && revision.result !== expected) {
           throw "ofdb-revision-conflict";
         }
-        const request = tx.objectStore("records").openCursor(bounds);
+        const records = tx.objectStore("records");
+        // Without a byte limit, read the page in two requests instead of one per record.
+        if (maxBytes === Infinity) {
+          const keyRequest = records.getAllKeys(bounds, maxRecords);
+          const valueRequest = records.getAll(bounds, maxRecords);
+          valueRequest.onsuccess = () => {
+            keys = keyRequest.result;
+            values = valueRequest.result;
+            more = keys.length === maxRecords;
+          };
+          return;
+        }
+        const request = records.openCursor(bounds);
         request.onsuccess = () => {
           const cursor = request.result;
           if (!cursor) return;

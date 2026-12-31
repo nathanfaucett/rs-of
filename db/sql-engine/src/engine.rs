@@ -1,3 +1,5 @@
+use core::sync::atomic::{AtomicUsize, Ordering};
+
 #[cfg(not(feature = "std"))]
 use alloc::boxed::Box;
 #[cfg(not(feature = "std"))]
@@ -15,26 +17,43 @@ use std::sync::Arc;
 
 use platform::{MaybeSend, MaybeSync};
 
-#[cfg(feature = "std")]
-use btree::ChangeSignal;
-
 use thiserror::Error;
 
 use query::{QueryParams, QueryResult, Statement, TranslateError, Translator};
 
+#[cfg(feature = "std")]
+use crate::{DocumentChangeId, Uuid, document::RowReconciler};
 use crate::{
-    DocumentChangeId, Uuid,
     codec::RowCodec,
-    document::RowReconciler,
     executor::{
         execute_in_transaction, execute_statement, resolve_row as resolve_conflicted_row,
         row_conflict_values as conflicted_row_values, row_conflicts as conflicted_row_columns,
         row_conflicts_batch as conflicted_rows_columns, table_schema,
     },
     index::lookup as index_lookup,
-    kernel::{Kernel, KernelTransaction},
+    kernel::{Kernel, ReadTransaction, WriteTransaction},
     schema::{CatalogSnapshot, index_schema, observe_schema},
 };
+#[cfg(feature = "std")]
+use crate::{index::update_row, schema::active_user_row};
+
+pub const MAX_ROW_PAYLOAD_BYTES: usize = 4 * 1024 * 1024;
+pub const MAX_ROW_HISTORY_BYTES: usize = 8 * 1024 * 1024;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct RowWriteLimits {
+    pub max_row_payload_bytes: usize,
+    pub max_row_history_bytes: usize,
+}
+
+impl Default for RowWriteLimits {
+    fn default() -> Self {
+        Self {
+            max_row_payload_bytes: MAX_ROW_PAYLOAD_BYTES,
+            max_row_history_bytes: MAX_ROW_HISTORY_BYTES,
+        }
+    }
+}
 
 #[derive(Error, Debug)]
 pub enum EngineError {
@@ -47,7 +66,7 @@ pub enum EngineError {
     #[error("Invalid query: {0}")]
     InvalidQuery(&'static str),
 
-    #[error("Read limit exceeded")]
+    #[error("Limit exceeded")]
     LimitExceeded,
 
     #[error("Sync dependency is unavailable")]
@@ -96,8 +115,7 @@ pub struct Engine<K, R> {
     pub(crate) kernel: Arc<K>,
     pub(crate) reconciler: Arc<R>,
     pub(crate) timestamp_provider: TimestampProvider,
-    #[cfg(feature = "std")]
-    pub(crate) change_signal: ChangeSignal,
+    pub(crate) row_write_limits: Arc<(AtomicUsize, AtomicUsize)>,
 }
 
 impl<K, R> Clone for Engine<K, R> {
@@ -106,8 +124,7 @@ impl<K, R> Clone for Engine<K, R> {
             kernel: Arc::clone(&self.kernel),
             reconciler: Arc::clone(&self.reconciler),
             timestamp_provider: self.timestamp_provider,
-            #[cfg(feature = "std")]
-            change_signal: self.change_signal.clone(),
+            row_write_limits: Arc::clone(&self.row_write_limits),
         }
     }
 }
@@ -119,8 +136,10 @@ impl<K, R> From<(K, R)> for Engine<K, R> {
             kernel: Arc::new(kernel),
             reconciler: Arc::new(reconciler),
             timestamp_provider: default_timestamp_provider,
-            #[cfg(feature = "std")]
-            change_signal: ChangeSignal::default(),
+            row_write_limits: Arc::new((
+                AtomicUsize::new(MAX_ROW_PAYLOAD_BYTES),
+                AtomicUsize::new(MAX_ROW_HISTORY_BYTES),
+            )),
         }
     }
 }
@@ -137,6 +156,34 @@ impl<K, R> Engine<K, R> {
         &self.kernel
     }
 
+    #[must_use]
+    pub fn reconciler(&self) -> &R {
+        &self.reconciler
+    }
+
+    #[must_use]
+    pub fn row_write_limits(&self) -> RowWriteLimits {
+        RowWriteLimits {
+            max_row_payload_bytes: self.row_write_limits.0.load(Ordering::Relaxed),
+            max_row_history_bytes: self.row_write_limits.1.load(Ordering::Relaxed),
+        }
+    }
+
+    pub fn set_row_write_limits(&self, limits: RowWriteLimits) {
+        self.row_write_limits
+            .0
+            .store(limits.max_row_payload_bytes, Ordering::Relaxed);
+        self.row_write_limits
+            .1
+            .store(limits.max_row_history_bytes, Ordering::Relaxed);
+    }
+
+    #[must_use]
+    pub fn with_row_write_limits(self, limits: RowWriteLimits) -> Self {
+        self.set_row_write_limits(limits);
+        self
+    }
+
     pub fn with_timestamp_provider(
         kernel: K,
         reconciler: R,
@@ -146,8 +193,10 @@ impl<K, R> Engine<K, R> {
             kernel: Arc::new(kernel),
             reconciler: Arc::new(reconciler),
             timestamp_provider,
-            #[cfg(feature = "std")]
-            change_signal: ChangeSignal::default(),
+            row_write_limits: Arc::new((
+                AtomicUsize::new(MAX_ROW_PAYLOAD_BYTES),
+                AtomicUsize::new(MAX_ROW_HISTORY_BYTES),
+            )),
         }
     }
 }
@@ -159,10 +208,10 @@ impl<K, R> Engine<K, R> {
 pub struct EngineTransaction<K, R>
 where
     K: Kernel,
-    R: RowCodec<K::Transaction> + MaybeSend + MaybeSync,
+    R: RowCodec + MaybeSend + MaybeSync,
 {
     engine: Engine<K, R>,
-    transaction: Option<K::Transaction>,
+    transaction: Option<K::WriteTransaction>,
     changes: Vec<crate::Change>,
     catalog: Option<CatalogSnapshot>,
     failed: bool,
@@ -171,7 +220,7 @@ where
 impl<K, R> EngineTransaction<K, R>
 where
     K: Kernel,
-    R: RowCodec<K::Transaction> + MaybeSend + MaybeSync,
+    R: RowCodec + MaybeSend + MaybeSync,
 {
     /// Configures one cumulative native read budget.
     ///
@@ -342,7 +391,7 @@ where
 impl<K, R> Engine<K, R>
 where
     K: Kernel,
-    R: RowCodec<K::Transaction> + MaybeSend + MaybeSync,
+    R: RowCodec + MaybeSend + MaybeSync,
 {
     #[cfg(feature = "std")]
     #[must_use]
@@ -352,11 +401,17 @@ where
 
     #[cfg(feature = "std")]
     #[must_use]
-    pub const fn change_signal(&self) -> &btree::ChangeSignal {
-        &self.change_signal
+    pub fn subscribe_local_commits(&self) -> Option<btree::ChangeSubscription> {
+        self.kernel.subscribe_local_commits()
     }
 
-    /// Starts an engine transaction.
+    #[cfg(feature = "std")]
+    #[must_use]
+    pub fn change_signal(&self) -> Option<btree::ChangeSignal> {
+        self.kernel.change_signal()
+    }
+
+    /// Starts an engine write transaction.
     ///
     /// # Errors
     ///
@@ -364,7 +419,7 @@ where
     pub async fn transaction(&self) -> EngineResult<EngineTransaction<K, R>> {
         Ok(EngineTransaction {
             engine: self.clone(),
-            transaction: Some(self.kernel.transaction().await?),
+            transaction: Some(self.kernel.write_transaction().await?),
             changes: Vec::new(),
             catalog: None,
             failed: false,
@@ -385,10 +440,8 @@ where
         tables: &[&str],
         indices: Option<&[&str]>,
     ) -> EngineResult<SchemaObservation> {
-        let transaction = self.kernel.transaction().await?;
-        let result = observe_schema(&transaction, self.reconciler.as_ref(), tables, indices).await;
-        transaction.rollback().await?;
-        result
+        let transaction = self.kernel.read_transaction().await?;
+        observe_schema(&transaction, self.reconciler.as_ref(), tables, indices).await
     }
 
     /// Reads one index definition.
@@ -397,9 +450,8 @@ where
     ///
     /// Returns an error for a missing index or storage failure.
     pub async fn index_schema(&self, name: &str) -> EngineResult<IndexSchema> {
-        let transaction = self.kernel.transaction().await?;
+        let transaction = self.kernel.read_transaction().await?;
         let schema = index_schema(&transaction, self.reconciler.as_ref(), name, None).await?;
-        transaction.rollback().await?;
         schema
             .map(|(_, schema)| schema)
             .ok_or(EngineError::InvalidQuery("Index not found"))
@@ -411,9 +463,8 @@ where
     ///
     /// Returns an error for an invalid index key or storage failure.
     pub async fn index_lookup(&self, name: &str, values: &Row) -> EngineResult<Option<Row>> {
-        let transaction = self.kernel.transaction().await?;
+        let transaction = self.kernel.read_transaction().await?;
         let row = index_lookup(&transaction, self.reconciler.as_ref(), name, values).await?;
-        transaction.rollback().await?;
         Ok(row.map(|(_, row)| row))
     }
 
@@ -423,10 +474,8 @@ where
     ///
     /// Returns an error for a missing table or storage failure.
     pub async fn table_schema(&self, name: &str) -> EngineResult<TableSchema> {
-        let transaction = self.kernel.transaction().await?;
-        let schema = table_schema(&transaction, self.reconciler.as_ref(), name).await?;
-        transaction.rollback().await?;
-        Ok(schema)
+        let transaction = self.kernel.read_transaction().await?;
+        table_schema(&transaction, self.reconciler.as_ref(), name).await
     }
 
     /// Creates a table.
@@ -550,16 +599,38 @@ where
     ) -> EngineResult<()>
     where
         K: Kernel,
-        R: RowReconciler<K::Transaction> + MaybeSend + MaybeSync,
+        R: RowReconciler + MaybeSend + MaybeSync,
     {
         crate::validate_row_id(table, &row)?;
-        let mut transaction = self.kernel.transaction().await?;
-        let result = self
-            .reconciler
-            .apply_change(&mut transaction, table, row, change_id, payload)
-            .await;
+        let mut transaction = self.kernel.write_transaction().await?;
+        let result = async {
+            let (old, new) = self
+                .reconciler
+                .apply_change(&mut transaction, table, row, change_id, payload)
+                .await?;
+            if crate::catalog_table_for_storage(table).is_none()
+                && active_user_row(&transaction, self.reconciler.as_ref(), table, &row).await?
+            {
+                update_row(
+                    &mut transaction,
+                    self.reconciler.as_ref(),
+                    table,
+                    row,
+                    old.as_ref(),
+                    new.as_ref(),
+                    false,
+                )
+                .await?;
+            }
+            Ok(())
+        }
+        .await;
         match result {
-            Ok(()) => transaction.commit().await,
+            Ok(()) => {
+                transaction
+                    .commit_with_origin(crate::CommitOrigin::RemoteSync)
+                    .await
+            }
             Err(e) => {
                 transaction.rollback().await?;
                 Err(e)
@@ -574,17 +645,15 @@ where
     ///
     /// Returns an error for storage or catalog failure.
     pub async fn row_conflicts(&self, table_name: &str, key: &Row) -> EngineResult<Vec<String>> {
-        let transaction = self.kernel.transaction().await?;
-        let result = conflicted_row_columns(
+        let transaction = self.kernel.read_transaction().await?;
+        conflicted_row_columns(
             &transaction,
             self.reconciler.as_ref(),
             table_name,
             key,
             &mut None,
         )
-        .await?;
-        transaction.rollback().await?;
-        Ok(result)
+        .await
     }
 
     /// Inspects keys in input order using one fresh snapshot.
@@ -598,17 +667,15 @@ where
         table_name: &str,
         keys: &[Row],
     ) -> EngineResult<Vec<Vec<String>>> {
-        let transaction = self.kernel.transaction().await?;
-        let result = conflicted_rows_columns(
+        let transaction = self.kernel.read_transaction().await?;
+        conflicted_rows_columns(
             &transaction,
             self.reconciler.as_ref(),
             table_name,
             keys,
             &mut None,
         )
-        .await?;
-        transaction.rollback().await?;
-        Ok(result)
+        .await
     }
 
     /// Uses user primary-key values in table-column order, as in [`Engine::row_conflicts`].
@@ -621,11 +688,8 @@ where
         table_name: &str,
         key: &Row,
     ) -> EngineResult<Vec<(String, Vec<Value>)>> {
-        let transaction = self.kernel.transaction().await?;
-        let result =
-            conflicted_row_values(&transaction, self.reconciler.as_ref(), table_name, key).await?;
-        transaction.rollback().await?;
-        Ok(result)
+        let transaction = self.kernel.read_transaction().await?;
+        conflicted_row_values(&transaction, self.reconciler.as_ref(), table_name, key).await
     }
 
     /// Resolves a row by its user primary-key values in table-column order.
@@ -639,11 +703,12 @@ where
         key: &Row,
         values: Vec<(String, Value)>,
     ) -> EngineResult<()> {
-        let mut transaction = self.kernel.transaction().await?;
+        let mut transaction = self.kernel.write_transaction().await?;
         let result = resolve_conflicted_row(
             &mut transaction,
             self.reconciler.as_ref(),
             self.timestamp_provider,
+            self.row_write_limits(),
             table_name,
             key,
             values,

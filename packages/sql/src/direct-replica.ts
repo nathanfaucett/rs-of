@@ -12,12 +12,18 @@ export interface DirectReplicaOptions {
   scope: string;
   peerKey: string;
   records: readonly HistoryRecord[];
+  /** Upgrades a private copy of an older peer's history. The initiator runs it. */
+  migrate?(remote: Database): Promise<unknown>;
   validate(stage: Database): Promise<unknown>;
 }
 
 interface Destination {
-  serve(transport: SyncTransport): Promise<Uint8Array>;
-  receive(transport: SyncTransport, tuple: string | undefined): Promise<void>;
+  serve(
+    transport: SyncTransport,
+    peer: string,
+    agreed: Uint8Array | undefined
+  ): Promise<Uint8Array>;
+  receive(transport: SyncTransport, peer: string, tuple: string | undefined): Promise<void>;
   resolve(tuple: string, active: () => boolean): Promise<boolean>;
 }
 
@@ -80,7 +86,7 @@ export async function directReplica(
   }
   try {
     if (!options.scope || !options.peerKey) throw invalid();
-    const route = "of/sql/direct-replica/1";
+    const route = "of/sql/direct-replica/2";
     if (connection.role === "initiator") {
       await control(route, options.scope);
       await result();
@@ -94,9 +100,9 @@ export async function directReplica(
             if (typeof value !== "boolean") throw invalid();
             return value;
           },
-          async open(_id, intent, pub) {
-            if (intent === "sync") throw invalid();
-            await control(intent, pub && tuple(pub));
+          async open(_id, intent, pub, checkpoint) {
+            const agreed = checkpoint?.agreed && [...checkpoint.agreed];
+            await control(intent, pub ? tuple(pub) : agreed);
             return {
               send,
               receive,
@@ -104,7 +110,7 @@ export async function directReplica(
               close() {},
               async receipt() {
                 const value = await result();
-                if (intent === "pull") return revision(value);
+                if (intent === "pull") return { revision: revision(value), cursor: undefined };
                 if (value !== undefined) throw invalid();
                 return undefined;
               },
@@ -116,6 +122,7 @@ export async function directReplica(
           scope: JSON.stringify([route, options.scope, options.peerKey]),
           login: options.peerKey,
           established: undefined,
+          directPeer: true,
         }
       );
       check();
@@ -128,22 +135,24 @@ export async function directReplica(
       if (protocol !== route || scope !== options.scope) throw invalid();
       await control("ok");
       for (;;) {
-        const [op, publication] = await read();
+        const [op, detail] = await read();
         if (op === "done") {
           await control("ok");
           break;
         }
         if (op === "resolve") {
-          await control("ok", await dest.resolve(JSON.stringify(publication), active));
+          await control("ok", await dest.resolve(JSON.stringify(detail), active));
           continue;
         }
         if (op !== "pull" && op !== "publish" && op !== "upload") throw invalid();
-        if (op === "publish" && !publication) throw invalid();
+        if (op === "publish" && !detail) throw invalid();
         const transport = { send, receive, canApply: active };
         if (op === "pull") {
-          await control("ok", [...(await dest.serve(transport))]);
+          const agreed = detail ? revision(detail) : undefined;
+          await control("ok", [...(await dest.serve(transport, options.peerKey, agreed))]);
         } else {
-          await dest.receive(transport, op === "publish" ? JSON.stringify(publication) : undefined);
+          const publication = op === "publish" ? JSON.stringify(detail) : undefined;
+          await dest.receive(transport, options.peerKey, publication);
           await control("ok");
         }
       }

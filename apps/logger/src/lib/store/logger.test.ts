@@ -9,7 +9,12 @@ import {
   readAttachmentContent,
 } from "./attachments";
 import { type EntryDraft, LoggerStore } from "./logger";
-import { loggerHistoryRecords, loggerMigrations, validateLoggerDatabase } from "./schema";
+import {
+  loggerHistoryRecords,
+  loggerMigrations,
+  migrateLoggerDatabase,
+  validateLoggerDatabase,
+} from "./schema";
 
 const occurredAt = "2026-06-15T12:00:00.000Z";
 
@@ -217,15 +222,6 @@ it("removal wins over a reference another replica kept", async () => {
   }
 });
 
-async function migrate(database: Database): Promise<void> {
-  const client = database.client();
-  try {
-    await client.migrate(loggerMigrations);
-  } finally {
-    client.close();
-  }
-}
-
 /** Exchange the two Databases both ways through the real direct-replica seam. */
 async function exchange(store: LoggerStore, remote: Database, scope: string): Promise<void> {
   const abort = new AbortController();
@@ -254,6 +250,7 @@ async function exchange(store: LoggerStore, remote: Database, scope: string): Pr
           scope,
           peerKey: index ? "local" : "remote",
           records: loggerHistoryRecords,
+          migrate: migrateLoggerDatabase,
           validate: validateLoggerDatabase,
         }
       );
@@ -306,7 +303,7 @@ it("completes cleanup across a concurrent Entry deletion and edit through SQL sy
   const store = await LoggerStore.open();
   const remote = await Database.open(`logger-conflict-${crypto.randomUUID()}`);
   try {
-    await migrate(remote);
+    await migrateLoggerDatabase(remote);
     const removed = await fixture(store);
     await exchange(store, remote, "logger-delete-edit");
     await store.deleteEntry(removed.entry.id);
@@ -357,7 +354,7 @@ it("keeps an unrelated Entry edit when another replica removes an image", async 
   const store = await LoggerStore.open();
   const remote = await Database.open(`logger-merge-${crypto.randomUUID()}`);
   try {
-    await migrate(remote);
+    await migrateLoggerDatabase(remote);
     const { log } = await fixture(store);
     const fields = await store.getFields(log.id);
     const text = fields.find((field) => field.kind === "multilineText");

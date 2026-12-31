@@ -134,8 +134,11 @@ impl SharedNamespace {
     pub fn has_table(&self, name: &str) -> io::Result<bool> {
         let transaction = self.host.database.begin_read().map_err(io::Error::other)?;
         let name = self.table(name);
-        let mut tables = transaction.list_tables().map_err(io::Error::other)?;
-        Ok(tables.any(|table| table.name() == name))
+        match transaction.open_untyped_table(table_definition::<Bytes, Vec<u8>>(&name)) {
+            Ok(_) => Ok(true),
+            Err(redb::TableError::TableDoesNotExist(_)) => Ok(false),
+            Err(error) => Err(io::Error::other(error)),
+        }
     }
 
     /// Returns or builds the process-local owner for this namespace.

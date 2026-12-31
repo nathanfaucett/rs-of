@@ -2,6 +2,7 @@ import {
   openIdentityDatabase,
   userIdentityDatabaseName,
   userIdentityHistoryRecords,
+  userIdentityMigrations,
   validateIdentityStage,
 } from "$lib/user-identity";
 import { accountVault } from "$lib/vault/storage/account-vaults";
@@ -16,10 +17,12 @@ import {
 import { autofillVault, invalidateMergedAutofill } from "$lib/vault/storage/mobile";
 import { openVaultDatabase } from "$lib/vault/storage/shared-database";
 import {
+  migrateDatabase,
   PRIMARY_VAULT_DATABASE_NAME,
   parseText,
   validateVaultDatabase,
   vaultHistoryRecords,
+  vaultMigrations,
 } from "$lib/vault/storage/vault-format";
 
 export async function syncDatabaseNames(): Promise<string[]> {
@@ -38,6 +41,7 @@ export async function openSyncDatabase(name: string) {
     return {
       database,
       records: userIdentityHistoryRecords,
+      migrate: (remote: typeof database) => migrateDatabase(remote, userIdentityMigrations),
       validate: (stage: typeof database) => validateIdentityDatabase(database, stage),
     };
   }
@@ -48,6 +52,7 @@ export async function openSyncDatabase(name: string) {
     return {
       database,
       records: vaultHistoryRecords,
+      migrate: (remote: typeof database) => migrateDatabase(remote, vaultMigrations),
       async validate(stage: typeof database) {
         await validateVaultDatabase(stage);
         const id = await readVaultId(stage);

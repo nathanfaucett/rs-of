@@ -175,8 +175,9 @@ where
         }
         let admission = self.admission.lock_arc().await;
         let tx = self.db.begin_write().map_err(BTreeError::custom)?;
+        let snapshot = self.db.begin_read().map_err(BTreeError::custom)?;
 
-        let tx = NativeWriteTransaction::new(tx, admission, self.changes.clone());
+        let tx = NativeWriteTransaction::new(tx, snapshot, admission, self.changes.clone());
         Ok(RedbBTreeTransaction::new(
             tx.with_invalidation_filter(self.invalidation_filter),
             &self.name,

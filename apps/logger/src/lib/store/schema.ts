@@ -1,4 +1,4 @@
-import { Database, type HistoryRecord, type Row, type SqlValue } from "@ofsdk/sql";
+import type { Database, HistoryRecord, Row, SqlValue } from "@ofsdk/sql";
 import { type Attachment, attachmentPath, validateAttachment } from "$lib/domain/attachment";
 import { type Entry, isValidOccurredAt } from "$lib/domain/entry";
 import { type Field, fieldKinds, validateFieldDefinition } from "$lib/domain/fields";
@@ -212,21 +212,21 @@ function expectInteger(row: Row, column: string, what: string): number {
 
 // --- whole-database validation used by the synchronization stage ----------
 
+export async function migrateLoggerDatabase(database: Database): Promise<void> {
+  const client = database.client();
+  try {
+    await client.migrate(loggerMigrations);
+  } finally {
+    client.close();
+  }
+}
+
+/** The sync stage enforces `loggerHistoryRecords`. This checks the migrations and the values. */
 export async function validateLoggerDatabase(database: Database): Promise<void> {
+  // Rejects history that does not match the files.
+  await migrateLoggerDatabase(database);
   const check = database.client();
   try {
-    // Rejects history that does not match the files.
-    await check.migrate(loggerMigrations);
-    const reference = await Database.inMemory();
-    const client = reference.client();
-    try {
-      await client.migrate(loggerMigrations);
-      const staged = await database.stageHistory(reference, loggerHistoryRecords);
-      staged.close();
-    } finally {
-      client.close();
-      reference.close();
-    }
     const logs = await check.execute("SELECT * FROM logs", decodeLog);
     for (const log of logs) {
       if (!groupings.includes(log.history.grouping)) throw new Error("Invalid Logger grouping.");

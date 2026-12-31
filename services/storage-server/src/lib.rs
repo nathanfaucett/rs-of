@@ -109,6 +109,8 @@ mod load_log_test_support;
 #[cfg(feature = "network")]
 mod local_replication_authorizer;
 #[cfg(feature = "network")]
+mod peer_checkpoint;
+#[cfg(feature = "network")]
 mod provisioning;
 mod replica_readiness;
 #[cfg(feature = "network")]

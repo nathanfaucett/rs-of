@@ -4,6 +4,7 @@
 )]
 #![allow(clippy::clone_on_ref_ptr, reason = "test code clones for convenience")]
 use std::{
+    any::Any,
     collections::BTreeMap,
     io,
     sync::{Arc, Mutex, Weak},
@@ -21,12 +22,17 @@ pub(crate) type Key = (EndpointId, String, String, String, DatabaseKind);
 #[derive(Default)]
 pub(crate) struct DatabaseSessions {
     sessions: Mutex<BTreeMap<Key, Weak<Session>>>,
-    checkpoints: Mutex<BTreeMap<Key, Arc<KvCheckpoint>>>,
+    checkpoints: Mutex<BTreeMap<Key, Retained>>,
+}
+
+/// What one peer still needs from one opened Replica, under one admission generation.
+struct Retained {
+    generation: u64,
+    replica: Weak<dyn Any + Send + Sync>,
+    checkpoint: Arc<dyn Any + Send + Sync>,
 }
 
 pub(crate) struct KvCheckpoint {
-    generation: u64,
-    replica: Weak<ofdb_kv::Database>,
     progress: AsyncMutex<KvProgress>,
 }
 
@@ -134,48 +140,73 @@ impl DatabaseSessions {
         )
     }
 
-    pub(crate) fn checkpoint(
+    /// Returns the retained checkpoint of this key, or a new one if the admission
+    /// generation or the opened Replica changed.
+    pub(crate) fn checkpoint<R, C>(
         &self,
         key: &Key,
         generation: u64,
-        database: &Arc<ofdb_kv::Database>,
-    ) -> std::io::Result<Arc<KvCheckpoint>> {
+        replica: &Arc<R>,
+        create: impl FnOnce() -> io::Result<C>,
+    ) -> io::Result<Arc<C>>
+    where
+        R: Any + Send + Sync,
+        C: Any + Send + Sync,
+    {
         const MAX_CHECKPOINTS: usize = 256;
         let mut checkpoints = self
             .checkpoints
             .lock()
-            .expect("KV checkpoints are unpoisoned");
-        let replica = Arc::downgrade(database);
-        if let Some(checkpoint) = checkpoints.get(key)
-            && checkpoint.generation == generation
-            && checkpoint.replica.ptr_eq(&replica)
+            .expect("sync checkpoints are unpoisoned");
+        let replica: Weak<dyn Any + Send + Sync> = Arc::<R>::downgrade(replica);
+        if let Some(retained) = checkpoints.get(key)
+            && retained.generation == generation
+            && retained.replica.ptr_eq(&replica)
+            && let Ok(checkpoint) = Arc::clone(&retained.checkpoint).downcast()
         {
-            return Ok(Arc::clone(checkpoint));
+            return Ok(checkpoint);
         }
         checkpoints.remove(key);
-        checkpoints
-            .retain(|_, value| value.generation == generation && value.replica.strong_count() > 0);
+        checkpoints.retain(|_, retained| {
+            retained.generation == generation && retained.replica.strong_count() > 0
+        });
         if checkpoints.len() >= MAX_CHECKPOINTS {
             checkpoints.pop_first();
         }
-        let checkpoint = Arc::new(KvCheckpoint {
-            generation,
-            replica,
-            progress: AsyncMutex::new(KvProgress {
-                changes: database.sync_changes()?,
-                continuation: Continuation::default(),
-                retry_full: false,
-            }),
-        });
-        checkpoints.insert(key.clone(), Arc::clone(&checkpoint));
+        let checkpoint = Arc::new(create()?);
+        checkpoints.insert(
+            key.clone(),
+            Retained {
+                generation,
+                replica,
+                checkpoint: Arc::<C>::clone(&checkpoint),
+            },
+        );
         drop(checkpoints);
         Ok(checkpoint)
+    }
+
+    pub(crate) fn kv_checkpoint(
+        &self,
+        key: &Key,
+        generation: u64,
+        database: &Arc<ofdb_kv::Database>,
+    ) -> io::Result<Arc<KvCheckpoint>> {
+        self.checkpoint(key, generation, database, || {
+            Ok(KvCheckpoint {
+                progress: AsyncMutex::new(KvProgress {
+                    changes: database.sync_changes()?,
+                    continuation: Continuation::default(),
+                    retry_full: false,
+                }),
+            })
+        })
     }
 
     pub(crate) fn discard_checkpoint(&self, key: &Key) {
         self.checkpoints
             .lock()
-            .expect("KV checkpoints are unpoisoned")
+            .expect("sync checkpoints are unpoisoned")
             .remove(key);
     }
 

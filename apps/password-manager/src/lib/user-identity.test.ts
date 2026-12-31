@@ -1,14 +1,13 @@
-import { Database, type SyncTransport } from "@ofsdk/sql";
+import { Database } from "@ofsdk/sql";
 import { expect, it } from "vitest";
 import { changedMigrations } from "../test/utils";
+import { openSyncDatabase } from "./auth/sync-databases";
 import {
   changeUserIdentityPassword,
   openUserIdentity,
   readUserIdentity,
   userIdentityDatabaseName,
-  userIdentityHistoryRecords,
   userIdentityMigrations,
-  validateIdentityStage,
 } from "./user-identity";
 
 const password = "identity test password";
@@ -123,56 +122,73 @@ it("refuses an identity created from different SQL without modifying it", async 
   }
 });
 
-function transportPair(): [SyncTransport, SyncTransport] {
-  const streams = [new TransformStream<Uint8Array>(), new TransformStream<Uint8Array>()] as const;
-  const endpoint = (
-    input: ReadableStream<Uint8Array>,
-    output: WritableStream<Uint8Array>
-  ): SyncTransport => {
-    const reader = input.getReader();
-    const writer = output.getWriter();
-    return {
-      canApply: () => true,
-      async send(bytes) {
-        void writer.write(bytes.slice());
-      },
-      async receive() {
-        const { value } = await reader.read();
-        if (!value) throw new Error("The test transport closed.");
-        return value;
-      },
-    };
-  };
-  return [
-    endpoint(streams[0].readable, streams[1].writable),
-    endpoint(streams[1].readable, streams[0].writable),
-  ];
+type SyncOptions = Awaited<ReturnType<typeof openSyncDatabase>>;
+
+async function exchange(first: SyncOptions, second: SyncOptions, scope: string): Promise<void> {
+  const abort = new AbortController();
+  const pipes = [new TransformStream<Uint8Array>(), new TransformStream<Uint8Array>()] as const;
+  await Promise.all(
+    [first, second].map(async ({ database, ...options }, index) => {
+      const writer = (index ? pipes[1] : pipes[0]).writable.getWriter();
+      const reader = (index ? pipes[0] : pipes[1]).readable.getReader();
+      abort.signal.addEventListener("abort", () => void reader.cancel().catch(() => {}));
+      await database.syncDirectReplica(
+        {
+          role: index ? "responder" : "initiator",
+          closed: abort.signal,
+          close: () => abort.abort(),
+          canApply: () => !abort.signal.aborted,
+          async send(frame) {
+            void writer.write(frame.slice()).catch(() => abort.abort());
+          },
+          async receive() {
+            const { value } = await reader.read();
+            if (!value) throw new Error("Sync closed.");
+            return value;
+          },
+        },
+        { scope, peerKey: index ? "first" : "second", ...options }
+      );
+    })
+  );
 }
 
-it("accepts a replica that keeps both sides of a concurrent password change", async () => {
-  const subject = crypto.randomUUID();
-  await openUserIdentity(subject, password);
-  const local = await Database.open(await userIdentityDatabaseName(subject));
-  const remote = await local.stageHistory(local, userIdentityHistoryRecords);
-  try {
-    await changeUserIdentityPassword(subject, password, "local password");
-    const client = remote.client();
+it("restores a new device after two devices change the password at the same time", async () => {
+  const subjects = [crypto.randomUUID(), crypto.randomUUID(), crypto.randomUUID()];
+  const [first, second, third] = await Promise.all(
+    subjects.map(async (subject) => openSyncDatabase(await userIdentityDatabaseName(subject)))
+  );
+  if (!first || !second || !third) throw new Error("The test needs three databases.");
+  const setCiphertext = async ({ database }: SyncOptions, value: string) => {
+    const client = database.client();
     try {
-      await client.executeRaw("UPDATE user_identity SET ciphertext = 'remote', nonce = 'remote'");
+      await client.executeRaw(
+        `UPDATE user_identity SET ciphertext = '${value}', nonce = '${value}'`
+      );
     } finally {
       client.close();
     }
-    const [first, second] = transportPair();
-    await Promise.all([
-      local.synchronizeHistory(first, "initiator"),
-      remote.synchronizeHistory(second, "responder"),
-    ]);
-    await expect(local.stageHistory(local, userIdentityHistoryRecords)).rejects.toThrow(
-      "column conflict"
-    );
-    await expect(validateIdentityStage(remote)).resolves.toBeUndefined();
+  };
+  const readCiphertext = async ({ database }: SyncOptions) => {
+    const client = database.client();
+    try {
+      return await client.execute("SELECT ciphertext, nonce FROM user_identity", (row) => row);
+    } finally {
+      client.close();
+    }
+  };
+  try {
+    await openUserIdentity(subjects[0] ?? "", password);
+    await exchange(second, first, "first-second");
+    await setCiphertext(first, "first");
+    await setCiphertext(second, "second");
+    await exchange(second, first, "first-second");
+    await exchange(third, first, "first-third");
+    const merged = await readCiphertext(first);
+    expect(merged).toHaveLength(1);
+    expect(await readCiphertext(second)).toEqual(merged);
+    expect(await readCiphertext(third)).toEqual(merged);
   } finally {
-    remote.close();
-    local.close();
+    for (const { database } of [first, second, third]) database.close();
   }
-});
+}, 60000);

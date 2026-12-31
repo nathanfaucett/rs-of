@@ -175,13 +175,13 @@ test("validated direct publication survives loss of its receipt and reopen", asy
     retry: ["ok", "ok"],
     resolved: true,
     count: 6,
-    pinnedCount: 1,
-    sourceRace: expect.stringContaining("Local history changed before publication"),
-    afterSourceRace: 3,
+    pinnedCount: 2,
+    sourceRace: "ok",
+    afterSourceRace: 4,
     changedStage: true,
-    afterChangedStage: 3,
+    afterChangedStage: 4,
     stale: true,
-    afterRace: 4,
+    afterRace: 5,
     equal: true,
   });
 });

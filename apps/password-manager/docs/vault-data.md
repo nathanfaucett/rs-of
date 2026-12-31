@@ -10,7 +10,7 @@ Each vault has one random 256-bit vault key. Secrets and folders use AES-256-GCM
 
 Numbered SQL files create both databases: `src/lib/vault/storage/migrations` for a vault and `src/lib/user-identity-migrations` for a User identity. The app runs them with the [SQL migration runner](../../../packages/sql/README.md#explicit-application-migrations). An unused database stays empty until the first write or restore, because only an empty database can receive a restore. The first write commits the schema and the first record in one transaction. When the app opens any other database, it runs the pending files.
 
-The app refuses a database whose migration history does not match its files, and a database with app tables but no migration history. It does not change the refused data. Keep the original data and use the app version that created it. Sync runs the same check on each private replica copy. It also requires the exact tables and columns that the files create.
+The app refuses a database whose migration history does not match its files, and a database with app tables but no migration history. It does not change the refused data. Keep the original data and use the app version that created it. Sync runs the same check on each private replica copy. A merge also requires the same tables and columns in both copies.
 
 Until the first release, each schema has one file, which changes in place. After such a change, reset the local development data and its Storage copies.
 

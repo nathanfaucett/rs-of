@@ -8,6 +8,10 @@ Storage has no periodic full-database reconciliation scan. Policy changes, catal
 
 Each admitted peer and selected Resource has its own worker. A SQL or KV exchange uses only that Resource’s catalog, local copy, and history. The sync owner handles initial reconciliation, committed-change coalescing, writes arriving during a pass, and retries. Transport failure retries within that worker without reloading the whole selected-resource inventory.
 
+For each admitted peer, Resource, and session role, Storage keeps a change checkpoint in memory. An established round compares only the rows that changed since the last completed pass, and a round with no pending work reads no row documents. A session that reaches its wire budget resumes from a range cursor. A restart, a reopened local copy, or a policy or Selection change discards checkpoints, and the next round compares the full Resource.
+
+Only local client commits wake SQL outbound work. Rows applied by sync and local metadata writes do not, so Storage does not forward a received change to a further peer.
+
 A per-peer, kind, and Resource ID session gate serializes incoming and outgoing database sessions. Simultaneous initiation yields to the lower endpoint ID. Incoming work queues rather than being rejected merely because outbound work is active.
 
 Each selected filesystem has a metadata worker. A Full Residency request fetches missing revisions through authorized peers, checks their content, and rechecks access before saving the mode. If a fetch fails, the prior rule stays in effect. A retry can reuse verified bytes from the earlier attempt.

@@ -1,14 +1,16 @@
 use std::sync::Arc;
 
 use async_lock::Mutex;
-use redb::Database;
+use redb::{Database, ReadableDatabase};
 
-use btree::{BTreeError, BTreeResult, ChangeSignal, ChangeSubscription};
+use btree::{
+    BTreeError, BTreeResult, ChangeSignal, ChangeSubscription, CommitOrigin, StorageInvalidation,
+};
 
 use crate::{
-    RedbBTreeScopedTransaction,
+    RedbBTreeScopedReadTransaction, RedbBTreeScopedTransaction,
     redb::{RedbKey, RedbValue},
-    transaction::NativeWriteTransaction,
+    transaction::{NativeReadTransaction, NativeWriteTransaction},
 };
 
 #[derive(Clone, Debug)]
@@ -45,10 +47,39 @@ impl RedbDatabase {
         self.changes.revision()
     }
 
+    /// Returns the current local-client commit revision of the native commit signal.
+    #[must_use]
+    pub fn local_client_revision(&self) -> u64 {
+        self.changes.local_client_revision()
+    }
+
     /// Subscribes to successfully committed storage changes.
     #[must_use]
     pub fn subscribe_changes(&self) -> ChangeSubscription {
         self.changes.subscribe()
+    }
+
+    /// Subscribes to successfully committed local-client storage changes.
+    #[must_use]
+    pub fn subscribe_local_commits(&self) -> ChangeSubscription {
+        self.changes.subscribe_local_commits()
+    }
+
+    /// Returns a handle to the native commit signal.
+    #[must_use]
+    pub fn change_signal(&self) -> ChangeSignal {
+        self.changes.clone()
+    }
+
+    /// Opens a read-only snapshot without acquiring writer admission.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when Redb cannot begin a read transaction.
+    pub fn read_transaction(&self) -> BTreeResult<RedbDatabaseReadTransaction> {
+        Ok(RedbDatabaseReadTransaction {
+            inner: NativeReadTransaction::new(self.inner.begin_read().map_err(BTreeError::custom)?),
+        })
     }
 
     /// Starts a native write transaction.
@@ -67,13 +98,35 @@ impl RedbDatabase {
             });
         }
         let admission = self.admission.lock_arc().await;
+        let inner = self.inner.begin_write().map_err(BTreeError::custom)?;
+        let snapshot = self.inner.begin_read().map_err(BTreeError::custom)?;
         Ok(RedbDatabaseTransaction {
-            inner: NativeWriteTransaction::new(
-                self.inner.begin_write().map_err(BTreeError::custom)?,
-                admission,
-                self.changes.clone(),
-            ),
+            inner: NativeWriteTransaction::new(inner, snapshot, admission, self.changes.clone()),
         })
+    }
+}
+
+#[derive(Debug)]
+pub struct RedbDatabaseReadTransaction {
+    inner: NativeReadTransaction,
+}
+
+impl RedbDatabaseReadTransaction {
+    /// Sets one cumulative native read budget; repeated configuration is rejected.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when a read budget has already been configured.
+    pub const fn set_read_limits(&mut self, entries: usize, bytes: usize) -> BTreeResult<()> {
+        self.inner.read_budget.set(entries, bytes)
+    }
+
+    pub fn read_limit_exceeded(&self) -> bool {
+        self.inner.read_budget.exhausted()
+    }
+
+    pub fn table<K, V>(&self, name: impl Into<String>) -> RedbBTreeScopedReadTransaction<'_, K, V> {
+        RedbBTreeScopedReadTransaction::new(&self.inner, name)
     }
 }
 
@@ -141,6 +194,29 @@ impl RedbDatabaseTransaction {
         U: Future<Output = Result<(), E>>,
     {
         self.inner.commit_checked(check).await
+    }
+
+    /// Runs an asynchronous read-only check under the actual writer before persisting changes,
+    /// tagging the commit signal with `origin` and mapping raw invalidations before release.
+    ///
+    /// # Errors
+    ///
+    /// Returns a storage error on admission, commit, or rollback failure. A denied check is
+    /// returned separately, without persisting changes.
+    pub async fn commit_checked_with_origin<F, Q, U, E>(
+        self,
+        origin: CommitOrigin,
+        map_invalidations: F,
+        check: Q,
+    ) -> BTreeResult<Result<(), E>>
+    where
+        F: FnOnce(Vec<StorageInvalidation>) -> Vec<StorageInvalidation>,
+        Q: FnOnce() -> U,
+        U: Future<Output = Result<(), E>>,
+    {
+        self.inner
+            .commit_checked_with_origin(origin, map_invalidations, check)
+            .await
     }
     /// Rolls back the transaction.
     ///

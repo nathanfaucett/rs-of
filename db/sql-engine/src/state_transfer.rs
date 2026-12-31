@@ -1,16 +1,20 @@
 #[cfg(not(feature = "std"))]
-use alloc::{collections::BTreeSet, string::String, vec::Vec};
+use alloc::{
+    collections::{BTreeMap, BTreeSet},
+    string::String,
+    vec::Vec,
+};
 #[cfg(feature = "std")]
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 use platform::{MaybeSend, MaybeSync};
 
 use value::Row;
 
 use crate::{
-    Engine, EngineResult, Kernel, KernelTransaction, RowCodec, Uuid,
+    Engine, EngineResult, Kernel, RowCodec, Uuid, WriteTransaction,
     executor::execution_stage,
-    index::{rebuild_table, update_row},
+    index::{rebuild_table, update_row, update_rows},
     schema::{
         active_table_names, active_user_row, catalog_table_for_storage, ensure,
         reconcile_schema_names, validate_row_id,
@@ -20,6 +24,7 @@ use crate::{
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct MutationSummary {
     changed_tables: BTreeSet<String>,
+    row_mutations: BTreeMap<(String, Uuid), (Option<Row>, Option<Row>)>,
     catalog_changed: bool,
 }
 
@@ -29,6 +34,18 @@ impl MutationSummary {
             self.catalog_changed = true;
         } else {
             self.changed_tables.insert(String::from(table));
+        }
+    }
+
+    pub fn record_row(&mut self, mutation: RowMutation) {
+        if catalog_table_for_storage(&mutation.table).is_some() {
+            self.catalog_changed = true;
+        } else {
+            let entry = self
+                .row_mutations
+                .entry((mutation.table, mutation.row))
+                .or_insert_with(|| (mutation.old, None));
+            entry.1 = mutation.new;
         }
     }
 }
@@ -44,22 +61,22 @@ pub struct RowMutation {
 impl<K, R> Engine<K, R>
 where
     K: Kernel,
-    R: RowCodec<K::Transaction> + MaybeSend + MaybeSync,
+    R: RowCodec + MaybeSend + MaybeSync,
 {
-    /// Runs a read operation in one transaction and rolls it back afterward.
+    /// Runs a read operation in one read-only snapshot without ensuring catalog tables.
     ///
     /// # Errors
     ///
-    /// Returns an error for setup, operation, or rollback failure.
+    /// Returns an error for operation or storage failure.
     pub async fn read_transaction<F, O>(&self, operation: F) -> EngineResult<O>
     where
-        F: for<'a> FnOnce(&'a R, &'a K::Transaction) -> platform::BoxFuture<'a, EngineResult<O>>,
+        F: for<'a> FnOnce(
+            &'a R,
+            &'a K::ReadTransaction,
+        ) -> platform::BoxFuture<'a, EngineResult<O>>,
     {
-        let mut transaction = self.kernel.transaction().await?;
-        ensure(&mut transaction, self.reconciler.as_ref()).await?;
-        let result = operation(self.reconciler.as_ref(), &transaction).await;
-        transaction.rollback().await?;
-        result
+        let transaction = self.kernel.read_transaction().await?;
+        operation(self.reconciler.as_ref(), &transaction).await
     }
 
     /// Mutates one row in a transaction.
@@ -76,12 +93,12 @@ where
     where
         F: for<'a> FnOnce(
             &'a R,
-            &'a mut K::Transaction,
+            &'a mut K::WriteTransaction,
             Option<Row>,
         ) -> platform::BoxFuture<'a, EngineResult<(O, Option<Row>)>>,
     {
         validate_row_id(table, &row)?;
-        let mut transaction = self.kernel.transaction().await?;
+        let mut transaction = self.kernel.write_transaction().await?;
         let result: EngineResult<O> = async {
             ensure(&mut transaction, self.reconciler.as_ref()).await?;
             self.reconciler
@@ -103,7 +120,6 @@ where
                     false,
                 )
                 .await?;
-                rebuild_table(&mut transaction, self.reconciler.as_ref(), table, false).await?;
             }
             Ok(output)
         }
@@ -129,7 +145,7 @@ where
     where
         F: for<'a> FnOnce(
             &'a R,
-            &'a mut K::Transaction,
+            &'a mut K::WriteTransaction,
         ) -> platform::BoxFuture<'a, EngineResult<(O, MutationSummary)>>,
     {
         self.mutate_tables_validated(tables, operation, |_| Ok(()))
@@ -151,11 +167,11 @@ where
     where
         F: for<'a> FnOnce(
             &'a R,
-            &'a mut K::Transaction,
+            &'a mut K::WriteTransaction,
         ) -> platform::BoxFuture<'a, EngineResult<(O, MutationSummary)>>,
         V: FnOnce(&O) -> EngineResult<()>,
     {
-        self.mutate_tables_with_commit(tables, operation, validate, KernelTransaction::commit)
+        self.mutate_tables_with_commit(tables, operation, validate, WriteTransaction::commit)
             .await
     }
 
@@ -175,14 +191,14 @@ where
     where
         F: for<'a> FnOnce(
             &'a R,
-            &'a mut K::Transaction,
+            &'a mut K::WriteTransaction,
         ) -> platform::BoxFuture<'a, EngineResult<(O, MutationSummary)>>,
         V: FnOnce(&O) -> EngineResult<()>,
-        Q: FnOnce(K::Transaction) -> U,
+        Q: FnOnce(K::WriteTransaction) -> U,
         U: Future<Output = Result<(), E>>,
         E: From<crate::EngineError>,
     {
-        let mut transaction = self.kernel.transaction().await?;
+        let mut transaction = self.kernel.write_transaction().await?;
         let result: Result<O, E> = async {
             ensure(&mut transaction, self.reconciler.as_ref()).await?;
             for table in tables {
@@ -195,16 +211,52 @@ where
             if summary.catalog_changed || !summary.changed_tables.is_empty() {
                 reconcile_schema_names(&mut transaction, self.reconciler.as_ref()).await?;
             }
-            let active_tables = active_table_names(&transaction, self.reconciler.as_ref()).await?;
-            for table in active_tables {
-                if summary.catalog_changed || summary.changed_tables.contains(&table) {
-                    self.reconciler
-                        .ensure_table(&mut transaction, &table)
+            if summary.catalog_changed || !summary.changed_tables.is_empty() {
+                let active_tables =
+                    active_table_names(&transaction, self.reconciler.as_ref()).await?;
+                for table in active_tables {
+                    if summary.catalog_changed || summary.changed_tables.contains(&table) {
+                        self.reconciler
+                            .ensure_table(&mut transaction, &table)
+                            .await?;
+                        execution_stage(|| {
+                            rebuild_table(&mut transaction, self.reconciler.as_ref(), &table, false)
+                        })
                         .await?;
-                    execution_stage(|| {
-                        rebuild_table(&mut transaction, self.reconciler.as_ref(), &table, false)
-                    })
-                    .await?;
+                    }
+                }
+            }
+            if !summary.catalog_changed && !summary.row_mutations.is_empty() {
+                let mut grouped: BTreeMap<String, Vec<RowMutation>> = BTreeMap::new();
+                for ((table, row), (old, new)) in summary.row_mutations {
+                    if summary.changed_tables.contains(&table) {
+                        continue;
+                    }
+                    grouped.entry(table.clone()).or_default().push(RowMutation {
+                        table,
+                        row,
+                        old,
+                        new,
+                    });
+                }
+                for (table, mutations) in grouped {
+                    if active_user_row(
+                        &transaction,
+                        self.reconciler.as_ref(),
+                        &table,
+                        &mutations[0].row,
+                    )
+                    .await?
+                    {
+                        update_rows(
+                            &mut transaction,
+                            self.reconciler.as_ref(),
+                            &table,
+                            &mutations,
+                            false,
+                        )
+                        .await?;
+                    }
                 }
             }
             Ok(output)
@@ -235,13 +287,13 @@ where
     where
         F: for<'a> FnOnce(
             &'a R,
-            &'a mut K::Transaction,
+            &'a mut K::WriteTransaction,
         ) -> platform::BoxFuture<'a, EngineResult<(O, Vec<RowMutation>)>>,
     {
         for (table, row) in rows {
             validate_row_id(table, row)?;
         }
-        let mut transaction = self.kernel.transaction().await?;
+        let mut transaction = self.kernel.write_transaction().await?;
         let result: EngineResult<O> = async {
             ensure(&mut transaction, self.reconciler.as_ref()).await?;
             for (table, _) in rows {
@@ -258,56 +310,40 @@ where
                 .any(|mutation| catalog_table_for_storage(&mutation.table).is_some());
             if catalog_changed {
                 reconcile_schema_names(&mut transaction, self.reconciler.as_ref()).await?;
-            }
-            for mutation in mutations {
-                if catalog_table_for_storage(&mutation.table).is_none()
-                    && active_user_row(
+                let tables = active_table_names(&transaction, self.reconciler.as_ref()).await?;
+                for table in tables {
+                    self.reconciler
+                        .ensure_table(&mut transaction, &table)
+                        .await?;
+                    rebuild_table(&mut transaction, self.reconciler.as_ref(), &table, false)
+                        .await?;
+                }
+            } else {
+                let mut grouped: BTreeMap<String, Vec<RowMutation>> = BTreeMap::new();
+                for mutation in mutations {
+                    grouped
+                        .entry(mutation.table.clone())
+                        .or_default()
+                        .push(mutation);
+                }
+                for (table, table_mutations) in grouped {
+                    if active_user_row(
                         &transaction,
                         self.reconciler.as_ref(),
-                        &mutation.table,
-                        &mutation.row,
+                        &table,
+                        &table_mutations[0].row,
                     )
                     .await?
-                {
-                    update_row(
-                        &mut transaction,
-                        self.reconciler.as_ref(),
-                        &mutation.table,
-                        mutation.row,
-                        mutation.old.as_ref(),
-                        mutation.new.as_ref(),
-                        false,
-                    )
-                    .await?;
-                }
-            }
-            let tables = if catalog_changed {
-                active_table_names(&transaction, self.reconciler.as_ref()).await?
-            } else {
-                rows.iter()
-                    .map(|(table, _)| table.clone())
-                    .collect::<BTreeSet<_>>()
-                    .into_iter()
-                    .collect()
-            };
-            for table in tables {
-                if catalog_changed {
-                    self.reconciler
-                        .ensure_table(&mut transaction, &table)
+                    {
+                        update_rows(
+                            &mut transaction,
+                            self.reconciler.as_ref(),
+                            &table,
+                            &table_mutations,
+                            false,
+                        )
                         .await?;
-                    rebuild_table(&mut transaction, self.reconciler.as_ref(), &table, false)
-                        .await?;
-                    continue;
-                }
-                let Some((_, row)) = rows.iter().find(|(row_table, _)| row_table == &table) else {
-                    continue;
-                };
-                if active_user_row(&transaction, self.reconciler.as_ref(), &table, row).await? {
-                    self.reconciler
-                        .ensure_table(&mut transaction, &table)
-                        .await?;
-                    rebuild_table(&mut transaction, self.reconciler.as_ref(), &table, false)
-                        .await?;
+                    }
                 }
             }
             Ok(output)
@@ -329,12 +365,9 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error for setup, catalog reads, or rollback failure.
+    /// Returns an error for catalog reads or storage failure.
     pub async fn table_names(&self) -> EngineResult<Vec<String>> {
-        let mut transaction = self.kernel.transaction().await?;
-        ensure(&mut transaction, self.reconciler.as_ref()).await?;
-        let result = active_table_names(&transaction, self.reconciler.as_ref()).await;
-        transaction.rollback().await?;
-        result
+        let transaction = self.kernel.read_transaction().await?;
+        active_table_names(&transaction, self.reconciler.as_ref()).await
     }
 }

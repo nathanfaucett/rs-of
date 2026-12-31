@@ -17,10 +17,12 @@ pub use btree::RedbBTree;
 pub use btree_crate::BTreeTransaction;
 pub use byte_btree::{RedbByteBTree, RedbByteBTreeTransaction};
 pub use bytes::Bytes;
-pub use database::{RedbDatabase, RedbDatabaseTransaction};
+pub use database::{RedbDatabase, RedbDatabaseReadTransaction, RedbDatabaseTransaction};
 pub use key::Key;
 pub use redb::{RedbKey, RedbValue, table_definition};
-pub use transaction::{RedbBTreeScopedTransaction, RedbBTreeTransaction};
+pub use transaction::{
+    RedbBTreeScopedReadTransaction, RedbBTreeScopedTransaction, RedbBTreeTransaction,
+};
 pub use value::Value;
 
 pub use resource::{NativeResource, NativeTransaction, open_unretired, remove_retired};

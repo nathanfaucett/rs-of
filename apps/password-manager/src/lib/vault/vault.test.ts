@@ -89,8 +89,8 @@ it("invalidates and notifies once for a committed write owned by the session wat
 
     await handle.encryptAndStore(secureNote("One committed item"));
 
-    await expect.poll(() => invalidate.mock.calls.length).toBe(1);
-    expect(refreshed).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(refreshed).toHaveBeenCalledOnce());
+    expect(invalidate).toHaveBeenCalledOnce();
   } finally {
     session.dispose();
   }
@@ -332,7 +332,9 @@ it("rejects a replica with an unsupported extra column", async () => {
   try {
     await storage.validate(stage);
     await client.executeRaw(`ALTER TABLE secrets ADD COLUMN future_note TEXT`);
-    await expect(storage.validate(stage)).rejects.toThrow("Incompatible history table schemas");
+    await expect(storage.database.stageHistory(stage, storage.records)).rejects.toThrow(
+      "Incompatible history table schemas"
+    );
   } finally {
     client.close();
     stage.close();

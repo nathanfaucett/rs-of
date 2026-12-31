@@ -50,15 +50,21 @@ function isUnsupportedHistory({ kind, phase }: MigrationError): boolean {
   );
 }
 
-/** An unused database stays empty, because only an empty database can receive a restore. */
-async function migrateUsedDatabase(database: Database, migrations: MigrationFiles): Promise<void> {
-  if (await database.initialRestoreIsEligible()) return;
+export async function migrateDatabase(
+  database: Database,
+  migrations: MigrationFiles
+): Promise<void> {
   const client = database.client();
   try {
     await client.migrate(migrations);
   } finally {
     client.close();
   }
+}
+
+/** An unused database stays empty, because only an empty database can receive a restore. */
+async function migrateUsedDatabase(database: Database, migrations: MigrationFiles): Promise<void> {
+  if (!(await database.initialRestoreIsEligible())) await migrateDatabase(database, migrations);
 }
 
 export async function openMigratedDatabase(
@@ -223,29 +229,9 @@ async function validateVaultRows(database: Database): Promise<void> {
   }
 }
 
-/** Checks a private stage against a database that ran the same files. */
-export async function validateMigratedDatabase(
-  stage: Database,
-  migrations: MigrationFiles,
-  records: readonly HistoryRecord[]
-): Promise<void> {
-  const reference = await Database.inMemory();
-  const stageClient = stage.client();
-  const referenceClient = reference.client();
-  try {
-    // Rejects history that does not match the files.
-    await stageClient.migrate(migrations);
-    await referenceClient.migrate(migrations);
-    const checked = await stage.stageHistory(reference, records);
-    checked.close();
-  } finally {
-    stageClient.close();
-    referenceClient.close();
-    reference.close();
-  }
-}
-
+/** The sync stage enforces `vaultHistoryRecords`. This checks the migrations and the rows. */
 export async function validateVaultDatabase(database: Database): Promise<void> {
-  await validateMigratedDatabase(database, vaultMigrations, vaultHistoryRecords);
+  // Rejects history that does not match the files.
+  await migrateDatabase(database, vaultMigrations);
   await validateVaultRows(database);
 }

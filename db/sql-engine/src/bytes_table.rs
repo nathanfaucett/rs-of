@@ -14,7 +14,7 @@ use async_stream::stream;
 use btree::{BTreeError, BTreeRead, BTreeResult, BTreeTransaction};
 use futures::{Stream, StreamExt, pin_mut};
 
-use crate::KernelTransaction;
+use crate::{ReadTransaction, WriteTransaction};
 
 pub struct BytesTable<'a, T> {
     transaction: &'a T,
@@ -32,6 +32,7 @@ impl<T> fmt::Debug for BytesTable<'_, T> {
 pub struct BytesTableTransaction<'a, T> {
     transaction: &'a mut T,
     table: String,
+    suppress_invalidations: bool,
 }
 
 impl<T> fmt::Debug for BytesTableTransaction<'_, T> {
@@ -56,6 +57,15 @@ impl<'a, T> BytesTableTransaction<'a, T> {
         Self {
             transaction,
             table: table.into(),
+            suppress_invalidations: false,
+        }
+    }
+
+    pub fn non_logical(transaction: &'a mut T, table: &str) -> Self {
+        Self {
+            transaction,
+            table: table.into(),
+            suppress_invalidations: true,
         }
     }
 }
@@ -73,8 +83,8 @@ where
 }
 
 macro_rules! read {
-    ($type:ty) => {
-        impl<T: KernelTransaction + MaybeSend + MaybeSync> BTreeRead<Vec<u8>, Vec<u8>> for $type {
+    ($type:ty, $bound:path) => {
+        impl<T: $bound + MaybeSend + MaybeSync> BTreeRead<Vec<u8>, Vec<u8>> for $type {
             fn get(
                 &self,
                 key: &Vec<u8>,
@@ -108,13 +118,17 @@ macro_rules! read {
     };
 }
 
-read!(BytesTable<'_, T>);
-read!(BytesTableTransaction<'_, T>);
+read!(BytesTable<'_, T>, ReadTransaction);
+read!(BytesTableTransaction<'_, T>, WriteTransaction);
 
-impl<T: KernelTransaction + MaybeSend + MaybeSync> BTreeTransaction<Vec<u8>, Vec<u8>>
+impl<T: WriteTransaction + MaybeSend + MaybeSync> BTreeTransaction<Vec<u8>, Vec<u8>>
     for BytesTableTransaction<'_, T>
 {
     async fn insert(&mut self, key: Vec<u8>, value: Vec<u8>) -> BTreeResult<()> {
+        if self.suppress_invalidations {
+            self.transaction
+                .set_key_invalidation(&self.table, &key, None);
+        }
         self.transaction
             .put_bytes(&self.table, key, value)
             .await
@@ -134,6 +148,10 @@ impl<T: KernelTransaction + MaybeSend + MaybeSync> BTreeTransaction<Vec<u8>, Vec
     }
 
     async fn remove(&mut self, key: &Vec<u8>) -> BTreeResult<Option<Vec<u8>>> {
+        if self.suppress_invalidations {
+            self.transaction
+                .set_key_invalidation(&self.table, key, None);
+        }
         self.transaction
             .remove_bytes(&self.table, key)
             .await

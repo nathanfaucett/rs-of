@@ -77,7 +77,9 @@ impl RecoveryAttack {
         if self.before_payload {
             if matches!(
                 postcard::from_bytes::<SyncMessage>(&frame),
-                Ok(SyncMessage::State(_) | SyncMessage::Changes(_))
+                Ok(SyncMessage::StateChunks(_)
+                    | SyncMessage::DeltaChunks(_)
+                    | SyncMessage::TombstoneBatch(_))
             ) && !self.fired.swap(true, Ordering::SeqCst)
             {
                 sql(
@@ -88,7 +90,12 @@ impl RecoveryAttack {
             }
             return frame;
         }
-        let Ok(SyncMessage::RequestSnapshots(mut requests)) = postcard::from_bytes(&frame) else {
+        let Ok(SyncMessage::RequestSnapshots {
+            mut tables,
+            mut requests,
+            is_final,
+        }) = postcard::from_bytes(&frame)
+        else {
             return frame;
         };
         if !self.fired.swap(true, Ordering::SeqCst) {
@@ -99,16 +106,33 @@ impl RecoveryAttack {
                 poison_history(&self.source, &self.root, self.row, self.variant).await;
                 "keys"
             };
-            let SyncMessage::RequestSnapshots(additional) = serde_json::from_value(
-                serde_json::json!({"RequestSnapshots": [{"table": table, "row": self.row}]}),
-            )
-            .expect("public recovery request message") else {
-                panic!("fixture constructs a recovery request");
-            };
-            requests.extend(additional);
+            let existing_id = tables
+                .iter()
+                .find(|entry| entry.name == table)
+                .map(|entry| entry.id);
+            let table_id = existing_id.unwrap_or_else(|| {
+                let next_id = tables
+                    .iter()
+                    .map(|entry| entry.id)
+                    .max()
+                    .map_or(0, |id| id + 1);
+                tables.push(ofdb_sql::history::TableDictionaryEntry {
+                    id: next_id,
+                    name: table.to_owned(),
+                });
+                next_id
+            });
+            requests.push(ofdb_sql::history::SyncSnapshotRequest {
+                table_id,
+                row: self.row,
+            });
         }
-        postcard::to_allocvec(&SyncMessage::RequestSnapshots(requests))
-            .expect("public recovery request")
+        postcard::to_allocvec(&SyncMessage::RequestSnapshots {
+            tables,
+            requests,
+            is_final,
+        })
+        .expect("public recovery request")
     }
 }
 
@@ -569,7 +593,9 @@ fn assert_no_history_disclosure(pair: &Pair, variant: Poison, role: SyncRole) {
     assert!(
         !frames.iter().any(|frame| matches!(
             postcard::from_bytes::<SyncMessage>(frame),
-            Ok(SyncMessage::State(_) | SyncMessage::Changes(_))
+            Ok(SyncMessage::StateChunks(_)
+                | SyncMessage::DeltaChunks(_)
+                | SyncMessage::TombstoneBatch(_))
         )),
         "{variant:?}/{role:?}: poisoned history must not be disclosed as state/delta"
     );
@@ -892,7 +918,9 @@ async fn marker3_rejects_overwritten_mfa_secrets_before_disclosing_history() {
                 .all(|frame| {
                     !matches!(
                         postcard::from_bytes::<SyncMessage>(frame),
-                        Ok(SyncMessage::State(_) | SyncMessage::Changes(_))
+                        Ok(SyncMessage::StateChunks(_)
+                            | SyncMessage::DeltaChunks(_)
+                            | SyncMessage::TombstoneBatch(_))
                     )
                 }),
             "source must reject private history before sending any payload"

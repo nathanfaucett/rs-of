@@ -1,7 +1,7 @@
 #![cfg(all(feature = "sql", feature = "validated-history"))]
 
 use ofdb_sql::{
-    Database, ErrorKind, HistoryRecord, Migration, Row, StagedHistory, Value,
+    Database, ErrorKind, HistoryRecord, Migration, MigrationPhase, Row, StagedHistory, Value,
     history::{HistoryRevision, SyncKey, history_revision},
 };
 
@@ -79,98 +79,6 @@ fn item_migration() -> [Migration; 1] {
 }
 
 #[tokio::test]
-async fn reconciles_equivalent_independent_migrations_without_dropping_history() {
-    let plan = item_migration();
-    let left = Database::in_memory();
-    let right = Database::in_memory();
-    for db in [&left, &right] {
-        assert_eq!(
-            db.client()
-                .migrate(&plan)
-                .await
-                .expect("apply migration")
-                .applied_versions,
-            [1]
-        );
-    }
-    let identity = "SELECT id FROM _ofdb_migrations";
-    assert_ne!(
-        execute(&left, identity).await,
-        execute(&right, identity).await
-    );
-    let definition = "SELECT version, description, fingerprint FROM _ofdb_migrations";
-    assert_eq!(
-        execute(&left, definition).await,
-        execute(&right, definition).await
-    );
-
-    execute(&left, "INSERT INTO items VALUES ('left', 'left envelope')").await;
-    execute(
-        &right,
-        "INSERT INTO items VALUES ('right', 'right envelope')",
-    )
-    .await;
-    let left_before = left.history_manifest().await.expect("left baseline");
-    let right_before = right.history_manifest().await.expect("right baseline");
-    let mut winner = None;
-    for (first, second) in [(&left, &right), (&right, &left)] {
-        let candidate = first
-            .stage_history(second, MIGRATED)
-            .await
-            .expect("stage independently applied equivalent migrations");
-        let reopened = reopen(&candidate).await;
-        // A stale source cannot bring back the suppressed copy of a migration row.
-        stage(&left, &reopened).await;
-        stage(&right, &reopened).await;
-        let rows = execute(&reopened, identity).await;
-        assert_eq!(rows.len(), 1);
-        assert_eq!(
-            execute(&reopened, definition).await,
-            execute(&left, definition).await
-        );
-        if let Some(winner) = &winner {
-            assert_eq!(winner, &rows);
-        } else {
-            winner = Some(rows);
-        }
-        assert_eq!(
-            reopened
-                .client()
-                .migrate(&plan)
-                .await
-                .expect("reopen with migration runner")
-                .applied_versions,
-            [] as [u32; 0]
-        );
-        assert_eq!(
-            execute(&reopened, "SELECT id FROM items ORDER BY id").await,
-            [
-                Row::new(vec![Value::from("left")]),
-                Row::new(vec![Value::from("right")])
-            ]
-        );
-        assert_eq!(
-            candidate
-                .units()
-                .iter()
-                .filter(|unit| {
-                    matches!(&unit.key, SyncKey::Row { table, .. } if table == "_ofdb_migrations")
-                })
-                .count(),
-            2
-        );
-    }
-    assert_eq!(
-        left.history_manifest().await.expect("left unchanged"),
-        left_before
-    );
-    assert_eq!(
-        right.history_manifest().await.expect("right unchanged"),
-        right_before
-    );
-}
-
-#[tokio::test]
 async fn restages_after_remote_publication_and_a_local_edit() {
     let left = Database::in_memory();
     let right = Database::in_memory();
@@ -188,7 +96,6 @@ async fn restages_after_remote_publication_and_a_local_edit() {
         .await
         .expect("initial stage");
     let published = reopen(&first).await;
-    // Exercise both sides of the canonical ledger choice, including the original loser.
     execute(&left, "UPDATE items SET envelope = 'local edit'").await;
     execute(&right, "UPDATE items SET envelope = 'remote edit'").await;
     for (source, edit) in [(&left, "local edit"), (&right, "remote edit")] {
@@ -202,7 +109,7 @@ async fn restages_after_remote_publication_and_a_local_edit() {
             execute(&reopened, "SELECT id FROM _ofdb_migrations")
                 .await
                 .len(),
-            1
+            2
         );
         assert_eq!(execute(&reopened, "SELECT id FROM items").await.len(), 2);
         assert_eq!(
@@ -223,98 +130,6 @@ async fn restages_after_remote_publication_and_a_local_edit() {
             [Row::new(vec![Value::from(edit)])]
         );
     }
-}
-
-#[tokio::test]
-async fn rejects_divergent_migration_history_under_the_same_id() {
-    let plan = item_migration();
-    let left = Database::in_memory();
-    left.client().migrate(&plan).await.expect("apply plan");
-    let left_before = left.history_manifest().await.expect("left baseline");
-    let identity = "SELECT id FROM _ofdb_migrations";
-    let shared = Database::in_memory();
-    stage(&left, &shared).await;
-    let candidate = left
-        .stage_history(&shared, MIGRATED)
-        .await
-        .expect("stage shared migration history");
-    let reopened = reopen(&candidate).await;
-    assert_eq!(
-        reopened
-            .client()
-            .migrate(&plan)
-            .await
-            .expect("validate staged migrations")
-            .applied_versions,
-        [] as [u32; 0]
-    );
-
-    execute(
-        &shared,
-        "UPDATE _ofdb_migrations SET description = 'diverged'",
-    )
-    .await;
-    assert_eq!(
-        execute(&shared, identity).await,
-        execute(&left, identity).await
-    );
-    let divergent = shared.history_manifest().await.expect("divergent baseline");
-    let error = left
-        .stage_history(&shared, MIGRATED)
-        .await
-        .expect_err("reject divergent history under the same UUID");
-    assert_eq!(error.kind, ErrorKind::Rejected);
-    assert!(
-        error.message.contains("Incompatible migration history"),
-        "{error}"
-    );
-    assert_eq!(
-        shared
-            .history_manifest()
-            .await
-            .expect("divergent history unchanged"),
-        divergent
-    );
-    assert_eq!(
-        left.history_manifest().await.expect("left unchanged"),
-        left_before
-    );
-}
-
-#[tokio::test]
-async fn rejects_an_equivalent_looking_ledger_with_reverted_edits() {
-    let plan = item_migration();
-    let left = Database::in_memory();
-    let right = Database::in_memory();
-    for source in [&left, &right] {
-        source.client().migrate(&plan).await.expect("apply plan");
-    }
-    execute(
-        &right,
-        "UPDATE _ofdb_migrations SET description = 'temporary'",
-    )
-    .await;
-    execute(
-        &right,
-        "UPDATE _ofdb_migrations SET description = 'create items'",
-    )
-    .await;
-    let before = right.history_manifest().await.expect("edited history");
-    let error = left
-        .stage_history(&right, MIGRATED)
-        .await
-        .expect_err("reject edited ledger");
-    assert!(
-        error.message.contains("Incompatible migration history"),
-        "{error}"
-    );
-    assert_eq!(
-        right
-            .history_manifest()
-            .await
-            .expect("edited history unchanged"),
-        before
-    );
 }
 
 #[tokio::test]
@@ -965,5 +780,185 @@ async fn resolves_exact_optimistic_publication_after_lost_acknowledgment() {
             .resolve_local_publication(obsolete, || Ok(()))
             .await
             .expect("cancel")
+    );
+}
+
+fn upgraded_plan() -> [Migration; 3] {
+    [
+        Migration::new(1, "create items", ITEM_MIGRATION_SQL),
+        Migration::new(
+            2,
+            "add note",
+            "ALTER TABLE items ADD COLUMN note TEXT; UPDATE items SET note = 'backfilled'",
+        ),
+        Migration::new(
+            3,
+            "create tags",
+            "CREATE TABLE tags (id TEXT PRIMARY KEY, label TEXT)",
+        ),
+    ]
+}
+
+const UPGRADED: &[HistoryRecord<'_>] = &[
+    MIGRATED[0],
+    MIGRATED[1],
+    HistoryRecord {
+        table: "tags",
+        identity: "id",
+        stable: &[],
+        envelope: &["label"],
+        resolve_by: &[],
+    },
+];
+
+#[tokio::test]
+async fn merges_independently_migrated_databases_in_both_directions() {
+    let plan = item_migration();
+    let left = Database::in_memory();
+    let right = Database::in_memory();
+    for (db, id) in [(&left, "left"), (&right, "right")] {
+        db.client().migrate(&plan).await.expect("apply plan");
+        execute(
+            db,
+            &format!("INSERT INTO items VALUES ('{id}', 'envelope')"),
+        )
+        .await;
+    }
+    for (first, second) in [(&left, &right), (&right, &left)] {
+        let merged = reopen(
+            &first
+                .stage_history(second, MIGRATED)
+                .await
+                .expect("stage independently migrated databases"),
+        )
+        .await;
+        let result = merged
+            .client()
+            .migrate(&plan)
+            .await
+            .expect("run plan again");
+        assert_eq!(result.applied_versions, [] as [u32; 0]);
+        assert_eq!(
+            execute(&merged, "SELECT id FROM items ORDER BY id").await,
+            [
+                Row::new(vec![Value::from("left")]),
+                Row::new(vec![Value::from("right")])
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_runner_rejects_a_merge_with_different_sql_for_one_version() {
+    let left = Database::in_memory();
+    let right = Database::in_memory();
+    let other = [Migration::new(
+        1,
+        "create items",
+        "CREATE TABLE items (id TEXT PRIMARY KEY, envelope TEXT) ",
+    )];
+    left.client()
+        .migrate(&item_migration())
+        .await
+        .expect("apply plan");
+    right.client().migrate(&other).await.expect("apply plan");
+    let merged = reopen(
+        &left
+            .stage_history(&right, MIGRATED)
+            .await
+            .expect("stage equal schemas"),
+    )
+    .await;
+    for plan in [item_migration(), other] {
+        let error = merged.client().migrate(&plan).await.expect_err("reject");
+        assert_eq!(error.phase, MigrationPhase::History);
+    }
+}
+
+#[tokio::test]
+async fn an_older_database_merges_after_its_private_copy_is_migrated() {
+    let older = Database::in_memory();
+    older
+        .client()
+        .migrate(&item_migration())
+        .await
+        .expect("apply old plan");
+    execute(&older, "INSERT INTO items VALUES ('old', 'old envelope')").await;
+    let newer = Database::in_memory();
+    let plan = upgraded_plan();
+    newer.client().migrate(&plan).await.expect("apply new plan");
+    execute(
+        &newer,
+        "INSERT INTO items VALUES ('new', 'new envelope', 'note')",
+    )
+    .await;
+    newer
+        .stage_history(&older, UPGRADED)
+        .await
+        .expect_err("schemas differ before the upgrade");
+    let upgraded = reopen(&older.pin_history().await.expect("copy the older database")).await;
+    upgraded.client().migrate(&plan).await.expect("upgrade");
+
+    for (first, second) in [(&upgraded, &newer), (&newer, &upgraded)] {
+        let merged = reopen(
+            &first
+                .stage_history(second, UPGRADED)
+                .await
+                .expect("stage the upgraded copy"),
+        )
+        .await;
+        let result = merged
+            .client()
+            .migrate(&plan)
+            .await
+            .expect("run plan again");
+        assert_eq!(result.applied_versions, [] as [u32; 0]);
+        assert_eq!(
+            execute(&merged, "SELECT id, note FROM items ORDER BY id").await,
+            [
+                Row::new(vec![Value::from("new"), Value::from("note")]),
+                Row::new(vec![Value::from("old"), Value::from("backfilled")]),
+            ]
+        );
+    }
+}
+
+#[tokio::test]
+async fn replicas_that_share_history_can_upgrade_separately() {
+    let plan = upgraded_plan();
+    let left = Database::in_memory();
+    left.client()
+        .migrate(&plan[..1])
+        .await
+        .expect("apply old plan");
+    execute(&left, "INSERT INTO items VALUES ('shared', 'envelope')").await;
+    let right = reopen(&left.pin_history().await.expect("share history")).await;
+    for (db, id) in [(&left, "left"), (&right, "right")] {
+        db.client().migrate(&plan).await.expect("upgrade");
+        execute(
+            db,
+            &format!("INSERT INTO items VALUES ('{id}', 'envelope', '{id}')"),
+        )
+        .await;
+    }
+    let merged = reopen(
+        &left
+            .stage_history(&right, UPGRADED)
+            .await
+            .expect("stage separate upgrades"),
+    )
+    .await;
+    merged
+        .client()
+        .migrate(&plan)
+        .await
+        .expect("run plan again");
+    assert_eq!(
+        execute(&merged, "SELECT * FROM items ORDER BY id").await,
+        ["left", "right", "shared"].map(|id| Row::new(vec![
+            Value::from(id),
+            Value::from("envelope"),
+            Value::from(if id == "shared" { "backfilled" } else { id }),
+        ]))
     );
 }

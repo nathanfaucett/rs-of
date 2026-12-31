@@ -9,7 +9,7 @@ use btree::BTreeTransaction;
 use btree_automerge::{AutomergeBTreeTransaction, AutomergeChangeStore, ThresholdPolicy};
 use engine::{
     ENGINE_TABLE_FIELDS_STORAGE, ENGINE_TABLES_STORAGE, Engine, EngineResult, InMemoryKernel,
-    Kernel, KernelTransaction, RowCatalog, RowCodec,
+    Kernel, ReadTransaction, RowCatalog, RowCodec, WriteTransaction,
 };
 use engine_automerge::AutomergeRowCodec;
 use futures::{FutureExt, Stream, executor::block_on};
@@ -42,35 +42,37 @@ struct CountingCodec {
 }
 
 macro_rules! delegate {
-    ($($name:ident($($argument:ident: $argument_type:ty),*) -> $output:ty;)*) => {$ (
-        async fn $name(&self, $($argument: $argument_type),*) -> EngineResult<$output> {
+    ($($name:ident<$bound:ident>($($argument:ident: $argument_type:ty),*) -> $output:ty;)*) => {$(
+        async fn $name<T: $bound>(&self, $($argument: $argument_type),*) -> EngineResult<$output> {
             self.inner.$name($($argument),*).await
         }
     )*};
 }
 
-impl<T: KernelTransaction> RowCodec<T> for CountingCodec {
+impl RowCodec for CountingCodec {
     delegate! {
-
-        drop_table(transaction: &mut T, table: &str) -> ();
-        get_row(transaction: &T, table: &str, row: &Uuid) -> Option<Row>;
-        put_row(transaction: &mut T, table: &str, row: Uuid, value: Row) -> ();
-        remove_row(transaction: &mut T, table: &str, row: &Uuid) -> Option<Row>;
-        encode_row(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
-        conflict_values(transaction: &T, table: &str, row: &Uuid) -> Vec<(usize, Vec<Value>)>;
-        encode_resolution(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
-
-        delete_row(transaction: &mut T, table: &str, row: &Uuid) -> Option<Row>;
-        row_is_deleted(transaction: &T, table: &str, row: &Uuid) -> bool;
-        row_has_dropped_definition(transaction: &T, table: &str, row: &Uuid) -> bool;
-        table_definition_was_dropped(transaction: &T, row: &Uuid) -> bool;
-        drop_table_definition(transaction: &mut T, row: &Uuid, event: Uuid) -> ();
-        table_drop_events(transaction: &T, table: &str) -> Vec<Uuid>;
-        set_observed_table_drops(transaction: &mut T, row: &Uuid, events: Vec<Uuid>) -> ();
-        observed_table_drops(transaction: &T, row: &Uuid) -> Vec<Uuid>;
+        drop_table<WriteTransaction>(transaction: &mut T, table: &str) -> ();
+        get_row<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> Option<Row>;
+        put_row<WriteTransaction>(transaction: &mut T, table: &str, row: Uuid, value: Row) -> ();
+        remove_row<WriteTransaction>(transaction: &mut T, table: &str, row: &Uuid) -> Option<Row>;
+        encode_row<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
+        conflict_values<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> Vec<(usize, Vec<Value>)>;
+        encode_resolution<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
+        delete_row<WriteTransaction>(transaction: &mut T, table: &str, row: &Uuid) -> (Option<Row>, Option<Row>);
+        row_is_deleted<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> bool;
+        row_has_dropped_definition<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> bool;
+        table_definition_was_dropped<ReadTransaction>(transaction: &T, row: &Uuid) -> bool;
+        drop_table_definition<WriteTransaction>(transaction: &mut T, row: &Uuid, event: Uuid) -> ();
+        table_drop_events<ReadTransaction>(transaction: &T, table: &str) -> Vec<Uuid>;
+        set_observed_table_drops<WriteTransaction>(transaction: &mut T, row: &Uuid, events: Vec<Uuid>) -> ();
+        observed_table_drops<ReadTransaction>(transaction: &T, row: &Uuid) -> Vec<Uuid>;
     }
 
-    async fn ensure_table(&self, transaction: &mut T, table: &str) -> EngineResult<()> {
+    async fn ensure_table<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+    ) -> EngineResult<()> {
         self.inner.ensure_table(transaction, table).await?;
         if self.reads.pause_ensure.swap(false, Ordering::Relaxed) {
             pending::<()>().await;
@@ -78,13 +80,41 @@ impl<T: KernelTransaction> RowCodec<T> for CountingCodec {
         Ok(())
     }
 
-    async fn merge_row(
+    async fn mutate_row<T: WriteTransaction>(
+        &self,
+        transaction: &mut T,
+        table: &str,
+        row: Uuid,
+        value: &Row,
+        changed_columns: &[usize],
+        allow_conflicts: bool,
+        max_history_bytes: Option<usize>,
+    ) -> EngineResult<(Option<Row>, Option<Row>, Vec<u8>)> {
+        let result = self
+            .inner
+            .mutate_row(
+                transaction,
+                table,
+                row,
+                value,
+                changed_columns,
+                allow_conflicts,
+                max_history_bytes,
+            )
+            .await?;
+        if table == "items" && self.reads.pause_merge.swap(false, Ordering::Relaxed) {
+            pending::<()>().await;
+        }
+        Ok(result)
+    }
+
+    async fn merge_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
         table: &str,
         row: Uuid,
         value: &[u8],
-    ) -> EngineResult<Option<Row>> {
+    ) -> EngineResult<(Option<Row>, Option<Row>)> {
         let result = self.inner.merge_row(transaction, table, row, value).await?;
         if table == "items" && self.reads.pause_merge.swap(false, Ordering::Relaxed) {
             pending::<()>().await;
@@ -92,13 +122,13 @@ impl<T: KernelTransaction> RowCodec<T> for CountingCodec {
         Ok(result)
     }
 
-    async fn conflicted_columns(
+    async fn conflicted_columns<T: ReadTransaction>(
         &self,
         transaction: &T,
         table: &str,
         row: &Uuid,
         table_rows: &[(Uuid, Row)],
-        table_fields: &[Row],
+        table_fields: &[(Uuid, Row)],
     ) -> EngineResult<Vec<usize>> {
         self.reads.conflicts.fetch_add(1, Ordering::Relaxed);
         self.inner
@@ -106,7 +136,7 @@ impl<T: KernelTransaction> RowCodec<T> for CountingCodec {
             .await
     }
 
-    fn scan_rows<'a>(
+    fn scan_rows<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
@@ -115,7 +145,7 @@ impl<T: KernelTransaction> RowCodec<T> for CountingCodec {
         self.inner.scan_rows(transaction, table, catalog)
     }
 
-    fn scan_row_states<'a>(
+    fn scan_row_states<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
@@ -170,7 +200,7 @@ async fn fixture() -> (
     });
     let left = AutomergeRowCodec::new();
     let right = AutomergeRowCodec::new();
-    let mut transaction = kernel.transaction().await.expect("conflict fixture");
+    let mut transaction = kernel.write_transaction().await.expect("conflict fixture");
     for (table, key) in [("items", ids[0]), ("other", ids[1])] {
         let a = left
             .encode_row(
@@ -556,7 +586,7 @@ fn malformed_unrelated_live_catalogs_are_rejected_by_select_and_conflict_initial
             let (engine, kernel, _, _) = fixture().await;
             let codec = AutomergeRowCodec::new();
             let mut raw = kernel
-                .transaction()
+                .write_transaction()
                 .await
                 .expect("malformed catalog fixture");
             codec
@@ -608,7 +638,10 @@ fn cached_reads_preserve_defaults_row_tombstones_and_deleted_catalog_filtering()
             .await
             .expect("default and row tombstone");
         let codec = AutomergeRowCodec::new();
-        let mut raw = kernel.transaction().await.expect("deleted catalog fixture");
+        let mut raw = kernel
+            .write_transaction()
+            .await
+            .expect("deleted catalog fixture");
         for (offset, storage) in [
             (90, ENGINE_TABLES_STORAGE),
             (91, ENGINE_TABLE_FIELDS_STORAGE),
@@ -650,8 +683,8 @@ fn cached_reads_preserve_defaults_row_tombstones_and_deleted_catalog_filtering()
             transaction
                 .row_conflicts("other", &key(ids[1]))
                 .await
-                .expect("tombstone retains conflict history"),
-            vec!["label"]
+                .expect("pruned tombstone has no live conflict chunks"),
+            Vec::<String>::new()
         );
         assert_eq!(reads.take(), (1, 1, 2));
         transaction.rollback().await.expect("finish snapshot");
@@ -666,13 +699,20 @@ fn cached_reads_preserve_defaults_row_tombstones_and_deleted_catalog_filtering()
 fn cached_schema_does_not_skip_malformed_nonmatching_row_decoding() {
     block_on(async {
         let (engine, kernel, reads, ids) = fixture().await;
-        let mut raw = kernel.transaction().await.expect("malformed row fixture");
+        let mut raw = kernel
+            .write_transaction()
+            .await
+            .expect("malformed row fixture");
         let mut malformed = AutoCommit::new();
         malformed.put(ROOT, "label", 42_i64).expect("non-byte cell");
         {
             let changes =
                 AutomergeChangeStore::new(engine::BytesTableTransaction::new(&mut raw, "items"));
-            let mut documents = AutomergeBTreeTransaction::new(changes, ThresholdPolicy::default());
+            let mut documents = AutomergeBTreeTransaction::new(
+                changes,
+                automerge::ActorId::from(vec![9; 16]),
+                ThresholdPolicy::default(),
+            );
             documents
                 .insert(id(99).as_bytes().to_vec(), malformed)
                 .await

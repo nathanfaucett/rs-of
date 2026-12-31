@@ -7,6 +7,14 @@ use btree::{BTreeError, BTreeResult};
 pub struct ReadBudget(Option<Mutex<(usize, usize, bool)>>);
 
 impl ReadBudget {
+    pub const fn new() -> Self {
+        Self(None)
+    }
+
+    pub const fn is_configured(&self) -> bool {
+        self.0.is_some()
+    }
+
     pub const fn set(&mut self, entries: usize, bytes: usize) -> BTreeResult<()> {
         if self.0.is_some() {
             return Err(BTreeError::UnsupportedOperation);

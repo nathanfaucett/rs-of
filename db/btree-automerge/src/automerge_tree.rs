@@ -3,7 +3,7 @@ use std::sync::Arc;
 
 use async_lock::RwLock;
 use async_stream::stream;
-use automerge::AutoCommit;
+use automerge::{ActorId, AutoCommit};
 use futures::{Stream, StreamExt, pin_mut};
 
 use btree::{BTree, BTreeRead, BTreeResult};
@@ -19,6 +19,7 @@ where
     B: BTree<DocumentChangeKey, Vec<u8>> + fmt::Debug,
 {
     inner: Arc<RwLock<B>>,
+    actor: ActorId,
     policy: ThresholdPolicy,
 }
 
@@ -26,15 +27,23 @@ impl<B> AutomergeBTree<B>
 where
     B: BTree<DocumentChangeKey, Vec<u8>> + fmt::Debug,
 {
-    pub fn new(inner: B) -> Self {
+    pub fn new(inner: B, actor: ActorId) -> Self {
         Self {
             inner: Arc::new(RwLock::new(inner)),
+            actor,
             policy: ThresholdPolicy::default(),
         }
     }
-    pub fn with_compaction(inner: B, threshold_count: usize, threshold_bytes: usize) -> Self {
+
+    pub fn with_compaction(
+        inner: B,
+        actor: ActorId,
+        threshold_count: usize,
+        threshold_bytes: usize,
+    ) -> Self {
         Self {
             inner: Arc::new(RwLock::new(inner)),
+            actor,
             policy: ThresholdPolicy {
                 threshold_count,
                 threshold_bytes,
@@ -96,6 +105,7 @@ where
         drop(inner_guard);
         Ok(AutomergeBTreeTransaction::new(
             inner_tx,
+            self.actor.clone(),
             self.policy.clone(),
         ))
     }

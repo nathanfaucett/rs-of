@@ -1101,4 +1101,4 @@ async function insertAttachment(
   );
 }
 
-export { loggerHistoryRecords, validateLoggerDatabase } from "./schema";
+export { loggerHistoryRecords, migrateLoggerDatabase, validateLoggerDatabase } from "./schema";

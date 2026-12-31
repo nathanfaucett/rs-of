@@ -1,6 +1,6 @@
 use btree_automerge::DocumentChangeKey;
-use engine::{InMemoryKernel, Kernel, KernelTransaction, RowCodec};
-use engine_automerge::{AutomergeRowCodec, RowMetadata};
+use engine::{InMemoryKernel, Kernel, ReadTransaction, RowCodec, WriteTransaction};
+use engine_automerge::{AutomergeRowCodec, RowMetadata, RowSummary};
 use futures::{StreamExt, TryStreamExt, executor::block_on, pin_mut};
 use uuid::Uuid;
 use value::Row;
@@ -14,7 +14,10 @@ fn warmed_catalog_rejects_changed_bytes_even_under_the_same_storage_key() {
     block_on(async {
         let kernel = InMemoryKernel::new();
         let codec = AutomergeRowCodec::new();
-        let mut transaction = kernel.transaction().await.expect("catalog transaction");
+        let mut transaction = kernel
+            .write_transaction()
+            .await
+            .expect("catalog transaction");
         let id = Uuid::now_v7();
         codec
             .ensure_table(&mut transaction, "tables")
@@ -63,7 +66,10 @@ fn warmed_catalog_observes_metadata_changes_and_rejects_malformed_metadata() {
     block_on(async {
         let kernel = InMemoryKernel::new();
         let codec = AutomergeRowCodec::new();
-        let mut transaction = kernel.transaction().await.expect("catalog transaction");
+        let mut transaction = kernel
+            .write_transaction()
+            .await
+            .expect("catalog transaction");
         let id = Uuid::now_v7();
         codec
             .ensure_table(&mut transaction, "tables")
@@ -81,17 +87,24 @@ fn warmed_catalog_observes_metadata_changes_and_rejects_malformed_metadata() {
                 .expect("warm catalog"),
             vec![(id, Row::from(["items"]), false)]
         );
-        let key = DocumentChangeKey::new_metadata(id.as_bytes().to_vec()).encode_ordered();
+        let key = DocumentChangeKey::new_summary(id.as_bytes().to_vec()).encode_ordered();
         transaction
             .put_bytes(
                 "tables",
                 key.clone(),
-                postcard::to_allocvec(&RowMetadata {
-                    version: 1,
-                    deleted: true,
-                    drop_events: vec![Uuid::now_v7()],
-                    observed_drops: Vec::new(),
-                })
+                RowSummary {
+                    heads: Vec::new(),
+                    metadata: RowMetadata {
+                        version: 1,
+                        deleted: true,
+                        drop_events: vec![Uuid::now_v7()],
+                        observed_drops: Vec::new(),
+                        tombstone: None,
+                    },
+                    delta_count: 0,
+                    delta_bytes: 0,
+                }
+                .to_bytes()
                 .expect("encoded tombstone"),
             )
             .await

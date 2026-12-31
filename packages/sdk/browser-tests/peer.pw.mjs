@@ -353,7 +353,7 @@ test("a stalled handshake expires and releases the peer scope for retry", async 
   expect(await Promise.all(peers.map((page) => page.evaluate(() => result)))).toEqual([true, true]);
 });
 
-test("simultaneous opens choose one offerer; receiver queue overflow closes both ends", async ({
+test("simultaneous opens choose one offerer; a full queue holds back the sender", async ({
   peers,
 }) => {
   await Promise.all(peers.map((p) => p.evaluate(() => start("openPeerTransport"))));
@@ -363,10 +363,18 @@ test("simultaneous opens choose one offerer; receiver queue overflow closes both
       1,
       await p.evaluate(() => (identity.publicKey < options.peer ? "initiator" : "responder")),
     ]);
-  await peers[0].evaluate(async () => {
-    for (let i = 0; i < 129; i++) await conn.send(new Uint8Array());
+  await peers[0].evaluate(() => {
+    window.framesSent = 0;
+    window.sending = (async () => {
+      for (let i = 0; i < 129; i++, framesSent++) await conn.send(new Uint8Array());
+    })();
   });
-  for (const p of peers) await expect.poll(() => p.evaluate(() => conn.closed.aborted)).toBe(true);
+  await expect.poll(() => peers[0].evaluate(() => framesSent)).toBe(128);
+  await peers[1].evaluate(async () => {
+    for (let i = 0; i < 129; i++) await conn.receive();
+  });
+  await peers[0].evaluate(() => sending);
+  await Promise.all(peers.map((p) => p.evaluate(() => conn.close())));
   await attempt(peers);
   expect(await Promise.all(peers.map((p) => p.evaluate(() => result)))).toEqual([true, true]);
   expect(
@@ -392,7 +400,8 @@ test("SQL rejects a received batch after removal and re-add before apply", async
         ...conn,
         receive: async () => {
           const frame = await conn.receive();
-          if (frame.length === 1 && frame[0] === 8) {
+          // The first received row state: StateChunks (7) or DeltaChunks (8).
+          if (!removed && (frame[0] === 7 || frame[0] === 8)) {
             await options.approvals.remove(options.peer);
             await options.approvals.add(options.peer);
             removed = true;
@@ -463,7 +472,7 @@ test("receiver rejects an oversized declared frame before delivery", async ({ pe
 test("queued receive bytes are bounded independently of frame count", async ({ peers: [a, b] }) => {
   await attempt([a, b]);
   await Promise.all([a, b].map((p) => p.evaluate(() => result)));
-  // Wait for each send buffer to drain so this tests the unread receiver, not the sender.
+  // A peer that ignores the send window writes to the channel itself.
   await a.evaluate(async () => {
     const send = RTCDataChannel.prototype.send;
     let dc;
@@ -471,9 +480,17 @@ test("queued receive bytes are bounded independently of frame count", async ({ p
       dc = this;
       send.call(this, chunk);
     };
-    for (let i = 0; i < 3; i++) {
-      await conn.send(new Uint8Array(1048576));
-      while (dc.bufferedAmount && !conn.closed.aborted) await new Promise((r) => setTimeout(r, 10));
+    await conn.send(new Uint8Array());
+    RTCDataChannel.prototype.send = send;
+    const length = 1048576;
+    for (let i = 0; i < 3 && dc.readyState === "open"; i++) {
+      for (let offset = 0; offset < length; offset += 16380) {
+        const chunk = new Uint8Array(4 + Math.min(16380, length - offset));
+        new DataView(chunk.buffer).setUint32(0, length);
+        dc.send(chunk);
+      }
+      while (dc.bufferedAmount && dc.readyState === "open")
+        await new Promise((r) => setTimeout(r, 10));
     }
   });
   await expect.poll(() => b.evaluate(() => conn.closed.aborted)).toBe(true);
@@ -485,6 +502,96 @@ test("queued receive bytes are bounded independently of frame count", async ({ p
       )
     )
   ).toBe(true);
+});
+
+test("direct replica sync over WebRTC sends the database once, then only changes", async ({
+  peers,
+}, testInfo) => {
+  test.slow();
+  const [a, b] = peers;
+  const rows = 400;
+  const rowBytes = 20 * 1024;
+  await attempt(peers);
+  await Promise.all(peers.map((p) => p.evaluate(() => result)));
+  const initiator = (await a.evaluate(() => conn.role)) === "initiator" ? a : b;
+  await Promise.all(
+    peers.map((p) =>
+      p.evaluate(async () => {
+        window.replica = await sql.Database.open("webrtc-replica");
+        window.sentBytes = 0;
+        window.sync = async () => {
+          window.sentBytes = 0;
+          await replica.syncDirectReplica(
+            {
+              role: conn.role,
+              closed: conn.closed,
+              canApply: () => conn.canApply(),
+              receive: () => conn.receive(),
+              send(frame) {
+                window.sentBytes += frame.byteLength;
+                return conn.send(frame);
+              },
+              close: () => conn.close(),
+            },
+            {
+              scope: "demo",
+              peerKey: options.peer,
+              records: [{ table: "items", identity: "id", envelope: ["body"] }],
+              validate: async () => {},
+            }
+          );
+          return window.sentBytes;
+        };
+      })
+    )
+  );
+  await initiator.evaluate(
+    async ({ rows, rowBytes }) => {
+      const writer = replica.client();
+      await writer.executeRaw("CREATE TABLE items (id TEXT PRIMARY KEY, body BLOB)");
+      for (let row = 0; row < rows; row++) {
+        const body = new Uint8Array(rowBytes);
+        crypto.getRandomValues(body);
+        await writer.executeRaw(
+          `INSERT INTO items VALUES ('${row}', X'${Array.from(body, (byte) => byte.toString(16).padStart(2, "0")).join("")}')`
+        );
+      }
+      writer.close();
+    },
+    { rows, rowBytes }
+  );
+  async function round() {
+    const bytes = await Promise.all(peers.map((p) => p.evaluate(() => sync())));
+    return bytes[0] + bytes[1];
+  }
+  // Each round needs its own connection. The attempt returns the same roles.
+  async function reconnect() {
+    await Promise.all(peers.map((p) => p.evaluate(() => conn.close())));
+    await attempt(peers);
+    await Promise.all(peers.map((p) => p.evaluate(() => result)));
+  }
+  const first = await round();
+  await reconnect();
+  const idle = await round();
+  await initiator.evaluate(async () => {
+    const writer = replica.client();
+    await writer.executeRaw("UPDATE items SET body = X'00' WHERE id = '7'");
+    writer.close();
+  });
+  await reconnect();
+  const edit = await round();
+  testInfo.annotations.push({ type: "bytes", description: JSON.stringify({ first, idle, edit }) });
+  console.log(`WebRTC bytes: first ${first}, idle ${idle}, one edit ${edit}`);
+  const data = rows * rowBytes;
+  expect(first).toBeGreaterThan(data);
+  expect(first).toBeLessThan(data * 1.5);
+  expect(idle).toBeLessThan(2_000);
+  // The edited row state moves in both directions, and no other row moves.
+  expect(edit).toBeLessThan(rowBytes * 3);
+  const revisions = await Promise.all(
+    peers.map((p) => p.evaluate(async () => String(await replica.historyRevision())))
+  );
+  expect(revisions[0]).toBe(revisions[1]);
 });
 
 test("an active receiver gets a 5.4 MB burst in order over WebRTC", async ({ peers }) => {

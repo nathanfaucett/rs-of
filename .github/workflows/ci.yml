@@ -130,6 +130,55 @@ jobs:
       - name: Run workspace and feature-set tests
         run: CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_TEST_DEBUG=0 just test
 
+  crap:
+    name: CRAP
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    needs: [ci-image, fmt, lint]
+    defaults: *ci-shell
+    steps:
+      - *checkout
+      - *ci-download
+      - *ci-load
+      - *ci-start
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cache/of-ci/registry
+            ~/.cache/of-ci/git
+            target
+          key: ${{ runner.os }}-trixie-cargo-crap-${{ hashFiles('**/Cargo.lock') }}
+
+      - *cache-pnpm
+
+      - *install-frontend-dependencies
+
+      # A run on main saves the scores. A pull request restores the newest ones.
+      - name: Restore CRAP baseline
+        uses: actions/cache/restore@v4
+        with:
+          path: .crap
+          key: crap-baseline-${{ github.sha }}
+          restore-keys: crap-baseline-
+
+      # Coverage instrumentation needs more than the default test thread stack.
+      - name: Check CRAP regressions
+        run: |
+          gate=()
+          if [ -f .crap/baseline.json ]; then gate=(--baseline .crap/baseline.json --fail-regression); fi
+          CARGO_INCREMENTAL=0 RUST_MIN_STACK=16777216 just crap "${gate[@]}"
+          mkdir -p .crap
+          cargo crap --workspace --lcov /tmp/lcov.info --format json --output .crap/baseline.json
+
+      - name: Save CRAP baseline
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: actions/cache/save@v4
+        with:
+          path: .crap
+          key: crap-baseline-${{ github.sha }}
+
   typescript:
     name: TypeScript and Biome
     runs-on: ubuntu-latest

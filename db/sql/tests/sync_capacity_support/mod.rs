@@ -2,6 +2,7 @@
 
 use core::{
     future::ready,
+    pin::Pin,
     sync::atomic::{AtomicU64, Ordering},
 };
 use std::{
@@ -11,7 +12,9 @@ use std::{
     sync::Arc,
 };
 
-use ofdb_sql::history::{MAX_MESSAGE_BYTES, SyncTransport};
+use ofdb_sql::history::{
+    MAX_MESSAGE_BYTES, SyncMessage, SyncReceiver, SyncSender, SyncTransport, decode_frame,
+};
 use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 
 #[allow(
@@ -59,10 +62,8 @@ impl Metrics {
 }
 
 pub struct MeasuredTransport {
-    tx: UnboundedSender<Vec<u8>>,
-    rx: UnboundedReceiver<Vec<u8>>,
-    replica_dir: PathBuf,
-    metrics: Arc<Metrics>,
+    sender: MeasuredSender,
+    receiver: MeasuredReceiver,
 }
 
 impl MeasuredTransport {
@@ -73,17 +74,27 @@ impl MeasuredTransport {
         let right_metrics = Arc::new(Metrics::default());
         (
             Self {
-                tx: tx_lr,
-                rx: rx_rl,
-                replica_dir: left_dir.canonicalize().expect("canonical left dir"),
-                metrics: Arc::clone(&left_metrics),
+                sender: MeasuredSender {
+                    tx: tx_lr,
+                    metrics: Arc::clone(&left_metrics),
+                },
+                receiver: MeasuredReceiver {
+                    rx: rx_rl,
+                    replica_dir: left_dir.canonicalize().expect("canonical left dir"),
+                    metrics: Arc::clone(&left_metrics),
+                },
             },
             left_metrics,
             Self {
-                tx: tx_rl,
-                rx: rx_lr,
-                replica_dir: right_dir.canonicalize().expect("canonical right dir"),
-                metrics: Arc::clone(&right_metrics),
+                sender: MeasuredSender {
+                    tx: tx_rl,
+                    metrics: Arc::clone(&right_metrics),
+                },
+                receiver: MeasuredReceiver {
+                    rx: rx_lr,
+                    replica_dir: right_dir.canonicalize().expect("canonical right dir"),
+                    metrics: Arc::clone(&right_metrics),
+                },
             },
             right_metrics,
         )
@@ -94,45 +105,54 @@ impl SyncTransport for MeasuredTransport {
     type Error = io::Error;
 
     async fn receive(&mut self) -> io::Result<Vec<u8>> {
-        self.metrics.sample_stage(&self.replica_dir);
-        let frame = self
-            .rx
-            .recv()
-            .await
-            .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
-        self.metrics.sample_stage(&self.replica_dir);
-        if frame.len() > MAX_MESSAGE_BYTES {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "frame exceeds MAX_MESSAGE_BYTES",
-            ));
-        }
-        let len = frame.len() as u64;
-        self.metrics
-            .received_bytes
-            .fetch_add(len, Ordering::Relaxed);
-        self.metrics
-            .max_frame_bytes
-            .fetch_max(len, Ordering::Relaxed);
-        Ok(frame)
+        self.receiver.receive_frame().await
     }
 
     fn send(&mut self, frame: Vec<u8>) -> impl Future<Output = io::Result<()>> {
-        if frame.len() > MAX_MESSAGE_BYTES {
-            return ready(Err(io::Error::new(
+        self.sender.send_frame(frame)
+    }
+
+    fn split_duplex(
+        &mut self,
+    ) -> Option<(
+        &mut dyn SyncSender<Self::Error>,
+        &mut dyn SyncReceiver<Self::Error>,
+    )> {
+        Some((&mut self.sender, &mut self.receiver))
+    }
+}
+
+struct MeasuredSender {
+    tx: UnboundedSender<Vec<u8>>,
+    metrics: Arc<Metrics>,
+}
+
+impl SyncSender<io::Error> for MeasuredSender {
+    fn send_frame<'a>(
+        &'a mut self,
+        frame: Vec<u8>,
+    ) -> Pin<Box<dyn Future<Output = io::Result<()>> + Send + 'a>> {
+        let len = frame.len() as u64;
+        let is_discovery = matches!(
+            decode_frame(&frame),
+            Ok(SyncMessage::TableDictionary(_)
+                | SyncMessage::TableRangeDigests { .. }
+                | SyncMessage::RangeDigestsEnd { .. }
+                | SyncMessage::RowSummaries(_)
+                | SyncMessage::HeadAncestors(_))
+        );
+        let result = if frame.len() > MAX_MESSAGE_BYTES {
+            Err(io::Error::new(
                 io::ErrorKind::InvalidData,
                 "frame exceeds MAX_MESSAGE_BYTES",
-            )));
-        }
-        let len = frame.len() as u64;
-        // Couples to Postcard variant index 2 for SyncMessage::Manifest because sql-history exposes no frame inspector.
-        let is_manifest = frame.first() == Some(&2);
-        let result = self
-            .tx
-            .send(frame)
-            .map_err(|_error| io::Error::from(io::ErrorKind::BrokenPipe));
+            ))
+        } else {
+            self.tx
+                .send(frame)
+                .map_err(|_error| io::Error::from(io::ErrorKind::BrokenPipe))
+        };
         if result.is_ok() {
-            if is_manifest {
+            if is_discovery {
                 self.metrics
                     .manifest_wire_bytes
                     .fetch_add(len, Ordering::Relaxed);
@@ -142,7 +162,43 @@ impl SyncTransport for MeasuredTransport {
                 .max_frame_bytes
                 .fetch_max(len, Ordering::Relaxed);
         }
-        ready(result)
+        Box::pin(ready(result))
+    }
+}
+
+struct MeasuredReceiver {
+    rx: UnboundedReceiver<Vec<u8>>,
+    replica_dir: PathBuf,
+    metrics: Arc<Metrics>,
+}
+
+impl SyncReceiver<io::Error> for MeasuredReceiver {
+    fn receive_frame<'a>(
+        &'a mut self,
+    ) -> Pin<Box<dyn Future<Output = io::Result<Vec<u8>>> + Send + 'a>> {
+        Box::pin(async move {
+            self.metrics.sample_stage(&self.replica_dir);
+            let frame = self
+                .rx
+                .recv()
+                .await
+                .ok_or_else(|| io::Error::from(io::ErrorKind::UnexpectedEof))?;
+            self.metrics.sample_stage(&self.replica_dir);
+            if frame.len() > MAX_MESSAGE_BYTES {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "frame exceeds MAX_MESSAGE_BYTES",
+                ));
+            }
+            let len = frame.len() as u64;
+            self.metrics
+                .received_bytes
+                .fetch_add(len, Ordering::Relaxed);
+            self.metrics
+                .max_frame_bytes
+                .fetch_max(len, Ordering::Relaxed);
+            Ok(frame)
+        })
     }
 }
 

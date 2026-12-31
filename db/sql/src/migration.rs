@@ -288,13 +288,19 @@ async fn read_history(
         )
         .await
         .map_err(context)?;
-    let history = history.first().ok_or_else(|| {
-        context(Error::new(
-            ErrorKind::Protocol,
-            "missing migration history result",
-        ))
-    })?;
-    for (index, row) in history.rows.iter().enumerate() {
+    let mut rows = history
+        .into_iter()
+        .next()
+        .ok_or_else(|| {
+            context(Error::new(
+                ErrorKind::Protocol,
+                "missing migration history result",
+            ))
+        })?
+        .rows;
+    // Databases that ran a migration before they merged each recorded it.
+    rows.dedup_by(|right, left| right.values[..3] == left.values[..3]);
+    for (index, row) in rows.iter().enumerate() {
         let record = MigrationRecord::from_row(row, &HISTORY_COLUMNS).map_err(|_error| {
             MigrationError::invalid(
                 migrations.get(index).map(|m| m.version),
@@ -323,7 +329,7 @@ async fn read_history(
             ));
         }
     }
-    Ok((true, history.rows.len()))
+    Ok((true, rows.len()))
 }
 
 async fn history_table_exists(tx: &mut Transaction) -> Result<bool, MigrationError> {

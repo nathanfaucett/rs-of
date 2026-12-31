@@ -5138,7 +5138,6 @@ dependencies = [
  "ofdb-platform",
  "serde",
  "sha2 0.10.9",
- "uuid",
 ]
 
 [[package]]
@@ -5313,7 +5312,9 @@ dependencies = [
  "ofdb-sync",
  "ofdb-value",
  "pgwire",
+ "postcard",
  "redb",
+ "serde",
  "serde_json",
  "sha2 0.10.9",
  "sqlparser",
@@ -7621,6 +7622,7 @@ dependencies = [
  "server-common",
  "setup",
  "storage-service",
+ "tempfile",
  "tokio",
  "tokio-stream",
  "tokio-tungstenite",
