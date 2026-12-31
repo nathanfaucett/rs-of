@@ -113,8 +113,12 @@ $effect(() => {
     if (detail) shownId = detail.id;
     if (missingId === null) return;
     // An item that was open until now went to Trash. The User did not ask for a missing item.
-    if (missingId !== shownId) reportMissingItem();
-    leavePage(resolve("/vault"));
+    const wasOpen = missingId === shownId;
+    // Untracked, because a new notification reads the list that it changes.
+    untrack(() => {
+        if (!wasOpen) reportMissingItem();
+        leavePage(resolve("/vault"));
+    });
 });
 
 afterNavigate(async ({ from, to }) => {

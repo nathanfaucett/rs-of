@@ -777,6 +777,6 @@ test("the vault keeps its place while the User opens and edits items", async ({ 
   await page.goto("/vault?item=unknown");
   await unlockProfile(page, password);
   await button("Place vault").click();
-  await expect(page).toHaveURL("/vault", { timeout: 30_000 });
+  await expect(page).toHaveURL("/vault");
   await expect(page.getByRole("alert")).toContainText("Item not found");
 });
