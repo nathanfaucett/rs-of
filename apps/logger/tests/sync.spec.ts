@@ -1286,7 +1286,14 @@ test("signed-in Storage restores and verifies many small files after a disconnec
     await openScaleGate(clean.page, name);
     const restore = await measureScaleGate(clean.page, "verify");
     expect(restore.rounds.map(({ visited }) => visited)).toEqual([count + 1, count + 1]);
-    expect(restore.rounds.map(({ tokenRequests }) => tokenRequests)).toEqual([66, 66]);
+    // Each selection page has 64 paths, and the directory uses one of them. Its files need one
+    // token per batch of 4. Each round also needs one for the Resource and one for metadata.
+    // Only the first round reads a watermark.
+    const batches = 16 * 4 + 1;
+    expect(restore.rounds.map(({ tokenRequests }) => tokenRequests)).toEqual([
+      batches + 3,
+      batches + 2,
+    ]);
     expect(restore.sessions.filter(({ mode }) => mode === "download")).toHaveLength(count);
     expect(restore.sessions.filter(({ mode }) => mode === "upload")).toHaveLength(count);
 
@@ -1316,10 +1323,13 @@ test("signed-in Storage restores and verifies many small files after a disconnec
       target.evaluate(async (count) => {
         const cursor = await window.fs.openContentCursor();
         try {
-          const { files } = await window.fs.selectContent(cursor, true);
-          const present = new Set(
-            files.filter(({ hasContent }) => hasContent).map(({ path }) => path)
-          );
+          const present = new Set<string>();
+          let more: boolean | undefined;
+          do {
+            const selection = await window.fs.selectContent(cursor, true);
+            for (const { path, hasContent } of selection.files) if (hasContent) present.add(path);
+            more = selection.more;
+          } while (more);
           const restored = [];
           for (let index = 0; index < count; index++) {
             const path = `images/${index}.bin`;
@@ -1462,7 +1472,11 @@ test("signed-in File System selects incremental revisions and recovers interrupt
     ]);
 
     expect(observations.rounds.slice(0, 3).map(({ selections }) => selections)).toEqual([
-      [{ full: true, files: count, visited: count + 1 }],
+      // A page has 64 paths. The directory uses one of them.
+      [
+        { full: true, files: count - 1, visited: count },
+        { full: true, files: 1, visited: 1 },
+      ],
       [{ full: false, files: 0, visited: 0 }],
       [{ full: false, files: 1, visited: 1 }],
     ]);

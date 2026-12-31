@@ -1,7 +1,7 @@
 # 01 — Two Logger sync scenarios fail
 
 Status: needs-triage
-Work status: open
+Work status: resolved
 
 Found during [verified documentation](../../documentation/spec.md). Documentation work did not change runtime or test code.
 
@@ -14,6 +14,11 @@ On Linux x86-64, `pnpm --filter @ofsdk/logger test:sync` fails these scenarios i
 
 ## Acceptance checks
 
-- [ ] Both scenarios pass, and CI runs the Logger sync suite.
+- [x] Both scenarios pass, and CI runs the Logger sync suite.
 
 ## Comments
+
+- The product was correct. Commit `565eacb0` pages selection at 64 paths, so restore needs one more token request for each extra page and a round reports two pages. The tests now expect this.
+- The suite also failed in a clone not named `of`, because the test copied the Portless host naming rule. It now asks `portless get`.
+- All ten scenarios passed on Linux x86-64. Eight ran in one pass that a local time limit then stopped; the last two passed in a second run.
+- CI has a new `logger-sync` job. It has not run in CI yet.

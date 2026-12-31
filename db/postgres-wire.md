@@ -3,12 +3,22 @@
 Enable the `postgres-wire` feature to serve a Redb-backed SQL Database with
 `Database::serve_postgres_wire`. The server CLI can serve the same subset.
 
+Create a table first, because the wire subset has no schema commands. Then start the server:
+
 ```bash
+cargo run -p ofdb-sql-client-cli --features redb -- --database ./example.redb --query "CREATE TABLE entries (id INTEGER PRIMARY KEY, title TEXT); INSERT INTO entries VALUES (1, 'hello')"
 cargo run -p ofdb-sql-server-cli -- --database ./example.redb --postgres-wire 127.0.0.1:5432
+```
+
+In a second terminal, read the row:
+
+```bash
 psql 'host=127.0.0.1 port=5432 user=local dbname=ofdb sslmode=disable' -c 'SELECT id, title FROM entries'
 ```
 
-Use the SQL facade to create and migrate the schema before serving. The live
+The query returns `1 | hello`. Stop the server with Ctrl+C and delete `example.redb`.
+
+In an application, use the SQL facade to create and migrate the schema before serving. The live
 listener opens one database. All local processes with access to the port can
 read and write through this subset. Use it on a trusted host.
 

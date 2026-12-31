@@ -26,14 +26,14 @@ Selection starts as desired replication state and never changes the Resource nam
 
 When Storage learns that a grant was revoked or a Resource was deleted, the next access check denies later work, including on open sessions. Grant revocation does not change the owner or Selection and does not erase copies already delivered. It is not immediate global revocation.
 
-Device revocation prevents later authorized work when learned. It does not transfer Resource ownership, guarantee immediate global blocking, or remotely erase existing copies. Device owner/transfer and Device-owned Selection contracts are removed. Storage-owned SQL, KV, and filesystem Selection checks Management permission, approved Device configuration, and the exact User/Application/Resource-kind/Resource-ID tuple independently. Focused tests cover CRUD authorization, connected-peer SQL/KV replication, forged handshake claims, local filesystem namespace/deselection boundaries, and connected-peer filesystem metadata exchange under current Storage Selection. Broader filesystem synchronization, offline convergence, and complete revocation remain unqualified.
+Device revocation prevents later authorized work when learned. It does not transfer Resource ownership, guarantee immediate global blocking, or remotely erase existing copies. Storage-owned SQL, KV, and filesystem Selection checks Management permission, approved Device configuration, and the exact User/Application/Resource-kind/Resource-ID tuple independently. Focused tests cover CRUD authorization, connected-peer SQL/KV replication, forged handshake claims, local filesystem namespace/deselection boundaries, and connected-peer filesystem metadata exchange under current Storage Selection. Broader filesystem synchronization, offline convergence, and complete revocation remain unqualified.
 
 ## ofdb and transport boundaries
 
-Consume only public `ofdb-sql` and `ofdb-kv` facades in the target: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Do not build service authorization on internal engine transactions or redb APIs. The current dependency migration is incomplete.
+Consume only the public `ofdb-sql` and `ofdb-kv` facades: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Do not build service authorization on internal engine transactions or redb APIs.
 
 Filesystem metadata completion is not proof of Full-content backup. Passthrough reads require a currently authorized Full peer. WebSocket attachment is not proof of a completed owner exchange, durable replica identity, or backup.
 
 ## Evidence boundary
 
-Focused tests do not qualify WAN behavior, real OS credential stores, rendered applications, every crash point, offline convergence, or complete revocation. Ticket 07 tests cover connected-peer SQL for multiple Users on one Device only. GitHub Actions records results for each tested commit. Do not present a past run as current evidence.
+Focused tests do not qualify WAN behavior, real OS credential stores, rendered applications, every crash point, offline convergence, or complete revocation. GitHub Actions records results for each tested commit. Do not present a past run as current evidence.

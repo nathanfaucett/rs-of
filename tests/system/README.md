@@ -38,7 +38,7 @@ cargo build --locked -p unified-server --bin unified-server --example check-nati
 node tests/system/unified-join.mjs target/debug/unified-server --transfer
 ```
 
-The test approves B while it is stopped and resumes Join for the same Device. It selects SQL and KV Resources for both Nodes and a control Resource for A only. It edits both Replicas while the Nodes are disconnected, then verifies the data after restart. It also checks readiness on both Nodes, verifies that over-bound SQL and KV Resources stay `local` on A and `pending` on B while a reset KV generation converges, and verifies that B applies deselection while A's address discovery returns 502. Ubuntu CI runs the same command.
+The test approves B while it is stopped and resumes Join for the same Device. It selects SQL and KV Resources for both Nodes and a control Resource for A only. It edits both Replicas while the Nodes are disconnected, then verifies the data after restart. It also checks readiness on both Nodes, verifies that an over-bound SQL Resource stays `local` on A and `pending` on B while a large KV Resource and its reset generation converge, and verifies that B applies deselection while A's address discovery returns 502. Ubuntu CI runs the same command.
 
 ## Ignored independent-process scenarios
 

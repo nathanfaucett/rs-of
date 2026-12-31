@@ -4,7 +4,7 @@ Run these examples from the repository root with Docker and Compose. Run one exa
 
 The images serve HTTP. Put a TLS proxy in front of the public APIs for browser use. Set the advertised URLs to those that clients can reach. Keep the data volumes and public URLs across restarts. The browser apps run separately.
 
-CI builds the image targets in the [Dockerfile](../Dockerfile). Main builds can publish `main` and `sha-<commit>` tags under `ghcr.io/nathanfaucett/rs-of/`. These tags can be available before tests finish. If you cannot pull the images, build the relevant Compose services with `docker compose -f <file> build`. To run locally built images, add `--pull never` to Compose `up`.
+CI builds the image targets in the [Dockerfile](../Dockerfile). Main builds can publish `main` and `sha-<commit>` tags under `ghcr.io/nathanfaucett/rs-of/`. These tags can be available before tests finish. If a pull returns `denied`, an expired login can be the cause; run `docker logout ghcr.io` and try again. If you still cannot pull the images, build the relevant Compose services with `docker compose -f <file> build`. To run locally built images, add `--pull never` to Compose `up`.
 
 ## One Unified container
 

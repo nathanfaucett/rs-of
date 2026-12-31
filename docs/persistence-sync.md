@@ -1,6 +1,6 @@
 # Choose a persistence synchronization level
 
-This guide describes current behavior. Start at the highest level that fits your use case. An app can work offline without attaching sync.
+This guide describes current behavior. Start at the highest level that fits your use case. An app can work offline without attaching sync. For a new app, use `createOfflineApp` and `syncDevices` as in [Build an offline-first app](../packages/sdk/offline-app.md). They cover direct sync between paired devices. Use the lower levels in this guide for signed-in Storage or for your own transport.
 
 | Level              | Responsibility                                                                                                                                                                                              | Entry point                                                                                                                      |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
