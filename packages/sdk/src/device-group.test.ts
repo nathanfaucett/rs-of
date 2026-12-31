@@ -24,7 +24,7 @@ for (const test of fixtures.cases) {
     const validate = await groupValidator(reader(fixtures.initial, ["a"]), "node");
     const stage = {
       initialRestoreIsEligible: async () => false,
-      client: () => ({ ...reader(test.rows, test.removed), migrate: async () => {} }),
+      client: () => ({ ...reader(test.rows, test.removed), withTransaction: async () => {} }),
     } as unknown as Database;
     if (!test.valid) {
       await expect(validate(stage)).rejects.toThrow();

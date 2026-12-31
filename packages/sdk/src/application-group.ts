@@ -1,4 +1,4 @@
-import { Database, type Transaction } from "@ofsdk/sql";
+import { Database } from "@ofsdk/sql";
 import { appName } from "./app-names.js";
 import {
   checkGroupHistory,
@@ -28,29 +28,27 @@ export async function editGroup(
   try {
     if (action !== "create" && (await db.initialRestoreIsEligible())) return false;
     const client = db.client();
-    let tx: Transaction | undefined;
     try {
-      tx = await client.transaction();
-      await tx.migrate(groupMigrations);
-      const group = await readGroup(tx, "application");
-      const writer = groupWriter(tx, "application");
-      if (action !== "create" && !group.trusted.has(self))
-        throw new Error("This device is no longer a member.");
-      const member = group.trusted.get(key);
-      if (action === "remove") {
-        if (member) await writer.remove(member.id);
-      } else if (!member) {
-        await writer.add({
-          id: crypto.randomUUID(),
-          publicKey: key,
-          name: "",
-          applications: [],
-          users: [],
-        });
-      }
-      await tx.commit();
+      await client.withTransaction(async (tx) => {
+        await tx.migrate(groupMigrations);
+        const group = await readGroup(tx, "application");
+        const writer = groupWriter(tx, "application");
+        if (action !== "create" && !group.trusted.has(self))
+          throw new Error("This device is no longer a member.");
+        const member = group.trusted.get(key);
+        if (action === "remove") {
+          if (member) await writer.remove(member.id);
+        } else if (!member) {
+          await writer.add({
+            id: crypto.randomUUID(),
+            publicKey: key,
+            name: "",
+            applications: [],
+            users: [],
+          });
+        }
+      });
     } finally {
-      tx?.close();
       client.close();
     }
     return true;
@@ -83,6 +81,10 @@ export async function openGroup(app: string, room: PeerRoom, self: string) {
       client.close();
     }
   }
+  // Subscribe before the first read. A member approved during it must still be loaded.
+  const unwatch = db.onCommit(() => {
+    void refresh().catch(() => {});
+  });
   try {
     if (await db.initialRestoreIsEligible()) {
       if (room.inviter) await peers.add(room.inviter);
@@ -91,6 +93,7 @@ export async function openGroup(app: string, room: PeerRoom, self: string) {
       await refresh();
     }
   } catch (error) {
+    unwatch();
     db.close();
     throw error;
   }
@@ -184,9 +187,6 @@ export async function openGroup(app: string, room: PeerRoom, self: string) {
       local.close();
     }
   }
-  const unwatch = db.onCommit(() => {
-    void refresh().catch(() => {});
-  });
   return {
     beforeData,
     watchChanges,

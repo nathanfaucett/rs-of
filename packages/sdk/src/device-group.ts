@@ -74,7 +74,7 @@ export async function readGroup(db: Reader, kind: "application" | "node") {
 export async function migrateGroup(db: Database) {
   const client = db.client();
   try {
-    await client.migrate(groupMigrations);
+    await client.withTransaction((transaction) => transaction.migrate(groupMigrations));
   } finally {
     client.close();
   }
