@@ -5,13 +5,13 @@ use std::{
 };
 
 use engine::{
-    Engine, EngineError, InMemoryKernel, MutationSummary, RowCodec, RowReconciler, TableStateView,
-    Uuid, catalog_table_for_storage,
+    Engine, EngineError, InMemoryKernel, RowReconciler, TableStateView, catalog_table_for_storage,
 };
 use engine_automerge::AutomergeRowCodec;
 use history::{
-    DEFAULT_MAX_SESSION_BYTES, HistoryRevision, SyncError, SyncKey, SyncStateUnit,
-    export_sync_state_bounded_for, history_revision,
+    HistoryRevision, RemoteDelta, SessionConfig, SyncError, SyncKey, SyncStateUnit, SyncTransport,
+    export_sync_state_bounded_for, export_sync_state_keys_for, history_revision_from_digests,
+    sync_manifest_for,
 };
 use platform::MaybeSend;
 use schema::{IndexSchema, TableSchema};
@@ -20,6 +20,25 @@ use value::Value;
 use super::{Database, DatabaseBackend, HistorySession, conflict_stage};
 use crate::Error;
 use crate::error::from_engine;
+
+/// Runs `operation` with the engine of any backend.
+macro_rules! with_engine {
+    ($database:expr, |$engine:ident| $operation:expr) => {
+        match &$database.backend {
+            DatabaseBackend::InMemory($engine) => $operation,
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb($engine) => $operation,
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(resource) => {
+                let guard = resource.read().await.map_err(EngineError::custom)?;
+                let $engine = &*guard;
+                let result = $operation;
+                drop(guard);
+                result
+            }
+        }
+    };
+}
 
 /// A table whose sole primary key is its application record identity.
 ///
@@ -39,7 +58,7 @@ pub struct HistoryRecord<'a> {
 }
 
 /// An immutable, private reconciliation result. It is not a publication token.
-pub struct StagedHistory(Vec<SyncStateUnit>);
+pub struct StagedHistory(pub(super) Vec<SyncStateUnit>);
 
 impl fmt::Debug for StagedHistory {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -63,15 +82,20 @@ impl StagedHistory {
     ///
     /// Returns an error if the candidate cannot be materialized.
     pub async fn into_memory_database(self) -> Result<Database, Error> {
-        let engine = Engine::new(InMemoryKernel::new(), AutomergeRowCodec::new());
+        self.apply(InMemoryKernel::new()).await
+    }
+
+    async fn apply(self, kernel: InMemoryKernel) -> Result<Database, Error> {
+        let engine = Engine::new(kernel, AutomergeRowCodec::new());
         conflict_stage(|| history::apply_sync_state_batch_for(&engine, self.0))
             .await
             .map_err(from_engine)?;
+        let changes = engine.change_signal();
         Ok(Database {
             backend: DatabaseBackend::InMemory(engine),
             #[cfg(feature = "redb")]
             change_epoch: uuid::Uuid::nil(),
-            changes: None,
+            changes,
         })
     }
 }
@@ -96,6 +120,7 @@ impl HistorySession<'_> {
         let DatabaseBackend::InMemory(stage) = &staged.backend else {
             return Err(EngineError::Unsupported("expected private stage").into());
         };
+        let origin = self.origin;
         macro_rules! publish {
             ($engine:expr) => {{
                 let check = || ready(check());
@@ -104,8 +129,9 @@ impl HistorySession<'_> {
                         history::compare_publish_history_for(
                             $engine,
                             stage,
-                            DEFAULT_MAX_SESSION_BYTES,
+                            MAX_REPLICA_BYTES,
                             receipt,
+                            origin,
                             check,
                         )
                         .await
@@ -114,7 +140,8 @@ impl HistorySession<'_> {
                         history::publish_initial_history_for(
                             $engine,
                             stage,
-                            DEFAULT_MAX_SESSION_BYTES,
+                            MAX_REPLICA_BYTES,
+                            origin,
                             check,
                         )
                         .await
@@ -183,6 +210,7 @@ impl HistorySession<'_> {
         Q: FnOnce() -> Result<(), String> + MaybeSend,
     {
         let tag = tag.into();
+        let origin = self.origin;
         #[allow(
             clippy::manual_let_else,
             unreachable_patterns,
@@ -202,10 +230,11 @@ impl HistorySession<'_> {
                     history::publish_local_history_for(
                         engine,
                         stage,
-                        DEFAULT_MAX_SESSION_BYTES,
+                        MAX_REPLICA_BYTES,
                         expected,
                         candidate,
                         tag,
+                        origin,
                         check,
                     )
                 })
@@ -216,10 +245,11 @@ impl HistorySession<'_> {
                     history::publish_local_history_for(
                         engine,
                         stage,
-                        DEFAULT_MAX_SESSION_BYTES,
+                        MAX_REPLICA_BYTES,
                         expected,
                         candidate,
                         tag,
+                        origin,
                         check,
                     )
                 })
@@ -234,7 +264,200 @@ impl HistorySession<'_> {
     }
 }
 
+/// Revisions of both sides of a delta pull, and the committed history they were read from.
+pub struct DeltaRevisions {
+    pub local: HistoryRevision,
+    pub remote: HistoryRevision,
+    pub(super) local_rows: Manifest,
+}
+
+/// Bounds history held in memory for one replica. Each sync session has its own, smaller budget.
+pub(super) const MAX_REPLICA_BYTES: usize = 1 << 30;
+
+/// Every row's canonical digest, read from persisted summaries.
+pub(super) type Manifest = BTreeMap<SyncKey, history::StateDigest>;
+
+pub(super) fn revision_of(manifest: &Manifest) -> HistoryRevision {
+    history_revision_from_digests(manifest.iter().map(|(key, digest)| (key, *digest)))
+}
+
 impl Database {
+    pub(super) async fn manifest(&self) -> Result<Manifest, EngineError> {
+        let manifest = with_engine!(self, |engine| {
+            conflict_stage(|| sync_manifest_for(engine)).await?
+        });
+        Ok(manifest.entries.into_iter().collect())
+    }
+
+    /// Returns the local revision, and the revision of the peer that sent `delta`.
+    pub(crate) async fn delta_revisions(
+        &self,
+        delta: &RemoteDelta,
+    ) -> Result<DeltaRevisions, Error> {
+        let local_rows = self.manifest().await.map_err(from_engine)?;
+        let local = revision_of(&local_rows);
+        let mut manifest = local_rows.clone();
+        manifest.retain(|key, _| !delta.absent.contains(key));
+        manifest.extend(
+            delta
+                .units
+                .values()
+                .map(|unit| (unit.key.clone(), unit.digest)),
+        );
+        Ok(DeltaRevisions {
+            local,
+            remote: revision_of(&manifest),
+            local_rows,
+        })
+    }
+
+    /// Pulls the rows that differ from a peer that serves a pinned snapshot.
+    pub(crate) async fn pull_delta<T>(
+        &self,
+        transport: &mut T,
+        selection: Option<history::SyncSelection>,
+        cursor: &mut history::RangeCursor,
+        delta: &mut RemoteDelta,
+    ) -> Result<(), SyncError<T::Error>>
+    where
+        T: SyncTransport + MaybeSend,
+        T::Error: fmt::Display + MaybeSend,
+    {
+        let config = SessionConfig::default();
+        match &self.backend {
+            DatabaseBackend::InMemory(engine) => {
+                conflict_stage(|| {
+                    history::synchronize_pull_delta(
+                        engine, transport, &config, selection, cursor, delta,
+                    )
+                })
+                .await
+            }
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => {
+                conflict_stage(|| {
+                    history::synchronize_pull_delta(
+                        engine, transport, &config, selection, cursor, delta,
+                    )
+                })
+                .await
+            }
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(_) => {
+                Err(EngineError::Unsupported("expected optimistic backend").into())
+            }
+        }
+    }
+
+    /// Whether the peer that sent `delta` holds different schema definitions.
+    pub(crate) async fn schema_differs(&self, delta: &RemoteDelta) -> Result<bool, Error> {
+        let catalog = |key: &SyncKey| {
+            let SyncKey::Row { table, .. } = key;
+            catalog_table_for_storage(table).is_some()
+        };
+        if delta.absent.iter().any(catalog) {
+            return Ok(true);
+        }
+        let local = self.manifest().await.map_err(from_engine)?;
+        Ok(delta
+            .units
+            .values()
+            .any(|unit| catalog(&unit.key) && local.get(&unit.key) != Some(&unit.digest)))
+    }
+
+    /// Reconciles a peer delta with only the local rows that it touches, plus the catalog.
+    /// Unchanged rows are neither read nor copied.
+    pub(crate) async fn stage_delta(
+        &self,
+        delta: &RemoteDelta,
+        records: &[HistoryRecord<'_>],
+    ) -> Result<StagedHistory, Error> {
+        conflict_stage(|| async {
+            let records = record_policy(records)?;
+            let (left, right) = self
+                .delta_sources(delta, |table| catalog_table_for_storage(table).is_some())
+                .await?;
+            reconcile(left, right, &records).await
+        })
+        .await
+        .map_err(from_engine)
+    }
+
+    /// Copies this database and the whole peer that sent `delta`.
+    pub(crate) async fn delta_copies(
+        &self,
+        delta: &RemoteDelta,
+    ) -> Result<(StagedHistory, StagedHistory), Error> {
+        conflict_stage(|| self.delta_sources(delta, |_table| true))
+            .await
+            .map(|(left, right)| (StagedHistory(left), StagedHistory(right)))
+            .map_err(from_engine)
+    }
+
+    /// Reads the local rows that `delta` touches, and the rows of the same keys on the peer.
+    /// Rows that both hold are read only from the tables that `shared` selects.
+    async fn delta_sources(
+        &self,
+        delta: &RemoteDelta,
+        shared: impl Fn(&str) -> bool,
+    ) -> Result<(Vec<SyncStateUnit>, Vec<SyncStateUnit>), EngineError> {
+        let mut keys = delta.units.keys().cloned().collect::<BTreeSet<_>>();
+        keys.extend(delta.absent.iter().cloned());
+        keys.extend(self.manifest().await?.into_keys().filter(|key| {
+            let SyncKey::Row { table, .. } = key;
+            shared(table)
+        }));
+        let left = with_engine!(self, |engine| {
+            conflict_stage(|| {
+                export_sync_state_keys_for(
+                    engine,
+                    keys.iter().cloned().collect(),
+                    MAX_REPLICA_BYTES,
+                )
+            })
+            .await?
+        });
+        let mut right = left
+            .iter()
+            .filter(|unit| {
+                !delta.units.contains_key(&unit.key) && !delta.absent.contains(&unit.key)
+            })
+            .cloned()
+            .chain(delta.units.values().cloned())
+            .collect::<Vec<_>>();
+        right.sort_unstable_by(|left, right| left.key.cmp(&right.key));
+        Ok((left, right))
+    }
+
+    /// A view of this database with `staged` applied in memory. Nothing is copied or written.
+    pub(crate) async fn candidate(&self, staged: StagedHistory) -> Result<Self, Error> {
+        #[allow(
+            irrefutable_let_patterns,
+            reason = "backend variants depend on features"
+        )]
+        let kernel = match &self.backend {
+            DatabaseBackend::InMemory(engine) => InMemoryKernel::over(engine.kernel().clone()),
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => InMemoryKernel::over(engine.kernel().clone()),
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(_) => {
+                return Err(from_engine(EngineError::Unsupported(
+                    "expected optimistic backend",
+                )));
+            }
+        };
+        let mut expected = self.manifest().await.map_err(from_engine)?;
+        expected.extend(staged.0.iter().map(|unit| (unit.key.clone(), unit.digest)));
+        let view = staged.apply(kernel).await?;
+        // A merge that resolves a duplicate identity rewrites a row outside the stage.
+        if view.history_revision().await? != revision_of(&expected) {
+            return Err(from_engine(EngineError::InvalidQuery(
+                "History record identity collision",
+            )));
+        }
+        Ok(view)
+    }
+
     /// Captures bounded history in one transaction, independent of later source writes.
     ///
     /// # Errors
@@ -246,24 +469,40 @@ impl Database {
             .map_err(from_engine)
     }
 
-    /// Reads the exact bounded history revision from one transaction.
+    /// Reads the exact bounded history revision from one transaction using persisted summaries.
     /// # Errors
-    /// Returns an error if the snapshot fails or exceeds the history budget.
+    /// Returns an error if the summary read fails.
     pub async fn history_revision(&self) -> Result<HistoryRevision, Error> {
-        let units = self.staging_snapshot().await.map_err(from_engine)?;
-        Ok(history_revision(&units))
+        match &self.backend {
+            DatabaseBackend::InMemory(engine) => {
+                conflict_stage(|| history::history_revision_for(engine))
+                    .await
+                    .map_err(from_engine)
+            }
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => {
+                conflict_stage(|| history::history_revision_for(engine))
+                    .await
+                    .map_err(from_engine)
+            }
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(resource) => {
+                let engine = resource
+                    .read()
+                    .await
+                    .map_err(EngineError::custom)
+                    .map_err(from_engine)?;
+                conflict_stage(|| history::history_revision_for(&*engine))
+                    .await
+                    .map_err(from_engine)
+            }
+        }
     }
 
     /// Captures each database separately and reconciles the snapshots in private memory.
     /// Neither source is written, including on failure. Both must have exactly the listed active
-    /// tables with matching schemas. Each snapshot and the result have the default history session
-    /// payload limit. This limit does not bound decoded memory.
-    ///
-    /// The runner's `_ofdb_migrations` rows must have identical history or be unedited,
-    /// independently applied copies of the same versions, descriptions and fingerprints.
-    /// The stage marks redundant copies deleted without removing their history. Previously staged
-    /// redundant tombstones are accepted only with the same canonical live copy. The caller must
-    /// still verify the ledger against its expected migration plan.
+    /// tables with matching schemas. Run the migrations of an older database on a private copy
+    /// first. Each snapshot and the result have the default history session payload limit. This limit does not bound decoded memory.
     ///
     /// This checks retained application IDs and the provenance of visible encrypted field tuples,
     /// not ciphertext authenticity, remote authorization, or source freshness.
@@ -272,7 +511,7 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Rejects invalid policy, incompatible schemas or migration history, unverifiable identities,
+    /// Rejects invalid policy, incompatible schemas, unverifiable identities,
     /// lost rows or tombstones, and live protected tuples that were not present in either live source.
     /// Split envelopes with conflicts require an explicit resolution policy and a unique,
     /// complete source for the canonical value. Resolution retains both sources' native changes.
@@ -294,21 +533,16 @@ impl Database {
     async fn staging_snapshot(&self) -> Result<Vec<SyncStateUnit>, EngineError> {
         match &self.backend {
             DatabaseBackend::InMemory(engine) => {
-                conflict_stage(|| export_sync_state_bounded_for(engine, DEFAULT_MAX_SESSION_BYTES))
-                    .await
+                conflict_stage(|| export_sync_state_bounded_for(engine, MAX_REPLICA_BYTES)).await
             }
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             DatabaseBackend::IndexedDb(engine) => {
-                conflict_stage(|| export_sync_state_bounded_for(engine, DEFAULT_MAX_SESSION_BYTES))
-                    .await
+                conflict_stage(|| export_sync_state_bounded_for(engine, MAX_REPLICA_BYTES)).await
             }
             #[cfg(feature = "redb")]
             DatabaseBackend::File(resource) => {
                 let engine = resource.read().await.map_err(EngineError::custom)?;
-                conflict_stage(|| {
-                    export_sync_state_bounded_for(&*engine, DEFAULT_MAX_SESSION_BYTES)
-                })
-                .await
+                conflict_stage(|| export_sync_state_bounded_for(&*engine, MAX_REPLICA_BYTES)).await
             }
         }
     }
@@ -377,7 +611,6 @@ async fn reconcile(
     require_same_schema(&schemas, &right_schemas)?;
     verify_source_groups(&left, &left_claims, policy)?;
     verify_source_groups(&right, &right_claims, policy)?;
-    let mut redundant = redundant_migrations(&left, &right, &stage, &other).await?;
     drop(other);
 
     conflict_stage(|| history::apply_sync_state_batch_for(&stage, right.to_vec())).await?;
@@ -401,170 +634,13 @@ async fn reconcile(
         }
     }
     resolve_groups(&stage, resolutions).await?;
-    redundant.retain(|row| {
-        merged
-            .get(&SyncKey::Row {
-                table: MIGRATIONS.into(),
-                row: *row,
-            })
-            .is_some_and(|claim| claim.envelope.is_some())
-    });
-    if !redundant.is_empty() {
-        suppress_migrations(&stage, redundant).await?;
-    }
-    let units =
-        conflict_stage(|| export_sync_state_bounded_for(&stage, DEFAULT_MAX_SESSION_BYTES)).await?;
+    let units = conflict_stage(|| export_sync_state_bounded_for(&stage, MAX_REPLICA_BYTES)).await?;
     if history_keys(&units) != keys {
         return Err(EngineError::InvalidQuery(
             "Stage did not retain all history keys",
         ));
     }
     Ok(StagedHistory(units))
-}
-
-const MIGRATIONS: &str = "_ofdb_migrations";
-const INCOMPATIBLE_MIGRATIONS: EngineError =
-    EngineError::InvalidQuery("Incompatible migration history");
-
-fn migration_units(units: &[SyncStateUnit]) -> impl Iterator<Item = &SyncStateUnit> + Clone {
-    units.iter().filter(|unit| {
-        let SyncKey::Row { table, .. } = &unit.key;
-        table == MIGRATIONS
-    })
-}
-
-async fn redundant_migrations(
-    left: &[SyncStateUnit],
-    right: &[SyncStateUnit],
-    stage: &Stage,
-    other: &Stage,
-) -> Result<Vec<Uuid>, EngineError> {
-    let left = migration_units(left);
-    let right = migration_units(right);
-    if left.clone().eq(right.clone()) {
-        return Ok(Vec::new());
-    }
-    let left = migration_definitions(stage, left).await?;
-    let right = migration_definitions(other, right).await?;
-    if !left.keys().eq(right.keys()) {
-        return Err(INCOMPATIBLE_MIGRATIONS);
-    }
-    let mut redundant = Vec::new();
-    for (version, (definition, first, left_rows)) in left {
-        let (other_definition, second, right_rows) = &right[&version];
-        if &definition != other_definition
-            || left_rows.iter().any(|(key, unit)| {
-                right_rows
-                    .get(key)
-                    .is_some_and(|other| unit.state != other.state)
-            })
-        {
-            return Err(INCOMPATIBLE_MIGRATIONS);
-        }
-        if first.key != second.key {
-            let SyncKey::Row { row, .. } = (&first.key).max(&second.key);
-            redundant.push(*row);
-        }
-    }
-    Ok(redundant)
-}
-
-type MigrationRows<'a> = BTreeMap<SyncKey, &'a SyncStateUnit>;
-type MigrationDefinitions<'a> =
-    BTreeMap<u32, ((String, Vec<u8>), &'a SyncStateUnit, MigrationRows<'a>)>;
-
-async fn migration_definitions<'a>(
-    stage: &Stage,
-    units: impl Iterator<Item = &'a SyncStateUnit>,
-) -> Result<MigrationDefinitions<'a>, EngineError> {
-    let units = units
-        .map(|unit| {
-            let SyncKey::Row { row, .. } = &unit.key;
-            (*row, unit)
-        })
-        .collect::<BTreeMap<_, _>>();
-    let view = stage
-        .read_transaction(|codec, tx| {
-            Box::pin(
-                async move { conflict_stage(|| codec.observe_table_state(tx, MIGRATIONS)).await },
-            )
-        })
-        .await?;
-    if view.columns
-        != [
-            "id",
-            "version",
-            "description",
-            "fingerprint",
-            "execution_time",
-        ]
-        || units.len() != view.rows.len()
-    {
-        return Err(INCOMPATIBLE_MIGRATIONS);
-    }
-    let mut definitions = BTreeMap::new();
-    for row in view.rows {
-        let unit = *units.get(&row.id).ok_or(INCOMPATIBLE_MIGRATIONS)?;
-        let [
-            Value::Uuid(_),
-            Value::Integer(version),
-            Value::Text(description),
-            Value::Blob(fingerprint),
-            Value::Integer(elapsed),
-        ] = row.row.values.as_slice()
-        else {
-            return Err(INCOMPATIBLE_MIGRATIONS);
-        };
-        let version = u32::try_from(*version).map_err(|_error| INCOMPATIBLE_MIGRATIONS)?;
-        if !row.conflicts.is_empty()
-            || (!row.deleted && !unit.metadata.is_empty())
-            || !AutomergeRowCodec::is_unedited_insert(&unit.state, &view.columns)?
-            || version == 0
-            || fingerprint.len() != 32
-            || *elapsed < 0
-        {
-            return Err(INCOMPATIBLE_MIGRATIONS);
-        }
-        let definition = (description.clone(), fingerprint.clone());
-        let (existing, live, rows) = definitions
-            .entry(version)
-            .or_insert_with(|| (definition.clone(), None, MigrationRows::new()));
-        if *existing != definition || (!row.deleted && live.replace(unit).is_some()) {
-            return Err(INCOMPATIBLE_MIGRATIONS);
-        }
-        rows.insert(unit.key.clone(), unit);
-    }
-    // A previous stage can leave redundant untouched inserts as tombstones. The same
-    // canonical minimum must still be the sole live copy on that side.
-    definitions
-        .into_iter()
-        .map(|(version, (definition, live, rows))| {
-            let live = live.ok_or(INCOMPATIBLE_MIGRATIONS)?;
-            if rows.first_key_value().map(|(key, _)| key) != Some(&live.key) {
-                return Err(INCOMPATIBLE_MIGRATIONS);
-            }
-            Ok((version, (definition, live, rows)))
-        })
-        .collect()
-}
-
-async fn suppress_migrations(stage: &Stage, redundant: Vec<Uuid>) -> Result<(), EngineError> {
-    let tables = [MIGRATIONS.to_string()];
-    conflict_stage(|| {
-        stage.mutate_tables(&tables, |codec, tx| {
-            Box::pin(async move {
-                for row in redundant {
-                    if codec.delete_row(tx, MIGRATIONS, &row).await?.is_none() {
-                        return Err(INCOMPATIBLE_MIGRATIONS);
-                    }
-                }
-                let mut mutations = MutationSummary::default();
-                mutations.record_table(MIGRATIONS);
-                Ok(((), mutations))
-            })
-        })
-    })
-    .await
 }
 
 fn history_keys(units: &[SyncStateUnit]) -> BTreeSet<SyncKey> {
@@ -634,12 +710,13 @@ async fn observe(
                         for unit in units.iter() {
                             let SyncKey::Row { table: name, row } = &unit.key;
                             if name == &table {
+                                let payloads = [unit.state.as_slice()];
                                 conflict_stage(|| {
                                     codec.inspect_history(
                                         tx,
                                         &table,
                                         *row,
-                                        &unit.state,
+                                        &payloads,
                                         &unit.metadata,
                                         &columns,
                                     )
@@ -792,7 +869,7 @@ async fn resolve_groups(
                         .resolve_history_group(tx, table, row, &assignments)
                         .await?;
                     let metadata = codec.export_metadata(tx, table, *row).await?;
-                    units.push(SyncStateUnit::new(key, snapshot, metadata));
+                    units.push(SyncStateUnit::from_codec(codec, key, snapshot, metadata)?);
                 }
                 Ok(units)
             })
@@ -862,4 +939,139 @@ fn verify_claim<'a>(
         ));
     }
     Ok(None)
+}
+
+#[cfg(all(test, feature = "in-memory", feature = "sql"))]
+mod tests {
+    use core::{convert::Infallible, future::ready};
+
+    use history::{HistoryPublication, SyncError};
+
+    use super::{Database, DatabaseBackend};
+
+    async fn execute(database: &Database, sql: &str) {
+        database
+            .client()
+            .execute_sql(sql, None)
+            .await
+            .expect("execute fixture SQL");
+    }
+
+    #[tokio::test]
+    async fn publication_budget_covers_only_the_mutated_rows() {
+        let destination = Database::in_memory();
+        execute(
+            &destination,
+            "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)",
+        )
+        .await;
+        for id in 0..32 {
+            let body = (0..128)
+                .map(|_| uuid::Uuid::new_v4().simple().to_string())
+                .collect::<String>();
+            execute(
+                &destination,
+                &format!("INSERT INTO items VALUES ('{id}', '{body}')"),
+            )
+            .await;
+        }
+        let staged = destination
+            .pin_history()
+            .await
+            .expect("pin history")
+            .into_memory_database()
+            .await
+            .expect("materialize candidate");
+        execute(&staged, "UPDATE items SET body = 'edited' WHERE id = '7'").await;
+        let publication = HistoryPublication {
+            operation: uuid::Uuid::now_v7(),
+            expected: destination.history_revision().await.expect("expected"),
+            candidate: staged.history_revision().await.expect("candidate"),
+        };
+        #[allow(
+            irrefutable_let_patterns,
+            reason = "backend variants depend on features"
+        )]
+        let (DatabaseBackend::InMemory(engine), DatabaseBackend::InMemory(stage)) =
+            (&destination.backend, &staged.backend)
+        else {
+            unreachable!("both databases are in memory");
+        };
+        history::compare_publish_history_for(
+            engine,
+            stage,
+            32 * 1024,
+            publication,
+            engine::CommitOrigin::RemoteSync,
+            || ready(Ok(())),
+        )
+        .await
+        .map_err(|error: SyncError<Infallible>| error)
+        .expect("publish a delta much smaller than the database");
+        assert_eq!(
+            destination.history_revision().await.expect("result"),
+            publication.candidate
+        );
+    }
+
+    #[tokio::test]
+    async fn a_candidate_cannot_change_a_row_outside_the_stage() {
+        let schema = "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)";
+        let local = Database::in_memory();
+        let other = Database::in_memory();
+        for (database, body) in [(&local, "kept"), (&other, "impostor")] {
+            execute(database, schema).await;
+            execute(
+                database,
+                &format!("INSERT INTO items VALUES ('a', '{body}')"),
+            )
+            .await;
+        }
+        let impostor = other
+            .export_history()
+            .await
+            .expect("export")
+            .into_iter()
+            .filter(|unit| {
+                let history::SyncKey::Row { table, .. } = &unit.key;
+                table == "items"
+            })
+            .collect();
+
+        local
+            .candidate(super::StagedHistory(impostor))
+            .await
+            .expect_err("the merge would change the row that holds this identity");
+    }
+
+    #[tokio::test]
+    async fn publication_receipts_keep_a_bounded_window_of_the_newest_operations() {
+        let database = Database::in_memory();
+        let revision = database.history_revision().await.expect("revision");
+        let publication = || HistoryPublication {
+            operation: uuid::Uuid::now_v7(),
+            expected: revision,
+            candidate: revision,
+        };
+        let resolve = async |publication| {
+            database
+                .history_session()
+                .resolve_local_publication(publication, || Ok(()))
+                .await
+        };
+        let oldest = publication();
+        resolve(oldest).await.expect("cancel the oldest operation");
+        let kept = publication();
+        resolve(kept).await.expect("cancel a newer operation");
+        for _ in 1..history::MAX_PUBLICATION_RECEIPTS {
+            resolve(publication()).await.expect("cancel an operation");
+        }
+        // A retained operation rejects reuse with another tuple. An evicted one is unknown.
+        let reuse = |publication: HistoryPublication| HistoryPublication {
+            candidate: [1; 32],
+            ..publication
+        };
+        resolve(reuse(kept)).await.expect_err("retained operation");
+        assert!(!resolve(reuse(oldest)).await.expect("oldest was evicted"));
+    }
 }

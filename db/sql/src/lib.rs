@@ -51,7 +51,7 @@
 //! attach a first upload with `admit_first_upload`, then receive a first upload or
 //! compare with `receive_publication`. `publication_receipt` looks up an exact durable
 //! receipt; `resolve_publication` also cancels an uncommitted matching operation.
-//! On browser builds with `wasm,indexeddb`, `reconcile_replica` owns initial restore,
+//! On in-memory and browser builds, `reconcile_replica` owns initial restore,
 //! upload, compare, and recovery. Supply an authorized peer and application validation.
 //!
 //! Advanced callers can still capture or reconcile independent snapshots with
@@ -131,13 +131,14 @@ pub use error::{Error, ErrorKind};
 #[cfg(feature = "validated-history")]
 pub use database::{HistoryRecord, HistorySession, StagedHistory};
 #[cfg(all(
-    feature = "wasm",
-    feature = "indexeddb",
-    target_arch = "wasm32",
-    target_os = "unknown"
+    feature = "validated-history",
+    any(
+        feature = "in-memory",
+        all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
+    )
 ))]
 pub use database::{
-    HistoryReplicaChannel, HistoryReplicaPeer, PublicationFence, ReplicaError, ReplicaIntent,
+    HistoryReplicaChannel, HistoryReplicaPeer, ReplicaError, ReplicaIntent, ReplicaReceipt,
 };
 #[cfg(feature = "validated-history")]
 pub use history;

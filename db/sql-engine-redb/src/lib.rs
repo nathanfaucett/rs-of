@@ -1,6 +1,6 @@
 mod kernel;
 
-pub use kernel::{RedbKernel, RedbKernelTransaction};
+pub use kernel::{RedbKernel, RedbKernelReadTransaction, RedbKernelTransaction};
 pub use redb;
 
 #[doc(hidden)]

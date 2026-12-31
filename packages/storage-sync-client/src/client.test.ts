@@ -525,7 +525,7 @@ test("uses the server FirstUpload envelope and keeps SQL bytes opaque until the 
   socket.receive(fixtures.firstUploadPublished);
   await expect(session.receive()).resolves.toEqual(Uint8Array.of(7, 8, 9));
   socket.close();
-  await expect(session.waitForPublish()).resolves.toBeUndefined();
+  await expect(session.waitForPublish()).resolves.toBe("epoch:7");
   session.close();
 });
 
@@ -564,14 +564,17 @@ test("revisioned Pull requires Pull and reports the revision after opaque SQL by
   TestSocket.latest.receive(fixtures.owner);
   TestSocket.latest.receive(fixtures.snapshotRevision);
   await expect(session.receive()).resolves.toEqual(Uint8Array.of(7, 8, 9));
-  await expect(session.waitForSnapshotRevision()).resolves.toEqual(publication.expected);
+  await expect(session.waitForSnapshot()).resolves.toEqual({
+    revision: publication.expected,
+    watermark: undefined,
+  });
 });
 
 test("compare publish only accepts a receipt for the exact operation and revisions", async () => {
   const session = await client().attachComparePublish({ identity, publication });
   expect(TestSocket.latest.sent).toEqual([bytes(fixtures.hello), bytes(fixtures.comparePublish)]);
   TestSocket.latest.receive(fixtures.comparePublished);
-  await expect(session.waitForPublish()).resolves.toBeUndefined();
+  await expect(session.waitForPublish()).resolves.toBe("epoch:7");
   const mismatched = await client().attachComparePublish({
     identity,
     publication: { ...publication, candidate: new Uint8Array(32) },
@@ -622,4 +625,17 @@ test.each([
   });
   TestSocket.latest.receive(fixtures[reply]);
   await settled;
+});
+
+test("reports no watermark when the publication was not the only commit", async () => {
+  const session = await client().attachFirstUpload({ identity });
+  TestSocket.latest.receive(fixtures.firstUploadPublishedUnwatermarked);
+  await expect(session.waitForPublish()).resolves.toBeUndefined();
+});
+
+test("reports a server that rejects this protocol version", async () => {
+  TestSocket.reply = fixtures.unsupportedProtocol;
+  await expect(client().attach({ identity, direction: "Push" })).rejects.toMatchObject({
+    code: "protocol",
+  });
 });

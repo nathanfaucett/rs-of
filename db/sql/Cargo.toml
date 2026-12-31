@@ -49,6 +49,7 @@ redb = [
 ]
 indexeddb = [
     "dep:platform",
+    "dep:btree",
     "dep:engine",
     "dep:engine-indexeddb",
     "dep:engine-automerge",
@@ -81,7 +82,7 @@ postgres-wire = [
 remote = ["dep:platform", "dep:client", "client/unix", "dep:tokio", "std"]
 server = ["dep:sql-server", "std"]
 native-stage = ["validated-history"]
-validated-history = ["sync", "dep:history"]
+validated-history = ["sync", "dep:history", "dep:serde_json", "dep:postcard", "dep:serde"]
 
 [lib]
 name = "ofdb_sql"
@@ -116,6 +117,13 @@ value = { version = "0.1", package = "ofdb-value", path = "../value", default-fe
 sql-server = { version = "0.1", package = "ofdb-sql-server", path = "../sql-server", default-features = false, features = [
 ], optional = true }
 
+postcard = { version = "1.1", default-features = false, features = [
+    "alloc",
+], optional = true }
+serde = { version = "1.0", default-features = false, features = [
+    "derive",
+    "std",
+], optional = true }
 # Shared by the PostgreSQL adapter and the browser publication journal.
 serde_json = { version = "1.0", default-features = false, features = [
     "std",

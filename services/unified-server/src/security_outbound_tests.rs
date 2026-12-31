@@ -480,7 +480,9 @@ async fn currently_authorized_security_payloads_exchange_on_both_roles_and_conte
                 assert!(
                     frames.iter().any(|frame| matches!(
                         frame,
-                        SyncMessage::State(_) | SyncMessage::Changes(_)
+                        SyncMessage::StateChunks(_)
+                            | SyncMessage::DeltaChunks(_)
+                            | SyncMessage::TombstoneBatch(_)
                     )),
                     "security payload was exported"
                 );

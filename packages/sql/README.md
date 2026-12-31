@@ -205,4 +205,4 @@ It replaces only its generated
 `artifacts/consumer/` directory.
 
 Output: `packages/sql/artifacts/ofdb-sql-0.1.0.tgz`. The raw binary is
-`packages/sql/pkg/ofdb_sql_wasm_bg.wasm`. The browser suite also covers SQL history v9 synchronization between IndexedDB Databases. Application-level remote synchronization is not covered by this package suite. This qualification does not include other browser engines, continuous delivery, or multi-Device convergence.
+`packages/sql/pkg/ofdb_sql_wasm_bg.wasm`. The browser suite also covers SQL history v10 synchronization between IndexedDB Databases. Application-level remote synchronization is not covered by this package suite. This qualification does not include other browser engines, continuous delivery, or multi-Device convergence.

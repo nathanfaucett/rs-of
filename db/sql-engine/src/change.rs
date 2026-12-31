@@ -1,11 +1,13 @@
 #[cfg(not(feature = "std"))]
 use alloc::{string::String, vec::Vec};
 
+use postcard::experimental::serialized_size;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use value::Row;
 
 use crate::{
-    EngineResult, KernelTransaction, RowCodec,
+    EngineError, EngineResult, RowCodec, RowWriteLimits, WriteTransaction,
     index::update_row,
     schema::{active_user_row, catalog_table_for_storage, columns},
 };
@@ -33,7 +35,71 @@ pub enum ChangeKey {
     Row { table: String, row: Uuid },
 }
 
-pub async fn apply_local_change<T: KernelTransaction, R: RowCodec<T>>(
+#[allow(
+    clippy::too_many_arguments,
+    reason = "single-load row mutation keeps transaction, target, layout, and conflict policy explicit"
+)]
+pub async fn apply_local_mutation<T: WriteTransaction, R: RowCodec>(
+    transaction: &mut T,
+    codec: &R,
+    changes: &mut Vec<Change>,
+    change_id: Uuid,
+    table: &str,
+    row: Uuid,
+    value: &Row,
+    changed_columns: &[usize],
+    allow_conflicts: bool,
+    write_limits: Option<RowWriteLimits>,
+) -> EngineResult<()> {
+    let catalog = catalog_table_for_storage(table).is_some();
+    if !catalog && columns(transaction, codec, table).await.is_err() {
+        return Ok(());
+    }
+    let max_history_bytes = if !catalog && let Some(limits) = write_limits {
+        let payload_bytes = serialized_size(value).map_err(|_error| EngineError::LimitExceeded)?;
+        if payload_bytes > limits.max_row_payload_bytes {
+            return Err(EngineError::LimitExceeded);
+        }
+        Some(limits.max_row_history_bytes)
+    } else {
+        None
+    };
+    let (old, new, encoded) = codec
+        .mutate_row(
+            transaction,
+            table,
+            row,
+            value,
+            changed_columns,
+            allow_conflicts,
+            max_history_bytes,
+        )
+        .await?;
+    if !catalog
+        && let Some(new_value) = new.as_ref()
+        && active_user_row(transaction, codec, table, &row).await?
+    {
+        update_row(
+            transaction,
+            codec,
+            table,
+            row,
+            old.as_ref(),
+            Some(new_value),
+            true,
+        )
+        .await?;
+    }
+    changes.push(Change::row(
+        change_id,
+        String::from(table),
+        row,
+        Some(encoded),
+    ));
+    Ok(())
+}
+
+pub async fn apply_local_change<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
     changes: &mut Vec<Change>,
@@ -44,7 +110,7 @@ pub async fn apply_local_change<T: KernelTransaction, R: RowCodec<T>>(
     Ok(())
 }
 
-pub async fn materialize_change<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn materialize_change<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
     change: &Change,
@@ -56,10 +122,11 @@ pub async fn materialize_change<T: KernelTransaction, R: RowCodec<T>>(
         return Ok(true);
     }
     if let Some(value) = &change.value {
-        let old = codec.get_row(transaction, table, row).await?;
-        let Some(value) = codec.merge_row(transaction, table, *row, value).await? else {
+        let (old, new) = codec.merge_row(transaction, table, *row, value).await?;
+        if old.is_none() && new.is_none() {
             return Ok(true);
-        };
+        }
+        let missing_new = new.is_none();
         if !catalog && active_user_row(transaction, codec, table, row).await? {
             update_row(
                 transaction,
@@ -67,25 +134,25 @@ pub async fn materialize_change<T: KernelTransaction, R: RowCodec<T>>(
                 table,
                 *row,
                 old.as_ref(),
-                Some(&value),
+                new.as_ref(),
                 enforce_unique,
             )
             .await?;
         }
-    } else {
-        let old = codec.remove_row(transaction, table, row).await?;
-        if !catalog && active_user_row(transaction, codec, table, row).await? {
-            update_row(
-                transaction,
-                codec,
-                table,
-                *row,
-                old.as_ref(),
-                None,
-                enforce_unique,
-            )
-            .await?;
-        }
+        return Ok(missing_new);
+    }
+    let old = codec.remove_row(transaction, table, row).await?;
+    if !catalog && active_user_row(transaction, codec, table, row).await? {
+        update_row(
+            transaction,
+            codec,
+            table,
+            *row,
+            old.as_ref(),
+            None,
+            enforce_unique,
+        )
+        .await?;
     }
     Ok(false)
 }

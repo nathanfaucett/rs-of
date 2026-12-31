@@ -7,7 +7,7 @@ use futures::{StreamExt, executor::block_on};
 fn incremental_labels_hash_heads_while_compacted_snapshots_retain_individual_changes() {
     block_on(async {
         let storage = InMemoryBTree::<DocumentChangeKey, Vec<u8>>::new();
-        let tree = AutomergeBTree::new(storage.clone());
+        let tree = AutomergeBTree::new(storage.clone(), ActorId::from(vec![1; 16]));
         let id = vec![7; 16];
         let mut document = AutoCommit::new().with_actor(ActorId::from(vec![1]));
         document.put(ROOT, "base", true).expect("base");
@@ -71,7 +71,7 @@ fn incremental_labels_hash_heads_while_compacted_snapshots_retain_individual_cha
             .expect("compacted records");
         assert_eq!(records.len(), 1);
         assert!(records[0].0.r#type().is_snapshot());
-        let mut reopened = AutomergeBTree::new(storage)
+        let mut reopened = AutomergeBTree::new(storage, ActorId::from(vec![2; 16]))
             .get(&id)
             .await
             .expect("reopen")

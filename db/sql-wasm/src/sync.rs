@@ -55,7 +55,7 @@ impl std::fmt::Debug for JsSqlHistoryTransportError {
 
 impl std::error::Error for JsSqlHistoryTransportError {}
 
-/// Caller-supplied transport for SQL history v9 byte frames.
+/// Caller-supplied transport for SQL history v10 byte frames.
 #[wasm_bindgen]
 pub struct JsSqlSyncTransport {
     inner: JsValue,

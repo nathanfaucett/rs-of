@@ -35,6 +35,7 @@ use of_model::storage::resource_catalog::ResourceKind;
 use ofdb_sql::{SessionConfig, SyncRole, SyncTransport};
 use serde::{Deserialize, Serialize};
 use storage_service::database_runtime::DatabaseRuntime;
+use tokio::sync::Mutex as AsyncMutex;
 use tokio::time::{sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
@@ -44,6 +45,7 @@ use crate::database_sessions::DatabaseSessions;
 use crate::local_replication_authorizer::{
     Access, LocalReplicationAuthorizer, ReplicaResource, SessionAccess,
 };
+use crate::peer_checkpoint::PeerCheckpoint;
 
 use crate::{
     data_protocol::{DATABASE_STREAM_KIND, PeerConnections},
@@ -54,6 +56,28 @@ use crate::{
 type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Access> + Send>> + Send + Sync>;
 const MAX_HANDSHAKE_BYTES: usize = 4096;
 const KV_STREAM_FRAME_BYTES: usize = ofdb_kv::MAX_SYNC_FRAME_BYTES - size_of::<u32>();
+
+/// What one outbound session achieved.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PeerSync {
+    Complete,
+    /// The pass paused at a later position, so another session continues it.
+    Advanced,
+    /// The pass paused where it began. An immediate retry would repeat the same work.
+    Stalled,
+}
+
+impl PeerSync {
+    fn of<K: PartialEq>(completed: bool, before: Option<&K>, after: Option<&K>) -> Self {
+        if completed {
+            Self::Complete
+        } else if before == after {
+            Self::Stalled
+        } else {
+            Self::Advanced
+        }
+    }
+}
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -112,21 +136,22 @@ impl DatabaseProtocolHandler {
         }
     }
 
-    pub async fn synchronize_peer_with_subscription(
+    /// Runs one bounded session of a resumable pass.
+    pub async fn synchronize_peer(
         &self,
         peer: EndpointId,
         resource: DatabaseResourceDescriptor,
-        subscription: &mut Option<ofdb_sync::ChangeSubscription>,
-    ) -> io::Result<()> {
+    ) -> io::Result<PeerSync> {
         tokio::select! {
             biased;
             () = self.cancellation_token.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "database sync cancelled")),
             result = async {
                 let permit = self.sessions.outbound(peer, &resource).await;
+                let cancellation = permit.cancellation.clone();
                 tokio::select! {
                     biased;
-                    () = permit.cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "simultaneous database session yielded to lower-ID initiator")),
-                    result = timeout(SESSION_TIMEOUT, self.synchronize_peer_active(peer, resource, subscription)) => {
+                    () = cancellation.cancelled() => Err(io::Error::new(io::ErrorKind::Interrupted, "simultaneous database session yielded to lower-ID initiator")),
+                    result = timeout(SESSION_TIMEOUT, self.synchronize_peer_active(peer, resource)) => {
                         result.map_err(|_| io::Error::new(io::ErrorKind::TimedOut, "database sync deadline expired"))?
                     },
                 }
@@ -134,7 +159,9 @@ impl DatabaseProtocolHandler {
         }
     }
 
-    pub fn sync_changes(
+    /// Wakeups for outbound sync. Applying a peer's changes must not send them back,
+    /// so SQL wakes only on local client commits.
+    pub fn wake_changes(
         &self,
         resource: &DatabaseResourceDescriptor,
     ) -> io::Result<Option<ofdb_sync::ChangeSubscription>> {
@@ -145,7 +172,7 @@ impl DatabaseProtocolHandler {
         let id = resource.database_id.parse().map_err(io::Error::other)?;
         match resource.kind {
             DatabaseKind::Sql => match self.databases.open_existing_for_pull(&scope, id) {
-                Ok(Some(database)) => database.sync_changes().map(Some),
+                Ok(Some(database)) => database.subscribe_local_commits().map(Some),
                 Ok(None) => Ok(None),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
                 Err(error) => Err(error),
@@ -163,8 +190,7 @@ impl DatabaseProtocolHandler {
         &self,
         peer: EndpointId,
         resource: DatabaseResourceDescriptor,
-        subscription: &mut Option<ofdb_sync::ChangeSubscription>,
-    ) -> io::Result<()> {
+    ) -> io::Result<PeerSync> {
         let connection = self
             .peer_connections
             .connect(&self.server, peer, DATA_ALPN)
@@ -211,17 +237,10 @@ impl DatabaseProtocolHandler {
             ));
         }
         if deleted {
-            return Ok(());
+            return Ok(PeerSync::Complete);
         }
-        self.exchange(
-            connection,
-            resource,
-            send,
-            recv,
-            SyncRole::Initiator,
-            subscription,
-        )
-        .await
+        self.exchange(connection, resource, send, recv, SyncRole::Initiator)
+            .await
     }
 
     async fn authorize(
@@ -338,7 +357,7 @@ impl DatabaseProtocolHandler {
                 }
                 self.require_authorized(&handshake.resource, &connection).await?;
                 write_frame(&mut send, b"OK").await?;
-                self.exchange(connection, handshake.resource, send, recv, SyncRole::Responder, &mut None).await
+                self.exchange(connection, handshake.resource, send, recv, SyncRole::Responder).await.map(|_| ())
             } => result,
         };
         if let Err(error) = result {
@@ -354,9 +373,10 @@ impl DatabaseProtocolHandler {
         send: iroh::endpoint::SendStream,
         recv: iroh::endpoint::RecvStream,
         role: SyncRole,
-        subscription: &mut Option<ofdb_sync::ChangeSubscription>,
-    ) -> io::Result<()> {
+    ) -> io::Result<PeerSync> {
         self.require_authorized(&resource, &connection).await?;
+        let peer = connection.remote_id().to_string();
+        let resource_id = resource.database_id.clone();
         let id = resource.database_id.parse().map_err(io::Error::other)?;
         let scope = Namespace {
             owner_subject: resource.owner_subject.clone(),
@@ -395,59 +415,42 @@ impl DatabaseProtocolHandler {
                     .databases
                     .open_selected(&scope, id)?
                     .ok_or_else(|| io::Error::other("selected SQL resource missing"))?;
-                if subscription.is_none() {
-                    *subscription = sql.sync_changes().ok();
-                }
-                let before = sql.change_watermark().ok().flatten();
-                let work = subscription
-                    .as_mut()
-                    .map(ofdb_sync::ChangeSubscription::pending);
-                let selection =
-                    work.as_ref()
-                        .map_or(ofdb_sql::history::SyncSelection::All, |work| {
-                            let mut tables = Vec::new();
-                            let mut rows = Vec::new();
-                            for invalidation in work.invalidations() {
-                                match invalidation {
-                                    ofdb_sync::StorageInvalidation::All => {
-                                        return ofdb_sql::history::SyncSelection::All;
-                                    }
-                                    ofdb_sync::StorageInvalidation::Table(table) => {
-                                        tables.push(table.clone());
-                                    }
-                                    ofdb_sync::StorageInvalidation::Key { table, key } => {
-                                        if let Ok(row) = uuid::Uuid::from_slice(key) {
-                                            rows.push(ofdb_sql::history::SyncKey::Row {
-                                                table: table.clone(),
-                                                row,
-                                            });
-                                        } else {
-                                            return ofdb_sql::history::SyncSelection::All;
-                                        }
-                                    }
-                                }
-                            }
-                            if tables.is_empty() && rows.is_empty() {
-                                ofdb_sql::history::SyncSelection::All
-                            } else {
-                                ofdb_sql::history::SyncSelection::Selected { tables, rows }
-                            }
-                        });
+                // Records readiness only when no local write raced the exchange.
+                let mut local = sql.subscribe_local_commits()?;
+                let baseline = local.pending();
+                local.acknowledge(&baseline);
+                let checkpoint =
+                    self.sessions
+                        .checkpoint(&checkpoint_key, generation, &sql, || {
+                            Ok(AsyncMutex::new(PeerCheckpoint::default()))
+                        })?;
+                let mut checkpoint = checkpoint.lock().await;
+                let (selection, cursor) = checkpoint.begin(&sql, &resource_id, &peer).await?;
+                let before = cursor.next_after.clone();
                 let result = sql
                     .history_session()
-                    .exchange_selected(
+                    .exchange_resumable(
                         &mut transport,
                         &SessionConfig::default(),
                         role,
                         selection,
+                        cursor,
                         || check_apply(authorize.clone(), self.cancellation_token.clone()),
                     )
                     .await
                     .map_err(sql_sync_error);
-                session.classify(result)?;
-                let after = sql.change_watermark().ok().flatten();
-                if let Some(after) = after
-                    && before.as_deref() == Some(after.as_str())
+                let result = session.classify(result)?;
+                if !result.completed {
+                    return Ok(PeerSync::of(
+                        false,
+                        before.as_ref(),
+                        cursor.next_after.as_ref(),
+                    ));
+                }
+                checkpoint.complete();
+                drop(checkpoint);
+                if let Some(after) = sql.change_watermark().ok().flatten()
+                    && local.pending().invalidations().is_empty()
                 {
                     self.readiness.record(
                         &scope.owner_subject,
@@ -457,24 +460,17 @@ impl DatabaseProtocolHandler {
                         after,
                     );
                 }
-                if let (Some(subscription), Some(work)) = (subscription.as_mut(), work.as_ref()) {
-                    subscription.acknowledge(work);
-                }
-                Ok(())
+                Ok(PeerSync::Complete)
             }
             DatabaseKind::Kv => {
                 let kv = self
                     .databases
                     .open_kv_selected(&scope, id)?
                     .ok_or_else(|| io::Error::other("selected KV resource missing"))?;
-                if subscription.is_none() {
-                    *subscription = kv.sync_changes().ok();
-                }
                 let before = kv.change_watermark();
-                let wake_work = subscription
-                    .as_mut()
-                    .map(ofdb_sync::ChangeSubscription::pending);
-                let checkpoint = self.sessions.checkpoint(&checkpoint_key, generation, &kv)?;
+                let checkpoint = self
+                    .sessions
+                    .kv_checkpoint(&checkpoint_key, generation, &kv)?;
                 let role = match role {
                     SyncRole::Initiator => ofdb_kv::history::SyncRole::Initiator,
                     SyncRole::Responder => ofdb_kv::history::SyncRole::Responder,
@@ -508,12 +504,7 @@ impl DatabaseProtocolHandler {
                         after,
                     );
                 }
-                if let (Some(subscription), Some(work)) =
-                    (subscription.as_mut(), wake_work.as_ref())
-                {
-                    subscription.acknowledge(work);
-                }
-                Ok(())
+                Ok(PeerSync::Complete)
             }
         }
     }

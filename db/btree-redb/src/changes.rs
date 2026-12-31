@@ -34,16 +34,17 @@ impl Mutations {
     }
 
     pub fn table(&self, table: &str, old: bool, new: bool) {
-        if old && !new {
+        let mut tables = self.tables.lock().expect("transaction table mutation lock");
+        let state = tables.entry(table.to_owned()).or_insert((old, old));
+        let existed_initially = state.0;
+        state.1 = new;
+        drop(tables);
+        if existed_initially && !new {
             self.dropped
                 .lock()
                 .expect("transaction dropped table lock")
                 .insert(table.to_owned());
         }
-        let mut tables = self.tables.lock().expect("transaction table mutation lock");
-        let state = tables.entry(table.to_owned()).or_insert((old, old));
-        state.1 = new;
-        drop(tables);
     }
 
     pub fn invalidations(&self, filter: Option<fn(&[u8]) -> bool>) -> Vec<StorageInvalidation> {

@@ -293,3 +293,42 @@ test("commit deadline reports unknown after durable completion", async ({ page }
     rows: [[{ type: "integer", value: "1" }]],
   });
 });
+
+test("an autocommit read succeeds while other commits land", async ({ page }) => {
+  // 600 rows give a multi-page read. Their insert alone can exceed the default limit on a loaded host.
+  test.slow();
+  const rows = await page.evaluate(async () => {
+    const { Database } = window.sql;
+    const db = await Database.open("read-during-commits");
+    const other = await Database.open("read-during-commits");
+    const writer = other.client();
+    const reader = db.client();
+    await writer.executeRaw("CREATE TABLE items (id INTEGER PRIMARY KEY, text TEXT)");
+    const values = Array.from({ length: 600 }, (_, id) => `(${id},'YQ==')`).join(",");
+    await writer.executeRaw(`INSERT INTO items VALUES ${values}`);
+    // Read until the commit settles, so that the commit lands inside one of the reads.
+    let settled = false;
+    const write = (async () => {
+      for (let id = 600; id < 605; id++)
+        await writer.executeRaw(`INSERT INTO items VALUES (${id},'YQ==')`);
+      settled = true;
+    })();
+    let count = 0;
+    const failures: string[] = [];
+    while (!settled) {
+      try {
+        count = (await reader.executeRaw("SELECT id FROM items"))[0].rows.length;
+      } catch (error) {
+        failures.push(String(error));
+      }
+    }
+    await write;
+    writer.close();
+    reader.close();
+    db.close();
+    other.close();
+    return { count, failures };
+  });
+  expect(rows.failures).toEqual([]);
+  expect(rows.count).toBeGreaterThanOrEqual(600);
+});

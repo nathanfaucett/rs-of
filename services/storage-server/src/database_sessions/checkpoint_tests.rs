@@ -105,7 +105,7 @@ async fn round(left: &Node, right: &Node, generation: u64, frames_left: usize) -
     let run = |node: &Node, mut link: Link, role| {
         let checkpoint = node
             .sessions
-            .checkpoint(&node.key, generation, &node.database)
+            .kv_checkpoint(&node.key, generation, &node.database)
             .expect("checkpoint");
         let database = Arc::clone(&node.database);
         async move {
@@ -214,7 +214,7 @@ async fn admission_replica_endpoint_and_discard_invalidate_a_checkpoint() {
     let mut node = Node::new();
     let get = |node: &Node, key: &Key, generation| {
         node.sessions
-            .checkpoint(key, generation, &node.database)
+            .kv_checkpoint(key, generation, &node.database)
             .expect("checkpoint")
     };
     let first = get(&node, &node.key, 0);

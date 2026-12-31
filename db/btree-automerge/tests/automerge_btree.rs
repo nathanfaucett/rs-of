@@ -11,43 +11,52 @@ fn inner_tree() -> InMemoryBTree<DocumentChangeKey, Vec<u8>> {
     InMemoryBTree::new()
 }
 
+fn actor(byte: u8) -> ActorId {
+    ActorId::from(vec![byte; 16])
+}
+
 #[test]
 fn missing_document_returns_none() {
     block_on(async {
-        let tree = AutomergeBTree::new(inner_tree());
+        let tree = AutomergeBTree::new(inner_tree(), actor(1));
 
         assert!(tree.get(&DocumentId::from([1])).await.unwrap().is_none());
     });
 }
 
 #[test]
-fn metadatas_are_included_in_snapshot_and_incremental_ranges() {
+fn summaries_sort_before_snapshot_and_incremental_and_do_not_hide_document() {
     block_on(async {
         let inner = inner_tree();
         let id = DocumentId::from([1]);
-        let mut document = AutoCommit::new();
+        let mut document = AutoCommit::new().with_actor(actor(1));
+        let summary = DocumentChangeKey::new_summary(id.clone());
         let snapshot = DocumentChangeKey::new_snapshot(id.clone(), [0; 32]);
         let incremental = DocumentChangeKey::new_incremental(id.clone(), [1; 32]);
-        let metadata = DocumentChangeKey::new_metadata(id.clone());
 
         let mut tx = inner.transaction().await.unwrap();
+        tx.insert(summary.clone(), b"summary-bytes".to_vec())
+            .await
+            .unwrap();
         tx.insert(snapshot, document.save()).await.unwrap();
         document.put(ROOT, "value", "changed").unwrap();
         tx.insert(incremental, document.save_incremental())
             .await
             .unwrap();
-        tx.insert(metadata, Vec::new()).await.unwrap();
         tx.commit().await.unwrap();
 
-        let tree = AutomergeBTree::new(inner.clone());
-        assert!(tree.get(&id).await.unwrap().is_none());
-        let stream = tree.range(id.clone()..=id.clone());
-        pin_mut!(stream);
-        assert!(stream.next().await.is_none());
+        let tree = AutomergeBTree::new(inner.clone(), actor(2));
+        let loaded = tree.get(&id).await.unwrap().unwrap();
+        let (value, _) = loaded.get(ROOT, "value").unwrap().unwrap();
+        assert_eq!(value.to_string(), "\"changed\"");
 
         let range_id = id.clone();
         let raw = inner.range(DocumentChangeKey::range_for(&range_id));
         pin_mut!(raw);
+        assert_eq!(
+            raw.next().await.unwrap().unwrap().0.r#type(),
+            DocumentType::Summary
+        );
         assert_eq!(
             raw.next().await.unwrap().unwrap().0.r#type(),
             DocumentType::Snapshot
@@ -56,16 +65,11 @@ fn metadatas_are_included_in_snapshot_and_incremental_ranges() {
             raw.next().await.unwrap().unwrap().0.r#type(),
             DocumentType::Incremental
         );
-        assert_eq!(
-            raw.next().await.unwrap().unwrap().0.r#type(),
-            DocumentType::Metadata
-        );
         assert!(raw.next().await.is_none());
 
-        let key = DocumentChangeKey::new(id, DocumentType::Metadata, [0; 32]);
         assert_eq!(
-            DocumentChangeKey::decode_ordered(&key.encode_ordered()).unwrap(),
-            key
+            DocumentChangeKey::decode_ordered(&summary.encode_ordered()).unwrap(),
+            summary
         );
     });
 }
@@ -109,11 +113,11 @@ fn change_store_range_honors_included_and_excluded_bounds() {
 fn multiple_sequential_updates_reconstruct_after_reopening() {
     block_on(async {
         let inner = inner_tree();
-        let tree = AutomergeBTree::new(inner.clone());
+        let tree = AutomergeBTree::new(inner.clone(), actor(1));
         let id = DocumentId::from([1]);
 
         let mut tx = tree.transaction().await.unwrap();
-        Box::pin(tx.insert(id.clone(), AutoCommit::new()))
+        Box::pin(tx.insert(id.clone(), AutoCommit::new().with_actor(actor(1))))
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -129,10 +133,49 @@ fn multiple_sequential_updates_reconstruct_after_reopening() {
             tx.commit().await.unwrap();
         }
 
-        let reopened = AutomergeBTree::new(inner);
+        let reopened = AutomergeBTree::new(inner, actor(2));
         let document = reopened.get(&id).await.unwrap().unwrap();
         let (value, _) = document.get(ROOT, "value").unwrap().unwrap();
         assert_eq!(value.to_string(), "\"third\"");
+    });
+}
+
+#[test]
+fn distinct_tree_actors_emit_distinct_change_actors_on_same_document_id() {
+    block_on(async {
+        let inner = inner_tree();
+        let id = DocumentId::from([42; 16]);
+        let left_actor = actor(10);
+        let right_actor = actor(20);
+
+        let left_tree = AutomergeBTree::new(inner.clone(), left_actor.clone());
+        let right_tree = AutomergeBTree::new(inner.clone(), right_actor.clone());
+
+        let mut tx = left_tree.transaction().await.unwrap();
+        Box::pin(tx.update(id.clone(), |doc| {
+            doc.put(ROOT, "left", "a").unwrap();
+            Ok(())
+        }))
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let mut tx = right_tree.transaction().await.unwrap();
+        Box::pin(tx.update(id.clone(), |doc| {
+            doc.put(ROOT, "right", "b").unwrap();
+            Ok(())
+        }))
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let mut doc = left_tree.get(&id).await.unwrap().unwrap();
+        let actors: Vec<_> = doc
+            .get_changes(&[])
+            .into_iter()
+            .map(|c| c.actor_id().clone())
+            .collect();
+        assert_eq!(actors, vec![left_actor, right_actor]);
     });
 }
 
@@ -175,7 +218,11 @@ fn concurrent_incrementals_reconstruct_both_changes() {
         .unwrap();
         tx.commit().await.unwrap();
 
-        let document = AutomergeBTree::new(inner).get(&id).await.unwrap().unwrap();
+        let document = AutomergeBTree::new(inner, actor(3))
+            .get(&id)
+            .await
+            .unwrap()
+            .unwrap();
         assert!(document.get(ROOT, "base").unwrap().is_some());
         assert!(document.get(ROOT, "left").unwrap().is_some());
         assert!(document.get(ROOT, "right").unwrap().is_some());
@@ -183,14 +230,14 @@ fn concurrent_incrementals_reconstruct_both_changes() {
 }
 
 #[test]
-fn compaction_keeps_document_readable_and_replaces_history_with_snapshot() {
+fn compaction_preserves_summary_and_does_not_self_delete_matching_heads() {
     block_on(async {
         let inner = inner_tree();
-        let tree = AutomergeBTree::new(inner.clone());
+        let tree = AutomergeBTree::new(inner.clone(), actor(1));
         let id = DocumentId::from([1]);
 
         let mut tx = tree.transaction().await.unwrap();
-        Box::pin(tx.insert(id.clone(), AutoCommit::new()))
+        Box::pin(tx.insert(id.clone(), AutoCommit::new().with_actor(actor(1))))
             .await
             .unwrap();
         tx.commit().await.unwrap();
@@ -202,8 +249,24 @@ fn compaction_keeps_document_readable_and_replaces_history_with_snapshot() {
         .await
         .unwrap();
         tx.commit().await.unwrap();
+        let mut inner_tx = inner.transaction().await.unwrap();
+        inner_tx
+            .insert(
+                DocumentChangeKey::new_summary(id.clone()),
+                b"keep-me".to_vec(),
+            )
+            .await
+            .unwrap();
+        inner_tx.commit().await.unwrap();
 
         let mut document = tree.get(&id).await.unwrap().unwrap();
+        let mut tx = inner.transaction().await.unwrap();
+        let saved = btree_automerge::run_compaction(&mut tx, &id, &mut document)
+            .await
+            .unwrap();
+        assert!(saved > 0);
+        tx.commit().await.unwrap();
+
         let mut tx = inner.transaction().await.unwrap();
         btree_automerge::run_compaction(&mut tx, &id, &mut document)
             .await
@@ -218,6 +281,61 @@ fn compaction_keeps_document_readable_and_replaces_history_with_snapshot() {
         pin_mut!(entries);
         let mut types = Vec::new();
         while let Some(entry) = entries.next().await {
+            let (key, val) = entry.unwrap();
+            if key.r#type() == DocumentType::Summary {
+                assert_eq!(val, b"keep-me");
+            }
+            types.push(key.r#type());
+        }
+        assert_eq!(types, [DocumentType::Summary, DocumentType::Snapshot]);
+    });
+}
+
+#[test]
+fn update_compacts_only_when_delta_count_exceeds_one_and_threshold_crossed() {
+    block_on(async {
+        let inner = inner_tree();
+        let tree = AutomergeBTree::with_compaction(inner.clone(), actor(1), 2, 1);
+        let id = DocumentId::from([9]);
+
+        let mut doc = AutoCommit::new().with_actor(actor(1));
+        doc.put(ROOT, "value", "initial").unwrap();
+        let mut tx = tree.transaction().await.unwrap();
+        Box::pin(tx.insert(id.clone(), doc)).await.unwrap();
+        tx.commit().await.unwrap();
+
+        let mut tx = tree.transaction().await.unwrap();
+        Box::pin(tx.update(id.clone(), |document| {
+            document.put(ROOT, "value", "second").unwrap();
+            Ok(())
+        }))
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let entries = inner.range(DocumentChangeKey::range_for(&id));
+        pin_mut!(entries);
+        let mut types = Vec::new();
+        while let Some(entry) = entries.next().await {
+            types.push(entry.unwrap().0.r#type());
+        }
+        assert_eq!(types, [DocumentType::Snapshot]);
+
+        let single_inner = inner_tree();
+        let single_tree = AutomergeBTree::with_compaction(single_inner.clone(), actor(1), 100, 1);
+        let mut tx = single_tree.transaction().await.unwrap();
+        Box::pin(tx.update(id.clone(), |document| {
+            document.put(ROOT, "value", "large-single").unwrap();
+            Ok(())
+        }))
+        .await
+        .unwrap();
+        tx.commit().await.unwrap();
+
+        let entries = single_inner.range(DocumentChangeKey::range_for(&id));
+        pin_mut!(entries);
+        let mut types = Vec::new();
+        while let Some(entry) = entries.next().await {
             types.push(entry.unwrap().0.r#type());
         }
         assert_eq!(types, [DocumentType::Snapshot]);
@@ -227,7 +345,7 @@ fn compaction_keeps_document_readable_and_replaces_history_with_snapshot() {
 #[test]
 fn bounded_document_range_respects_excluded_and_included_ids() {
     block_on(async {
-        let tree = AutomergeBTree::new(inner_tree());
+        let tree = AutomergeBTree::new(inner_tree(), actor(1));
         for id in [vec![1], vec![2], vec![3]] {
             let mut tx = tree.transaction().await.unwrap();
             Box::pin(tx.insert(id, AutoCommit::new())).await.unwrap();
@@ -266,7 +384,7 @@ fn remove_range_skips_malformed_documents_and_removes_their_changes() {
             .unwrap();
         inner_tx.commit().await.unwrap();
 
-        let tree = AutomergeBTree::new(inner.clone());
+        let tree = AutomergeBTree::new(inner.clone(), actor(1));
         let mut tx = tree.transaction().await.unwrap();
         {
             let stream = tx.remove_range(malformed_id.clone()..=valid_id.clone());

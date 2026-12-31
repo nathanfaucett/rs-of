@@ -1,6 +1,6 @@
 # @ofsdk/storage-sync-client
 
-WebSocket transport for Storage SQL v9. This package does not open a local
+WebSocket transport for Storage SQL v10. This package does not open a local
 `Database` or implement the SQL exchange. Apps with an already-open database
 can use the [Application SDK attachment](../sdk/README.md#named-sql-sync) instead.
 
@@ -41,7 +41,7 @@ Resource, namespace, and applicable Selection.
 `StoreIdentity` contains a Resource UUID (`storeId`), a `replicaId` UUID, a
 64-bit unsigned `creationEpoch` (`bigint`), and a 32-byte `schemaFingerprint`.
 `session.result` describes attach acceptance and negotiated limits, not the
-result of the SQL exchange. `send` and `receive` carry opaque SQL v9 bytes.
+result of the SQL exchange. `send` and `receive` carry opaque SQL v10 bytes.
 
 - `attach({ identity, direction, signal })` opens a `Bidirectional` or `Pull` session.
   Browser replica startup uses `attachRevisionedPull` to match the received history
@@ -63,12 +63,17 @@ version 1, flags 0, a little-endian u32 payload length, a Postcard payload, and
 its little-endian IEEE CRC32. Each binary WebSocket message is one frame. UUIDs
 use Serde's binary byte-vector format; unsigned integers use Postcard varints.
 
-First upload starts with the same Hello (0) and echo as legacy attach. It uses
+Hello (0) carries `protocol_version` 2 and the `OfdbSqlV10` protocol. Storage
+echoes it. Storage rejects any other peer with Abort (4) UnsupportedProtocol
+(reason 7). FirstUploadPublished (8) and ComparePublished carry an optional SQL
+watermark, which `waitForPublish()` returns. It is absent when another write
+also advanced the Resource.
+
+First upload starts with the same Hello and echo as attach. It uses
 FirstUpload (7) in place of AttachRequest (1), with the same fields. The
 AttachResponse (2) and OwnerMessage (3) are unchanged. Storage sends
 FirstUploadPublished (8) only after publish. DestinationHasHistory is Abort (4)
-reason 4. Legacy wire tags and persisted data formats are unchanged. An older
-server does not support first upload; failure does not trigger legacy attach.
+reason 4. A failed first upload does not trigger an ordinary attach.
 
 ## Checks
 
@@ -86,6 +91,6 @@ another checkout of the server source while the slices are integrated separately
 
 ## Compare and publish
 
-Use `attachRevisionedPull({ identity, signal })` to pull into a disposable database. After the SQL exchange, `waitForSnapshotRevision()` returns the exact remote history revision. Build and validate a private candidate before calling `attachComparePublish({ identity, publication, signal })`. `publication` contains the operation UUID, expected remote revision, and candidate revision. The SQL exchange must use the candidate, never a live database. `waitForPublish()` verifies the exact receipt after SQL completion.
+Use `attachRevisionedPull({ identity, signal })` to pull into a disposable database. After the SQL exchange, `waitForSnapshot()` returns the exact remote history revision and an optional watermark. Keep the watermark and pass it as `since` on the next pull, so that Storage compares only the rows that changed after it. Build and validate a private candidate before calling `attachComparePublish({ identity, publication, signal })`. `publication` contains the operation UUID, expected remote revision, and candidate revision. The SQL exchange must use the candidate, never a live database. `waitForPublish()` verifies the exact receipt after SQL completion.
 
 If the receipt is lost, call `checkPublication({ identity, publication, signal })` with the same tuple. A `false` result is point-in-time absence, not proof that an in-flight publish cannot commit. To stop the operation, call `resolvePublication` with the same arguments. A `true` result confirms publication; a `false` result confirms durable cancellation. Neither call sends SQL history or retries publication. New intents do not fall back to normal sync. See the [Storage wire contract](../../services/storage-service/docs/sync-architecture.md#websocket-sql-synchronization).

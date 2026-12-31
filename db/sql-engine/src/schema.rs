@@ -16,7 +16,7 @@ use uuid::Uuid;
 use value::{Row, Value, ValueType};
 
 use crate::{
-    EngineError, EngineResult, KernelTransaction, RowCodec,
+    EngineError, EngineResult, ReadTransaction, RowCodec, WriteTransaction,
     engine::SchemaObservation,
     executor::{execution_stage, is_primary_key_index, uuid_primary_key},
     index::indexes_for_table,
@@ -30,12 +30,20 @@ pub const ENGINE_PUBLISH_RECEIPTS_STORAGE: &str = "ofdb:local:publish-receipts";
 pub const ENGINE_INITIAL_RESTORE_STORAGE: &str = "ofdb:local:initial-restore";
 
 #[must_use]
-pub fn is_reserved_storage(name: &str) -> bool {
+pub fn is_local_metadata_storage(name: &str) -> bool {
     matches!(
         name,
         ENGINE_INITIAL_RESTORE_STORAGE | ENGINE_PUBLISH_RECEIPTS_STORAGE
-    ) || catalog_table_for_storage(name).is_some()
+    )
 }
+
+#[must_use]
+pub fn is_reserved_storage(name: &str) -> bool {
+    is_local_metadata_storage(name) || catalog_table_for_storage(name).is_some()
+}
+
+/// The longest table name. Sync peers retain one name per exchanged row key.
+pub const MAX_TABLE_NAME_BYTES: usize = 255;
 
 /// Validates RFC `UUIDv7` Logical Row identities.
 ///
@@ -269,7 +277,7 @@ pub fn catalog_table_for_storage(storage: &str) -> Option<CatalogTable> {
     clippy::too_many_lines,
     reason = "catalog reconciliation validates and repairs one namespace"
 )]
-pub async fn reconcile_schema_names<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn reconcile_schema_names<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
 ) -> EngineResult<()> {
@@ -448,7 +456,7 @@ pub async fn reconcile_schema_names<T: KernelTransaction, R: RowCodec<T>>(
     Ok(())
 }
 
-async fn delete_dropped_table_dependents<T: KernelTransaction, R: RowCodec<T>>(
+async fn delete_dropped_table_dependents<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
     table: &str,
@@ -499,7 +507,7 @@ async fn delete_dropped_table_dependents<T: KernelTransaction, R: RowCodec<T>>(
     Ok(())
 }
 
-async fn delete_index_dependents<T: KernelTransaction, R: RowCodec<T>>(
+async fn delete_index_dependents<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
     index_id: &Uuid,
@@ -532,20 +540,21 @@ async fn delete_index_dependents<T: KernelTransaction, R: RowCodec<T>>(
     drop_inactive_index_storage(transaction, codec, name).await
 }
 
-pub async fn drop_inactive_index_storage<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn drop_inactive_index_storage<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
     name: &str,
 ) -> EngineResult<()> {
     if active_index(transaction, codec, name).await?.is_none() {
         let storage = index_storage(name);
+        transaction.mark_derived_table(storage);
         transaction.ensure_table(storage).await?;
         transaction.drop_table(storage).await?;
     }
     Ok(())
 }
 
-async fn validate_storage_namespace<T: KernelTransaction, R: RowCodec<T>>(
+async fn validate_storage_namespace<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
 ) -> EngineResult<()> {
@@ -574,7 +583,7 @@ async fn validate_storage_namespace<T: KernelTransaction, R: RowCodec<T>>(
     Ok(())
 }
 
-pub async fn largest_schema_name_claim<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn largest_schema_name_claim<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     storage: &str,
@@ -597,7 +606,7 @@ pub async fn largest_schema_name_claim<T: KernelTransaction, R: RowCodec<T>>(
     Ok(largest)
 }
 
-pub async fn ensure<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn ensure<T: WriteTransaction, R: RowCodec>(
     transaction: &mut T,
     codec: &R,
 ) -> EngineResult<()> {
@@ -616,7 +625,7 @@ pub const fn index_storage(name: &str) -> &str {
     name
 }
 
-pub async fn lookup_table_id<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn lookup_table_id<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     name: &str,
@@ -624,7 +633,7 @@ pub async fn lookup_table_id<T: KernelTransaction, R: RowCodec<T>>(
     read_table_id(transaction, codec, name, |_, _| {}).await
 }
 
-pub async fn lookup_table_id_with_rows<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn lookup_table_id_with_rows<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     name: &str,
@@ -637,7 +646,7 @@ pub async fn lookup_table_id_with_rows<T: KernelTransaction, R: RowCodec<T>>(
     Ok((id, rows))
 }
 
-async fn read_table_id<T: KernelTransaction, R: RowCodec<T>>(
+async fn read_table_id<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     name: &str,
@@ -667,7 +676,7 @@ async fn read_table_id<T: KernelTransaction, R: RowCodec<T>>(
         .ok_or(EngineError::InvalidQuery("Table not found"))
 }
 
-pub async fn active_user_row<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn active_user_row<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     table: &str,
@@ -681,7 +690,7 @@ pub async fn active_user_row<T: KernelTransaction, R: RowCodec<T>>(
     }
 }
 
-async fn active_index<T: KernelTransaction, R: RowCodec<T>>(
+async fn active_index<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     name: &str,
@@ -716,7 +725,7 @@ async fn active_index<T: KernelTransaction, R: RowCodec<T>>(
     Ok(Some((id, value)))
 }
 
-pub async fn lookup_table_name<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn lookup_table_name<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     name: &str,
@@ -727,20 +736,20 @@ pub async fn lookup_table_name<T: KernelTransaction, R: RowCodec<T>>(
     Ok(name.to_string())
 }
 
-pub async fn columns<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn columns<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     table: &str,
 ) -> EngineResult<Vec<(String, ColumnSchema)>> {
     let table_id = lookup_table_id(transaction, codec, table).await?;
-    read_columns(transaction, codec, table, table_id, |_| {}).await
+    read_columns(transaction, codec, table, table_id, |_, _| {}).await
 }
 
 #[allow(
     clippy::too_many_lines,
     reason = "schema observation reconstructs tables and indices in one catalog pass"
 )]
-pub async fn observe_schema<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn observe_schema<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     names: &[&str],
@@ -769,7 +778,7 @@ pub async fn observe_schema<T: KernelTransaction, R: RowCodec<T>>(
         fields: states
             .iter()
             .filter(|(storage, _, _, deleted)| *storage == ENGINE_TABLE_FIELDS_STORAGE && !deleted)
-            .map(|(_, _, row, _)| row.clone())
+            .map(|(_, id, row, _)| (*id, row.clone()))
             .collect(),
     };
     let tables = names
@@ -890,7 +899,7 @@ pub async fn observe_schema<T: KernelTransaction, R: RowCodec<T>>(
 
 pub struct CatalogSnapshot {
     pub tables: Vec<(Uuid, Row)>,
-    pub fields: Vec<Row>,
+    pub fields: Vec<(Uuid, Row)>,
 }
 
 impl CatalogSnapshot {
@@ -918,7 +927,7 @@ impl CatalogSnapshot {
         let fields = self
             .fields
             .iter()
-            .map(TableFieldRow::try_from)
+            .map(|(id, row)| Ok((*id, TableFieldRow::try_from(row)?)))
             .collect::<EngineResult<Vec<_>>>()?;
         Ok(TableSchema {
             name: name.to_string(),
@@ -930,7 +939,7 @@ impl CatalogSnapshot {
     }
 }
 
-pub async fn cached_table_schema<'a, T: KernelTransaction, R: RowCodec<T>>(
+pub async fn cached_table_schema<'a, T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     name: &str,
@@ -950,37 +959,47 @@ pub async fn cached_table_schema<'a, T: KernelTransaction, R: RowCodec<T>>(
     ))
 }
 
-async fn read_columns<T: KernelTransaction, R: RowCodec<T>>(
+async fn read_columns<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     table: &str,
     table_id: Uuid,
-    mut observe: impl FnMut(&Row) + MaybeSend,
+    mut observe: impl FnMut(Uuid, &Row) + MaybeSend,
 ) -> EngineResult<Vec<(String, ColumnSchema)>> {
     let rows = codec.scan_row_states(transaction, ENGINE_TABLE_FIELDS_STORAGE);
     pin_mut!(rows);
     let mut fields = Vec::new();
     while let Some(row) = rows.next().await {
-        let (_, value, deleted) = row?;
+        let (id, value, deleted) = row?;
         if deleted {
             continue;
         }
-        observe(&value);
-        fields.push(TableFieldRow::try_from(&value)?);
+        observe(id, &value);
+        fields.push((id, TableFieldRow::try_from(&value)?));
     }
     Ok(columns_from_fields(table, table_id, fields))
 }
 
+/// Replicas that share a table can each add one column. The greatest identity selects its
+/// definition, as for tables and indices.
 fn columns_from_fields(
     table: &str,
     table_id: Uuid,
-    fields: Vec<TableFieldRow>,
+    fields: Vec<(Uuid, TableFieldRow)>,
 ) -> Vec<(String, ColumnSchema)> {
-    let mut result = Vec::new();
-    for field in fields {
-        if field.table_id != table_id || field.table != table {
-            continue;
+    let mut selected = BTreeMap::<String, (Uuid, TableFieldRow)>::new();
+    for (id, field) in fields {
+        if field.table_id == table_id
+            && field.table == table
+            && selected
+                .get(&field.name)
+                .is_none_or(|(selected_id, _)| id > *selected_id)
+        {
+            selected.insert(field.name.clone(), (id, field));
         }
+    }
+    let mut result = Vec::with_capacity(selected.len());
+    for (_, field) in selected.into_values() {
         let column = ColumnSchema {
             name: field.name.clone(),
             r#type: field.r#type,
@@ -996,7 +1015,7 @@ fn columns_from_fields(
         .collect()
 }
 
-pub async fn column_id<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn column_id<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     table: &str,
@@ -1022,7 +1041,7 @@ pub async fn column_id<T: KernelTransaction, R: RowCodec<T>>(
     selected.ok_or(EngineError::InvalidQuery("Index column not found"))
 }
 
-pub async fn table_schema<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn table_schema<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     name: &str,
@@ -1030,15 +1049,15 @@ pub async fn table_schema<T: KernelTransaction, R: RowCodec<T>>(
     table_schema_for(transaction, codec, name, name.to_string()).await
 }
 
-pub async fn table_schema_with_fields<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn table_schema_with_fields<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     name: &str,
     table_id: Uuid,
-) -> EngineResult<(TableSchema, Vec<Row>)> {
+) -> EngineResult<(TableSchema, Vec<(Uuid, Row)>)> {
     let mut fields = Vec::new();
-    let columns = read_columns(transaction, codec, name, table_id, |row| {
-        fields.push(row.clone());
+    let columns = read_columns(transaction, codec, name, table_id, |id, row| {
+        fields.push((id, row.clone()));
     })
     .await?;
     Ok((
@@ -1050,7 +1069,7 @@ pub async fn table_schema_with_fields<T: KernelTransaction, R: RowCodec<T>>(
     ))
 }
 
-pub async fn table_schema_for<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn table_schema_for<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     table: &str,
@@ -1069,7 +1088,7 @@ pub async fn table_schema_for<T: KernelTransaction, R: RowCodec<T>>(
     })
 }
 
-async fn column_reference_is_active<T: KernelTransaction, R: RowCodec<T>>(
+async fn column_reference_is_active<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     table: &str,
@@ -1086,7 +1105,7 @@ async fn column_reference_is_active<T: KernelTransaction, R: RowCodec<T>>(
     Ok(field.table == table && field.name == name)
 }
 
-pub async fn index_schema<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn index_schema<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     name: &str,
@@ -1099,7 +1118,7 @@ pub async fn index_schema<T: KernelTransaction, R: RowCodec<T>>(
     Ok(Some((id, schema)))
 }
 
-async fn index_schema_for<T: KernelTransaction, R: RowCodec<T>>(
+async fn index_schema_for<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
     name: &str,
@@ -1172,7 +1191,7 @@ async fn index_schema_for<T: KernelTransaction, R: RowCodec<T>>(
 /// # Errors
 ///
 /// Returns an error if the catalog cannot be read or decoded.
-pub async fn active_table_names<T: KernelTransaction, R: RowCodec<T>>(
+pub async fn active_table_names<T: ReadTransaction, R: RowCodec>(
     transaction: &T,
     codec: &R,
 ) -> EngineResult<Vec<String>> {

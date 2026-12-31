@@ -28,7 +28,7 @@ export async function pullSecretEnvelopes(storageApiUrl: string, storeId: string
         signal,
         Uint8Array.of(1)
       );
-      await session.waitForSnapshotRevision();
+      await session.waitForSnapshot();
       const sql = database.client();
       try {
         return await sql.execute("SELECT id, ciphertext FROM secrets", ({ id, ciphertext }) => {

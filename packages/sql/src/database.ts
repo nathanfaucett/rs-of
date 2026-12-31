@@ -171,6 +171,18 @@ export class Database {
    * Unsubscribe explicitly or close the database to stop watching.
    */
   onCommit(listener: () => void): () => void {
+    return this.watchCommits(listener, false);
+  }
+
+  /**
+   * Like {@link onCommit}, but only for writes made by a client of this store. Rows applied
+   * from a replica do not notify, so a sync loop does not send them back.
+   */
+  onLocalCommit(listener: () => void): () => void {
+    return this.watchCommits(listener, true);
+  }
+
+  private watchCommits(listener: () => void, localOnly: boolean): () => void {
     let active = true;
     let dirty = false;
     let pending: Promise<void> | undefined;
@@ -178,7 +190,7 @@ export class Database {
     const readChanges = async () => {
       while (dirty && active) {
         dirty = false;
-        const current = await this.handle.run((wasm) => wasm.commit_revision());
+        const current = await this.handle.run((wasm) => wasm.commit_revision(localOnly));
         const changed = revision !== undefined && revision !== current;
         revision = current;
         if (active && changed) listener();
@@ -233,17 +245,19 @@ export class Database {
     options: DirectReplicaOptions
   ): Promise<void> {
     return directReplica(this, connection, options, {
-      serve: (transport) =>
+      serve: (transport, peer, agreed) =>
         this.withSyncTransport(transport, (wasm, frames, active) =>
-          wasm.serve_replica_snapshot(frames, active)
+          wasm.serve_replica_snapshot(frames, peer, agreed, active)
         ),
-      receive: (transport, tuple) =>
+      receive: (transport, peer, tuple) =>
         this.withSyncTransport(transport, (wasm, frames, active) =>
           wasm.receive_replica(
             frames,
+            peer,
             tuple,
+            historyPolicy(options.records),
             active,
-            Database.validateHistoryStage((stage) => options.validate(stage))
+            Database.withStage((stage) => options.validate(stage))
           )
         ),
       resolve: (tuple, active) =>
@@ -259,12 +273,21 @@ export class Database {
       login,
       established,
       records,
+      migrate = async () => {},
       validate,
+      directPeer = false,
     }: {
       scope: string;
       login: string;
       established: string | undefined;
+      /** The peer is not Storage, so received rows count as local commits to upload. */
+      directPeer?: boolean;
       records: readonly HistoryRecord[];
+      /**
+       * Upgrades a private copy of the peer's history when its schema differs. Run the
+       * application's migrations on it. The exchange publishes the result to the peer.
+       */
+      migrate?(remote: Database): Promise<unknown>;
       validate(stage: Database): Promise<unknown>;
     }
   ): Promise<string | undefined> {
@@ -275,13 +298,15 @@ export class Database {
         login,
         established,
         historyPolicy(records),
-        Database.validateHistoryStage(validate)
+        directPeer,
+        Database.withStage(migrate),
+        Database.withStage(validate)
       )
     );
   }
 
   /**
-   * Exchange SQL history v9 over caller-supplied byte frames.
+   * Exchange SQL history v10 over caller-supplied byte frames.
    * Transports must bound reads and queued frames before buffering.
    * The required synchronous `canApply` must return true before each local batch
    * and its commit. A commit already issued to IndexedDB can finish.
@@ -365,11 +390,11 @@ export class Database {
     );
   }
 
-  private static validateHistoryStage(validate: (stage: Database) => Promise<unknown>) {
+  private static withStage(callback: (stage: Database) => Promise<unknown>) {
     return async (handle: WasmSqlDatabase) => {
       const stage = new Database(handle);
       try {
-        await validate(stage);
+        await callback(stage);
       } finally {
         stage.close();
       }

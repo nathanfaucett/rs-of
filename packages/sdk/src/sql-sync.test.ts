@@ -43,8 +43,8 @@ it("uses a write token for first upload after a read-only pull", async () => {
     () => true
   );
 
-  await peer.open("logger-resource", "pull", undefined);
-  await peer.open("logger-resource", "upload", undefined);
+  await peer.open("logger-resource", "pull", undefined, undefined);
+  await peer.open("logger-resource", "upload", undefined, undefined);
 
   expect(tokens.pull).toHaveBeenCalledWith("read");
   expect(tokens.upload).toHaveBeenCalledWith("read write");
@@ -62,7 +62,7 @@ it.each(["transport", "auth", "protocol", "conflict"] as const)(
     const retryable = code === "transport" || code === "conflict";
     const run = vi.fn().mockRejectedValue(failure);
     const watch = watchSqlSync(
-      { syncReplica: run, onCommit: () => () => {} } as unknown as Database,
+      { syncReplica: run, onLocalCommit: () => () => {} } as unknown as Database,
       { active: () => !controller.signal.aborted } as SqlReplicaPeer,
       {
         freshness: new StorageFreshness(),
@@ -108,7 +108,7 @@ it.each(["online", "visibilitychange"])(
     let offline = false;
     const resource = "resource";
     const run = vi.fn(async (peer: SqlReplicaPeer) => {
-      await peer.open(resource, "pull", undefined);
+      await peer.open(resource, "pull", undefined, undefined);
       if (offline) throw new SyncError("transport", "SQL round failed");
       unsent = false;
       return resource;
@@ -116,7 +116,7 @@ it.each(["online", "visibilitychange"])(
     const watch = watchSqlSync(
       {
         syncReplica: run,
-        onCommit(callback: () => void) {
+        onLocalCommit(callback: () => void) {
           commit = callback;
           return () => {};
         },
@@ -159,3 +159,49 @@ it.each(["online", "visibilitychange"])(
     }
   }
 );
+
+it("records its own publication watermark instead of syncing it back", async () => {
+  vi.useFakeTimers();
+  const windowEvents = new EventTarget();
+  vi.stubGlobal("addEventListener", windowEvents.addEventListener.bind(windowEvents));
+  vi.stubGlobal("removeEventListener", windowEvents.removeEventListener.bind(windowEvents));
+  const resource = "resource";
+  let remote = "epoch:1";
+  const run = vi.fn(async (peer: SqlReplicaPeer) => {
+    const session = await peer.open(resource, "publish", undefined, undefined);
+    await session.receipt();
+    return resource;
+  });
+  const watch = watchSqlSync(
+    { syncReplica: run, onLocalCommit: () => () => {} } as unknown as Database,
+    {
+      active: () => true,
+      open: async () => ({
+        receipt: async () => {
+          remote = "epoch:2";
+          return remote;
+        },
+      }),
+    } as unknown as SqlReplicaPeer,
+    {
+      freshness: new StorageFreshness(),
+      storage: { checkSqlChanges: async () => ({ [resource]: remote }) },
+      scope: "scope",
+      login: "login",
+      records: [],
+      validate: async () => {},
+      signal: new AbortController().signal,
+      onStatus: () => {},
+    }
+  );
+  try {
+    await vi.advanceTimersByTimeAsync(0);
+    windowEvents.dispatchEvent(new Event("online"));
+    await vi.advanceTimersByTimeAsync(120_000);
+    expect(run).toHaveBeenCalledTimes(1);
+  } finally {
+    await watch.close();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});

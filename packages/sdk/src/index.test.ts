@@ -1428,6 +1428,11 @@ it.each(["explicit ID", "creation key", "token failure"] as const)(
       }
       send(frame: Uint8Array) {
         sent(frame);
+        if (sent.mock.calls.length === 1) {
+          // Storage echoes the Hello before it accepts a revisioned pull.
+          const data = Uint8Array.from(frame).buffer;
+          queueMicrotask(() => this.dispatchEvent(new MessageEvent("message", { data })));
+        }
         if (sent.mock.calls.length === 2) {
           // Storage sync protocol v1: Abort(Unauthorized).
           const data = Uint8Array.from(Buffer.from("0100020000000400fbd7b525", "hex")).buffer;
@@ -1465,12 +1470,12 @@ it.each(["explicit ID", "creation key", "token failure"] as const)(
       expect(id).toBe(mode === "creation key" ? undefined : resourceId);
       const destination = await peer.locate(true);
       if (!destination) throw new Error("Expected a SQL sync destination");
-      await peer.open(destination, "sync", undefined);
+      await peer.open(destination, "pull", undefined, undefined);
       throw new Error("Expected Storage to deny access");
     };
     const database = {
       storageName: "vault",
-      onCommit: () => () => {},
+      onLocalCommit: () => () => {},
       syncReplica,
     } as unknown as Database;
     const attachment = sdk.attachSqlDatabase({
@@ -1514,7 +1519,7 @@ it.each([new Error("startup failed"), { reason: "startup failed" }])(
     await sdk.handleSigninCallback(await callback(sdk));
     const database = {
       storageName: "vault",
-      onCommit() {
+      onLocalCommit() {
         throw cause;
       },
     } as unknown as Database;
@@ -1545,7 +1550,7 @@ it("reports the actual SQL exchange error and suppresses late status after login
     );
   const database = {
     storageName: "vault",
-    onCommit(callback: () => void) {
+    onLocalCommit(callback: () => void) {
       wake = callback;
       return unsubscribe;
     },
@@ -1706,7 +1711,7 @@ it("uses explicit creationKey for SQL sync while reporting local databaseName", 
   expect(sdk.storageBaseUrl).toBe("https://files.test/storage");
   const database = {
     storageName: "logger-local-account",
-    onCommit: () => () => {},
+    onLocalCommit: () => () => {},
     syncReplica: async (peer: Parameters<Database["syncReplica"]>[0]) => {
       expect(await peer.locate(false)).toBeUndefined();
       expect(await peer.locate(true)).toBe(resourceId);
@@ -1753,6 +1758,33 @@ it("uses explicit creationKey for SQL sync while reporting local databaseName", 
     ).toThrow();
   } finally {
     await attachment.detach();
+    sdk.dispose();
+  }
+});
+
+it("binds a remembered SQL destination to the requested Resource", async () => {
+  const sdk = new ApplicationSdk(options());
+  await sdk.handleSigninCallback(await callback(sdk));
+  const scopes: string[] = [];
+  const database = {
+    storageName: "vault",
+    onLocalCommit: () => () => {},
+    syncReplica: async (_peer: unknown, { scope }: { scope: string }) => {
+      scopes.push(scope);
+      return undefined;
+    },
+  } as unknown as Database;
+  try {
+    for (const resourceId of [
+      "11111111-1111-4111-8111-111111111111",
+      "22222222-2222-4222-8222-222222222222",
+    ]) {
+      const attachment = sdk.attachSqlDatabase({ database, resourceId });
+      await vi.waitFor(() => expect(scopes.at(-1)).toContain(resourceId));
+      await attachment.detach();
+    }
+    expect(new Set(scopes).size).toBe(2);
+  } finally {
     sdk.dispose();
   }
 });

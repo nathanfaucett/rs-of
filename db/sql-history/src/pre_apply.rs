@@ -1,6 +1,6 @@
 use alloc::string::String;
 
-use engine::{EngineError, KernelTransaction};
+use engine::{EngineError, WriteTransaction};
 use thiserror::Error;
 
 pub type CheckFuture<'a> = platform::BoxFuture<'a, Result<(), String>>;
@@ -39,12 +39,13 @@ impl<E> From<ApplyError> for crate::SyncError<E> {
 
 // IndexedDB loads a snapshot after the pre-apply check. Recheck before issuing its write.
 // Native checks stay outside writer transactions: they may need the same database.
-pub async fn commit_apply<T: KernelTransaction>(
-    transaction: T,
+pub async fn commit_apply<T: WriteTransaction>(
+    mut transaction: T,
     _check: &mut Check<'_>,
 ) -> Result<(), ApplyError> {
     #[cfg(all(target_arch = "wasm32", target_os = "unknown"))]
     check_apply(_check).await?;
+    transaction.set_commit_origin(engine::CommitOrigin::RemoteSync);
     transaction.commit().await?;
     Ok(())
 }

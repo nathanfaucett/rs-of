@@ -80,8 +80,8 @@ it("invalidates and notifies once for a committed write owned by the session wat
 
     await handle.encryptAndStore(secureNote("One committed item"));
 
-    await expect.poll(() => invalidate.mock.calls.length).toBe(1);
-    expect(refreshed).toHaveBeenCalledOnce();
+    await vi.waitFor(() => expect(refreshed).toHaveBeenCalledOnce());
+    expect(invalidate).toHaveBeenCalledOnce();
   } finally {
     session.dispose();
   }

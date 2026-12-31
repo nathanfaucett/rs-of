@@ -75,6 +75,8 @@ export type AttachSqlDatabaseOptions = {
   /** Storage creation key and label; defaults to `database.storageName`. */
   creationKey?: string;
   records?: readonly HistoryRecord[];
+  /** Runs the application's migrations on a private copy of older remote history. */
+  migrate?: (remote: Database) => Promise<unknown>;
   validate?: (stage: Database) => Promise<unknown>;
 };
 
@@ -354,6 +356,7 @@ export class ApplicationSdk {
     resourceId,
     creationKey,
     records = [],
+    migrate,
     validate = async () => {},
   }: AttachSqlDatabaseOptions): {
     detach(): Promise<void>;
@@ -426,9 +429,17 @@ export class ApplicationSdk {
           resourceId
         );
         return watchSqlSync(database, peer, {
-          scope: JSON.stringify([identity.issuer, storage, identity.application, identity.subject]),
+          // The replica remembers its destination by scope, so the scope names the Resource.
+          scope: JSON.stringify([
+            identity.issuer,
+            storage,
+            identity.application,
+            identity.subject,
+            resourceId ?? creationKey ?? databaseName,
+          ]),
           login: JSON.stringify([identity.clientId, loginState]),
           records,
+          ...(migrate && { migrate }),
           validate,
           signal,
           onStatus: report,

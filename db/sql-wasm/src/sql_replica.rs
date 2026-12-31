@@ -1,7 +1,7 @@
 use js_sys::{Function, Object, Promise, Reflect, Uint8Array};
 use ofdb_sql::history::{HistoryRevision, MAX_MESSAGE_BYTES, SyncError, SyncTransport};
 use ofdb_sql::{
-    HistoryReplicaChannel, HistoryReplicaPeer, PublicationFence, ReplicaError, ReplicaIntent,
+    HistoryReplicaChannel, HistoryReplicaPeer, ReplicaError, ReplicaIntent, ReplicaReceipt,
 };
 use wasm_bindgen::prelude::*;
 use wasm_bindgen_futures::JsFuture;
@@ -12,18 +12,22 @@ use crate::sync::JsSqlHistoryTransportError;
 #[wasm_bindgen(typescript_custom_section)]
 const PEER_TYPES: &str = r#"
 export type SqlPublication = { operation: string; expected: Uint8Array; candidate: Uint8Array };
-export type SqlReplicaIntent = "sync" | "pull" | "upload" | "publish";
+export type SqlReplicaIntent = "pull" | "upload" | "publish";
+/** What the peer last shared: the cursor it issued and the revision both replicas held. */
+export type SqlCheckpoint = { since: string | undefined; agreed: Uint8Array | undefined };
+export type SqlPullReceipt = { revision: Uint8Array; cursor: string | undefined };
 export interface SqlReplicaSession {
   send(frame: Uint8Array): void;
   receive(): Promise<Uint8Array>;
   close(): void;
   failure(): unknown;
-  receipt(): Promise<Uint8Array | void>;
+  /** A pull resolves its snapshot; a publication resolves Storage's watermark. */
+  receipt(): Promise<SqlPullReceipt | string | void>;
 }
 export interface SqlReplicaPeer {
   active(): boolean;
   locate(create: boolean): Promise<string | undefined>;
-  open(id: string, intent: SqlReplicaIntent, publication: SqlPublication | undefined): Promise<SqlReplicaSession>;
+  open(id: string, intent: SqlReplicaIntent, publication: SqlPublication | undefined, checkpoint: SqlCheckpoint | undefined): Promise<SqlReplicaSession>;
   resolve(id: string, publication: SqlPublication): Promise<boolean>;
 }
 "#;
@@ -43,6 +47,7 @@ extern "C" {
         id: &str,
         intent: &str,
         publication: &JsValue,
+        checkpoint: &JsValue,
     ) -> Result<Promise, JsValue>;
     #[wasm_bindgen(method, structural, catch)]
     fn resolve(this: &ReplicaPeer, id: &str, publication: &JsValue) -> Result<Promise, JsValue>;
@@ -62,7 +67,6 @@ extern "C" {
 
 struct Channel {
     session: Session,
-    send_fence: Option<PublicationFence>,
     failure: Option<JsValue>,
     pull: bool,
 }
@@ -85,19 +89,7 @@ impl SyncTransport for Channel {
 
     async fn send(&mut self, frame: Vec<u8>) -> Result<(), Self::Error> {
         let data = Uint8Array::from(frame.as_slice());
-        let result = if let Some(fence) = &self.send_fence {
-            let session: Session = JsValue::clone(self.session.as_ref()).unchecked_into();
-            fence
-                .send(move || session.send(data))
-                .await
-                .map_err(|error| JsSqlHistoryTransportError::new(error.to_string()))?
-                .unwrap_or_else(|| {
-                    Err(JsError::new("Local history changed before publication").into())
-                })
-        } else {
-            self.session.send(data)
-        };
-        let sent = result.map_err(|cause| self.transport_error(cause))?;
+        let sent = self.session.send(data).map_err(|cause| self.transport_error(cause))?;
         if sent.is_instance_of::<Promise>() {
             JsFuture::from(Promise::from(sent))
                 .await
@@ -150,42 +142,61 @@ fn publication_value(
     Ok(value.into())
 }
 
-struct PeerAdapter<'a>(&'a ReplicaPeer);
+fn checkpoint_value(
+    since: Option<String>,
+    agreed: Option<HistoryRevision>,
+) -> Result<JsValue, JsValue> {
+    let value = Object::new();
+    Reflect::set(&value, &"since".into(), &since.map_or(JsValue::UNDEFINED, JsValue::from))?;
+    Reflect::set(
+        &value,
+        &"agreed".into(),
+        &agreed.map_or(JsValue::UNDEFINED, |agreed| {
+            Uint8Array::from(&agreed[..]).into()
+        }),
+    )?;
+    Ok(value.into())
+}
+
+struct PeerAdapter<'a> {
+    peer: &'a ReplicaPeer,
+    migrate: &'a Function,
+}
 
 impl HistoryReplicaPeer for PeerAdapter<'_> {
     type Error = JsValue;
     type Channel = Channel;
 
     fn active(&self) -> bool {
-        self.0.active()
+        self.peer.active()
     }
 
     async fn locate(&self, create: bool) -> Result<Option<String>, JsValue> {
-        Ok(JsFuture::from(self.0.locate(create)?).await?.as_string())
+        Ok(JsFuture::from(self.peer.locate(create)?).await?.as_string())
     }
 
     async fn open(&self, id: &str, intent: ReplicaIntent) -> Result<Channel, JsValue> {
-        let (intent, publication, fence) = match intent {
-            ReplicaIntent::Sync => ("sync", JsValue::UNDEFINED, None),
-            ReplicaIntent::Pull => ("pull", JsValue::UNDEFINED, None),
-            ReplicaIntent::Upload => ("upload", JsValue::UNDEFINED, None),
+        let mut checkpoint = JsValue::UNDEFINED;
+        let (intent, publication) = match intent {
+            ReplicaIntent::Pull { since, agreed } => {
+                checkpoint = checkpoint_value(since, agreed)?;
+                ("pull", JsValue::UNDEFINED)
+            }
+            ReplicaIntent::Upload => ("upload", JsValue::UNDEFINED),
             ReplicaIntent::Publish {
                 operation,
                 expected,
                 candidate,
-                fence,
             } => (
                 "publish",
                 publication_value(&operation, expected, candidate)?,
-                Some(fence),
             ),
         };
-        let session = JsFuture::from(self.0.open(id, intent, &publication)?)
+        let session = JsFuture::from(self.peer.open(id, intent, &publication, &checkpoint)?)
             .await?
             .unchecked_into();
         Ok(Channel {
             session,
-            send_fence: fence,
             failure: None,
             pull: intent == "pull",
         })
@@ -199,11 +210,15 @@ impl HistoryReplicaPeer for PeerAdapter<'_> {
         candidate: HistoryRevision,
     ) -> Result<(), JsValue> {
         JsFuture::from(
-            self.0
+            self.peer
                 .resolve(id, &publication_value(operation, expected, candidate)?)?,
         )
         .await?;
         Ok(())
+    }
+
+    async fn migrate(&self, remote: ofdb_sql::Database) -> Result<(), JsValue> {
+        with_stage(self.migrate, &remote).await
     }
 }
 
@@ -228,15 +243,22 @@ impl HistoryReplicaChannel for Channel {
             .unwrap_or_else(|| exchange_error(error))
     }
 
-    async fn receipt(&self) -> Result<Option<HistoryRevision>, JsValue> {
+    async fn receipt(&self) -> Result<ReplicaReceipt, JsValue> {
         let receipt = JsFuture::from(self.session.receipt()?).await?;
         if !self.pull {
-            return Ok(None);
+            return Ok(ReplicaReceipt {
+                revision: None,
+                cursor: receipt.as_string(),
+            });
         }
-        Ok(receipt
+        let revision = Reflect::get(&receipt, &"revision".into())?
             .dyn_into::<Uint8Array>()
             .ok()
-            .and_then(|bytes| bytes.to_vec().try_into().ok()))
+            .and_then(|bytes| bytes.to_vec().try_into().ok());
+        Ok(ReplicaReceipt {
+            revision,
+            cursor: Reflect::get(&receipt, &"cursor".into())?.as_string(),
+        })
     }
 }
 
@@ -245,11 +267,19 @@ impl SqlDatabase {
     pub async fn serve_replica_snapshot(
         &self,
         transport: &mut crate::sync::JsSqlSyncTransport,
+        peer: String,
+        agreed: Option<Vec<u8>>,
         active: &Function,
     ) -> Result<Vec<u8>, JsValue> {
         self.database()
             .history_session()
-            .serve_replica_snapshot(transport, || check_direct(active), exchange_error)
+            .serve_replica_snapshot(
+                transport,
+                &peer,
+                agreed.and_then(|agreed| agreed.try_into().ok()),
+                || check_direct(active),
+                exchange_error,
+            )
             .await
             .map(|revision| revision.to_vec())
             .map_err(replica_error)
@@ -258,20 +288,26 @@ impl SqlDatabase {
     pub async fn receive_replica(
         &self,
         transport: &mut crate::sync::JsSqlSyncTransport,
+        peer: String,
         tuple: Option<String>,
+        policy: String,
         active: &Function,
         validate: &Function,
     ) -> Result<(), JsValue> {
+        let policy = crate::sql::HistoryPolicy::parse(&policy)?;
+        let columns = policy.columns();
         self.database()
             .history_session()
             .receive_replica(
                 transport,
+                &peer,
                 tuple
                     .map(|json| serde_json::from_str(&json))
                     .transpose()
                     .map_err(encoding_error)?,
+                &policy.records(&columns),
                 || check_direct(active),
-                |stage| async move { validate_stage(validate, &stage).await },
+                |stage| async move { with_stage(validate, &stage).await },
                 exchange_error,
             )
             .await
@@ -300,19 +336,26 @@ impl SqlDatabase {
         login: String,
         established: Option<String>,
         policy: String,
+        direct_peer: bool,
+        migrate: &Function,
         validate: &Function,
     ) -> Result<Option<String>, JsValue> {
         let policy = crate::sql::HistoryPolicy::parse(&policy)?;
         let columns = policy.columns();
-        self.database()
-            .history_session()
+        let session = self.database().history_session();
+        let session = if direct_peer {
+            session.for_direct_peer()
+        } else {
+            session
+        };
+        session
             .reconcile_replica(
-                &PeerAdapter(peer),
+                &PeerAdapter { peer, migrate },
                 scope,
                 login,
                 established,
                 &policy.records(&columns),
-                |stage| async move { validate_stage(validate, &stage).await },
+                |stage| async move { with_stage(validate, &stage).await },
             )
             .await
             .map_err(replica_error)
@@ -338,10 +381,10 @@ fn exchange_error(error: ofdb_sql::history::SyncError<JsSqlHistoryTransportError
     crate::error::js_error(&error.kind(), &error.message())
 }
 
-async fn validate_stage(validate: &Function, database: &ofdb_sql::Database) -> Result<(), JsValue> {
+async fn with_stage(callback: &Function, database: &ofdb_sql::Database) -> Result<(), JsValue> {
     let stage: JsValue = SqlDatabase::from_database(database.clone()).into();
     JsFuture::from(Promise::resolve(
-        &validate.call1(&JsValue::UNDEFINED, &stage)?,
+        &callback.call1(&JsValue::UNDEFINED, &stage)?,
     ))
     .await?;
     Ok(())

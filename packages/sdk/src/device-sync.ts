@@ -51,6 +51,8 @@ export type SyncedSqlDatabase = {
   version?: number;
   database: Database;
   records: readonly HistoryRecord[];
+  /** Runs the application's migrations on a private copy of older peer history. */
+  migrate?: (remote: Database) => Promise<unknown>;
   validate?: (stage: Database) => Promise<unknown>;
   /**
    * Exchanges one small JSON message in each direction before the history. The device is
@@ -639,7 +641,7 @@ export class DeviceSync {
 }
 
 async function exchangeSql(
-  { database, greeting, records, validate }: SyncedSqlDatabase,
+  { database, greeting, records, migrate, validate }: SyncedSqlDatabase,
   transport: PeerConnection,
   peerKey: string,
   { protocol, version, store }: { protocol: string; version: number; store: string }
@@ -660,6 +662,7 @@ async function exchangeSql(
     scope: `${protocol}/v${version}/${store}`,
     peerKey,
     records,
+    ...(migrate && { migrate }),
     validate: validate ?? (async () => {}),
   });
 }

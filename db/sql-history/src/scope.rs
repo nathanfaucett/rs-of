@@ -61,7 +61,7 @@ impl<'a> TableScope<'a> {
     ) -> EngineResult<Self>
     where
         K: Kernel,
-        R: SyncRowCodec<K::Transaction>,
+        R: SyncRowCodec,
     {
         let mut scope = Self {
             validate_value,
@@ -228,9 +228,25 @@ impl<'a> TableScope<'a> {
     ) -> EngineResult<()>
     where
         K: Kernel,
-        R: SyncRowCodec<K::Transaction>,
+        R: SyncRowCodec,
     {
         let SyncKey::Row { table, row } = &unit.key;
+        self.validate_payload(engine, table, *row, &[&unit.state], &unit.metadata)
+            .await
+    }
+
+    pub async fn validate_payload<K, R>(
+        &mut self,
+        engine: &Engine<K, R>,
+        table: &str,
+        row: Uuid,
+        payloads: &[&[u8]],
+        metadata: &[u8],
+    ) -> EngineResult<()>
+    where
+        K: Kernel,
+        R: SyncRowCodec,
+    {
         if !self.permits_address(table) {
             return Err(rejected());
         }
@@ -248,23 +264,35 @@ impl<'a> TableScope<'a> {
                 .map(|c| (c.0.clone(), c.1, c.2.clone(), c.3))
                 .collect()
         };
-        let table_name = table.clone();
-        let id = *row;
-        let payload = unit.state.clone();
-        let metadata = unit.metadata.clone();
+        let table_name = table.to_string();
+        let payloads = payloads
+            .iter()
+            .map(|payload| payload.to_vec())
+            .collect::<Vec<_>>();
+        let metadata = metadata.to_vec();
         let (value, schemas, observations) = engine
             .read_transaction(move |codec, tx| {
                 Box::pin(async move {
                     codec
-                        .inspect_history(tx, &table_name, id, &payload, &metadata, &columns)
+                        .inspect_history(
+                            tx,
+                            &table_name,
+                            row,
+                            &payloads.iter().map(Vec::as_slice).collect::<Vec<_>>(),
+                            &metadata,
+                            &columns,
+                        )
                         .await
                 })
             })
             .await?;
         if catalog_table_for_storage(table).is_some() {
-            self.admit_catalog(table, *row, &value)?;
+            self.admit_catalog(table, row, &value)?;
         } else {
-            if schemas.iter().any(|id| self.tables.get(id) != Some(table)) {
+            if schemas
+                .iter()
+                .any(|id| self.tables.get(id) != Some(&table.to_string()))
+            {
                 return Err(rejected());
             }
             for (column, value) in observations {
@@ -301,7 +329,7 @@ impl<'a> TableScope<'a> {
     pub async fn unchanged<K, R>(&self, engine: &Engine<K, R>) -> EngineResult<()>
     where
         K: Kernel,
-        R: SyncRowCodec<K::Transaction>,
+        R: SyncRowCodec,
     {
         let names = self.columns.keys().map(String::as_str).collect::<Vec<_>>();
         let index_names = self.indices.keys().map(String::as_str).collect::<Vec<_>>();

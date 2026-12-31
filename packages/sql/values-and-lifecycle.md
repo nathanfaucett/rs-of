@@ -34,6 +34,8 @@ float bit patterns; database arithmetic is not a bit-preservation operation.
 ## Ownership and commit outcomes
 
 Use `Database.onCommit` for coalesced wakeups after IndexedDB confirms a change.
+Use `Database.onLocalCommit` to observe only writes made by a client of this
+store, for example to schedule an upload.
 Subscribe before the first view read and reread current data on wakeup. The same
 store wakes across tabs and workers that share browser storage. Notices carry
 no SQL payloads. The reader checks the stored revision at subscription, on

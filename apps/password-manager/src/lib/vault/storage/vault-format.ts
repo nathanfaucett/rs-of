@@ -1,4 +1,4 @@
-import { Database, type HistoryRecord, type SqlValue } from "@ofsdk/sql";
+import type { Database, HistoryRecord, SqlValue } from "@ofsdk/sql";
 import * as v from "valibot";
 import { app } from "$lib/app";
 import { fromBase64, toBase64 } from "./crypto";
@@ -187,15 +187,9 @@ async function validateVaultRows(database: Database): Promise<void> {
 }
 
 export async function validateVaultDatabase(database: Database): Promise<void> {
-  const reference = await Database.inMemory();
-  const client = reference.client();
-  try {
-    await client.executeRaw(VAULT_SCHEMA);
-    const checked = await database.stageHistory(reference, vaultHistoryRecords);
-    checked.close();
-  } finally {
-    client.close();
-    reference.close();
+  // The sync stage enforces `vaultHistoryRecords`. This checks the schema and the rows.
+  if (!(await database.matchesSchema(VAULT_SCHEMA))) {
+    throw new Error("Invalid Password Manager database schema.");
   }
   await validateVaultRows(database);
 }

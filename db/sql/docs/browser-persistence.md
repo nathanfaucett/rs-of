@@ -42,7 +42,7 @@ test harness used 16 MiB. No default-stack guarantee is claimed.
 
 ## Browser checked synchronization
 
-Add `validated-history` to `indexeddb` to use `Database::history_session().exchange(...)` for a broad SQL history v9 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol carries metadata digests and multi-frame manifests and row inventories; native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
+Add `validated-history` to `indexeddb` to use `Database::history_session().exchange(...)` for a broad SQL history v10 exchange. The browser WASM binding calls this same canonical session with a caller-supplied byte transport and initiator role by default. The wire protocol carries metadata digests and multi-frame manifests and row inventories; native snapshots, incremental changes, UUID identities, Tombstones and catalog formats are unchanged. Natural and composite primary keys remain immutable and distinct from internal row identities; only a single UUID primary key supplies that identity.
 
 Sessions reuse bounded memory staging (`SessionConfig::max_session_bytes`, default
 64 MiB) and existing checked atomic apply. File stage types and stage-directory
@@ -57,7 +57,7 @@ atomicity, history checks and derived-index maintenance.
 and incoming replication. Issued persistence completion publishes independently
 of the caller future, including query deadline expiry or session cancellation.
 Failed, rolled-back, read-only, and net byte no-op commits remain silent. Keep one
-independent subscription per peer and use `events()` to observe committed changes.
+independent subscription per peer and use `changed()`, `pending()`, and `acknowledge()` to observe committed changes.
 
 Notifications reach handles for the same store in one WASM runtime. Supply
 remote wakeups or periodically request All for changes outside that runtime.

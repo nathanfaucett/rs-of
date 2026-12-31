@@ -119,7 +119,7 @@ enum TransactionBackend {
     ))]
     Embedded(EmbeddedTransaction),
     #[cfg(feature = "remote")]
-    Remote(Mutex<client::Transaction>),
+    Remote(Box<Mutex<client::Transaction>>),
     #[cfg(feature = "postgres")]
     Postgres(PostgresTransaction),
     #[cfg(feature = "libsql")]
@@ -518,7 +518,9 @@ impl Transaction {
                 #[cfg(feature = "libsql")]
                 TransactionBackend::Libsql(transaction) => transaction.commit().await,
                 #[cfg(feature = "remote")]
-                TransactionBackend::Remote(transaction) => transaction.into_inner().commit().await,
+                TransactionBackend::Remote(transaction) => {
+                    (*transaction).into_inner().commit().await
+                }
             }
         })
         .await
@@ -552,7 +554,7 @@ impl Transaction {
                 TransactionBackend::Libsql(transaction) => transaction.rollback().await,
                 #[cfg(feature = "remote")]
                 TransactionBackend::Remote(transaction) => {
-                    transaction.into_inner().rollback().await
+                    (*transaction).into_inner().rollback().await
                 }
             }
         })
@@ -818,7 +820,7 @@ impl Client {
                 Backend::Libsql(client) => TransactionBackend::Libsql(client.transaction().await?),
                 #[cfg(feature = "remote")]
                 Backend::Remote(client) => {
-                    TransactionBackend::Remote(Mutex::new(client.transaction().await?))
+                    TransactionBackend::Remote(Box::new(Mutex::new(client.transaction().await?)))
                 }
             };
             Ok(Transaction {

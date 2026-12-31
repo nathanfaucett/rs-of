@@ -1,5 +1,6 @@
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
+use crate::database_protocol::PeerSync;
 use crate::local_replication_authorizer::{Access, ReplicaResource};
 use iroh::EndpointId;
 use iroh::protocol::Router as ProtocolRouter;
@@ -666,14 +667,27 @@ impl ReplicationHost {
         let mut subscription = database
             .as_ref()
             .filter(|_| !deleted)
-            .and_then(|descriptor| self.database.sync_changes(descriptor).ok().flatten());
+            .and_then(|descriptor| self.database.wake_changes(descriptor).ok().flatten());
         retry = Duration::from_millis(250);
         let mut file_changes = None;
         loop {
             let result = if let Some(descriptor) = &database {
-                self.database
-                    .synchronize_peer_with_subscription(peer, descriptor.clone(), &mut subscription)
+                match self
+                    .database
+                    .synchronize_peer(peer, descriptor.clone())
                     .await
+                {
+                    Ok(PeerSync::Advanced) => {
+                        retry = Duration::from_millis(250);
+                        continue;
+                    }
+                    Ok(PeerSync::Stalled) => {
+                        tokio::time::sleep(jittered(retry)).await;
+                        retry = (retry * 2).min(Duration::from_secs(30));
+                        continue;
+                    }
+                    result => result.map(|_| ()),
+                }
             } else if resource.kind == "filesystem" {
                 self.file_system
                     .synchronize_peer(

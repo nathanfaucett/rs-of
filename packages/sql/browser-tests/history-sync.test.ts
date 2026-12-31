@@ -5,7 +5,7 @@ test.beforeEach(async ({ page }) => {
   await page.waitForFunction(() => "sql" in window);
 });
 
-test("public history v9 synchronizes both IndexedDB peers without duplicating rows", async ({
+test("public history synchronizes both IndexedDB peers without duplicating rows", async ({
   page,
 }) => {
   const result = await page.evaluate(async () => {
@@ -95,28 +95,29 @@ test("public history v9 synchronizes both IndexedDB peers without duplicating ro
       );
       const cancelledAttempts = [];
       await bClient.executeRaw("CREATE TABLE remote_only (id INTEGER PRIMARY KEY)");
-      for (const boundary of ["done", "commit"]) {
+      for (const boundary of ["state", "commit"]) {
         const cancelled = new AbortController();
         const [pull, serve] = transportPair();
         const serving = b.synchronizeHistory(serve, "responder").catch(() => {});
         let error: string | undefined;
         try {
-          let receivedDone = false;
+          let receivedState = false;
           await a.synchronizeHistory(
             {
               ...pull,
               canApply() {
                 if (cancelled.signal.aborted) return false;
                 // Admit preparation of the first batch, but forbid its commit.
-                if (boundary === "commit" && receivedDone) cancelled.abort();
+                if (boundary === "commit" && receivedState) cancelled.abort();
                 return true;
               },
               async receive() {
                 const bytes = await pull.receive();
-                // Return the already-received SQL v9 Done even though the fence closed.
-                if (bytes.length === 1 && bytes[0] === 8) {
-                  receivedDone = true;
-                  if (boundary === "done") cancelled.abort();
+                // Deliver the received row state (StateChunks or DeltaChunks) even though
+                // the fence closed.
+                if (bytes[0] === 7 || bytes[0] === 8) {
+                  receivedState = true;
+                  if (boundary === "state") cancelled.abort();
                 }
                 return bytes;
               },
@@ -356,13 +357,15 @@ for (const competing of ["vault write", "destination", "detach"]) {
   });
 }
 
-test("public history exchanges more than 1 MiB of manifest entries", async ({ page }) => {
+test("public history sends each table name once and survives an interrupted discovery", async ({
+  page,
+}) => {
   const result = await page.evaluate(async () => {
     const source = await window.sql.Database.open("large-manifest-source");
     const target = await window.sql.Database.open("large-manifest-target");
     const sourceClient = source.client();
     const targetClient = target.client();
-    const tables = Array.from({ length: 11 }, (_, index) => `items_${index}_${"x".repeat(16384)}`);
+    const tables = Array.from({ length: 11 }, (_, index) => `items_${index}_${"x".repeat(200)}`);
     try {
       for (const [index, table] of tables.entries()) {
         await sourceClient.executeRaw(`CREATE TABLE ${table} (n INTEGER PRIMARY KEY)`);
@@ -370,7 +373,7 @@ test("public history exchanges more than 1 MiB of manifest entries", async ({ pa
         await sourceClient.executeRaw(`INSERT INTO ${table} VALUES ${values}`);
       }
       await sourceClient.executeRaw(`DELETE FROM ${tables[0]} WHERE n < 2`);
-      let manifestBytes = 0;
+      let dictionaryBytes = 0;
       let largestFrame = 0;
       let interrupted = false;
       const exchange = async (interrupt: boolean) => {
@@ -385,12 +388,13 @@ test("public history exchanges more than 1 MiB of manifest entries", async ({ pa
           sendingFromSource: boolean
         ) => {
           const writer = write.getWriter();
-          let receivedManifest = false;
+          let receivedDiscovery = false;
           return {
             canApply: () => true,
             send(frame: Uint8Array) {
               if (!interrupt) {
-                if (sendingFromSource && frame[0] === 2) manifestBytes += frame.length;
+                // TableDictionary is the only frame that carries table names.
+                if (sendingFromSource && frame[0] === 2) dictionaryBytes += frame.length;
                 largestFrame = Math.max(largestFrame, frame.length);
               }
               return writer.write(frame);
@@ -398,14 +402,14 @@ test("public history exchanges more than 1 MiB of manifest entries", async ({ pa
             async receive() {
               const { value } = await reader.read();
               if (!value) throw new Error("Peer closed");
-              // Drop the second manifest frame after the receiver has accepted the first.
-              if (interrupt && !sendingFromSource && value[0] === 2) {
-                if (receivedManifest) {
+              // Drop the frame that follows the first accepted discovery frame.
+              if (interrupt && !sendingFromSource) {
+                if (receivedDiscovery) {
                   interrupted = true;
                   await abort();
-                  throw new Error("Manifest transport interrupted");
+                  throw new Error("Discovery transport interrupted");
                 }
-                receivedManifest = true;
+                receivedDiscovery = value[0] === 2;
               }
               return value;
             },
@@ -449,7 +453,7 @@ test("public history exchanges more than 1 MiB of manifest entries", async ({ pa
         interrupted,
         unchanged,
         local: local[0].rows[0][0],
-        manifestBytes,
+        dictionaryBytes,
         largestFrame,
         rowCount: values.length,
         first: values[0],
@@ -467,7 +471,9 @@ test("public history exchanges more than 1 MiB of manifest entries", async ({ pa
   expect(result.interrupted).toBe(true);
   expect(result.unchanged).toBe(true);
   expect(result.local).toEqual({ type: "integer", value: "1" });
-  expect(result.manifestBytes).toBeGreaterThan(1024 * 1024);
+  // Eleven 200-byte names once each, not once for every one of the 88 rows.
+  expect(result.dictionaryBytes).toBeGreaterThan(11 * 200);
+  expect(result.dictionaryBytes).toBeLessThan(2 * 11 * 200);
   expect(result.largestFrame).toBeLessThanOrEqual(1024 * 1024);
   expect(result.rowCount).toBe(86);
   expect(result.first).toEqual({ type: "integer", value: "2" });

@@ -12,10 +12,10 @@ use core::{future::ready, time::Duration};
 use std::{fs, io, path::Path, sync::Arc};
 
 use ofdb_sql::{
-    Database, QueryParams, Value,
+    Database, ErrorKind, MAX_TABLE_NAME_BYTES, QueryParams, Value,
     history::{
-        HistoryPublication, MAX_MESSAGE_BYTES, SessionConfig, SyncError, SyncKey, SyncResult,
-        SyncRole, SyncSelection,
+        DEFAULT_MAX_FRAME_BYTES, HistoryPublication, MAX_MESSAGE_BYTES, RangeCursor, SessionConfig,
+        SyncError, SyncKey, SyncResult, SyncRole, SyncSelection,
     },
 };
 use tokio::time::timeout;
@@ -201,7 +201,7 @@ async fn bound_sql_workloads_measure_retained_wire_stage_and_tombstone_costs() {
         tokio::join!(
             source
                 .history_session()
-                .serve_pull(&mut pull_tx, &default_cfg),
+                .serve_pull(&mut pull_tx, &default_cfg, None),
             restored.history_session().exchange(
                 &mut restore_tx,
                 &default_cfg,
@@ -215,7 +215,7 @@ async fn bound_sql_workloads_measure_retained_wire_stage_and_tombstone_costs() {
     })
     .await
     .expect("cold restore completes");
-    let (_, pulled_revision) = pull_res.expect("serve_pull succeeds");
+    let (_, pulled_revision, _) = pull_res.expect("serve_pull succeeds");
     restore_res.expect("restore exchange succeeds");
     assert_eq!(pulled_revision, source_revision);
     assert_eq!(pull_metrics.stage_peak(), 0, "serve_pull does not stage");
@@ -555,8 +555,9 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
         1
     );
 
-    // Beyond 1 MiB wire frame bound (~1,600 KiB 62-symbol ASCII deflates past 1 MiB) fails with
-    // MessageTooLarge; local use continues.
+    // Beyond 1 MiB single frame (~1,600 KiB) now syncs cleanly across multi-frame StateChunks,
+    // while every wire frame stays <= DEFAULT_MAX_FRAME_BYTES. A > 4 MiB local write is rejected
+    // upfront with ErrorKind::LimitExceeded before commit.
     let over_left_dir = tempfile::tempdir().expect("over left dir");
     let over_right_dir = tempfile::tempdir().expect("over right dir");
     let over_left = Database::open(over_left_dir.path().join("left.redb")).expect("over left");
@@ -572,8 +573,8 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
             None,
         )
         .await
-        .expect("seed over-limit row");
-    let ((over_left_res, _), (over_right_res, _)) = run_selected(
+        .expect("seed 1.6 MiB row");
+    let ((over_left_res, over_left_m), (over_right_res, _)) = run_selected(
         &over_left,
         over_left_dir.path(),
         SyncSelection::All,
@@ -583,17 +584,35 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
         &SessionConfig::default(),
     )
     .await;
+    over_left_res.expect("1.6 MiB sender succeeds via multi-frame chunks");
+    over_right_res.expect("1.6 MiB receiver succeeds via multi-frame chunks");
     assert!(
-        matches!(
-            over_left_res,
-            Err(SyncError::MessageTooLarge {
-                max: MAX_MESSAGE_BYTES,
-                ..
-            })
-        ),
-        "expected MessageTooLarge on sender, got {over_left_res:?}"
+        over_left_m.max_frame_bytes() <= DEFAULT_MAX_FRAME_BYTES as u64,
+        "wire frame exceeded DEFAULT_MAX_FRAME_BYTES: {}",
+        over_left_m.max_frame_bytes()
     );
-    assert!(over_right_res.is_err(), "receiver fails cleanly");
+    assert_eq!(
+        over_right
+            .client()
+            .execute_sql("SELECT id FROM blobs", None)
+            .await
+            .expect("query 1.6 MiB row")[0]
+            .rows
+            .len(),
+        1
+    );
+    let err = over_left
+        .client()
+        .execute_sql(
+            &format!(
+                "INSERT INTO blobs (body) VALUES ('{}')",
+                ascii_payload("too-big", 4 * 1024 * 1024 + 128)
+            ),
+            None,
+        )
+        .await
+        .expect_err("> 4 MiB local write rejected");
+    assert_eq!(err.kind, ErrorKind::LimitExceeded);
     over_left
         .client()
         .execute_sql(
@@ -601,7 +620,7 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
             None,
         )
         .await
-        .expect("over-limit sender remains locally writable");
+        .expect("sender remains locally writable");
     assert_eq!(
         over_left
             .client()
@@ -660,7 +679,7 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
             .expect("tombstone chunk");
     }
     let ok_cfg = SessionConfig {
-        max_session_bytes: 512 * 1024,
+        max_session_bytes: 240 * 1024,
         ..SessionConfig::default()
     };
     let pull_ok_dst = Database::open(pull_dst_dir.path().join("ok.redb")).expect("pull ok dst");
@@ -669,7 +688,9 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
     let default_cfg = SessionConfig::default();
     let (p_res, d_res) = timeout(Duration::from_secs(30), async {
         tokio::join!(
-            pull_src.history_session().serve_pull(&mut ptx, &ok_cfg),
+            pull_src
+                .history_session()
+                .serve_pull(&mut ptx, &ok_cfg, None),
             pull_ok_dst.history_session().exchange(
                 &mut dtx,
                 &default_cfg,
@@ -679,33 +700,47 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
         )
     })
     .await
-    .expect("pull within limit finishes");
-    p_res.expect("serve_pull succeeds at 512 KiB");
+    .expect("pull within reclaimed limit finishes");
+    p_res.expect("serve_pull succeeds at 240 KiB after tombstone pruning");
     d_res.expect("receiver succeeds");
 
     let tight_cfg = SessionConfig {
-        max_session_bytes: 240 * 1024,
+        max_session_bytes: 120 * 1024,
         ..SessionConfig::default()
     };
-    let (mut ptx, _, _, _) = MeasuredTransport::pair(pull_src_dir.path(), pull_dst_dir.path());
-    let err = pull_src
-        .history_session()
-        .serve_pull(&mut ptx, &tight_cfg)
-        .await
-        .expect_err("serve_pull fails when tombstones push exported bytes over limit");
+    let pull_tight_dst =
+        Database::open(pull_dst_dir.path().join("tight.redb")).expect("pull tight dst");
+    let (mut ptx, _, mut dtx, _) =
+        MeasuredTransport::pair(pull_src_dir.path(), pull_dst_dir.path());
+    let (err, recv_err) = timeout(Duration::from_secs(30), async {
+        tokio::join!(
+            pull_src
+                .history_session()
+                .serve_pull(&mut ptx, &tight_cfg, None),
+            pull_tight_dst.history_session().exchange(
+                &mut dtx,
+                &default_cfg,
+                SyncRole::Initiator,
+                || ready(Ok(())),
+            ),
+        )
+    })
+    .await
+    .expect("tight serve_pull finishes");
+    let err = err.expect_err("serve_pull fails when live rows push wire bytes over limit");
     assert!(
-        matches!(
-            err,
-            SyncError::Engine(ref inner)
-                if inner.to_string().contains("sync session payload size")
-                    || inner.to_string().contains("sync state payload of")
-        ),
-        "expected Engine payload size error, got {err:?}"
+        matches!(err, SyncError::SessionTooLarge { max, .. } if max == 120 * 1024),
+        "expected SessionTooLarge on serve_pull, got {err:?}"
     );
+    let _ = recv_err.expect_err("receiver stops after serve_pull abort");
 
-    // Bound exchange_selected fails with SessionTooLarge when ReceiveBudget (1x wire frame bytes
-    // plus ~2x decoded payload/metadata/identity for State/Changes) exceeds 240 KiB; existing
-    // local data remains intact and local reads/writes continue.
+    let tight_cfg = SessionConfig {
+        max_session_bytes: 120 * 1024,
+        ..SessionConfig::default()
+    };
+
+    // Bound exchange_selected fails with SessionTooLarge when cumulative wire bytes exceed
+    // 120 KiB; existing local data remains intact and local reads/writes continue.
     let rec_dst_dir = tempfile::tempdir().expect("rec dst dir");
     let rec_dst = Database::open(rec_dst_dir.path().join("dst.redb")).expect("rec dst");
     rec_dst
@@ -743,7 +778,7 @@ async fn bound_sql_enforces_frame_and_session_limits_and_preserves_local_use_and
     .await
     .expect("session-too-large exchange finishes");
     assert!(
-        matches!(dst_over, Err(SyncError::SessionTooLarge { max, .. }) if max == 240 * 1024),
+        matches!(dst_over, Err(SyncError::SessionTooLarge { max, .. }) if max == 120 * 1024),
         "expected SessionTooLarge on receiver, got {dst_over:?}"
     );
     let _ = src_over.expect_err("sender fails on receiver budget");
@@ -910,7 +945,7 @@ async fn large_manifest_converges_and_selected_rounds_send_only_pending_rows() {
     let target_path = target_dir.path().join("target.redb");
     let source = Database::open(&source_path).expect("source");
     let target = Database::open(&target_path).expect("target");
-    let table = format!("items_{}", "x".repeat(1024));
+    let table = format!("items_{}", "x".repeat(MAX_TABLE_NAME_BYTES - 6));
     let client = source.client();
     client
         .execute_sql(
@@ -934,11 +969,12 @@ async fn large_manifest_converges_and_selected_rounds_send_only_pending_rows() {
         .await
         .expect("retain tombstones");
     let manifest = source.history_manifest().await.expect("source manifest");
-    assert!(1100 * table.len() > MAX_MESSAGE_BYTES);
     let config = SessionConfig {
         max_units_per_frame: 4096,
+        max_frame_bytes: 64 * 1024,
         ..SessionConfig::default()
     };
+    assert!(1100 * table.len() > config.max_frame_bytes);
     let ((left, metrics), (right, _)) = run_selected(
         &source,
         source_dir.path(),
@@ -951,8 +987,13 @@ async fn large_manifest_converges_and_selected_rounds_send_only_pending_rows() {
     .await;
     left.expect("source exchange");
     right.expect("target exchange");
-    assert!(metrics.manifest_wire_bytes() > MAX_MESSAGE_BYTES as u64);
-    assert!(metrics.max_frame_bytes() <= MAX_MESSAGE_BYTES as u64);
+    assert!(
+        metrics.manifest_wire_bytes() < (1100 * table.len() / 8) as u64,
+        "interned discovery bytes {} should be far below raw manifest {}",
+        metrics.manifest_wire_bytes(),
+        1100 * table.len()
+    );
+    assert!(metrics.max_frame_bytes() <= config.max_frame_bytes as u64);
     drop(target);
     let target = Database::open_existing(&target_path).expect("reopen target");
     assert_eq!(
@@ -1019,4 +1060,57 @@ async fn large_manifest_converges_and_selected_rounds_send_only_pending_rows() {
         target.history_manifest().await.expect("target manifest"),
         source.history_manifest().await.expect("source manifest")
     );
+}
+
+#[tokio::test]
+async fn resumable_cold_restore_converges_across_bounded_sessions() {
+    let src_dir = tempfile::tempdir().expect("src dir");
+    let dst_dir = tempfile::tempdir().expect("dst dir");
+    let src = Database::open(src_dir.path().join("src.redb")).expect("src");
+    let dst = Database::open(dst_dir.path().join("dst.redb")).expect("dst");
+    let _ = seed_entries(&src, 48, 48, 8).await;
+    let expected_rev = src.history_revision().await.expect("src rev");
+
+    let cfg = SessionConfig {
+        max_page_rows: 12,
+        max_session_bytes: 48 * 1024,
+        max_working_set_bytes: 64 * 1024,
+        max_frame_bytes: 4096,
+        ..SessionConfig::default()
+    };
+    let mut dst_cursor = RangeCursor::new("res", "src", "all");
+    let mut rounds = 0usize;
+    loop {
+        rounds += 1;
+        assert!(rounds <= 20, "resumable restore did not converge in time");
+        let (mut stx, sm, mut dtx, dm) = MeasuredTransport::pair(src_dir.path(), dst_dir.path());
+        let (sres, dres) = timeout(Duration::from_secs(30), async {
+            tokio::join!(
+                src.history_session().serve_pull(&mut stx, &cfg, None),
+                dst.history_session().exchange_resumable(
+                    &mut dtx,
+                    &cfg,
+                    SyncRole::Initiator,
+                    SyncSelection::All,
+                    &mut dst_cursor,
+                    || ready(Ok(())),
+                ),
+            )
+        })
+        .await
+        .expect("resumable round finishes");
+        let (sres, rev, _) = sres.expect("serve_pull");
+        let dres = dres.expect("exchange_resumable");
+        assert_eq!(rev, expected_rev);
+        assert!(sm.max_frame_bytes() <= 4096 && dm.max_frame_bytes() <= 4096);
+        if sres.completed && dres.completed {
+            break;
+        }
+    }
+    assert!(
+        rounds >= 2,
+        "expected multiple resumed sessions, got {rounds}"
+    );
+    assert_eq!(dst.history_revision().await.expect("dst rev"), expected_rev);
+    assert_eq!(count_visible_rows(&dst).await, 40);
 }

@@ -28,5 +28,8 @@ futures = { version = "0.3", default-features = false, features = [
     "async-await",
 ] }
 
+[dev-dependencies]
+futures = { version = "0.3", default-features = false, features = ["executor"] }
+
 [lints]
 workspace = true

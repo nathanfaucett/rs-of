@@ -1,6 +1,6 @@
 use alloc::{collections::BTreeSet, string::String, vec::Vec};
 
-use engine::{EngineError, EngineResult, KernelTransaction};
+use engine::{EngineError, EngineResult, ReadTransaction};
 use value::Row;
 
 use crate::{SyncKey, SyncRowCodec};
@@ -40,8 +40,8 @@ pub async fn read_candidate_view<T, R>(
     tables: Option<Vec<(String, Vec<String>)>>,
 ) -> EngineResult<Option<SyncCandidateView>>
 where
-    T: KernelTransaction,
-    R: SyncRowCodec<T>,
+    T: ReadTransaction,
+    R: SyncRowCodec,
 {
     let Some(tables) = tables else {
         return Ok(None);
@@ -60,6 +60,12 @@ where
     }
     let mut evidence = Vec::new();
     for (name, columns) in tables {
+        if !candidates
+            .iter()
+            .any(|SyncKey::Row { table, .. }| table == &name)
+        {
+            continue;
+        }
         let mut observed = codec.observe_table_state(transaction, &name).await?;
         let actual = observed.columns;
         let expected_names = columns.iter().collect::<BTreeSet<_>>();

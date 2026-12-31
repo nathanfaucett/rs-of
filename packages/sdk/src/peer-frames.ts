@@ -4,7 +4,9 @@ import type { SyncRole, SyncTransport } from "@ofsdk/file-system";
 const CHUNK = 16_384 - 4;
 const MAX_FRAME = 1_048_576;
 const MAX_QUEUE = 2 * MAX_FRAME;
-const SEND_LOW = MAX_FRAME / 2;
+const MAX_FRAMES = 128;
+/** A message with this length tells the sender that the reader took one frame. */
+const READ = 0xffffffff;
 export interface PeerConnection extends SyncTransport {
   readonly role: SyncRole;
   readonly closed: AbortSignal;
@@ -23,34 +25,16 @@ export function frameConnection(
     partial: Uint8Array | undefined;
   let waiting: ((frame: Uint8Array) => void) | undefined,
     rejectRead: ((error: Error) => void) | undefined;
-  let sending = false;
+  const unread: number[] = [];
+  let unreadBytes = 0,
+    wake: (() => void) | undefined,
+    sending = Promise.resolve();
   let failure: Error | undefined;
   const fail = () => failure ?? new Error("Peer transport closed");
   const rejectFrame = (kind: "protocol" | "limit-exceeded", message: string) => {
     failure = Object.assign(new Error(message), { kind });
     close();
   };
-  channel.bufferedAmountLowThreshold = SEND_LOW;
-  function waitForSendCapacity() {
-    return new Promise<void>((resolve, reject) => {
-      const cleanup = () => {
-        channel.removeEventListener("bufferedamountlow", ready);
-        closed.removeEventListener("abort", abort);
-      };
-      const ready = () => {
-        cleanup();
-        resolve();
-      };
-      const abort = () => {
-        cleanup();
-        reject(fail());
-      };
-      channel.addEventListener("bufferedamountlow", ready);
-      closed.addEventListener("abort", abort, { once: true });
-      if (closed.aborted) abort();
-      else if (channel.bufferedAmount <= SEND_LOW) ready();
-    });
-  }
   closed.addEventListener(
     "abort",
     () => {
@@ -59,19 +43,59 @@ export function frameConnection(
       rejectRead?.(fail());
       waiting = undefined;
       rejectRead = undefined;
+      wake?.();
     },
     { once: true }
   );
+  const acknowledge = () => {
+    const message = new Uint8Array(4);
+    new DataView(message.buffer).setUint32(0, READ);
+    try {
+      channel.send(message);
+    } catch {
+      close();
+    }
+  };
+  const transmit = async (frame: Uint8Array) => {
+    const length = frame.length;
+    while (!closed.aborted && (unread.length >= MAX_FRAMES || unreadBytes + length > MAX_QUEUE))
+      await new Promise<void>((resolve) => (wake = resolve));
+    if (closed.aborted) throw fail();
+    unread.push(length);
+    unreadBytes += length;
+    try {
+      let i = 0;
+      do {
+        const part = frame.subarray(i, i + CHUNK);
+        const chunk = new Uint8Array(part.length + 4);
+        new DataView(chunk.buffer).setUint32(0, length);
+        chunk.set(part, 4);
+        channel.send(chunk);
+        i += CHUNK;
+      } while (i < length);
+    } catch {
+      close();
+      throw fail();
+    }
+  };
   channel.onmessage = ({ data }) => {
     if (closed.aborted) return;
     if (!(data instanceof ArrayBuffer) || data.byteLength < 4 || data.byteLength > CHUNK + 4)
       return rejectFrame("protocol", "Invalid peer frame chunk");
     const length = new DataView(data).getUint32(0);
+    if (length === READ) {
+      const read = unread.shift();
+      if (read === undefined || data.byteLength !== 4)
+        return rejectFrame("protocol", "Unexpected peer frame acknowledgement");
+      unreadBytes -= read;
+      wake?.();
+      return;
+    }
     if (length > MAX_FRAME) return rejectFrame("limit-exceeded", "Peer frame exceeds size limit");
     if (data.byteLength - 4 !== Math.min(CHUNK, length - offset))
       return rejectFrame("protocol", "Invalid peer frame chunk length");
     if (!partial) {
-      if (queue.length >= 128 || bytes + length > MAX_QUEUE)
+      if (queue.length >= MAX_FRAMES || bytes + length > MAX_QUEUE)
         return rejectFrame("limit-exceeded", "Peer frame queue exceeds capacity");
       partial = new Uint8Array(length);
     }
@@ -88,6 +112,7 @@ export function frameConnection(
         waiting = undefined;
         rejectRead = undefined;
         done(frame);
+        acknowledge();
       } else {
         queue.push(frame);
         bytes += length;
@@ -102,34 +127,16 @@ export function frameConnection(
     },
     canApply: () => !closed.aborted,
     close,
-    async send(frame) {
-      const length = frame.byteLength;
-      if (!(frame instanceof Uint8Array) || length > MAX_FRAME) {
-        throw new Error("Invalid peer frame size");
-      }
-      if (closed.aborted || sending) {
-        close();
-        throw fail();
-      }
-      sending = true;
-      try {
-        if (channel.bufferedAmount > SEND_LOW) await waitForSendCapacity();
-        if (closed.aborted) throw fail();
-        let i = 0;
-        do {
-          const part = frame.subarray(i, i + CHUNK);
-          const chunk = new Uint8Array(part.length + 4);
-          new DataView(chunk.buffer).setUint32(0, length);
-          chunk.set(part, 4);
-          channel.send(chunk);
-          i += CHUNK;
-        } while (i < length);
-      } catch {
-        close();
-        throw fail();
-      } finally {
-        sending = false;
-      }
+    send(frame) {
+      if (!(frame instanceof Uint8Array) || frame.byteLength > MAX_FRAME)
+        return Promise.reject(new Error("Invalid peer frame size"));
+      if (closed.aborted) return Promise.reject(fail());
+      // The caller can reuse its buffer while this frame waits for the reader.
+      const copy = frame.slice();
+      // One frame at a time, so chunks of concurrent sends do not interleave.
+      const sent = sending.then(() => transmit(copy));
+      sending = sent.catch(() => {});
+      return sent;
     },
     async receive() {
       if (closed.aborted || waiting) {
@@ -139,6 +146,7 @@ export function frameConnection(
       const frame = queue.shift();
       if (frame) {
         bytes -= frame.length;
+        acknowledge();
         return frame;
       }
       return new Promise((resolve, reject) => {

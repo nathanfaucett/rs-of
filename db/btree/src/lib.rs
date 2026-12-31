@@ -8,10 +8,12 @@ mod btree;
 mod changes;
 #[cfg(all(test, feature = "changes"))]
 mod changes_tests;
+mod commit_origin;
 #[cfg(feature = "changes")]
 pub use changes::{
     ChangeEvent, ChangeSignal, ChangeSubscription, ChangeWork, StorageInvalidation, StorageKey,
 };
+pub use commit_origin::CommitOrigin;
 #[cfg(feature = "in-memory")]
 mod in_memory_btree;
 #[cfg(feature = "sharded")]

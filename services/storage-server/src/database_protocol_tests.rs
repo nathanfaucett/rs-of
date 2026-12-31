@@ -9,7 +9,7 @@ use std::{
 
 use ofdb_sql::history::SyncTransport;
 
-use super::AuthorizedTransport;
+use super::{AuthorizedTransport, PeerSync};
 use crate::local_replication_authorizer::Access;
 
 #[derive(Default)]
@@ -156,4 +156,21 @@ fn handshake_requires_one_database_kind_and_rejects_legacy_phases() {
     handshake["resource"]["kind"] = "sql".into();
     handshake["phase"] = "kv".into();
     assert!(serde_json::from_value::<super::DatabaseSyncHandshake>(handshake).is_err());
+}
+
+#[test]
+fn a_paused_pass_that_did_not_advance_is_stalled() {
+    let cases = [
+        (true, Some(1), Some(1), PeerSync::Complete),
+        (false, None, Some(1), PeerSync::Advanced),
+        (false, Some(1), Some(2), PeerSync::Advanced),
+        (false, Some(1), Some(1), PeerSync::Stalled),
+        (false, None, None, PeerSync::Stalled),
+    ];
+    for (completed, before, after, expected) in cases {
+        assert_eq!(
+            PeerSync::of(completed, before.as_ref(), after.as_ref()),
+            expected
+        );
+    }
 }
