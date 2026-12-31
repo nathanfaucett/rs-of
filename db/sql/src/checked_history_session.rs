@@ -225,7 +225,7 @@ impl HistorySession<'_> {
             }
         }
     }
-    /// Serves one SQL v10 history snapshot from a pinned read transaction. Returns its
+    /// Serves one SQL history snapshot from a pinned read transaction. Returns its
     /// revision and watermark. With the watermark of an earlier pull in `since`, only rows
     /// changed after it are compared, beside those the initiator selects.
     /// The caller must authorize admission and use a transport that checks every read and send.

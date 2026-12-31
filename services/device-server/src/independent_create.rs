@@ -69,7 +69,7 @@ impl IndependentDeviceRuntime {
 impl Record {
     fn new() -> Self {
         Self {
-            version: 2,
+            version: 1,
             client: Id::now_v7(),
             device: Id::nil(),
             user: None,
@@ -87,7 +87,7 @@ impl Record {
         if self.complete || !self.device.is_nil() {
             ids.push(self.device);
         }
-        if self.version != 2
+        if self.version != 1
             || ids.iter().any(Id::is_nil)
             || ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id))
             || self.user.is_some_and(|id| id.is_nil())

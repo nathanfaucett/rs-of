@@ -22,39 +22,6 @@ pub enum StorageInvalidation {
     Key { table: String, key: Vec<u8> },
 }
 
-/// Unified key for both KV (table="") and SQL (table="users")
-#[derive(
-    Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord, serde::Serialize, serde::Deserialize,
-)]
-pub struct StorageKey {
-    pub table: String,
-    pub key: Vec<u8>,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
-pub struct ChangeEvent {
-    pub key: StorageKey,
-    pub blob: Vec<u8>,
-    pub generation: u64,
-}
-
-impl StorageKey {
-    /// Create a `StorageKey` for KV (empty table).
-    #[must_use]
-    pub const fn kv(key: Vec<u8>) -> Self {
-        Self {
-            table: String::new(),
-            key,
-        }
-    }
-
-    /// Create a `StorageKey` for SQL (with table name).
-    #[must_use]
-    pub const fn sql(table: String, key: Vec<u8>) -> Self {
-        Self { table, key }
-    }
-}
-
 #[derive(Debug, Default)]
 struct History {
     revision: u64,
@@ -246,18 +213,6 @@ impl ChangeSignal {
                 }
             }
         });
-    }
-
-    /// Legacy convenience: invalidation-only notifications discard event payload blobs.
-    pub fn committed_with_events(&self, events: impl IntoIterator<Item = ChangeEvent>) {
-        let invalidations = events
-            .into_iter()
-            .map(|event| StorageInvalidation::Key {
-                table: event.key.table,
-                key: event.key.key,
-            })
-            .collect::<Vec<_>>();
-        self.committed_with(invalidations);
     }
 }
 

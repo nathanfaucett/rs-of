@@ -286,7 +286,7 @@ function entryInstantLabel(instant: string): string {
             <Settings class="size-4" aria-hidden="true" />
             Log Settings
           </a>
-          <Button variant="primary" size="md" class="hidden sm:inline-flex" type="button" onclick={() => openEntryDialog()}>
+          <Button variant="default" size="md" class="hidden sm:inline-flex" type="button" onclick={() => openEntryDialog()}>
             <Plus class="size-4" aria-hidden="true" />
             Add Entry
           </Button>
@@ -492,7 +492,7 @@ function entryInstantLabel(instant: string): string {
           </span>
           <h2 class="mt-4 text-lg font-semibold">No Entries Yet</h2>
           <p class="mt-2 max-w-sm text-sm leading-6 text-muted-foreground">Add your first entry to start building this log’s history.</p>
-          <Button variant="primary" size="md" class="mt-5" type="button" onclick={() => openEntryDialog()}>
+          <Button variant="default" size="md" class="mt-5" type="button" onclick={() => openEntryDialog()}>
             <Plus class="size-4" aria-hidden="true" />
             Add First Entry
           </Button>

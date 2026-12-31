@@ -9,7 +9,7 @@ import { normalizeRoomPhrase } from "./peer-room-id.js";
 
 const lifetime = 5 * 60_000;
 export const pairingQueryKey = "of-pair";
-const protocol = "of/direct-peer-pairing/v2";
+const protocol = "of/direct-peer-pairing/v1";
 const encoder = new TextEncoder();
 
 /** A public address for a one-time pairing exchange. */

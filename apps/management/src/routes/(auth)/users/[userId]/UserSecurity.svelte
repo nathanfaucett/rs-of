@@ -87,7 +87,7 @@
                 </p>
             </div>
             <Button
-                variant={mfaEnabled ? "secondary" : "primary"}
+                variant={mfaEnabled ? "secondary" : "default"}
                 size="md"
                 type="button"
                 onclick={() => update("mfa", !mfaEnabled)}
@@ -108,7 +108,7 @@
                 </p>
             </div>
             <Button
-                variant={blocked ? "primary" : "danger"}
+                variant={blocked ? "default" : "destructive"}
                 size="md"
                 type="button"
                 onclick={changeBlock}

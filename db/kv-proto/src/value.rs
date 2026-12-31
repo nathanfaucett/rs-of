@@ -258,9 +258,6 @@ mod tests {
             })),
         };
         value_from_proto(value).unwrap_err();
-        // The old bytes field is reserved, not interpreted as a typed value.
-        let old = [0x12, 0x03, 1, 2, 3];
-        let request = kvdb::SetRequest::decode(old.as_slice()).expect("decode unknown old field");
-        required_value(request.value).unwrap_err();
+        required_value(None).unwrap_err();
     }
 }

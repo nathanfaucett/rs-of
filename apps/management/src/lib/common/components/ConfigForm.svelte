@@ -232,7 +232,7 @@
         </div>
     </div>
     <Button
-        variant="primary"
+        variant="default"
         size="md"
         type="submit"
         disabled={saving || discovering}

@@ -26,10 +26,6 @@ export async function enrollDevice(
   return enrollment;
 }
 
-export async function approveDeviceEnrollment(enrollmentId: string): Promise<DeviceEnrollment> {
-  return deviceApi.approveEnrollment({ deviceId: enrollmentId });
-}
-
 export function listPendingEnrollments(): Promise<DeviceEnrollment[]> {
   return deviceApi.listPendingEnrollments();
 }

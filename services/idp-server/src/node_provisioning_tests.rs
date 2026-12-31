@@ -491,17 +491,20 @@ async fn node_preparation_unknown_inventory_never_grants_creation() {
     owner.prepare_setup_client_slots(&[]).await.expect("slots");
     let path = root.join("setup-secret-inventory.json");
     let inventory = std::fs::read(&path).expect("fresh proof");
-    let mut legacy: serde_json::Value = serde_json::from_slice(&inventory).expect("inventory");
-    legacy["version"] = serde_json::json!(1);
-    legacy.as_object_mut().expect("object").remove("node");
-    std::fs::write(&path, serde_json::to_vec(&legacy).expect("legacy fixture"))
-        .expect("inject legacy proof");
+    let mut unsupported: serde_json::Value = serde_json::from_slice(&inventory).expect("inventory");
+    unsupported["version"] = serde_json::json!(2);
+    unsupported.as_object_mut().expect("object").remove("node");
+    std::fs::write(
+        &path,
+        serde_json::to_vec(&unsupported).expect("unsupported fixture"),
+    )
+    .expect("inject unsupported proof");
     owner
         .prepare_node_signer(&binding)
-        .expect_err("legacy readiness is not never-started Node proof");
+        .expect_err("unsupported readiness is not never-started Node proof");
     owner
         .verify_prepared_node_signer(&binding)
-        .expect_err("legacy preparation is unknown");
+        .expect_err("unsupported preparation is unknown");
     std::fs::remove_file(&path).expect("lose proof");
     owner
         .prepare_node_signer(&binding)
@@ -1062,7 +1065,7 @@ async fn metadata_root_retries_reject_corrupt_capture_and_missing_actual_root() 
             "root_id",
             "entity_id",
             "paths",
-            "legacy",
+            "unsupported",
             "pending",
             "never-started",
         ] {
@@ -1077,7 +1080,7 @@ async fn metadata_root_retries_reject_corrupt_capture_and_missing_actual_root() 
                 "paths" => {
                     corrupt["paths"] = serde_json::json!(["m/999'", "m"]);
                 }
-                "legacy" => {
+                "unsupported" => {
                     corrupt["version"] = serde_json::json!(2);
                     corrupt.as_object_mut().expect("object").remove("mode");
                     corrupt.as_object_mut().expect("object").remove("root_id");

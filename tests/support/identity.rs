@@ -8,7 +8,6 @@
     reason = "integration scenarios exercise generated client APIs end to end"
 )]
 use db::Database;
-use device_service::DeviceRepo;
 use device_service::ofdb::DbDeviceRepo;
 use idp_service::{
     PasswordConfig,
@@ -24,13 +23,7 @@ use of_model::idp::contract::{
     PermissionEvaluationRequest, PermissionEvaluationResponse, PermissionSubject, PermissionTarget,
     TokenEndpointAuthMethod,
 };
-use std::{
-    any::Any,
-    collections::HashMap,
-    fs,
-    sync::Arc,
-    time::{SystemTime, UNIX_EPOCH},
-};
+use std::{any::Any, collections::HashMap, fs, sync::Arc};
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct PermissionFixture {
     pub(crate) local_signer: idp_service::oauth2::NodeSignerBinding,
@@ -280,25 +273,7 @@ pub async fn seed_idp_with_config(
         .install_initial(issuer, &public_jwk)
         .await
         .expect("publish local issuer key");
-    let pending_peer = devices
-        .create(
-            "approved-peer".to_owned(),
-            approved_peer_id.to_owned(),
-            "test-address".to_owned(),
-            vec![1],
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("system time is after Unix epoch")
-                .as_secs() as i64
-                + 60,
-        )
-        .await
-        .expect("create pending test peer");
-    devices
-        .approve(pending_peer.id, &[1])
-        .await
-        .expect("approve test peer")
-        .expect("pending test peer exists");
+    crate::support::seed_approved_device(&devices, "approved-peer", approved_peer_id).await;
     PermissionFixture {
         local_signer,
         application_id: application.id,

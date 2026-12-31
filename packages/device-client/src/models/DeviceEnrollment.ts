@@ -28,10 +28,6 @@ import {
  */
 export interface DeviceEnrollment {
     /**
-     * 
-     */
-    approvalCode?: string | null;
-    /**
      * Device record ID, not an endpoint public key.
      */
     id: string;
@@ -62,7 +58,6 @@ export function DeviceEnrollmentFromJSONTyped(json: any, ignoreDiscriminator: bo
     }
     return {
         
-        'approvalCode': json['approvalCode'] === undefined ? undefined : json['approvalCode'] === null ? null : json['approvalCode'],
         'id': json['id'],
         'state': DeviceStateFromJSON(json['state']),
     };
@@ -79,7 +74,6 @@ export function DeviceEnrollmentToJSONTyped(value?: DeviceEnrollment | null, ign
 
     return {
         
-        'approvalCode': value['approvalCode'],
         'id': value['id'],
         'state': DeviceStateToJSON(value['state']),
     };

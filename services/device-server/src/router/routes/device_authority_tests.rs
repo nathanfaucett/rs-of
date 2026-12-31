@@ -235,22 +235,36 @@ impl Fixture {
     }
 
     async fn approved_endpoint(&self, endpoint: String) -> Device {
+        if let Some(first) = self
+            .devices
+            .create_first(
+                "Installation Device".into(),
+                endpoint.clone(),
+                "address".into(),
+            )
+            .await
+            .expect("first Device")
+        {
+            return first;
+        }
+        let accepting = self
+            .devices
+            .list_approved()
+            .await
+            .expect("approved Devices")
+            .remove(0);
         let pending = self
             .devices
-            .create(
+            .create_pairing(
                 "Installation Device".into(),
                 endpoint,
                 "address".into(),
-                vec![1],
-                i64::MAX,
+                accepting.public_key,
             )
             .await
             .expect("pending Device");
-        if pending.state == DeviceState::Approved {
-            return pending;
-        }
         self.devices
-            .approve(pending.id, &[1])
+            .approve_pairing(pending.id)
             .await
             .expect("approval")
             .expect("Device")
@@ -322,12 +336,11 @@ async fn device_endpoint_enumeration_requires_exact_service_authority_and_approv
     let pending_endpoint = SecretKey::generate().public().to_string();
     let pending = fixture
         .devices
-        .create(
+        .create_pairing(
             "pending".into(),
             pending_endpoint,
             "address".into(),
-            vec![1],
-            i64::MAX,
+            device.public_key.clone(),
         )
         .await
         .expect("second Device awaits approval");
@@ -747,18 +760,17 @@ async fn device_discovery_denies_ambiguous_endpoint_bindings() {
         .expect("simulate learned duplicate binding");
     let duplicate = fixture
         .devices
-        .create(
+        .create_pairing(
             "duplicate".into(),
             device.public_key.clone(),
             "address".into(),
-            vec![1],
-            i64::MAX,
+            device.public_key.clone(),
         )
         .await
         .expect("duplicate contender");
     fixture
         .devices
-        .approve(duplicate.id, &[1])
+        .approve_pairing(duplicate.id)
         .await
         .expect("approve contender")
         .expect("Device");
@@ -906,17 +918,6 @@ async fn device_pairing_requires_enrollment_permission_and_endpoint_proof() {
             .expect("payload JSON");
     let payload = body["payload"].as_str().expect("payload");
     let proof = |signer: &SecretKey| pairing_proof(signer, payload);
-    let legacy_path = format!("/devices/enrollments/{}/approve", pending.id);
-    fixture
-        .assert_denied(
-            "POST",
-            &legacy_path,
-            "user",
-            "",
-            StatusCode::NOT_FOUND,
-            &pending,
-        )
-        .await;
     assert_eq!(
         fixture
             .call("POST", &path, "user", &proof(&SecretKey::generate()))
@@ -978,17 +979,6 @@ async fn device_approval_and_revocation_deny_inactive_users_and_unavailable_poli
         .approved_endpoint(SecretKey::generate().public().to_string())
         .await;
     let (pairing, proof) = fixture.pending_pairing(&accepting).await;
-    let enrollment = fixture
-        .devices
-        .create(
-            "legacy".into(),
-            SecretKey::generate().public().to_string(),
-            "address".into(),
-            vec![1],
-            i64::MAX,
-        )
-        .await
-        .expect("pending enrollment");
     fixture.grant(IdentityAction::DevicesRename).await;
     let attempts = [
         (
@@ -996,12 +986,6 @@ async fn device_approval_and_revocation_deny_inactive_users_and_unavailable_poli
             format!("/devices/pairings/{}/approve", pairing.id),
             proof.as_str(),
             &pairing,
-        ),
-        (
-            "POST",
-            format!("/devices/enrollments/{}/approve", enrollment.id),
-            "",
-            &enrollment,
         ),
         (
             "DELETE",

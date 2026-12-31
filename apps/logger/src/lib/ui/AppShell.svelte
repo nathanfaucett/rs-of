@@ -67,7 +67,7 @@
 {/snippet}
 
 {#snippet railActions()}
-	<button class={buttonVariants({ variant: "primary", class: "mt-1 w-full" })} type="button" onclick={() => createLogDialog.show()}>
+	<button class={buttonVariants({ variant: "default", class: "mt-1 w-full" })} type="button" onclick={() => createLogDialog.show()}>
 		<Plus class="size-4 shrink-0" aria-hidden="true" />
 		<span data-rail-text>New Log</span>
 	</button>

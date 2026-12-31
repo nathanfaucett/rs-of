@@ -59,15 +59,14 @@ async fn restriction_api_updates_installation_device_with_separate_management_gr
     let administrator = Id::now_v7();
     let devices = Arc::new(DbDeviceRepo::new(engine.client()));
     let device = devices
-        .create(
+        .create_first(
             "test".into(),
             SecretKey::generate().public().to_string(),
             "address".into(),
-            Vec::new(),
-            0,
         )
         .await
-        .expect("first approved Installation Device");
+        .expect("first approved Installation Device")
+        .expect("no Device exists");
     let owner_api = axum::Router::new()
         .route(
             "/oauth2/token",
@@ -205,15 +204,14 @@ async fn restriction_api_denies_without_installation_grant_and_preserves_device_
     let state = state(Arc::clone(&engine));
     let devices = DbDeviceRepo::new(engine.client());
     let device = devices
-        .create(
+        .create_first(
             "test".into(),
             SecretKey::generate().public().to_string(),
             "address".into(),
-            Vec::new(),
-            0,
         )
         .await
-        .expect("first approved Installation Device");
+        .expect("first approved Installation Device")
+        .expect("no Device exists");
     devices
         .set_admin_allowed(device.id, false)
         .await

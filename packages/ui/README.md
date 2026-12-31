@@ -15,7 +15,7 @@ Run `pnpm --filter @ofsdk/ui build` from the repository root. Render this in a S
   import "@ofsdk/ui/base.css";
 </script>
 
-<Button variant="primary">Continue</Button>
+<Button variant="default">Continue</Button>
 ```
 
 ## Components

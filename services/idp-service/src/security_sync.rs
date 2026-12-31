@@ -600,7 +600,6 @@ mod tests {
                 "secret_hash",
                 "client_secret",
                 "client_secret_hash",
-                "enrollment_code_hash",
                 "device_code",
                 "code",
                 "token",

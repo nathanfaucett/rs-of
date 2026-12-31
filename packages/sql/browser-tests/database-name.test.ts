@@ -52,7 +52,7 @@ test("Database.open accepts slugs and rejects unsafe names before IndexedDB", as
       }
       const openedForInvalidNames = opened.length;
       const accepted: string[] = [];
-      for (const name of ["main-db", "core", "password-manager-v2"]) {
+      for (const name of ["main-db", "core", "password-manager"]) {
         const database = await window.sql.Database.open(name);
         accepted.push(database.storageName ?? "");
         database.close();
@@ -66,7 +66,7 @@ test("Database.open accepts slugs and rejects unsafe names before IndexedDB", as
 
   expect(result).toEqual({
     acceptedInvalid: [],
-    accepted: ["main-db", "core", "password-manager-v2"],
+    accepted: ["main-db", "core", "password-manager"],
     openedForInvalidNames: 0,
   });
 });

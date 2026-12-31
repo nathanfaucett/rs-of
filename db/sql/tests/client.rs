@@ -1732,7 +1732,7 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
 #[tokio::test]
 #[allow(
     clippy::too_many_lines,
-    reason = "verifies v9 rejection, interrupted stream, ordering, duplicate, frame, and budget errors"
+    reason = "verifies version rejection, interrupted stream, ordering, duplicate, frame, and budget errors"
 )]
 async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
     use core::future::ready;
@@ -1786,7 +1786,7 @@ async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
     let before = target.history_revision().await.expect("local revision");
 
     for case in [
-        "old",
+        "version",
         "interrupted",
         "ordering",
         "duplicate",
@@ -1795,8 +1795,8 @@ async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
     ] {
         let (inject, recv) = unbounded_channel();
         let (send, _responses) = unbounded_channel();
-        if case == "old" {
-            inject.send(hello(9)).expect("old Hello");
+        if case == "version" {
+            inject.send(hello(PROTOCOL_VERSION + 1)).expect("Hello");
         } else {
             inject.send(hello(PROTOCOL_VERSION)).expect("Hello");
             inject.send(dict.clone()).expect("table dictionary");
@@ -1832,7 +1832,8 @@ async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
             .await;
         assert!(
             match case {
-                "old" => matches!(result, Err(SyncError::IncompatibleProtocol(9))),
+                "version" =>
+                    matches!(result, Err(SyncError::IncompatibleProtocol(version)) if version == PROTOCOL_VERSION + 1),
                 "interrupted" => matches!(result, Err(SyncError::Transport("peer closed"))),
                 "ordering" | "duplicate" =>
                     matches!(&result, Err(SyncError::Protocol(message)) if message.contains("manifest keys")),

@@ -86,10 +86,9 @@ pub use ofdb_sql as db_sql;
 
 pub use of_model::device::contract::DeviceState;
 pub use of_model::device::contract::{
-    ApprovedDeviceEndpoints, DeviceApprovalRequest, DeviceEndpointIdentity, DeviceEnrollment,
-    DeviceEnrollmentRequest, DeviceInfo, DevicePairingApprovalPayload,
-    DevicePairingApprovalRequest, DevicePairingRequest, DeviceSelfRevocationRequest, TrustedDevice,
-    UpdateDeviceRequest,
+    ApprovedDeviceEndpoints, DeviceEndpointIdentity, DeviceEnrollment, DeviceEnrollmentRequest,
+    DeviceInfo, DevicePairingApprovalPayload, DevicePairingApprovalRequest, DevicePairingRequest,
+    DeviceSelfRevocationRequest, TrustedDevice, UpdateDeviceRequest,
 };
 pub use of_model::device::device::Device;
 

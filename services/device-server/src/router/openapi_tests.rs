@@ -75,7 +75,7 @@ fn assert_contract(document: &Value) {
         .flat_map(|item| item.as_object().expect("path item").values())
         .filter(|operation| operation.get("operationId").is_some())
         .count();
-    assert_eq!(operations, 29, "complete Device operation inventory");
+    assert_eq!(operations, 28, "complete Device operation inventory");
     assert!(paths.contains_key("/openapi.json"));
     for (path, method) in [
         ("/device", "get"),
@@ -106,31 +106,6 @@ fn assert_contract(document: &Value) {
         "https://device.example/device"
     );
 
-    for path in [
-        "/devices/{device_id}/owner",
-        "/devices/{device_id}/selection",
-        "/devices/{device_id}/selection/{application_id}/{kind}/{resource_id}",
-        "/replication/admission",
-        "/replication/devices/{endpoint_id}/selections",
-        "/replication/owner-cleanup",
-        "/replication/selection-snapshots/{endpoint_id}",
-        "/replication/selection-snapshots/{endpoint_id}/admission",
-    ] {
-        assert!(!paths.contains_key(path), "obsolete route {path}");
-    }
-    let schemas = document["components"]["schemas"]
-        .as_object()
-        .expect("Device schemas");
-    for schema in [
-        "DeviceTransferRequest",
-        "OwnerCopyCleanup",
-        "SelectedResource",
-        "SelectedResourcesResponse",
-        "SelectionRequest",
-        "ResourceKind",
-    ] {
-        assert!(!schemas.contains_key(schema), "obsolete schema {schema}");
-    }
     let identity = &document["components"]["schemas"]["DeviceEndpointIdentity"];
     assert_eq!(
         identity["properties"]

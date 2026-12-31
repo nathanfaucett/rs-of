@@ -120,7 +120,7 @@
 <Page>
     <PageHeader title="Users" description="Page {pageNumber}">
         {#snippet actions()}
-            <Button variant="primary" size="md" type="button" onclick={openCreateModal}>
+            <Button variant="default" size="md" type="button" onclick={openCreateModal}>
                 Add user
             </Button>
         {/snippet}
@@ -224,7 +224,7 @@
             {/if}
             <div class="flex justify-end gap-2">
                 <Button variant="secondary" size="md" type="button" onclick={() => createModalRef?.close()} disabled={creating}>Cancel</Button>
-                <Button variant="primary" size="md" type="submit" disabled={creating}>
+                <Button variant="default" size="md" type="submit" disabled={creating}>
                     {creating ? "Creating..." : "Create"}
                 </Button>
             </div>

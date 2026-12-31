@@ -154,16 +154,6 @@ where
             resources: Mutex::new(BTreeMap::new()),
             residency_updates: StdMutex::new(BTreeMap::new()),
         };
-        if run(async { runtime.identity_index.scan_all().await.map_err(error) })?.is_empty() {
-            for (_, catalog) in runtime.catalogs_on_disk().map_err(error)? {
-                if !run(async { catalog.snapshot().await.map_err(error) })?.is_empty() {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "filesystem catalog is populated but the owner index is empty; legacy filesystem catalogs are unsupported",
-                    ));
-                }
-            }
-        }
         Ok(runtime)
     }
 
@@ -1333,58 +1323,6 @@ mod tests {
             .join(scope.user_sub)
             .join(scope.application_id.to_string())
             .join(format!("{}.fs", resource.as_uuid()))
-    }
-
-    #[tokio::test]
-    async fn filesystem_runtime_rejects_catalog_without_owner_index() {
-        let scope = Namespace {
-            user_sub: "owner",
-            application_id: Id::now_v7(),
-        };
-        let root = env::temp_dir().join(format!("fs-legacy-{}", scope.application_id));
-        let catalog = file_system::FileSystemCatalog::open_metadata(super::namespace_root(
-            &root.join("control"),
-            &storage_namespace_id(&scope).expect("namespace"),
-        ))
-        .expect("legacy catalog");
-        catalog
-            .create(Some("legacy".into()))
-            .await
-            .expect("legacy Resource");
-        drop(catalog);
-        let error = standalone(&root).expect_err("legacy catalog must not open");
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(error.to_string().contains("owner index"));
-        fs::remove_dir_all(root).expect("remove fixture");
-    }
-
-    #[tokio::test]
-    async fn shared_filesystem_runtime_rejects_catalog_without_owner_index() {
-        let scope = Namespace {
-            user_sub: "owner",
-            application_id: Id::now_v7(),
-        };
-        let root = env::temp_dir().join(format!("fs-shared-legacy-{}", scope.application_id));
-        let replicas = root.join("replicas");
-        fs::create_dir_all(&replicas).expect("Replica root");
-        let host = EmbeddedDatabase::open(&root.join("control"))
-            .await
-            .expect("host");
-        let runtime = ScopedFileSystemRuntime::with_shared(host.storage(), &replicas, 1_u8)
-            .expect("empty runtime");
-        runtime
-            .catalog(&storage_namespace_id(&scope).expect("namespace"))
-            .expect("legacy catalog")
-            .create(Some("legacy".into()))
-            .await
-            .expect("legacy Resource");
-        drop(runtime);
-        let error = ScopedFileSystemRuntime::with_shared(host.storage(), &replicas, 1_u8)
-            .expect_err("legacy catalog must not open");
-        assert_eq!(error.kind(), io::ErrorKind::InvalidData);
-        assert!(error.to_string().contains("owner index"));
-        drop(host);
-        fs::remove_dir_all(root).expect("remove fixture");
     }
 
     #[tokio::test]

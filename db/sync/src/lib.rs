@@ -2,4 +2,4 @@ mod subscription;
 
 pub use subscription::ChangeSubscription;
 
-pub use btree::{ChangeEvent, ChangeWork, CommitOrigin, StorageInvalidation};
+pub use btree::{ChangeWork, CommitOrigin, StorageInvalidation};

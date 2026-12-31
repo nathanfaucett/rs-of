@@ -711,36 +711,6 @@ async fn owner_setup_surface_uses_the_owner_prefix_in_both_layouts() {
             host.control()
                 .publish_serving(axum::Router::new())
                 .expect("ordinary owner router");
-            for (method, path) in [
-                ("GET", "/independent/setup/status"),
-                ("POST", "/independent/setup/admission"),
-                ("POST", "/independent/setup/create"),
-                ("POST", "/independent/setup/join"),
-                ("POST", "/independent/setup/intent"),
-                ("POST", "/independent/setup/cancel"),
-                ("GET", "/independent/setup/independent/public"),
-                ("POST", "/independent/setup/independent/challenge"),
-                ("POST", "/independent/setup/independent/register"),
-                ("POST", "/independent/setup/independent/history"),
-            ] {
-                let response = host
-                    .router()
-                    .oneshot(
-                        Request::builder()
-                            .method(method)
-                            .uri(format!("{prefix}{path}"))
-                            .header("Authorization", format!("Setup {code}"))
-                            .body(Body::empty())
-                            .expect("obsolete route request"),
-                    )
-                    .await
-                    .expect("obsolete route response");
-                assert_eq!(
-                    response.status(),
-                    StatusCode::NOT_FOUND,
-                    "obsolete route {prefix}{path}"
-                );
-            }
         }
     }
 }

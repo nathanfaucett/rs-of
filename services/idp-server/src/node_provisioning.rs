@@ -215,7 +215,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         if inventory["owner"] != json!(user) {
             return Err(invalid("initial User conflicts with secret inventory"));
         }
-        let reference = self.read_metadata_reference(&slot)?;
+        let reference = self.read_client_reference(&slot)?;
         if reference["state"] == "never-started" {
             if self.oauth2.has_user_key_history(user).await? {
                 return Err(invalid(
@@ -258,7 +258,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             .await?
             .ok_or_else(|| invalid("local setup client row is missing"))?;
         self.ready_inventory()?;
-        let reference = self.read_metadata_reference(client_id)?;
+        let reference = self.read_client_reference(client_id)?;
         if reference["state"] != "resolved" || reference["entity_id"] != json!(client) {
             return Err(invalid("Client lacks owner-captured secret inventory"));
         }
@@ -272,7 +272,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         id: Id,
         slot: &str,
     ) -> io::Result<()> {
-        let reference = self.read_metadata_reference(slot)?;
+        let reference = self.read_client_reference(slot)?;
         if reference["state"] != "resolved" || reference["entity_id"] != json!(id) {
             return Err(invalid(
                 "entity conflicts with captured metadata-root inventory",
@@ -422,7 +422,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         if self.oauth2.has_user_key_history(owner).await? {
             return Err(invalid("existing User key material is not fresh"));
         }
-        self.write_inventory(&json!({"version":3,"issuer":self.oauth2.issuer(),"key_namespace":self.key_namespace,"owner":owner,"clients":clients,"phase":"preparing","node":NodePreparation::NeverStarted}))
+        self.write_inventory(&json!({"version":1,"issuer":self.oauth2.issuer(),"key_namespace":self.key_namespace,"owner":owner,"clients":clients,"phase":"preparing","node":NodePreparation::NeverStarted}))
     }
 
     fn read_inventory(&self) -> io::Result<JsonValue> {
@@ -437,7 +437,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         unique.sort();
         unique.dedup();
         if record.as_object().map(serde_json::Map::len) != Some(7)
-            || !matches!(record["version"].as_u64(), Some(3))
+            || !matches!(record["version"].as_u64(), Some(1))
             || record["issuer"] != self.oauth2.issuer()
             || record["key_namespace"] != self.key_namespace
             || owner.is_nil()
@@ -473,11 +473,6 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
 
     fn ready_inventory(&self) -> io::Result<JsonValue> {
         let record = self.read_inventory()?;
-        if record["version"] != 3 {
-            return Err(invalid(
-                "retained private-attempt inventory requires explicit reset; no metadata mode was inferred",
-            ));
-        }
         if record["phase"] != "ready" {
             return Err(invalid(
                 "initial secret production requires a ready inventory; preparation or reset is pending",
@@ -519,7 +514,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                     &self.new_client_reference(&slot, "never-started"),
                 )?;
             }
-            let reference = self.read_metadata_reference(&slot)?;
+            let reference = self.read_client_reference(&slot)?;
             if inventory["phase"] == "preparing" && reference["state"] != "never-started" {
                 return Err(invalid("secret attempt contradicts preparation boundary"));
             }
@@ -580,7 +575,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         {
             return Err(invalid("Client outside setup inventory"));
         }
-        let mut reference = self.read_metadata_reference(external)?;
+        let mut reference = self.read_client_reference(external)?;
         match reference["state"].as_str() {
             Some("resolved") => {
                 let current = self.current_client_entity(external).await?.ok_or_else(|| {
@@ -717,7 +712,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
     }
 
     fn new_client_reference(&self, external: &str, state: &str) -> JsonValue {
-        json!({"version":3,"issuer":self.oauth2.issuer(),"key_namespace":self.key_namespace,"slot":external,"mode":"metadata-root","state":state,"entity_id":null,"root_id":null,"paths":[]})
+        json!({"version":1,"issuer":self.oauth2.issuer(),"key_namespace":self.key_namespace,"slot":external,"mode":"metadata-root","state":state,"entity_id":null,"root_id":null,"paths":[]})
     }
 
     fn read_client_reference(&self, external: &str) -> io::Result<JsonValue> {
@@ -726,7 +721,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             return Err(invalid("Client key reference is not a regular file"));
         }
         let record: JsonValue = serde_json::from_slice(&fs::read(path)?)?;
-        let shape = record["version"] == 3
+        let shape = record["version"] == 1
             && record.as_object().map(serde_json::Map::len) == Some(9)
             && record["mode"] == "metadata-root";
         if !shape
@@ -797,16 +792,6 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         Ok(())
     }
 
-    fn read_metadata_reference(&self, slot: &str) -> io::Result<JsonValue> {
-        let record = self.read_client_reference(slot)?;
-        if record["version"] != 3 || record["mode"] != "metadata-root" {
-            return Err(invalid(
-                "retained private-attempt reference requires explicit reset; no metadata mode was inferred",
-            ));
-        }
-        Ok(record)
-    }
-
     fn capture_initial_root(
         &self,
         slot: &str,
@@ -814,7 +799,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         paths: &[DerivationPath],
     ) -> io::Result<()> {
         self.ready_inventory()?;
-        let mut record = self.read_metadata_reference(slot)?;
+        let mut record = self.read_client_reference(slot)?;
         if record["state"] != "pending"
             || key.entity_id.is_nil()
             || key.id.is_nil()
@@ -1062,7 +1047,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
         self.oauth2.check_signer_reset(
             member_id,
             key_id,
-            inventory["version"] == 3 && matches!(node, NodePreparation::NeverStarted),
+            matches!(node, NodePreparation::NeverStarted),
         )?;
         let mut inventory = self.read_inventory()?;
         inventory["phase"] = json!("resetting");

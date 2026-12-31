@@ -39,7 +39,7 @@ struct Record {
 impl Record {
     fn new() -> Self {
         Self {
-            version: 2,
+            version: 1,
             user: Id::now_v7(),
             login: Id::now_v7(),
             member: Id::now_v7(),
@@ -55,7 +55,7 @@ impl Record {
     }
     fn validate(&self) -> io::Result<()> {
         let ids = [self.user, self.login, self.member, self.key, self.client];
-        if self.version != 2
+        if self.version != 1
             || ids.iter().any(Id::is_nil)
             || ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id))
             || self.registrations.iter().any(|r| r.client_secret.is_some())

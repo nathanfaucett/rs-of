@@ -110,10 +110,10 @@ fn history_state_locks_setup_and_retirement_removes_its_directory() {
         format!("Setup {code}").parse().expect("setup header"),
     );
     admission
-        .bind(&headers, "node-v2:create test")
+        .bind(&headers, "node-v1:create test")
         .expect("bind Node setup");
     admission
-        .retire_host("node-v2:create test")
+        .retire_host("node-v1:create test")
         .expect("host retirement");
     assert!(admission.is_retired().expect("retired state"));
     assert!(!root.exists());

@@ -121,7 +121,7 @@ async function deleteEntry() {
           <Pencil class="size-4" aria-hidden="true" />
           Edit
         </Button>
-        <Button variant="danger" size="md" type="button" onclick={() => { confirmingDelete = true; }}>
+        <Button variant="destructive" size="md" type="button" onclick={() => { confirmingDelete = true; }}>
           <Trash2 class="size-4" aria-hidden="true" />
           Delete
         </Button>

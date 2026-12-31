@@ -373,7 +373,7 @@
 {#snippet roleActions()}
     {#if !rolesLoading && !rolesError}
         <Button
-            variant="primary"
+            variant="default"
             size="sm"
             type="button"
             onclick={openCreateRole}
@@ -437,7 +437,7 @@
                                         Edit
                                     </Button>
                                     <Button
-                                        variant="danger"
+                                        variant="destructive"
                                         size="md"
                                         type="button"
                                         onclick={() => onDeleteRole(role)}
@@ -461,7 +461,7 @@
 {#snippet permissionActions()}
     {#if !permissionsLoading && !permissionsError}
         <Button
-            variant="primary"
+            variant="default"
             size="sm"
             type="button"
             onclick={openCreatePermission}
@@ -516,7 +516,7 @@
                             </td>
                             <td data-label="Actions">
                                 <Button
-                                    variant="danger"
+                                    variant="destructive"
                                     size="md"
                                     type="button"
                                     onclick={() =>
@@ -561,7 +561,7 @@
                 Cancel
             </Button>
             <Button
-                variant="primary"
+                variant="default"
                 size="md"
                 type="submit"
                 disabled={creatingRole}
@@ -664,7 +664,7 @@
                     Cancel
                 </Button>
                 <Button
-                    variant="primary"
+                    variant="default"
                     size="md"
                     type="submit"
                     disabled={savingRole ||
@@ -709,7 +709,7 @@
                 Cancel
             </Button>
             <Button
-                variant="primary"
+                variant="default"
                 size="md"
                 type="submit"
                 disabled={creatingPermission}

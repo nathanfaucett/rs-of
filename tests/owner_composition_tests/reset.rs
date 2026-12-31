@@ -384,7 +384,7 @@ pub(super) async fn qualify_completed(root: &Path, provider: &Provider, issuer: 
         .filter(|(reference, _)| !removed.contains(reference))
         .collect::<HashMap<_, _>>();
     assert_eq!(
-        worker["version"], 2,
+        worker["version"], 1,
         "cleanup uses the current worker contract"
     );
     let before_refusal = provider.snapshot();
@@ -512,14 +512,14 @@ async fn qualify_unsupported_records(root: &Path, provider: &Provider) {
         let path = directory.join("worker.json");
         let current = fs::read(&path).expect("completed current record");
         let record: Value = serde_json::from_slice(&current).expect("current worker");
-        assert_eq!(record["version"], 2);
+        assert_eq!(record["version"], 1);
         let host = fs::read(directory.join("host.json")).expect("retained host");
         let ca = fs::read(directory.join("tls/ca.pem")).expect("retained CA");
         let sentinel = domain.join("reset-refusal-sentinel");
         fs::write(&sentinel, b"retained local data").expect("isolated local data");
         let before = provider.snapshot();
         let mut unsupported = record.clone();
-        unsupported["version"] = serde_json::json!(if owner == "device" { 1 } else { 255 });
+        unsupported["version"] = serde_json::json!(255);
         let mut historical = record;
         historical["role"] = serde_json::json!(Id::now_v7());
         historical["permissions"] = serde_json::json!([]);

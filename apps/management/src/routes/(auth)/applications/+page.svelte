@@ -141,7 +141,7 @@
 <Page>
     <PageHeader title="Applications" description="Page {pageNumber}">
         {#snippet actions()}
-            <Button variant="primary" size="md" type="button" onclick={() => createModalRef.show()}>
+            <Button variant="default" size="md" type="button" onclick={() => createModalRef.show()}>
                 Add application
             </Button>
         {/snippet}
@@ -253,7 +253,7 @@
                 <Button variant="secondary" size="md" type="button" onclick={() => createModalRef.close()} disabled={creating}>
                     Cancel
                 </Button>
-                <Button variant="primary" size="md" type="submit" disabled={creating || loading}>
+                <Button variant="default" size="md" type="submit" disabled={creating || loading}>
                     {creating ? "Creating..." : "Create application"}
                 </Button>
             </div>

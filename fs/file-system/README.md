@@ -82,7 +82,7 @@ File Entry metadata requires `content_digest`: SHA-256 of the complete revision 
 
 Native and browser writes hash the exact staged bytes. Rename preserves the digest and checks any local copy it stages. Fetch, including Storage uploads, checks all staged bytes against the current File Entry before publication. A mismatch discards the stage, does not change metadata or replace retained bytes, and returns an integrity error. Metadata already synchronized before the transfer remains synchronized; its content stays unavailable until a valid fetch succeeds.
 
-The digest detects corruption and inconsistency between metadata and bytes. It does not authenticate an authorized metadata author who can change both, does not check every local read, and does not replace application encryption. The unreleased persisted schema and sync wire formats changed without migration or a legacy path.
+The digest detects corruption and inconsistency between metadata and bytes. It does not authenticate an authorized metadata author who can change both, does not check every local read, and does not replace application encryption.
 
 ## External content adapters
 

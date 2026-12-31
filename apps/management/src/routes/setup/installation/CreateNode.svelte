@@ -214,7 +214,7 @@
                             />
                         {/snippet}
                     </FormField>
-                    <Button variant="primary" size="md" type="submit">
+                    <Button variant="default" size="md" type="submit">
                         Continue
                     </Button>
                 {:else}
@@ -262,7 +262,7 @@
                             </p>{/if}
                     {/if}
                     <div class="flex flex-wrap gap-4">
-                        <Button variant="primary" size="md" type="submit">
+                        <Button variant="default" size="md" type="submit">
                             {intent ? "Retry Create" : "Create"}
                         </Button>
                         {#if intent}

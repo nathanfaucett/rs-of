@@ -76,7 +76,7 @@
 						/>
 					{/snippet}
 				</FormField>
-				<Button variant="primary" size="md" type="submit" disabled={busy || !subject.trim()}>
+				<Button variant="default" size="md" type="submit" disabled={busy || !subject.trim()}>
 					{busy ? "Working…" : "Invite member"}
 				</Button>
 			</form>

@@ -46,7 +46,7 @@ pub async fn reset_independent(
                 references.key,
                 references.client,
             ];
-            if references.version != 2
+            if references.version != 1
                 || ids.iter().any(Id::is_nil)
                 || ids.iter().enumerate().any(|(i, id)| ids[..i].contains(id))
                 || references

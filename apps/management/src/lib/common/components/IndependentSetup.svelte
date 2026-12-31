@@ -215,7 +215,7 @@
         {#if session.intent?.issuer}<p>
                 Retained Installation issuer: {session.intent.issuer}
             </p>{/if}
-        <Button variant="primary" size="md" type="submit" disabled={!canSubmit}>
+        <Button variant="default" size="md" type="submit" disabled={!canSubmit}>
             {`${session.intent ? "Retry exact" : "Start"} Create across owners`}
         </Button>
         <Button

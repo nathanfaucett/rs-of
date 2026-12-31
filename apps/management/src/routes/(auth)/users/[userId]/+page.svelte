@@ -303,7 +303,7 @@
                     <Button variant="secondary" size="md" type="button" onclick={confirmResetPassword}>
                         Reset password
                     </Button>
-                    <Button variant="danger" size="md" type="button" onclick={confirmDelete}>
+                    <Button variant="destructive" size="md" type="button" onclick={confirmDelete}>
                         Delete
                     </Button>
                 {/if}
@@ -375,7 +375,7 @@
                                         {consent.redirectUri}
                                     </td>
                                     <td data-label="Actions">
-                                        <Button variant="danger" size="md" type="button" onclick={() => onRevokeConsent(consent)} disabled={revokingConsentId !== null}>
+                                        <Button variant="destructive" size="md" type="button" onclick={() => onRevokeConsent(consent)} disabled={revokingConsentId !== null}>
                                             {revokingConsentId === consent.id
                                                 ? "Revoking..."
                                                 : "Revoke"}
@@ -445,7 +445,7 @@
                 <Button variant="secondary" size="md" type="button" onclick={cancelEdit} disabled={saving}>
                     Cancel
                 </Button>
-                <Button variant="primary" size="md" type="submit" disabled={saving}>
+                <Button variant="default" size="md" type="submit" disabled={saving}>
                     {saving ? "Saving..." : "Save"}
                 </Button>
             </div>
@@ -463,7 +463,7 @@
                 <Button variant="secondary" size="md" type="button" onclick={() => deleteModalRef?.close()}>
                     Cancel
                 </Button>
-                <Button variant="danger" size="md" type="submit" onclick={deleteUser} disabled={deleting}>
+                <Button variant="destructive" size="md" type="submit" onclick={deleteUser} disabled={deleting}>
                     {deleting ? "Deleting..." : "Delete"}
                 </Button>
             </form>
@@ -517,7 +517,7 @@
                     {passwordReset ? "Done" : "Cancel"}
                 </Button>
                 {#if !passwordReset}
-                    <Button variant="primary" size="md" type="submit" disabled={resettingPassword || !resetDestination}>
+                    <Button variant="default" size="md" type="submit" disabled={resettingPassword || !resetDestination}>
                         {resettingPassword ? "Resetting..." : "Reset password"}
                     </Button>
                 {/if}
