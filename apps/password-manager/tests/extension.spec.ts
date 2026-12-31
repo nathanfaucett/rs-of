@@ -341,6 +341,15 @@ test("a vault can be created, used, and unlocked in the extension", async ({
     await createVaultInPopup(popup, "Extension vault");
     await expect(popup.getByRole("link", { name: "New login" })).toBeVisible({ timeout: 30000 });
 
+    // Lock keeps the page of this window for the next unlock.
+    await popup.getByRole("link", { name: "New login" }).click();
+    await expect(popup).toHaveURL(/\/vault\/new\?kind=login$/);
+    await popup.getByRole("complementary").getByRole("button", { name: "Lock vault" }).click();
+    await popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
+    await popup.getByRole("button", { name: "Unlock", exact: true }).click();
+    await popup.getByRole("button", { name: "Extension vault", exact: true }).click();
+    await expect(popup).toHaveURL(/\/vault\/new\?kind=login$/);
+
     // Client-side routing works from the extension page.
     await popup.getByRole("link", { name: "Settings", exact: true }).click();
     await expect(popup).toHaveURL(/\/settings$/);

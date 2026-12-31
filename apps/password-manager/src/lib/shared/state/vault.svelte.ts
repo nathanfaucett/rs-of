@@ -1,7 +1,8 @@
 import { goto } from "$app/navigation";
-import { resolve } from "$app/paths";
+import { page } from "$app/state";
 import { type VaultSessionStatus, vaultTransport } from "$lib/extension/transport";
 import { isExtension } from "$lib/shared/runtime";
+import { returnPage, unlockPage } from "$lib/shared/state/return-page";
 import { createInactivityLock, DEFAULT_LOCK_SETTINGS, type LockSettings } from "$lib/vault/lock";
 import type { AccountCredential, AccountLink } from "$lib/vault/session";
 import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
@@ -97,7 +98,8 @@ async function openVault(opening: Promise<VaultSessionStatus> | undefined) {
   if (!opening) throw new Error("This vault action is not available.");
   try {
     activate(await opening);
-    await goto(resolve("/vault"));
+    // Replace the unlock page, because Back to it locks the vault.
+    await goto(await returnPage(), { replaceState: page.route.id === "/" });
   } catch (cause) {
     await refreshVaultSelector().catch(() => {});
     throw cause;
@@ -156,7 +158,7 @@ function showVaultSelector() {
 
 async function lockVault() {
   await showVaultSelector();
-  await goto(resolve("/"));
+  await goto(unlockPage(), { replaceState: true });
 }
 
 async function refreshVaultSelector() {
@@ -181,7 +183,7 @@ function refreshAfterCommit() {
         } else {
           retireVault();
           showSelection(status);
-          void goto(resolve("/"));
+          void goto(unlockPage(), { replaceState: true });
         }
         return;
       }
@@ -210,7 +212,9 @@ function init() {
       const status = transport.status();
       if (status.unlocked) {
         activate(status);
-        if (location.pathname !== resolve("/vault")) await goto(resolve("/vault"));
+        if (!page.route.id?.startsWith("/(app)/")) {
+          await goto(await returnPage(), { replaceState: true });
+        }
       } else {
         showSelection(status);
       }
