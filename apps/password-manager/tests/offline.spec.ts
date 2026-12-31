@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { retryFailedCallback } from "../../../tests/callback.js";
 import { failNextSave } from "../../../tests/local-save-fault.js";
+import { checkDamagedShell, checkOfflineRoutes } from "./offline-routes.js";
 import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-flow.js";
 
 test("signed-out startup reports readiness, not a reconnect", async ({ page, context }) => {
@@ -14,6 +15,14 @@ test("signed-out startup reports readiness, not a reconnect", async ({ page, con
   await expect(page.getByText("Network offline", { exact: true })).toBeVisible();
   await context.setOffline(false);
   await expect(reconnect).toBeVisible();
+});
+
+test("every app route opens and reloads offline", async ({ page, context }) => {
+  await checkOfflineRoutes(page, context);
+});
+
+test("a damaged offline copy explains recovery on every route", async ({ page }) => {
+  await checkDamagedShell(page);
 });
 
 test("offline setup failure keeps local data and explains how to retry", async ({ page }) => {

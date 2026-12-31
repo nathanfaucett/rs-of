@@ -116,7 +116,7 @@ For a new OAuth Client, sign in as a User allowed to register it. Select **Accep
 
 Create new vault always starts as a local operation. When signed in, the same automatic synchronization process uploads it in the background.
 
-Run `pnpm --filter @ofsdk/password-manager test:offline` after preparing workspace dependencies and installing Playwright Chromium. It serves the production build on loopback and checks signed-out notices and offline vault reopen with a real service worker. No Sync Server is required.
+Run `pnpm --filter @ofsdk/password-manager test:offline` after preparing workspace dependencies and installing Playwright Chromium. It serves the production build on loopback and checks signed-out notices, an offline visit and reload of every route, and offline vault reopen with a real service worker. No Sync Server is required.
 
 The browser must allow IndexedDB, Web Crypto, and the relevant service-worker/cache APIs for offline delivery. SQL synchronization does not require Web Locks. Use HTTPS or a secure loopback development context.
 
