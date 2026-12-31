@@ -1,7 +1,5 @@
 <script lang="ts">
 import { Alert } from "@ofsdk/ui";
-import { goto } from "$app/navigation";
-import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
 
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
@@ -10,16 +8,8 @@ import LocalSecretEditor from "$lib/vault/secrets/components/LocalSecretEditor.s
 import { createFilterState } from "$lib/vault/secrets/filter-state.svelte";
 
 let vaultData = $derived(vaultStateModule.vaultData);
-let vaultStatus = $derived(vaultStateModule.state.status);
 
 const filters = createFilterState();
-
-// Redirect to vault selector if vault is not unlocked
-$effect(() => {
-    if (vaultStatus !== "loading" && vaultStatus !== "select-vault" && !vaultData) {
-        void goto(resolve("/"));
-    }
-});
 </script>
 
 <svelte:head><title>Items | Password Manager</title></svelte:head>
