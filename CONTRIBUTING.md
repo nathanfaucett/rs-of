@@ -29,6 +29,7 @@ Install JavaScript dependencies from the repository root:
 
 ```bash
 pnpm install --frozen-lockfile --ignore-scripts
+pnpm rebuild wasm-pack
 ```
 
 ## Change workflow
