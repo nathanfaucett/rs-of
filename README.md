@@ -1,8 +1,13 @@
 # of — Offline-first applications
 
-`of` builds local-first applications with OAuth 2.0 / OpenID Connect identity, user- and application-owned data, shared synchronization Devices, and durable offline storage.
+`of` is a toolkit for applications that work offline and sync between a User's devices. An application keeps SQL, KV, and File System data locally and can sync it directly from device to device. A Node is optional. It adds OAuth 2.0 / OpenID Connect accounts, server storage, sharing, and a management UI.
 
-The reference workflow is an encrypted password vault that works on one Device without an account and can later synchronize through a user-controlled Sync Server. See the [product goal and north-star workflow](docs/goal.md).
+The reference workflow is an encrypted password vault that works on one device without an account, syncs directly to a second device, and can later sync through a user-controlled Sync Server. See the [product goal and north-star workflow](docs/goal.md).
+
+## Start here
+
+- To build an application, read the [SDK](packages/sdk/README.md) and choose a [synchronization level](docs/persistence-sync.md).
+- To try the applications with a server, follow [Local backend](#local-backend).
 
 ## Local backend
 
@@ -32,6 +37,7 @@ The repository is migrating to the [accepted target architecture](docs/architect
 
 | Area                                   | Current state                                                                                                                                                                                                                                                                                                                                                                  |
 | -------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Direct browser sync                    | Two paired Chromium profiles on loopback exchange application data without a Node. Connections between different networks and native transport are not qualified                                                                                                                                                                                                               |
 | Local unified backend                  | First-run setup over Portless HTTPS: create an Installation or join one as a Device                                                                                                                                                                                                                                                                                            |
 | OIDC and remote Storage SQL/KV         | Local unified composition covers discovery, consent/PKCE sign-in, and Storage SQL/KV; broader browser qualification is incomplete                                                                                                                                                                                                                                              |
 | Local encrypted password vault         | Development reference application, not a production password manager. Web, Chrome extension, Linux, and Android only. See the [platform limitations](apps/password-manager/README.md#supported-platforms)                                                                                                                                                                      |
