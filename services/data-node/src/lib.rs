@@ -75,15 +75,17 @@ mod data_protocol;
 mod database_protocol;
 mod database_sessions;
 mod device_client;
+mod device_key;
 #[cfg(test)]
 mod execution_test_support;
 pub mod filesystem_residency;
 mod filesystem_transport;
-pub mod joined_replication;
 #[cfg(test)]
 mod load_log_test_support;
 mod local_replication_authorizer;
 mod node;
+mod node_group;
+mod pairing;
 mod peer_checkpoint;
 mod replica_readiness;
 mod replication_admission;
@@ -92,10 +94,13 @@ mod storage_protocol;
 pub mod sync_limits;
 
 pub use data_protocol::DataProtocolHandler;
-pub use device_client::{DeviceClient, DeviceIdentityFailure};
+pub use device_client::DeviceClient;
+pub use device_key::device_key;
 pub use local_replication_authorizer::{
     DeviceReplicationPolicy, LocalReplicationAuthorizer, replica_catalog_state,
 };
-pub use node::run;
+pub use node::{Node, run};
+pub use node_group::{Member, NodeGroup};
+pub use pairing::{Invite, PairingError, PendingInvite, join};
 pub use replica_readiness::ExchangeTracker;
 pub use replication_runtime::StorageReplicationRuntime;

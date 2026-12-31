@@ -64,7 +64,11 @@ impl StorageRuntime {
     /// Returns an error if replication cannot start.
     pub fn start_background_tasks(&mut self) -> io::Result<()> {
         if let Some(replication) = self.replication.as_mut() {
-            replication.start_sync(self.cancellation_token.clone())?;
+            if replication.follows_group() {
+                replication.start_group_sync(self.cancellation_token.clone(), false)?;
+            } else {
+                replication.start_sync(self.cancellation_token.clone())?;
+            }
         }
         Ok(())
     }
@@ -387,8 +391,13 @@ fn build_runtime_inner(
         .transpose()
         .map_err(io::Error::other)?;
 
-    let authorizer = match (state.device_client.clone(), file_systems.clone()) {
-        (Some(device_client), Some(file_systems)) => {
+    let authorizer = match (
+        state.node_group.clone(),
+        state.device_client.clone(),
+        file_systems.clone(),
+    ) {
+        (Some(group), _, _) => Some(LocalReplicationAuthorizer::from_group(group)),
+        (None, Some(device_client), Some(file_systems)) => {
             Some(LocalReplicationAuthorizer::from_storage(
                 device_client,
                 Arc::clone(&databases),
@@ -403,7 +412,11 @@ fn build_runtime_inner(
             Some(StorageReplicationRuntime::start(
                 server,
                 authorizer,
-                state.device_client.clone(),
+                // A group publishes its own peers.
+                state
+                    .device_client
+                    .clone()
+                    .filter(|_| state.node_group.is_none()),
                 Arc::clone(&databases),
                 file_systems,
                 readiness.clone(),

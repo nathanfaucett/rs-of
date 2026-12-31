@@ -12,7 +12,6 @@ import {
   type ScopedStorage,
   type SyncedStores,
 } from "@ofsdk/sdk";
-import { DatabaseOperationError } from "@ofsdk/storage-client";
 import { deviceChannelStatus, unifiedSignalingUrl } from "@ofsdk/ui";
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
@@ -65,7 +64,6 @@ import {
 import { openVaultDatabase } from "$lib/vault/storage/shared-database";
 import {
   isVaultDatabaseName,
-  PRIMARY_VAULT_DATABASE_NAME,
   vaultDatabaseName,
 } from "$lib/vault/storage/vault-format";
 import { joinSharedVault, listVaults, type VaultIdentity } from "$lib/vault/vault";
@@ -235,40 +233,6 @@ function getSdk() {
 let generation = 0;
 const sharedBindings = new Map<string, string>();
 
-async function ownedVaultResources(
-  storage: ScopedStorage,
-  identityName: string,
-  scope: string,
-  localNames: string[]
-) {
-  try {
-    const resources = await storage.listDatabases();
-    return {
-      owned: resources.filter(({ ownerSubject, memberRole }) => !ownerSubject && !memberRole),
-      canInitialize: true,
-    };
-  } catch (cause) {
-    if (
-      !(cause instanceof DatabaseOperationError) ||
-      (cause.status !== 404 && cause.status !== 405)
-    )
-      throw cause;
-    // A joined Node serves selected SQL Replicas by known creation key, not their catalog.
-    const keys = new Set([identityName, PRIMARY_VAULT_DATABASE_NAME]);
-    for (const name of localNames) {
-      const binding = await accountVault(name);
-      if (binding?.subject === scope) keys.add(binding.remoteName);
-    }
-    const results = await Promise.all(
-      [...keys].map(async (name) => {
-        const resource = await storage.findSqlDatabaseByCreationKey(name);
-        return resource && { id: resource.id, name };
-      })
-    );
-    return { owned: results.filter((resource) => resource !== undefined), canInitialize: false };
-  }
-}
-
 function restoreAccountVaults() {
   const scope = accountScope;
   const current = generation;
@@ -286,7 +250,9 @@ function restoreAccountVaults() {
     ]);
     if (accountScope !== scope || generation !== current) return;
     if (cachedIdentity) accountRestore = "ready";
-    const { owned, canInitialize } = await ownedVaultResources(storage, name, scope, names);
+    const owned = (await storage.listDatabases()).filter(
+      ({ ownerSubject, memberRole }) => !ownerSubject && !memberRole
+    );
     if (accountScope !== scope || generation !== current) return;
     const localNames = new Set(names);
     // Existing account vaults must never get a replacement identity.
@@ -299,8 +265,7 @@ function restoreAccountVaults() {
       }
     }
     catalogLoaded = true;
-    mayCreateAccountIdentity =
-      canInitialize && !cachedIdentity && !remoteIdentity && vaults.length === 0;
+    mayCreateAccountIdentity = !cachedIdentity && !remoteIdentity && vaults.length === 0;
     if (cachedIdentity || mayCreateAccountIdentity) accountRestore = "ready";
     else if (!remoteIdentity) accountRestore = "error";
     await trackDatabases([...localNames]);

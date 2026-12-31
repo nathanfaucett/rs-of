@@ -2,7 +2,7 @@ use std::{io, str, thread};
 
 use db::{Client, Database, EmbeddedDatabase, QueryParams, Value};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
-use setup::{SetupAdmissionHistory, join::JoinJournalStore};
+use setup::SetupAdmissionHistory;
 use tokio::runtime::Builder;
 
 #[derive(Clone)]
@@ -106,15 +106,5 @@ impl SetupAdmissionHistory for SetupStore {
                 retired: true,
             },
         ))
-    }
-}
-
-impl JoinJournalStore for SetupStore {
-    fn load(&self) -> io::Result<Option<Vec<u8>>> {
-        sync(self.read::<String>("join")).map(|value| value.map(String::into_bytes))
-    }
-
-    fn save(&self, journal: &[u8]) -> io::Result<()> {
-        sync(self.write("join", str::from_utf8(journal).map_err(io::Error::other)?))
     }
 }

@@ -30,7 +30,7 @@
 
     onMount(() => {
         mounted = true;
-        code = nodeSetupCode("create");
+        code = nodeSetupCode();
         if (code) void checkStatus();
         return () => {
             mounted = false;
@@ -40,7 +40,7 @@
 
     function report(cause: unknown) {
         if (cause instanceof NodeSetupError && cause.status === 401) {
-            clearNodeSetupCode("create", code);
+            clearNodeSetupCode(code);
             code = "";
         }
         error =

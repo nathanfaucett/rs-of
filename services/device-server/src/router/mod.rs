@@ -1,3 +1,4 @@
+mod api_error;
 pub mod middleware;
 pub mod openapi;
 pub mod openapi_router;

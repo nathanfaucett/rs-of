@@ -53,9 +53,9 @@ mod tests {
         let mut request = PermissionEvaluationRequest {
             request_id: Id::now_v7(),
             subject: PermissionSubject::User { id: user },
-            action: IdentityAction::DevicePairingRead,
+            action: IdentityAction::DevicesRead,
             target: PermissionTarget::Installation {
-                resource: IdentityResource::DevicePairing,
+                resource: IdentityResource::Device { id: None },
             },
         };
         {
@@ -67,8 +67,8 @@ mod tests {
                 &engine.client(),
                 user,
                 &[
-                    IdentityAction::DevicePairingRead,
-                    IdentityAction::DevicePairingUpdate,
+                    IdentityAction::DevicesRead,
+                    IdentityAction::DevicesEnroll,
                 ],
             )
             .await

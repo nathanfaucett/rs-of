@@ -91,28 +91,6 @@ pub(crate) async fn run(data: &Path) -> io::Result<()> {
         || read_optional(&Path::new(&config.idp.data_dir).with_extension("setup-reset.json"))?
             .is_some()
     {
-        let reset = server_common::IndependentReset::open(
-            "idp",
-            std::path::Path::new(&config.idp.data_dir),
-            true,
-        )?;
-        if let (Some(worker), Some(intent)) = (reset.worker(), reset.intent()) {
-            if let Some(member) = worker["member"].as_str() {
-                let target = json!({"version":1, "issuer":intent.issuer, "member_id":member, "status":"pending"});
-                validate_revocation(&target)?;
-                let name = format!("reset-revocation-{member}.json");
-                match read_optional(&data.join(&name))? {
-                    Some(bytes) if serde_json::from_slice::<Value>(&bytes)? != target => {
-                        return Err(io::Error::other(
-                            "retained revocation target conflicts with owner identity",
-                        ));
-                    }
-                    Some(_) => (),
-                    None => publish(data, &name, &target)?,
-                }
-            }
-        }
-        drop(reset);
         idp_server::reset_independent(&config.idp, true, || {
             if !completed.iter().any(|owner| owner == "idp") {
                 completed.push("idp".into());
@@ -166,56 +144,6 @@ pub(crate) fn recover(data: &Path) -> io::Result<()> {
     }
     drop(crate::native_host::prepare(&root)?);
     Ok(())
-}
-
-fn validate_revocation(target: &Value) -> io::Result<of_model::idp::model::Id> {
-    let member: of_model::idp::model::Id = serde_json::from_value(target["member_id"].clone())?;
-    let issuer = reqwest::Url::parse(
-        target["issuer"]
-            .as_str()
-            .ok_or_else(|| io::Error::other("missing reset issuer"))?,
-    )
-    .map_err(io::Error::other)?;
-    if target.as_object().map(|fields| fields.len()) != Some(4)
-        || target["version"] != 1
-        || member.is_nil()
-        || !matches!(target["status"].as_str(), Some("pending" | "acknowledged"))
-        || issuer.scheme() != "https"
-        || issuer.host_str().is_none()
-        || !issuer.username().is_empty()
-        || issuer.password().is_some()
-        || issuer.query().is_some()
-        || issuer.fragment().is_some()
-    {
-        return Err(io::Error::other("invalid reset revocation target"));
-    }
-    Ok(member)
-}
-
-pub(crate) fn revocations(data: &Path) -> io::Result<Vec<Value>> {
-    let mut targets = Vec::new();
-    for entry in fs::read_dir(data)? {
-        let path = entry?.path();
-        if path
-            .file_name()
-            .and_then(|name| name.to_str())
-            .is_some_and(|name| name.starts_with("reset-revocation-") && name.ends_with(".json"))
-        {
-            let target: Value = serde_json::from_slice(
-                &read_optional(&path)?.ok_or_else(|| io::Error::other("lost reset target"))?,
-            )?;
-            let member = validate_revocation(&target)?;
-            if path.file_name().and_then(|name| name.to_str())
-                != Some(format!("reset-revocation-{member}.json").as_str())
-            {
-                return Err(io::Error::other(
-                    "reset revocation filename conflicts with member",
-                ));
-            }
-            targets.push(target);
-        }
-    }
-    Ok(targets)
 }
 
 #[cfg(test)]

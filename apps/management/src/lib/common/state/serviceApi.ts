@@ -1,7 +1,7 @@
 export const serviceOwners = ["idp", "management", "device", "storage"] as const;
 export type ServiceOwner = (typeof serviceOwners)[number];
 export type ServiceApiUrls = Record<ServiceOwner, string>;
-const nodeSetupStates = ["awaiting_choice", "starting", "creating", "joining", "blocked", "ready"];
+const nodeSetupStates = ["awaiting_choice", "starting", "creating", "blocked", "ready"];
 
 const serviceNames: Record<ServiceOwner, string> = {
   idp: "idp-server",

@@ -26,7 +26,6 @@ RUN cargo build --locked --release \
 FROM build-base AS database-builder
 RUN cargo build --locked --release \
     -p idp-server --bin identity-database \
-    -p device-server --bin device-database \
     -p ofdb-sql-server-cli --bin sql-server-cli \
     -p ofdb-kv-server-cli --bin kv-server-cli
 
@@ -76,10 +75,6 @@ CMD ["serve"]
 FROM runtime-base AS identity-database
 LABEL org.opencontainers.image.title="identity-database"
 COPY --from=database-builder /workspace/of/target/release/identity-database /app/run
-
-FROM runtime-base AS device-database
-LABEL org.opencontainers.image.title="device-database"
-COPY --from=database-builder /workspace/of/target/release/device-database /app/run
 
 FROM runtime-base AS ofdb-sql-server
 LABEL org.opencontainers.image.title="ofdb-sql-server"

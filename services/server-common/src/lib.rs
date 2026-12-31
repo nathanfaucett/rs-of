@@ -17,7 +17,7 @@ pub use setup::serve_setup_verified;
 pub use setup::{
     HostSettings, IndependentCreateCommand, IndependentCreateControl, IndependentCreateHost,
     IndependentCreateIntent, IndependentCreateRequest, IndependentOwnerPublic,
-    IndependentRegistrar, IndependentReset, IndependentSecretLoader, IndependentSetupHost,
+    IndependentRegistrar, IndependentSecretLoader, IndependentSetupHost,
     LocalTls, LocalTlsConfig, SetupAdmission, SetupAdmissionError, SetupAdmissionHistory,
     SetupScope, TlsListener, absolute, create_private_directory, present, private_options,
     random_capability, read_private, require_absent, require_private, routes, serve_setup,

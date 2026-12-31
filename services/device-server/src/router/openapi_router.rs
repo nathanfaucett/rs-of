@@ -7,22 +7,10 @@ use crate::RouterState;
 
 use super::openapi::{__path_openapi_json, openapi_json};
 
-use super::routes::device::{__path_device, device};
-use super::routes::device_restriction::{
-    __path_get_device_restriction, __path_put_device_restriction, get_device_restriction,
-    put_device_restriction,
-};
-
-use super::routes::device_self_revocation::{__path_revoke_self, revoke_self};
 use super::routes::devices::{
-    __path_approve_enrollment, __path_approve_pairing, __path_enroll_device,
-    __path_list_approved_device_endpoints, __path_list_devices, __path_list_pending_enrollments,
-    __path_lookup_device_endpoint, __path_lookup_device_identity, __path_pairing_approval_payload,
-    __path_request_pairing, __path_request_pairing_once, __path_revoke_device,
-    __path_trusted_devices, __path_update_device, approve_enrollment, approve_pairing,
-    enroll_device, list_approved_device_endpoints, list_devices, list_pending_enrollments,
-    lookup_device_endpoint, lookup_device_identity, pairing_approval_payload, request_pairing,
-    request_pairing_once, revoke_device, trusted_devices, update_device,
+    __path_confirm_device, __path_invite_device, __path_list_devices, __path_remove_device,
+    __path_rename_device, __path_set_device_rule, confirm_device, invite_device, list_devices,
+    remove_device, rename_device, set_device_rule,
 };
 use super::routes::health::{__path_health, health};
 
@@ -45,25 +33,13 @@ pub fn health_routes<S: Clone + Send + Sync + 'static>(ready: bool) -> OpenApiRo
 
 fn routes() -> OpenApiRouter<RouterState> {
     health_routes(true)
-        .routes(routes!(device))
-        .routes(routes!(revoke_self))
-        .routes(routes!(lookup_device_endpoint))
-        .routes(routes!(lookup_device_identity))
-        .routes(routes!(list_approved_device_endpoints))
-        .routes(routes!(trusted_devices))
-        .routes(routes!(enroll_device))
-        .routes(routes!(list_pending_enrollments))
-        .routes(routes!(approve_enrollment))
-        .routes(routes!(request_pairing))
-        .routes(routes!(request_pairing_once))
-        .routes(routes!(pairing_approval_payload))
-        .routes(routes!(approve_pairing))
         .routes(routes!(list_devices))
-        .routes(routes!(update_device))
-        .routes(routes!(revoke_device))
+        .routes(routes!(invite_device))
+        .routes(routes!(confirm_device))
+        .routes(routes!(rename_device))
+        .routes(routes!(set_device_rule))
+        .routes(routes!(remove_device))
         .routes(routes!(version))
-        .routes(routes!(get_device_restriction))
-        .routes(routes!(put_device_restriction))
 }
 
 /// Builds the complete production API document without provisioning runtime state.
@@ -136,8 +112,8 @@ mod tests {
                 .flat_map(|item| item.as_object().expect("path item").values())
                 .filter_map(|operation| operation["operationId"].as_str())
                 .collect::<Vec<_>>();
-            assert_eq!(operations.len(), 21, "complete Device operation inventory");
-            assert_eq!(operations.iter().collect::<BTreeSet<_>>().len(), 21);
+            assert_eq!(operations.len(), 9, "complete Device operation inventory");
+            assert_eq!(operations.iter().collect::<BTreeSet<_>>().len(), 9);
             assert!(document["paths"]["/openapi.json"]["get"]["operationId"].is_string());
             let mut registered_paths = paths.clone();
             registered_paths.remove("/openapi.json");
@@ -156,11 +132,7 @@ mod tests {
                 expected["components"]["securitySchemes"]
             );
             assert_eq!(document["tags"], expected["tags"]);
-            for schema in [
-                "DeviceEndpointIdentity",
-                "HealthResponse",
-                "VersionResponse",
-            ] {
+            for schema in ["DeviceList", "HealthResponse", "VersionResponse"] {
                 assert!(
                     document["components"]["schemas"][schema].is_object(),
                     "missing {schema}"

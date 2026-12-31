@@ -13,10 +13,8 @@ use std::{
     time::{Duration, Instant},
 };
 
-use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
-use of_device_client::{
-    apis::{configuration::Configuration as DeviceConfiguration, default_api as device_api},
-    models as device_models,
+use of_device_client::apis::{
+    configuration::Configuration as DeviceConfiguration, default_api as device_api,
 };
 use of_idp_client::{
     apis::{
@@ -771,7 +769,7 @@ pub async fn local_restart_scenario() {
     create_node(true, true).await;
 }
 
-pub async fn shared_device_selection_blocker_scenario() {
+pub async fn selection_unavailable_scenario() {
     let mut node = Node::new();
     node.independent().await;
 
@@ -790,16 +788,13 @@ pub async fn shared_device_selection_blocker_scenario() {
     };
     assert_device_enrollment_permission(&management, &user.sub).await;
 
-    let device_token = node.exchange(&login, &node.device, "").await;
-    let mut device = device_config(&node);
-    device.bearer_access_token = Some(device_token);
-    let approved_device_id = pair_and_approve_device(&device).await;
+    let services_node = services_node(&node).await;
     assert_selection_path_unavailable(
         &node,
         &login,
         &management_token,
         &user.sub,
-        &approved_device_id,
+        &services_node.id,
     )
     .await;
 }
@@ -825,55 +820,16 @@ async fn assert_device_enrollment_permission(management: &ManagementConfiguratio
     );
 }
 
-async fn pair_and_approve_device(device: &DeviceConfiguration) -> String {
-    let accepting = device_api::device(device)
+async fn services_node(node: &Node) -> of_device_client::models::Device {
+    let login = node.login().await;
+    let mut device = device_config(node);
+    device.bearer_access_token = Some(node.exchange(&login, &node.device, "").await);
+    let mut devices = device_api::list_devices(&device)
         .await
-        .expect("approved accepting Device");
-    let secret = iroh::SecretKey::generate();
-    let pending = device_api::request_pairing(
-        device,
-        device_api::RequestPairingParams {
-            device_pairing_request: device_models::DevicePairingRequest::new(
-                accepting.public_key,
-                address().to_string(),
-                "Paired system-test Device".into(),
-                secret.public().to_string(),
-            ),
-        },
-    )
-    .await
-    .expect("public Device pairing request");
-    assert_eq!(pending.state, device_models::DeviceState::Pending);
-    let proof = device_api::pairing_approval_payload(
-        device,
-        device_api::PairingApprovalPayloadParams {
-            device_id: pending.id.clone(),
-        },
-    )
-    .await
-    .expect("public Device pairing proof payload");
-    let signature = URL_SAFE_NO_PAD.encode(secret.sign(proof.payload.as_bytes()).to_bytes());
-    let approved = device_api::approve_pairing(
-        device,
-        device_api::ApprovePairingParams {
-            device_id: pending.id,
-            device_pairing_approval_request: device_models::DevicePairingApprovalRequest {
-                signature,
-            },
-        },
-    )
-    .await
-    .expect("public Device pairing approval");
-    assert_eq!(approved.public_key, secret.public().to_string());
-    assert_eq!(approved.state, device_models::DeviceState::Approved);
-    assert_eq!(
-        device_api::list_devices(device)
-            .await
-            .expect("approved Installation Devices")
-            .len(),
-        2
-    );
-    approved.id
+        .expect("Installation Nodes")
+        .devices;
+    assert_eq!(devices.len(), 1);
+    devices.remove(0)
 }
 
 async fn assert_selection_path_unavailable(
@@ -934,17 +890,9 @@ async fn create_node(restart: bool, local: bool) {
     }
     let resource = use_node(&mut node, None, None).await;
     if restart {
-        let endpoint = of_device_client::apis::default_api::device(&device_config(&node))
-            .await
-            .expect("created endpoint");
+        let before = services_node(&node).await;
         node.restart().await;
-        assert_eq!(
-            of_device_client::apis::default_api::device(&device_config(&node))
-                .await
-                .expect("reopened endpoint")
-                .public_key,
-            endpoint.public_key
-        );
+        assert_eq!(services_node(&node).await, before);
         use_node(&mut node, None, Some(&resource)).await;
     }
 }

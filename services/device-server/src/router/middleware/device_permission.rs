@@ -1,8 +1,4 @@
 #![allow(
-    clippy::redundant_pub_crate,
-    reason = "public API for middleware composition"
-)]
-#![allow(
     clippy::map_err_ignore,
     reason = "error conversion without original error preservation"
 )]
@@ -17,7 +13,7 @@ use of_model::idp::contract::permission_evaluation::PermissionTarget;
 use crate::router::middleware::device_authorization::DeviceAuthorization;
 use crate::router::state::RouterState;
 
-pub(crate) async fn require_identity_permission(
+pub async fn require_identity_permission(
     state: &RouterState,
     actor: &DeviceAuthorization,
     action: IdentityAction,

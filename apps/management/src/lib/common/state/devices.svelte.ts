@@ -1,35 +1,46 @@
-import type { DeviceEnrollment, DeviceInfo, DeviceState } from "@ofsdk/device-client";
+import type { Device, DeviceInvitation, DeviceList, SyncRule } from "@ofsdk/device-client";
 import { deviceApi } from "./deviceClient.svelte";
+import { managementPolicyError, managementPolicyStatus } from "./managementPolicyError";
 
-export type { DeviceEnrollment, DeviceInfo, DeviceState };
+export type { Device, DeviceInvitation, DeviceList, SyncRule };
 
-export function listDevices(): Promise<DeviceInfo[]> {
+export function listDevices(): Promise<DeviceList> {
   return deviceApi.listDevices();
 }
 
-export function renameDevice(id: string, name: string): Promise<DeviceInfo> {
-  return deviceApi.updateDevice({ id, updateDeviceRequest: { name } });
+export function inviteDevice() {
+  return deviceApi.inviteDevice();
 }
 
-export function revokeDevice(id: string): Promise<void> {
-  return deviceApi.revokeDevice({ id });
+export function confirmDevice(id: string, publicKey: string, rule: SyncRule): Promise<void> {
+  return deviceApi.confirmDevice({ id, confirmDeviceRequest: { publicKey, rule } });
 }
 
-export async function enrollDevice(
-  address: string,
-  name: string,
-  publicKey: string
-): Promise<DeviceEnrollment> {
-  const enrollment = await deviceApi.enrollDevice({
-    deviceEnrollmentRequest: { address, name, publicKey },
-  });
-  return enrollment;
+export function renameDevice(id: string, name: string): Promise<void> {
+  return deviceApi.renameDevice({ id, renameDeviceRequest: { name } });
 }
 
-export async function approveDeviceEnrollment(enrollmentId: string): Promise<DeviceEnrollment> {
-  return deviceApi.approveEnrollment({ deviceId: enrollmentId });
+export function setDeviceRule(id: string, syncRule: SyncRule): Promise<void> {
+  return deviceApi.setDeviceRule({ id, syncRule });
 }
 
-export function listPendingEnrollments(): Promise<DeviceEnrollment[]> {
-  return deviceApi.listPendingEnrollments();
+/** Removes a Node, or withdraws an open invitation. */
+export function removeDevice(id: string): Promise<void> {
+  return deviceApi.removeDevice({ id });
+}
+
+export function isLimited(rule: SyncRule): boolean {
+  return rule.applications.length > 0 || rule.users.length > 0;
+}
+
+/** Shows the reason that the Device service gives, because its conflicts have different causes. */
+export async function deviceError(cause: unknown, action: string): Promise<string> {
+  if (managementPolicyStatus(cause) === 409) {
+    const body = await (cause as { response: Response }).response
+      .clone()
+      .json()
+      .catch(() => undefined);
+    if (typeof body?.error_description === "string") return body.error_description;
+  }
+  return managementPolicyError(cause, action);
 }

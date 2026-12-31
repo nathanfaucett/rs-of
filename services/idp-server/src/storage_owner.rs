@@ -60,7 +60,6 @@ mod tests {
         authorize_storage_bearer(&fixture.state, &other)
             .await
             .unwrap_err();
-        fixture.server.endpoint().close().await;
         let root = fixture.root.clone();
         drop(fixture);
         std::fs::remove_dir_all(root).expect("remove isolated owner fixture");

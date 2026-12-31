@@ -31,11 +31,11 @@ For SQL, KV, and filesystem access by Resource ID, including SQL and filesystem 
 
 ## Selection and replication
 
-Storage Selection supports SQL, KV, and filesystem Resources. It binds the exact `(User subject, Application, Resource kind, Resource ID, Device)` tuple and checks the Resource catalog, Device configuration, and Management permission. Each peer evaluates its own trusted policy. Handshake claims about owners, endpoints, or selections are not evidence.
+Storage Selection supports SQL, KV, and filesystem Resources. It binds the exact `(User subject, Application, Resource kind, Resource ID, Device)` tuple and checks the Resource catalog, membership of the Node, and Management permission. Each peer evaluates its own trusted policy. Handshake claims about owners, endpoints, or selections are not evidence.
 
-Native replication requires endpoint approval and exact Selection under the owner subject. It does not depend on a member's grant or a copy of the grant on another Node. Endpoint allowlisting and pairing establish no general Resource access. Recheck authorization at send, receive, and apply boundaries, including on existing connections.
+Native replication requires membership of both Nodes in the [Node group](../../device-service/GLOSSARY.md). Unified does not use Selection for it. The low-level Storage runtime can still use exact Selection under the owner subject. Replication does not depend on a member's grant or a copy of the grant on another Node. Endpoint allowlisting and pairing establish no general Resource access. Recheck authorization at send, receive, and apply boundaries, including on existing connections.
 
-An already admitted operation may finish. Learned revocation, deselection, restriction, or deletion blocks later operations. An unaware offline peer can temporarily act on stale trusted state; immediate global revocation is not promised.
+An already admitted operation may finish. Learned removal, deselection, or deletion blocks later operations. An unaware offline peer can temporarily act on stale trusted state; immediate global revocation is not promised.
 
 ## Cleanup, Residency, and deletion
 

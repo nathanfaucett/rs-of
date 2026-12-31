@@ -63,7 +63,6 @@ export async function discoverNodeServices(nodeOrigin: string) {
       case "awaiting_choice":
       case "starting":
       case "creating":
-      case "joining":
       case "blocked":
         throw new NodeSetupRequiredError();
       default:

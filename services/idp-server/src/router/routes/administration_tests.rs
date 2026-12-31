@@ -169,7 +169,6 @@ async fn register_application_client(fixture: &OwnerFixture, application_uri: &s
 
 async fn cleanup(fixture: OwnerFixture, router: Router) {
     drop(router);
-    fixture.server.endpoint().close().await;
     let root = fixture.root.clone();
     drop(fixture);
     std::fs::remove_dir_all(root).expect("remove Client list fixture");

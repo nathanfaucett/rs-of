@@ -15,7 +15,7 @@ use std::{
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
-    extract::{Path as AxumPath, State},
+    extract::State,
     http::{Request, StatusCode},
     routing::{get, post},
 };
@@ -35,10 +35,6 @@ use of_model::{
         standard_claims::StandardClaims,
         token_type::TokenType,
         token_use::TokenUse,
-    },
-    device::contract::{
-        approved_device_endpoints::ApprovedDeviceEndpoints,
-        device_endpoint_identity::DeviceEndpointIdentity,
     },
     id::Id,
     idp::contract::{
@@ -79,7 +75,7 @@ impl StorageNamespace for Scope {
 
 #[derive(Clone, Default)]
 struct DeviceDirectory {
-    identities: Arc<RwLock<HashMap<Id, DeviceEndpointIdentity>>>,
+    devices: Arc<RwLock<HashMap<Id, String>>>,
 }
 
 async fn issue_device_token() -> Json<Value> {
@@ -87,51 +83,28 @@ async fn issue_device_token() -> Json<Value> {
         "access_token": "storage-device-token",
         "token_type": "Bearer",
         "expires_in": 300,
-        "scope": "management.device.list management.device.lookup",
+        "scope": "management.device.list",
         "iss": "https://idp.example"
     }))
 }
 
-async fn list_approved_device_endpoints(
-    State(directory): State<DeviceDirectory>,
-) -> Json<ApprovedDeviceEndpoints> {
-    let endpoint_ids = directory
-        .identities
+async fn list_devices(State(directory): State<DeviceDirectory>) -> Json<Value> {
+    let devices = directory
+        .devices
         .read()
         .await
-        .values()
-        .map(|identity| identity.endpoint_id.clone())
-        .collect();
-    Json(ApprovedDeviceEndpoints { endpoint_ids })
-}
-
-async fn lookup_device_identity(
-    State(directory): State<DeviceDirectory>,
-    AxumPath(device_id): AxumPath<Id>,
-) -> Result<Json<DeviceEndpointIdentity>, StatusCode> {
-    directory
-        .identities
-        .read()
-        .await
-        .get(&device_id)
-        .cloned()
-        .map(Json)
-        .ok_or(StatusCode::NOT_FOUND)
-}
-
-async fn lookup_device_endpoint(
-    State(directory): State<DeviceDirectory>,
-    AxumPath(endpoint_id): AxumPath<String>,
-) -> Result<Json<DeviceEndpointIdentity>, StatusCode> {
-    directory
-        .identities
-        .read()
-        .await
-        .values()
-        .find(|identity| identity.endpoint_id == endpoint_id)
-        .cloned()
-        .map(Json)
-        .ok_or(StatusCode::NOT_FOUND)
+        .iter()
+        .map(|(id, public_key)| {
+            json!({
+                "id": id,
+                "publicKey": public_key,
+                "name": "Node",
+                "rule": { "applications": [], "users": [] },
+                "servicesNode": false,
+            })
+        })
+        .collect::<Vec<_>>();
+    Json(json!({ "devices": devices, "invitations": [] }))
 }
 
 fn introspection(
@@ -626,14 +599,7 @@ async fn storage_runtime_streams_large_kv_and_isolates_over_limit_sql() {
     }
     let directory = DeviceDirectory::default();
     for (device_id, endpoint) in [(device_one, &endpoint_one), (device_two, &endpoint_two)] {
-        directory.identities.write().await.insert(
-            device_id,
-            DeviceEndpointIdentity {
-                device_id,
-                endpoint_id: endpoint.id().to_string(),
-                admin_allowed: true,
-            },
-        );
+        directory.devices.write().await.insert(device_id, endpoint.id().to_string());
     }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -641,18 +607,7 @@ async fn storage_runtime_streams_large_kv_and_isolates_over_limit_sql() {
     let mock_base = format!("http://{}", listener.local_addr().expect("mock addr"));
     let mock_router = Router::new()
         .route("/idp/oauth2/token", post(issue_device_token))
-        .route(
-            "/device/devices/endpoints",
-            get(list_approved_device_endpoints),
-        )
-        .route(
-            "/device/devices/endpoints/{endpoint_id}",
-            get(lookup_device_endpoint),
-        )
-        .route(
-            "/device/devices/identities/{device_id}",
-            get(lookup_device_identity),
-        )
+        .route("/device/devices", get(list_devices))
         .with_state(directory);
     let mock_server = tokio::spawn(async move {
         axum::serve(listener, mock_router)

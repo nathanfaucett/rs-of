@@ -6,7 +6,7 @@ use std::{io, net::IpAddr, path::Path, sync::Arc};
 
 use clap::Parser;
 use cli::{args::CliArgs, shutdown_signal::shutdown_signal};
-use device_service::hosted_control_plane::HostedControlPlane;
+use device_service::HostedControlPlane;
 use server_common::{port_override, public_base_url};
 use tokio_util::sync::CancellationToken;
 

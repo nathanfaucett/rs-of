@@ -91,8 +91,6 @@ mod idp_client;
 mod independent_create;
 #[cfg(all(unix, feature = "independent"))]
 mod independent_reset;
-#[cfg(feature = "sync")]
-pub mod joined_application;
 #[cfg(feature = "network")]
 mod provisioning;
 mod replica_readiness;

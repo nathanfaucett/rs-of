@@ -2,7 +2,7 @@ use std::{io, path::Path, sync::Arc};
 
 use axum::Router;
 use db::EmbeddedDatabase;
-use device_service::{DeviceIdentity, HostedControlPlane, ofdb::DbDeviceRepo};
+use device_service::HostedControlPlane;
 use idp_service::{
     oauth2::service::OAuth2Service,
     ofdb::{
@@ -12,7 +12,6 @@ use idp_service::{
     },
     repo::{KeyService, PrivateKeyKeyringRepo},
 };
-use iroh_chain::Server;
 use management_service::LocalPermissions;
 use of_model::{
     id::Id,
@@ -61,9 +60,6 @@ impl IdpRuntime {
 pub async fn build_runtime(
     config: &AppConfig,
     engine: ofdb_sql::Client,
-    devices: Option<Arc<DbDeviceRepo>>,
-    device_identity: Arc<DeviceIdentity>,
-    server: Server,
     local_permissions: Option<LocalPermissions>,
 ) -> io::Result<IdpRuntime> {
     if config.identity_database.is_some() {
@@ -72,20 +68,7 @@ pub async fn build_runtime(
             "injected identity owner and remote SQL are mutually exclusive",
         ));
     }
-    if device_identity.endpoint_id() != server.endpoint().id() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "device identity does not match the injected Iroh server",
-        ));
-    }
-    let state = build_state(
-        config,
-        engine,
-        devices,
-        Some(device_identity),
-        local_permissions,
-    )
-    .await?;
+    let state = build_state(config, engine, local_permissions).await?;
     Ok(runtime_from_state(config, state))
 }
 
@@ -123,15 +106,13 @@ pub async fn build_oauth_runtime(
         .identity_database
         .as_ref()
         .map(|_| LocalPermissions::new(engine.clone()));
-    let state = build_state(config, engine, None, None, permissions).await?;
+    let state = build_state(config, engine, permissions).await?;
     Ok(runtime_from_state(config, state))
 }
 
 pub async fn build_state(
     config: &AppConfig,
     engine: ofdb_sql::Client,
-    devices: Option<Arc<DbDeviceRepo>>,
-    device_identity: Option<Arc<DeviceIdentity>>,
     local_permissions: Option<LocalPermissions>,
 ) -> io::Result<RouterState> {
     if config.management_data_dir.is_some() && config.management_permissions.is_some() {
@@ -147,15 +128,7 @@ pub async fn build_state(
         ManagementPermissionClient::validate(remote)?;
     }
     let keys = crate::private_keys::private_key_repo(config)?;
-    build_state_with_keys(
-        config,
-        engine,
-        devices,
-        device_identity,
-        local_permissions,
-        keys,
-    )
-    .await
+    build_state_with_keys(config, engine, local_permissions, keys).await
 }
 
 /// Builds the OAuth owner state using a caller-supplied private-key provider.
@@ -165,8 +138,6 @@ pub async fn build_state(
 pub async fn build_state_with_keys(
     config: &AppConfig,
     engine: ofdb_sql::Client,
-    devices: Option<Arc<DbDeviceRepo>>,
-    device_identity: Option<Arc<DeviceIdentity>>,
     local_permissions: Option<LocalPermissions>,
     keys: PrivateKeyKeyringRepo,
 ) -> io::Result<RouterState> {
@@ -236,15 +207,13 @@ pub async fn build_state_with_keys(
         ));
     }
 
-    let mut router_state = RouterState::new_oauth(
+    let router_state = RouterState::new(
         &config.ui_public_uri,
         &config.api_public_uri,
         engine,
         Arc::clone(&oauth2_service),
     )
     .with_service_audience(service_audience);
-    router_state.devices = devices;
-    router_state.device_identity = device_identity;
     let router_state = match control_plane {
         Some(control_plane) => router_state.with_hosted_control_plane(control_plane),
         None => router_state,

@@ -34,8 +34,8 @@ async fn independent_permission_resource_denial() {
 
 #[tokio::test]
 #[ignore = "requires built service launcher; see tests/system/README.md"]
-async fn independent_shared_device_selection_blocker() {
-    create::shared_device_selection_blocker_scenario().await;
+async fn independent_selection_unavailable() {
+    create::selection_unavailable_scenario().await;
 }
 
 #[tokio::test]

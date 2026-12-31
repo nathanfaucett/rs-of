@@ -24,6 +24,3 @@ pub(crate) async fn run(_: &Path) -> io::Result<()> {
 pub(crate) fn recover(_: &Path) -> io::Result<()> {
     Err(unsupported())
 }
-pub(crate) fn revocations(_: &Path) -> io::Result<Vec<Value>> {
-    Err(unsupported())
-}

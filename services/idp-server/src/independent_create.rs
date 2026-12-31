@@ -627,6 +627,6 @@ async fn provision(
 
 async fn build(config: &AppConfig, engine: ofdb_sql::Client) -> io::Result<IdpRuntime> {
     let permissions = management_service::LocalPermissions::new(engine.clone());
-    let state = crate::runtime::build_state(config, engine, None, None, Some(permissions)).await?;
+    let state = crate::runtime::build_state(config, engine, Some(permissions)).await?;
     Ok(crate::runtime::runtime_from_state(config, state))
 }

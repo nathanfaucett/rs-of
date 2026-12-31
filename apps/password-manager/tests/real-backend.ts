@@ -179,7 +179,6 @@ export async function setUpInstallation(
   if (!setupCode) throw new Error("The fresh Node did not write its protected setup code");
 
   await page.goto(`${origin}/setup`);
-  await page.getByText("Start a new Installation", { exact: true }).click();
   await page.getByLabel("Node setup code").fill(setupCode);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page).toHaveURL(`${origin}/setup/installation`);

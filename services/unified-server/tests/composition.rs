@@ -9,7 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use data_node::NodeGroup;
 use futures_util::{SinkExt, StreamExt};
+use iroh::SecretKey;
 use management_service::{
     ManagementService,
     ofdb::{DbPermissionRepo, DbRoleRepo},
@@ -465,44 +467,22 @@ async fn exercise_device(client: &reqwest::Client, base: &str, bearer: &str, fir
     );
     let device_bearer = token["access_token"].as_str().expect("Device bearer");
     let listed: Value = serde_json::from_str(&body).expect("Device list JSON");
+    assert_eq!(listed["invitations"], json!([]));
+    let devices = listed["devices"].as_array().expect("Device array");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0]["servicesNode"], true);
     if first_start {
-        assert_eq!(listed, json!([]));
-        let enrollment = client
-            .post(format!("{base}/device/devices/enrollments"))
-            .bearer_auth(device_bearer)
-            .json(&json!({
-                "name": "Local HTTP device",
-                "publicKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-                "address": "127.0.0.1:23456",
-            }))
-            .send()
-            .await
-            .expect("Device enrollment");
-        let status = enrollment.status();
-        let body = enrollment.text().await.expect("Device enrollment response");
-        assert_eq!(status, 200, "Device enrollment: {body}");
-        let enrollment: Value = serde_json::from_str(&body).expect("enrollment JSON");
-        let device_id = enrollment["id"].as_str().expect("enrollment ID");
-        assert_eq!(enrollment["state"], "approved");
-        let devices: Value = client
-            .get(format!("{base}/device/devices"))
-            .bearer_auth(device_bearer)
-            .send()
-            .await
-            .expect("approved Device list")
-            .json()
-            .await
-            .expect("Device list JSON");
-        assert!(
-            devices
-                .as_array()
-                .expect("Device array")
-                .iter()
-                .any(|device| device["id"] == device_id)
-        );
+        let id = devices[0]["id"].as_str().expect("services Node ID");
+        assert_status(
+            client
+                .patch(format!("{base}/device/devices/{id}"))
+                .bearer_auth(device_bearer)
+                .json(&json!({"name": "Local HTTP device"})),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
     } else {
-        assert_eq!(listed.as_array().expect("retained Device array").len(), 1);
-        assert_eq!(listed[0]["name"], "Local HTTP device");
+        assert_eq!(devices[0]["name"], "Local HTTP device");
     }
 }
 
@@ -783,8 +763,6 @@ async fn assert_saved_resource(client: &reqwest::Client, url: &str, read: &str) 
 
 #[path = "composition/account_security.rs"]
 mod account_security;
-#[path = "composition/device_lifecycle.rs"]
-mod device_lifecycle;
 
 struct OwnerFixture {
     server: JoinHandle<()>,
@@ -837,14 +815,15 @@ impl OwnerFixture {
             .expect("IdP owner");
         let management_application_id =
             management_application_id.expect("seeded Management Application");
+        let nodes = NodeGroup::create(&root.path().join("node"), SecretKey::generate(), "Server")
+            .await
+            .expect("Node group");
         let device = device_server::build_local_router(
-            root.path(),
-            address.port(),
+            shared.client(),
+            nodes,
             &idp_base,
-            Some(Arc::clone(&database)),
             Some(client.clone()),
         )
-        .await
         .expect("Device owner");
         let replica_root = root.path().join("replicas");
         fs::create_dir(&replica_root).expect("test Replica root");
@@ -976,7 +955,6 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
     } = &fixture;
     let device_base = format!("{base}/device");
     let admin_login = fixture.sign_in("admin@local.test", "password").await;
-    exercise_device(client, base, &admin_login, true).await;
     let admin_token = exchange_token(
         client,
         base,
@@ -992,7 +970,7 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
             .bearer_auth(&admin_token)
     };
     let listed = response_json(devices()).await;
-    let device_id = listed[0]["id"].as_str().expect("approved Device ID");
+    let device_id = listed["devices"][0]["id"].as_str().expect("services Node ID");
     let device_url = format!("{device_base}/devices/{device_id}");
     let restricted_login = fixture
         .sign_in("restricted-user", "restricted-password")
@@ -1034,106 +1012,9 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
     .await;
     assert_status(rename(&idp_token), StatusCode::UNAUTHORIZED).await;
     assert_eq!(response_json(devices()).await, listed);
-    let renamed = response_json(rename(&restricted_token)).await;
-    assert_eq!(renamed["id"], device_id);
-    assert_eq!(renamed["name"], "Renamed Device");
-}
-
-#[tokio::test]
-async fn device_administration_policy_read_and_update_require_separate_grants() {
-    let fixture = OwnerFixture::start().await;
-    let OwnerFixture {
-        base,
-        client,
-        management,
-        ..
-    } = &fixture;
-    let device_base = format!("{base}/device");
-    let admin_login = fixture.sign_in("admin@local.test", "password").await;
-    let admin_token = exchange_token(
-        client,
-        base,
-        "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &admin_login,
-        &device_base,
-        None,
-    )
-    .await;
-    exercise_device(client, base, &admin_login, true).await;
-    let list = response_json(
-        client
-            .get(format!("{device_base}/devices"))
-            .bearer_auth(&admin_token),
-    )
-    .await;
-    let id = list[0]["id"].as_str().expect("approved Device ID");
-    let url = format!("{device_base}/devices/{id}/restriction");
-    let restricted_login = fixture
-        .sign_in("restricted-user", "restricted-password")
-        .await;
-    let restricted_user = fixture.subject(&restricted_login).await;
-    let token = exchange_token(
-        client,
-        base,
-        "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &restricted_login,
-        &device_base,
-        None,
-    )
-    .await;
-    let read = || client.get(&url).bearer_auth(&token);
-    let update = |allowed| {
-        client
-            .put(&url)
-            .bearer_auth(&token)
-            .json(&json!({ "adminAllowed": allowed }))
-    };
-
-    assert_status(read(), StatusCode::FORBIDDEN).await;
-    assert_status(update(true), StatusCode::FORBIDDEN).await;
-    grant(
-        management,
-        INSTALLATION_POLICY_ID,
-        restricted_user,
-        "device-policy-write-fixture",
-        &[IdentityAction::DeviceRestrictionsUpdate.permission()],
-    )
-    .await;
-    assert_status(update(false), StatusCode::NO_CONTENT).await;
-    assert_status(read(), StatusCode::FORBIDDEN).await;
-    grant(
-        management,
-        INSTALLATION_POLICY_ID,
-        restricted_user,
-        "device-policy-read-fixture",
-        &[IdentityAction::DeviceRestrictionsRead.permission()],
-    )
-    .await;
-    assert_eq!(
-        response_json(read()).await,
-        json!({ "adminAllowed": false })
-    );
-    assert_status(update(true), StatusCode::NO_CONTENT).await;
-    assert_eq!(response_json(read()).await, json!({ "adminAllowed": true }));
-
-    let idp = exchange_token(
-        client,
-        base,
-        "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &restricted_login,
-        &format!("{base}/idp"),
-        None,
-    )
-    .await;
-    assert_status(
-        client
-            .put(&url)
-            .bearer_auth(idp)
-            .json(&json!({ "adminAllowed": false })),
-        StatusCode::UNAUTHORIZED,
-    )
-    .await;
-    assert_eq!(response_json(read()).await, json!({ "adminAllowed": true }));
+    assert_status(rename(&restricted_token), StatusCode::NO_CONTENT).await;
+    let renamed = response_json(devices()).await;
+    assert_eq!(renamed["devices"][0]["name"], "Renamed Device");
 }
 
 async fn assert_status(request: RequestBuilder, expected: StatusCode) {

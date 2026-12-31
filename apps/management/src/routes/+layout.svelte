@@ -41,7 +41,6 @@
         "/policy": "Privacy policy",
         "/setup": "Node setup",
         "/setup/installation": "Installation setup",
-        "/setup/join": "Join Installation",
         "/signin": "Sign in",
         "/terms": "Terms of service",
     };

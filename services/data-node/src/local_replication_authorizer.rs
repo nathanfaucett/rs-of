@@ -10,7 +10,6 @@ use std::{
 use file_system::resource::FileSystemId;
 use iroh::EndpointId;
 use of_model::{
-    device::contract::device_state::DeviceState,
     id::Id,
     storage::{
         database_resource::DatabaseId, namespace::StorageNamespace, resource_catalog::ResourceKind,
@@ -20,7 +19,7 @@ use storage_service::{
     database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
 };
 
-use crate::device_client::{DeviceClient, DeviceIdentityFailure};
+use crate::{device_client::DeviceClient, node_group::NodeGroup};
 
 /// The outcome of one authorization check. Only `Denied` is terminal for replication.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -99,8 +98,6 @@ pub struct ReplicaResource {
 pub struct DeviceReplicationPolicy {
     pub device_id: Id,
     pub endpoint_id: EndpointId,
-    pub state: DeviceState,
-    pub admin_allowed: bool,
     pub resources: Vec<ReplicaResource>,
 }
 
@@ -121,17 +118,17 @@ pub struct LocalReplicationAuthorizer {
 #[derive(Clone)]
 enum Source {
     Selection(ResolvePolicy),
-    Group(Arc<crate::node::NodeGroup>),
+    Group(Arc<NodeGroup>),
 }
 
 impl LocalReplicationAuthorizer {
-    pub const fn from_group(group: Arc<crate::node::NodeGroup>) -> Self {
+    pub const fn from_group(group: Arc<NodeGroup>) -> Self {
         Self {
             source: Source::Group(group),
         }
     }
 
-    pub const fn group(&self) -> Option<&Arc<crate::node::NodeGroup>> {
+    pub const fn group(&self) -> Option<&Arc<NodeGroup>> {
         match &self.source {
             Source::Group(group) => Some(group),
             Source::Selection(_) => None,
@@ -154,19 +151,16 @@ impl LocalReplicationAuthorizer {
             let databases = Arc::clone(&databases);
             let file_systems = Weak::clone(&file_systems);
             async move {
-                let identity = device_client.endpoint_identity(endpoint).await.map_err(
-                    |failure| match failure {
-                        DeviceIdentityFailure::NotFound | DeviceIdentityFailure::Forbidden => {
-                            PolicyError::Denied
-                        }
-                        DeviceIdentityFailure::Unavailable => PolicyError::Unavailable(
-                            "approved Device configuration is unavailable".to_owned(),
-                        ),
-                    },
-                )?;
+                let device = device_client
+                    .devices()
+                    .await
+                    .map_err(PolicyError::Unavailable)?
+                    .into_iter()
+                    .find(|device| device.public_key == endpoint.to_string())
+                    .ok_or(PolicyError::Denied)?;
                 let selections = databases
                     .selections()
-                    .list_device(identity.device_id)
+                    .list_device(device.id)
                     .map_err(|_| {
                         PolicyError::Unavailable(
                             "Storage Selection catalog is unavailable".to_owned(),
@@ -203,10 +197,8 @@ impl LocalReplicationAuthorizer {
                     }
                 }
                 Ok(DeviceReplicationPolicy {
-                    device_id: identity.device_id,
+                    device_id: device.id,
                     endpoint_id: endpoint,
-                    state: DeviceState::Approved,
-                    admin_allowed: identity.admin_allowed,
                     resources,
                 })
             }
@@ -282,8 +274,6 @@ impl LocalReplicationAuthorizer {
         let policy = resolve(endpoint).await?;
         if policy.endpoint_id != endpoint
             || policy.device_id.is_nil()
-            || policy.state != DeviceState::Approved
-            || !policy.admin_allowed
         {
             return Err(PolicyError::Denied);
         }
@@ -358,7 +348,7 @@ pub fn valid_resource(resource: &ReplicaResource) -> bool {
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use of_model::{device::contract::device_state::DeviceState, id::Id};
+    use of_model::id::Id;
 
     use super::{
         Access, DeviceReplicationPolicy, LocalReplicationAuthorizer, PolicyError, ReplicaResource,
@@ -378,8 +368,6 @@ mod tests {
         DeviceReplicationPolicy {
             device_id: Id::now_v7(),
             endpoint_id,
-            state: DeviceState::Approved,
-            admin_allowed: true,
             resources: vec![resource],
         }
     }
@@ -410,7 +398,7 @@ mod tests {
         );
         for peer in 0..2 {
             let baseline = policies.lock().expect("policy lock").clone();
-            for denial in 0..5 {
+            for denial in 0..3 {
                 *policies.lock().expect("policy lock") = baseline.clone();
                 {
                     #[allow(
@@ -420,10 +408,8 @@ mod tests {
                     let mut current = policies.lock().expect("policy lock");
                     let policy = &mut current[peer];
                     match denial {
-                        0 => policy.state = DeviceState::Revoked,
-                        1 => policy.resources.clear(),
-                        2 => policy.admin_allowed = false,
-                        3 => policy.endpoint_id = iroh::SecretKey::generate().public(),
+                        0 => policy.resources.clear(),
+                        1 => policy.endpoint_id = iroh::SecretKey::generate().public(),
                         _ => policy.device_id = Id::nil(),
                     }
                 }

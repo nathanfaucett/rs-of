@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use device_service::DeviceRepo;
 use idp_service::oauth2::node_signer::NodeSignerBinding;
 use iroh::SecretKey;
 use of_model::id::Id;
@@ -18,7 +17,6 @@ use crate::{config::app_config::AppConfig, provisioning::OwnerProvisioner};
 
 pub struct OwnerFixture {
     pub(crate) state: crate::router::state::RouterState,
-    pub(crate) server: iroh_chain::Server,
     pub(crate) issuer: String,
     pub(crate) root: std::path::PathBuf,
     pub(crate) owner: Id,
@@ -37,18 +35,10 @@ pub async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
     };
     config.oauth2.issuer = issuer.clone();
     let store = TestStore::new();
-    let secret = SecretKey::generate();
-    let server = iroh_chain::Server::bind_with_secret_key(
-        iroh::endpoint::presets::Minimal,
-        secret.clone(),
-        iroh_chain::EndpointIdStore::default(),
-    )
-    .await
-    .expect("peer endpoint");
     let peer_binding = NodeSignerBinding {
         member_id: Id::now_v7(),
         key_id: Id::now_v7(),
-        endpoint_id: server.endpoint().id().to_string(),
+        endpoint_id: SecretKey::generate().public().to_string(),
     };
     config.oauth2.local_signer = Some(peer_binding.clone());
     let private_keys =
@@ -141,40 +131,18 @@ pub async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
     management_service::ofdb::up(&management.client())
         .await
         .expect("identity policy schema");
-    device_service::ofdb::schema::up(&management)
-        .await
-        .expect("device schema");
-    let devices = device_service::ofdb::DbDeviceRepo::new(management.client());
-    let device = devices
-        .create(
-            owner.to_string(),
-            "first-device-key".into(),
-            peer_binding.endpoint_id,
-            Vec::new(),
-            0,
-        )
-        .await
-        .expect("first fixture Device");
-    assert_eq!(device.state, device_service::DeviceState::Approved);
     let engine = provisioner.engine.clone();
     let state = crate::router::state::RouterState::new(
         "https://ui.test",
         "idp-services",
         engine,
         Arc::new(provisioner.oauth2),
-        Some(Arc::new(device_service::ofdb::DbDeviceRepo::new(
-            management.clone().client(),
-        ))),
-        Arc::new(
-            device_service::device_identity_from_server(&server, secret).expect("peer identity"),
-        ),
     )
     .with_local_permissions(management_service::LocalPermissions::new(
         management.client(),
     ));
     OwnerFixture {
         state,
-        server,
         issuer,
         root,
         owner,

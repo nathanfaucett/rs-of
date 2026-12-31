@@ -13,7 +13,7 @@ use axum::{
     Json,
     extract::{Path, Query, State},
 };
-use device_service::hosted_control_plane::HostedControlPlane;
+use device_service::HostedControlPlane;
 use management_service::ofdb::permission_repo::DbPermissionRepo;
 use management_service::ofdb::role_repo::DbRoleRepo;
 use management_service::ofdb::up;

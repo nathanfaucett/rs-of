@@ -361,7 +361,6 @@ fn remote_identity_child() {
                     &root,
                     &config,
                     &transport,
-                    &iroh::SecretKey::generate().public().to_string(),
                 )
                 .await;
                 let client = idp_server::identity_client(&config)

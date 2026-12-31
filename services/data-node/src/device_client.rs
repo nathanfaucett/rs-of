@@ -13,33 +13,21 @@
     reason = "errors are propagated via Result"
 )]
 use std::{
-    collections::HashSet,
+    collections::BTreeSet,
     sync::{Arc, Mutex},
     time::{Duration, SystemTime},
 };
 
 use iroh::EndpointId;
-use of_device_client::apis::{
-    configuration::Configuration,
-    default_api::{
-        LookupDeviceEndpointParams, LookupDeviceIdentityParams, list_approved_device_endpoints,
-        lookup_device_endpoint, lookup_device_identity,
-    },
-};
+use of_device_client::apis::{configuration::Configuration, default_api::list_devices};
 use of_idp_client::apis::default_api::{TokenParams, token};
 use of_model::contract::{token_response::TokenResponse, token_type::TokenType};
-use of_model::{
-    device::contract::{
-        approved_device_endpoints::ApprovedDeviceEndpoints,
-        device_endpoint_identity::DeviceEndpointIdentity,
-    },
-    id::Id,
-};
+use of_model::device::contract::{Device, DeviceList};
 use reqwest::{Client, Url, redirect::Policy};
 
 const MAX_RESPONSE_SIZE: usize = 64 * 1024;
 const RENEWAL_MARGIN: Duration = Duration::from_secs(15);
-const SERVICE_SCOPES: &str = "management.device.list management.device.lookup";
+const SERVICE_SCOPES: &str = "management.device.list";
 
 #[derive(Clone)]
 pub struct DeviceClient {
@@ -169,88 +157,31 @@ impl DeviceClient {
         Ok(value)
     }
 
-    pub async fn approved_device_endpoints(&self) -> Result<Vec<String>, String> {
+    /// Reads the trusted Nodes of the Installation.
+    pub async fn devices(&self) -> Result<Vec<Device>, String> {
         let configuration = self.configuration().await?;
-        let response = list_approved_device_endpoints(&configuration)
+        let response = list_devices(&configuration)
             .await
-            .map_err(|_| "Management endpoint list is unavailable or denied".to_owned())?;
-        let response: ApprovedDeviceEndpoints = serde_json::from_value(
-            serde_json::to_value(response)
-                .map_err(|_| "invalid Management endpoint list response".to_owned())?,
-        )
-        .map_err(|_| "invalid Management endpoint list response".to_owned())?;
-        let mut seen = HashSet::with_capacity(response.endpoint_ids.len());
-        for endpoint in &response.endpoint_ids {
-            let parsed = endpoint
+            .map_err(|_| "Device list is unavailable or denied".to_owned())?;
+        let devices = serde_json::to_value(response)
+            .and_then(serde_json::from_value::<DeviceList>)
+            .map_err(|_| "invalid Device list response".to_owned())?
+            .devices;
+        let (mut ids, mut keys) = (BTreeSet::new(), BTreeSet::new());
+        for device in &devices {
+            let canonical = device
+                .public_key
                 .parse::<EndpointId>()
-                .map_err(|_| "Management returned an invalid endpoint ID".to_owned())?;
-            if parsed.to_string() != *endpoint || !seen.insert(parsed) {
-                return Err(
-                    "Management returned a noncanonical or duplicate endpoint ID".to_owned(),
-                );
+                .is_ok_and(|key| key.to_string() == device.public_key);
+            if !canonical
+                || device.id.is_nil()
+                || !ids.insert(device.id)
+                || !keys.insert(&device.public_key)
+            {
+                return Err("Device list has an invalid or duplicate Device".to_owned());
             }
         }
-        Ok(response.endpoint_ids)
-    }
-
-    pub async fn device_identity(&self, device_id: Id) -> Result<DeviceEndpointIdentity, String> {
-        self.device_identity_for_selection(device_id)
-            .await
-            .map_err(|error| match error {
-                DeviceIdentityFailure::NotFound => "approved Device was not found".to_owned(),
-                DeviceIdentityFailure::Forbidden => "Device policy denied access".to_owned(),
-                DeviceIdentityFailure::Unavailable => {
-                    "approved Device configuration is unavailable".to_owned()
-                }
-            })
-    }
-
-    pub async fn device_identity_for_selection(
-        &self,
-        device_id: Id,
-    ) -> Result<DeviceEndpointIdentity, DeviceIdentityFailure> {
-        if device_id.is_nil() {
-            return Err(DeviceIdentityFailure::NotFound);
-        }
-        let configuration = self
-            .configuration()
-            .await
-            .map_err(|_| DeviceIdentityFailure::Unavailable)?;
-        let response = lookup_device_identity(
-            &configuration,
-            LookupDeviceIdentityParams {
-                device_id: device_id.to_string(),
-            },
-        )
-        .await
-        .map_err(classify_device_lookup_error)?;
-        let identity =
-            parse_device_identity(response).map_err(|_| DeviceIdentityFailure::Unavailable)?;
-        validate_device_identity(identity, Some(device_id), None)
-            .map_err(|_| DeviceIdentityFailure::Unavailable)
-    }
-
-    pub async fn endpoint_identity(
-        &self,
-        endpoint_id: EndpointId,
-    ) -> Result<DeviceEndpointIdentity, DeviceIdentityFailure> {
-        let expected = endpoint_id.to_string();
-        let configuration = self
-            .configuration()
-            .await
-            .map_err(|_| DeviceIdentityFailure::Unavailable)?;
-        let response = lookup_device_endpoint(
-            &configuration,
-            LookupDeviceEndpointParams {
-                endpoint_id: expected,
-            },
-        )
-        .await
-        .map_err(classify_device_lookup_error)?;
-        let identity =
-            parse_device_identity(response).map_err(|_| DeviceIdentityFailure::Unavailable)?;
-        validate_device_identity(identity, None, Some(endpoint_id))
-            .map_err(|_| DeviceIdentityFailure::Unavailable)
+        Ok(devices)
     }
 
     async fn configuration(&self) -> Result<Configuration, String> {
@@ -266,64 +197,6 @@ impl DeviceClient {
             ..Default::default()
         })
     }
-}
-
-#[allow(
-    clippy::redundant_pub_crate,
-    reason = "public enum for error classification"
-)]
-#[derive(Clone, Copy)]
-pub enum DeviceIdentityFailure {
-    NotFound,
-    Forbidden,
-    Unavailable,
-}
-
-fn classify_device_lookup_error<E>(
-    error: of_device_client::apis::Error<E>,
-) -> DeviceIdentityFailure {
-    match error {
-        of_device_client::apis::Error::ResponseError(response)
-            if response.status == reqwest::StatusCode::NOT_FOUND =>
-        {
-            DeviceIdentityFailure::NotFound
-        }
-        of_device_client::apis::Error::ResponseError(response)
-            if response.status == reqwest::StatusCode::FORBIDDEN =>
-        {
-            DeviceIdentityFailure::Forbidden
-        }
-        _ => DeviceIdentityFailure::Unavailable,
-    }
-}
-
-fn parse_device_identity(
-    response: of_device_client::models::DeviceEndpointIdentity,
-) -> Result<DeviceEndpointIdentity, String> {
-    serde_json::from_value(
-        serde_json::to_value(response)
-            .map_err(|_| "invalid Device endpoint configuration".to_owned())?,
-    )
-    .map_err(|_| "invalid Device endpoint configuration".to_owned())
-}
-
-fn validate_device_identity(
-    identity: DeviceEndpointIdentity,
-    expected_device: Option<Id>,
-    expected_endpoint: Option<EndpointId>,
-) -> Result<DeviceEndpointIdentity, String> {
-    let endpoint = identity
-        .endpoint_id
-        .parse::<EndpointId>()
-        .map_err(|_| "Device returned an invalid endpoint ID".to_owned())?;
-    if identity.device_id.is_nil()
-        || identity.endpoint_id != endpoint.to_string()
-        || expected_device.is_some_and(|expected| identity.device_id != expected)
-        || expected_endpoint.is_some_and(|expected| endpoint != expected)
-    {
-        return Err("Device returned a mismatched endpoint configuration".to_owned());
-    }
-    Ok(identity)
 }
 
 fn normalize_base_url(value: &str, description: &str) -> Result<Url, String> {
@@ -376,7 +249,7 @@ mod tests {
     const AUDIENCE: &str = "https://device-api.example";
 
     #[tokio::test]
-    async fn approved_endpoints_require_device_list_in_service_token() {
+    async fn device_list_require_device_list_in_service_token() {
         use axum::{Json, routing::post};
 
         let app = axum::Router::new().route(
@@ -408,7 +281,7 @@ mod tests {
         .expect("authenticated Management client");
         assert_eq!(
             client
-                .approved_device_endpoints()
+                .devices()
                 .await
                 .expect_err("missing list permission"),
             "IdP returned an unauthorized Storage service token"
@@ -418,7 +291,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn approved_endpoints_use_authenticated_device_and_validate_current_response() {
+    async fn device_list_use_authenticated_device_and_validate_current_response() {
         use std::sync::{Arc, Mutex};
 
         use axum::{
@@ -429,32 +302,38 @@ mod tests {
         };
 
         let remote = iroh::SecretKey::from_bytes(&[7; 32]).public().to_string();
+        let device = |id: &str, key: &str| {
+            serde_json::json!({
+                "id": id, "publicKey": key, "name": "Node", "servicesNode": false,
+                "rule": {"applications": [], "users": []}
+            })
+        };
+        let list = |devices: Vec<serde_json::Value>| {
+            serde_json::json!({"devices": devices, "invitations": []}).to_string()
+        };
+        let id = "00000000-0000-0000-0000-000000000001";
         let evidence = Arc::new(Mutex::new((
             StatusCode::OK,
-            serde_json::json!({
-                "endpointIds": [remote.clone()]
-            })
-            .to_string(),
+            list(vec![device(id, &remote)]),
         )));
         let app = axum::Router::new()
             .route(
                 "/idp/oauth2/token",
                 post(|body: String| async move {
-                    assert!(body.contains("scope=management.device.list"));
-                    assert!(body.contains("management.device.lookup"));
+                    assert!(body.contains("scope=management.device.list&"));
                     assert!(body.contains("client_id=storage-service"));
                     assert!(body.contains("client_secret=test-secret"));
                     assert!(body.contains("audience=https%3A%2F%2Fdevice-api.example"));
                     assert!(!body.contains("idp.device"));
                     Json(serde_json::json!({
                         "access_token": "service-token", "token_type": "Bearer", "expires_in": 300,
-                        "scope": "management.device.list management.device.lookup",
+                        "scope": "management.device.list",
                         "iss": ISSUER
                     }))
                 }),
             )
             .route(
-                "/device/devices/endpoints",
+                "/device/devices",
                 get(
                     |State(evidence): State<Arc<Mutex<(StatusCode, String)>>>,
                      headers: HeaderMap| async move {
@@ -488,24 +367,20 @@ mod tests {
             AUDIENCE,
         )
         .expect("authenticated Management client");
-        assert_eq!(
-            client
-                .approved_device_endpoints()
-                .await
-                .expect("approved remote endpoint"),
-            vec![remote.clone()]
-        );
+        let devices = client.devices().await.expect("trusted remote Node");
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].public_key, remote);
+        let other = "00000000-0000-0000-0000-000000000002";
         for body in [
-            serde_json::json!({"endpointIds": [remote.clone(), remote.clone()]}).to_string(),
-            serde_json::json!({"endpointIds": [remote.to_uppercase()]}).to_string(),
-            serde_json::json!({"endpointIds": ["invalid"]}).to_string(),
-            serde_json::json!({"endpointIds": [remote.clone(), "invalid"], "unexpected": true})
-                .to_string(),
+            list(vec![device(id, &remote), device(id, &remote)]),
+            list(vec![device(id, &remote), device(other, &remote)]),
+            list(vec![device(id, &remote.to_uppercase())]),
+            list(vec![device(id, "invalid")]),
             "{}".to_owned(),
             " ".repeat(65_537),
         ] {
             *evidence.lock().expect("replace endpoint evidence") = (StatusCode::OK, body);
-            client.approved_device_endpoints().await.unwrap_err();
+            client.devices().await.unwrap_err();
         }
         for status in [
             StatusCode::UNAUTHORIZED,
@@ -514,16 +389,16 @@ mod tests {
             StatusCode::FOUND,
         ] {
             *evidence.lock().expect("replace endpoint denial") = (status, "{}".into());
-            client.approved_device_endpoints().await.unwrap_err();
+            client.devices().await.unwrap_err();
         }
         *evidence.lock().expect("learn endpoint revocation") =
-            (StatusCode::OK, r#"{"endpointIds":[]}"#.into());
+            (StatusCode::OK, list(Vec::new()));
         assert_eq!(
             client
-                .approved_device_endpoints()
+                .devices()
                 .await
                 .expect("current empty membership"),
-            [] as [std::string::String; 0]
+            []
         );
         server.abort();
         let _ = server.await;
@@ -730,7 +605,7 @@ mod tests {
                 .join("devices/endpoints")
                 .expect("join approved Device endpoints")
                 .path(),
-            "/device/devices/endpoints"
+            "/device/devices"
         );
         assert_eq!(
             client

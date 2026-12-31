@@ -5,7 +5,7 @@ use axum::{
 };
 use of_model::{
     contract::{principal_type::PrincipalType, token_type::TokenType, token_use::TokenUse},
-    device::contract::device_endpoint_identity::DeviceEndpointIdentity,
+    device::contract::Device,
     id::Id,
     idp::contract::permission_evaluation::{
         IdentityAction, IdentityResource, MANAGEMENT_APPLICATION_URI, PermissionEvaluationRequest,
@@ -17,7 +17,6 @@ use of_model::{
     storage::resource_catalog::ResourceKind,
 };
 
-use data_node::DeviceIdentityFailure;
 use file_system::resource::FileSystemId;
 
 use super::resources::ResourceState;
@@ -97,7 +96,7 @@ pub async fn list_selections(
     let actor = management_actor(&state, &headers).await?;
     let initial_device = require_device(&state, query.device_id).await?;
     let is_local_device = !state.router.endpoint_id.is_empty()
-        && initial_device.endpoint_id == state.router.endpoint_id;
+        && initial_device.public_key == state.router.endpoint_id;
     let scope = scope(query.user_id, query.application_id)?;
     let databases = state
         .databases
@@ -139,7 +138,7 @@ pub async fn list_selections(
     }
     require_management_permission(&state, actor).await?;
     let final_device = require_device(&state, query.device_id).await?;
-    if final_device.endpoint_id != initial_device.endpoint_id {
+    if final_device.public_key != initial_device.public_key {
         return Err(StatusCode::FORBIDDEN);
     }
     Ok(Json(SelectionListResponse { items, readiness }))
@@ -290,24 +289,18 @@ async fn require_management_permission(state: &ResourceState, actor: Id) -> Resu
 async fn require_device(
     state: &ResourceState,
     device_id: Id,
-) -> Result<DeviceEndpointIdentity, StatusCode> {
-    let device = state
+) -> Result<Device, StatusCode> {
+    state
         .router
         .device_client
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .device_identity_for_selection(device_id)
+        .devices()
         .await
-        .map_err(|error| match error {
-            DeviceIdentityFailure::NotFound => StatusCode::NOT_FOUND,
-            DeviceIdentityFailure::Forbidden => StatusCode::FORBIDDEN,
-            DeviceIdentityFailure::Unavailable => StatusCode::SERVICE_UNAVAILABLE,
-        })?;
-    if device.admin_allowed {
-        Ok(device)
-    } else {
-        Err(StatusCode::FORBIDDEN)
-    }
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?
+        .into_iter()
+        .find(|device| device.id == device_id)
+        .ok_or(StatusCode::NOT_FOUND)
 }
 
 async fn has_resource(

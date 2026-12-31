@@ -294,9 +294,9 @@ mod initial_administrator_tests {
         let request = PermissionEvaluationRequest {
             request_id: Id::now_v7(),
             subject: PermissionSubject::User { id: user },
-            action: IdentityAction::DevicePairingUpdate,
+            action: IdentityAction::DevicesEnroll,
             target: PermissionTarget::Installation {
-                resource: IdentityResource::DevicePairing,
+                resource: IdentityResource::Device { id: None },
             },
         };
         let engine = Arc::new(Database::open(&path).expect("owner database"));
@@ -320,8 +320,8 @@ mod initial_administrator_tests {
                 Arc::clone(&engine),
                 user,
                 &[
-                    IdentityAction::DevicePairingRead,
-                    IdentityAction::DevicePairingUpdate
+                    IdentityAction::DevicesRead,
+                    IdentityAction::DevicesEnroll
                 ]
             )
             .await

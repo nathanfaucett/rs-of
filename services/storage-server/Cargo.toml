@@ -31,7 +31,7 @@ cli = [
 network = ["tokio/rt-multi-thread", "dep:tokio-util"]
 sync = ["network", "dep:futures-util", "dep:crc32fast"]
 completions = ["cli/completions", "clap_complete"]
-utoipa = ["device-service/utoipa", "of-model/utoipa"]
+utoipa = ["of-model/utoipa"]
 
 [dependencies]
 data-node = { path = "../data-node", default-features = false }
@@ -40,11 +40,7 @@ db = { package = "of-db", path = "../db", default-features = false, features = [
     "native",
     "network",
 ] }
-device-service = { path = "../device-service", default-features = false, features = [
-    "ofdb",
-    "std",
-    "utoipa",
-] }
+device-service = { path = "../device-service", default-features = false }
 # CLI
 dotenvy = { version = "0.15", default-features = false, features = [
 ], optional = true }

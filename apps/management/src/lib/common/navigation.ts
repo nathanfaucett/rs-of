@@ -39,7 +39,7 @@ export const managementSections: (NavigationLink<
     label: "Devices",
     path: "/devices",
     icon: Laptop,
-    description: "Pair, approve, or revoke Devices.",
+    description: "Add, limit, or remove devices.",
   },
   {
     label: "Storage",

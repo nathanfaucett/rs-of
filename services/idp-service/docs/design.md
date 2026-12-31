@@ -46,4 +46,4 @@ Only the issuer can consume grants or issue replacements. A relying Node can con
 
 ## Current migration boundary
 
-Device owns Installation-level Device records. Storage owns Resource Selection and drives native replication for approved Devices. See the [native replication lifecycle](../../storage-server/REPLICATION.md).
+Device owns the Node group of the Installation. Storage owns Resource Selection and native replication between Nodes. See the [native replication lifecycle](../../storage-server/REPLICATION.md).

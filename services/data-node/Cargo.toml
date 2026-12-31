@@ -76,6 +76,13 @@ iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
 iroh-chain = { path = "../../net/iroh-chain", default-features = false }
 
 [dev-dependencies]
+device-server = { path = "../device-server", default-features = false }
+device-service = { path = "../device-service", default-features = false }
+management-service = { path = "../management-service", default-features = false, features = [
+    "ofdb",
+    "std",
+] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
 tempfile = { version = "3.24", default-features = false }
 axum = { version = "0.8", default-features = false, features = ["http1","json","tokio"] }
 tokio = { version = "1.52", default-features = false, features = ["test-util"] }

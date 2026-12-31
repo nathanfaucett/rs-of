@@ -30,29 +30,11 @@ impl From<String> for ResidencyUpdateError {
     }
 }
 
-async fn require_target(
-    state: &ResourceState,
+fn require_target(
     runtime: &ScopedFileSystemRuntime<EndpointId>,
     scope: &ResourceOwner,
     id: FileSystemId,
 ) -> Result<(), StatusCode> {
-    #[cfg(feature = "network")]
-    if let Some((endpoint, policy)) = &state.joined_policy {
-        let selected = policy
-            .replica_resources(*endpoint)
-            .await
-            .map_err(|_| StatusCode::FORBIDDEN)?;
-        if !selected.iter().any(|resource| {
-            resource.owner_subject == scope.user_sub
-                && resource.application_id == scope.application_id.to_string()
-                && resource.kind == KIND.policy_kind()
-                && resource.resource_id == id.as_uuid().to_string()
-        }) {
-            return Err(StatusCode::FORBIDDEN);
-        }
-    }
-    #[cfg(not(feature = "network"))]
-    let _ = state;
     runtime
         .require_local_copy(scope, id)
         .map_err(|_| StatusCode::CONFLICT)
@@ -91,7 +73,7 @@ pub async fn get_file_system_residency(
         .file_systems
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    require_target(&state, runtime, &scope, id).await?;
+    require_target(runtime, &scope, id)?;
     let filesystem = runtime
         .open_resource(&scope, id)
         .await
@@ -104,7 +86,7 @@ pub async fn get_file_system_residency(
         file_system::Residency::Passthrough => ResidencyMode::Passthrough,
     };
     recheck_resource_action(&state, &headers, &auth, &scope, KIND, id.as_uuid(), false).await?;
-    require_target(&state, runtime, &scope, id).await?;
+    require_target(runtime, &scope, id)?;
     Ok(Json(ResourceResidency { mode }))
 }
 
@@ -145,7 +127,7 @@ pub async fn put_file_system_residency(
         .file_systems
         .as_ref()
         .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    require_target(&state, runtime, &scope, id).await?;
+    require_target(runtime, &scope, id)?;
     let mode = match request.mode {
         ResidencyMode::Full => file_system::Residency::Full,
         ResidencyMode::Passthrough => file_system::Residency::Passthrough,

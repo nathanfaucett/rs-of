@@ -349,21 +349,11 @@ jobs:
           pnpm rebuild wasm-pack
           pnpm frontend:prepare
 
-      - name: Check production native SQL transfer
-        run: |
-          cargo build --locked -p unified-server --bin unified-server --example check-native-transfer --example sign-join-test-approval
-          node tests/system/unified-join.mjs target/debug/unified-server --transfer
-
       - name: Install Chromium
         run: pnpm exec playwright install --with-deps chromium
 
       - name: Run browser vault sync acceptance
         run: pnpm --filter @ofsdk/password-manager test:sync
-
-      - name: Check native vault open, restart, and revocation in Chromium
-        env:
-          RUST_LOG: warn,storage_server=debug
-        run: pnpm --filter @ofsdk/password-manager test:native-vault
 
       - name: Upload vault test failure context
         if: failure()
@@ -533,20 +523,6 @@ jobs:
           tags: |
             ${{ env.IMAGE_ROOT }}/identity-database:${{ env.SHA_TAG }}
             ${{ env.IMAGE_ROOT }}/identity-database:main
-          cache-from: type=gha,scope=database-images
-          cache-to: type=gha,scope=database-images,mode=max
-
-      - name: Build device-database image
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          file: Dockerfile
-          target: device-database
-          push: ${{ env.PUBLISH == 'true' }}
-          build-args: REVISION=${{ github.sha }}
-          tags: |
-            ${{ env.IMAGE_ROOT }}/device-database:${{ env.SHA_TAG }}
-            ${{ env.IMAGE_ROOT }}/device-database:main
           cache-from: type=gha,scope=database-images
           cache-to: type=gha,scope=database-images,mode=max
 

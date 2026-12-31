@@ -61,11 +61,7 @@ db = { package = "of-db", path = "../db", default-features = false, features = [
     "ofdb",
     "remote",
 ] }
-device-service = { path = "../device-service", default-features = false, features = [
-    "ofdb",
-    "std",
-    "utoipa",
-] }
+device-service = { path = "../device-service", default-features = false }
 idp-service = { path = "../idp-service", default-features = false, features = ["ofdb"] }
 of-model = { path = "../model", default-features = false, features = [
     "axum",

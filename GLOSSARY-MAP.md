@@ -25,10 +25,10 @@ Password Manager defines [vault sharing terms](apps/password-manager/GLOSSARY.md
 
 ## Relationships
 
-- The SDK owns application Device Groups. In the target, the Device service owns the Node group and Sync Rules, which replace Selection. The Selection entries here describe current contracts.
+- The SDK owns application Device Groups. The Device service administers the Node Group and Sync Rules through the Node that the services use. Sync Rules do not filter Resources yet; the Selection entries here describe current contracts.
 - IdP owns identity and OAuth trust. It does not own Devices or Resources.
-- Management owns authorization policy. Device owns Device records and lifecycle.
-- Device approval permits an Installation endpoint. Selection states which Resource should have a replica on that Device.
+- Management owns authorization policy. Device owns membership of the Node Group.
+- Membership permits a Node to sync with the Installation. Selection states which Resource should have a replica on that Device.
 - Storage owns Resource catalogs, Resource Grants, and access. A shared Resource stays in its owner's User/Application namespace.
 - `ofdb` and `offs` own persistence and reconciliation. `ofnet` owns generic transport mechanics. `of` owns domain authorization and protocol adapters.
 - Pairing is not general access. Allowlisting is not Resource authorization. Mesh messages are not transparent Resource synchronization.

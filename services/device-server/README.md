@@ -1,6 +1,6 @@
 # device-server
 
-HTTP host for Device records and lifecycle. See [services/unified-server](../unified-server/README.md) for the integration.
+HTTP API to list, invite, confirm, rename and remove the Nodes of an Installation, and to set their Sync Rules. It writes the group on the Node that it uses, in the same process. Other Nodes learn the change by sync. See [services/unified-server](../unified-server/README.md) for the integration.
 
 ## First check
 
@@ -10,7 +10,9 @@ Use the repository Rust toolchain. Run from the repository root.
 cargo test --locked -p device-server --test local
 ```
 
-The test starts the local Device runtime with shared and separate owner databases.
+The test starts the local Device runtime with its Node.
+
+A standalone `device-server` runs its own Node in `<data_dir>/node`. The [data Node guide](../data-node/README.md#add-a-node) shows how to add another Node and which network settings it needs. The [Device API tests](../data-node/tests/device_service.rs) join real Nodes through this API.
 
 For deployment, see the [separate composition](../../docs/deployment.md#separate-services). See [OpenAPI](../../openapi/) for HTTP contracts.
 

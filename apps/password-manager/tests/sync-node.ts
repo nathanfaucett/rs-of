@@ -4,9 +4,6 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { resolve } from "node:path";
 import { test as base, expect } from "@playwright/test";
 import {
-  joinedManagementOrigin,
-  joinedNodeOrigin,
-  joinedNodePort,
   managementOrigin,
   nodeConfig,
   nodeOrigin,
@@ -20,12 +17,8 @@ interface SyncNode {
   stop(): Promise<void>;
 }
 
-function nodeFixture(
-  origin: string,
-  port: number,
-  uiOrigin = managementOrigin
-): Parameters<typeof base.extend<{ syncNode: SyncNode }>>[0]["syncNode"] {
-  return async ({ request }, use) => {
+export const test = base.extend<{ syncNode: SyncNode }>({
+  syncNode: async ({ request }, use) => {
     const temp = resolve(repositoryRoot, ".tmp");
     await mkdir(temp, { recursive: true });
     const dataRoot = await mkdtemp(resolve(temp, "vault-sync-node-"));
@@ -47,11 +40,11 @@ function nodeFixture(
             "--host",
             "127.0.0.1",
             "--port",
-            String(port),
+            String(nodePort),
           ],
           {
             cwd: repositoryRoot,
-            env: { ...process.env, PUBLIC_BASE_URL: origin, UI_PUBLIC_URI: uiOrigin },
+            env: { ...process.env, PUBLIC_BASE_URL: nodeOrigin, UI_PUBLIC_URI: managementOrigin },
             stdio: "inherit",
           }
         );
@@ -66,7 +59,7 @@ function nodeFixture(
                 );
               }
               const response = await request
-                .get(`${origin}/setup/node`, { timeout: 2_000 })
+                .get(`${nodeOrigin}/setup/node`, { timeout: 2_000 })
                 .catch(() => null);
               if (!response) return undefined;
               try {
@@ -111,10 +104,5 @@ function nodeFixture(
         await rm(dataRoot, { recursive: true, force: true });
       }
     }
-  };
-}
-
-export const test = base.extend<{ syncNode: SyncNode; joinedNode: SyncNode }>({
-  syncNode: nodeFixture(nodeOrigin, nodePort),
-  joinedNode: nodeFixture(joinedNodeOrigin, joinedNodePort, joinedManagementOrigin),
+  },
 });

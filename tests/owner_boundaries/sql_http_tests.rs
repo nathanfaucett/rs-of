@@ -169,7 +169,7 @@ async fn restart(mut f: Fixture) -> Fixture {
     f.storage_listener = crate::support::native::Listener::start(storage_server::resource_router(
         storage_server::RouterState::new(
             "https://storage.test",
-            f.identity.endpoint().id().to_string(),
+            f.endpoint.to_string(),
         )
         .with_idp_client(f.client.clone()),
         Some(f.databases.clone()),
@@ -290,7 +290,7 @@ async fn disconnected_nodes_derive_the_same_identity_and_learned_tombstones_win(
     let mut other = crate::support::native::Listener::start(storage_server::resource_router(
         storage_server::RouterState::new(
             "https://storage.test",
-            f.identity.endpoint().id().to_string(),
+            f.endpoint.to_string(),
         )
         .with_idp_client(f.client.clone()),
         Some(other_runtime.clone()),
@@ -750,7 +750,7 @@ async fn response_revalidation_runs_after_commit_without_holding_the_sql_owner()
     f.storage_listener = crate::support::native::Listener::start(storage_server::resource_router(
         storage_server::RouterState::new(
             "https://storage.test",
-            f.identity.endpoint().id().to_string(),
+            f.endpoint.to_string(),
         )
         .with_idp_client(client),
         Some(f.databases.clone()),

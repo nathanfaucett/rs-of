@@ -165,18 +165,9 @@ async fn independent_permission_management_https_child() {
         );
         let owners = root.join("owners");
         let issuer = format!("https://permission-{}.test", Id::now_v7());
-        let secret = iroh::SecretKey::generate();
-        let server = iroh_chain::Server::bind_with_secret_key(
-            iroh::endpoint::presets::Minimal,
-            secret.clone(),
-            iroh_chain::EndpointIdStore::default(),
-        )
-        .await
-        .expect("isolated IdP endpoint");
         let fixture = seed_idp(
             &owners,
             &issuer,
-            &server.endpoint().id().to_string(),
             &iroh::SecretKey::generate().public().to_string(),
         )
         .await;
@@ -248,12 +239,6 @@ async fn independent_permission_management_https_child() {
         let runtime = idp_server::build_runtime(
             &config,
             idp_engine.client(),
-            None,
-            Arc::new(
-                device_service::device_identity_from_server(&server, secret)
-                    .expect("local IdP identity"),
-            ),
-            server.clone(),
             None,
         )
         .await
@@ -493,7 +478,6 @@ async fn independent_permission_management_https_child() {
         );
         stop_idp.send(()).expect("stop independent IdP");
         idp_task.await.expect("IdP HTTPS shutdown");
-        server.endpoint().close().await;
         drop(runtime);
     })
     .await

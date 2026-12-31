@@ -130,7 +130,7 @@ export async function observeOnboarding(
       }
       if (node.state === "starting")
         return { target, hosts: [], state: "starting", action: "observe" };
-      if (node.state === "creating" || node.state === "joining")
+      if (node.state === "creating")
         return { target, hosts: [], state: "working", action: "observe" };
       if (node.state === "awaiting_choice")
         return { target, hosts: [], state: "needs_setup", action: "choose" };

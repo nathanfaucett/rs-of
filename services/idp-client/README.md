@@ -7,9 +7,9 @@ Generated IdP HTTP client. See [services/setup](../setup/README.md) for the inte
 Use Unix and the repository Rust toolchain. Run from the repository root.
 
 ```sh
-cargo test --locked -p setup --features join --test join_admission
+cargo test --locked -p setup
 ```
 
-The tests exercise the joining Node's admission path with local HTTP fixtures.
+The tests exercise setup admission with local HTTP fixtures.
 
 See the [generated IdP contract](../../openapi/idp.json) for requests and responses.

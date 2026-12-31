@@ -19,7 +19,6 @@ tauri-build = { version = "2.6.3", features = [] }
 [dependencies]
 # Generated HTTP operations
 of-idp-client = { path = "../../../services/idp-client", default-features = false }
-of-device-client = { path = "../../../services/device-client", default-features = false }
 
 # HTTP
 axum = { version = "0.8", default-features = false, features = [
@@ -88,15 +87,6 @@ tauri-plugin-single-instance = { version = "2", default-features = false, featur
 ] }
 
 [dev-dependencies]
-# Owner qualification
-idp-service = { path = "../../../services/idp-service", default-features = false, features = [
-    "std",
-] }
-iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
-
-# Keyring
-keyring-core = { version = "1.0", default-features = false, features = [] }
-
 # Utilities
 uuid = { version = "1.29", default-features = false, features = ["std", "v4"] }
 

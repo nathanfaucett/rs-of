@@ -56,10 +56,7 @@ pub enum IdentityAction {
     DevicesEnroll,
     DevicesRename,
     DevicesRevoke,
-    DeviceRestrictionsRead,
-    DeviceRestrictionsUpdate,
-    DevicePairingRead,
-    DevicePairingUpdate,
+    DevicesSetRule,
     IdpSecuritySync,
     ManagementSecuritySync,
     StorageCatalogRead,
@@ -99,10 +96,7 @@ impl IdentityAction {
             Self::DevicesEnroll => "management.devices.enroll",
             Self::DevicesRename => "management.devices.rename",
             Self::DevicesRevoke => "management.devices.revoke",
-            Self::DeviceRestrictionsRead => "management.device_restrictions.read",
-            Self::DeviceRestrictionsUpdate => "management.device_restrictions.update",
-            Self::DevicePairingRead => "management.device_pairing.read",
-            Self::DevicePairingUpdate => "management.device_pairing.update",
+            Self::DevicesSetRule => "management.devices.set_rule",
             Self::IdpSecuritySync => "idp.security.sync",
             Self::ManagementSecuritySync => "management.security.sync",
             Self::StorageCatalogRead => "storage.catalog.read",
@@ -165,7 +159,6 @@ pub enum IdentityResource {
         #[cfg_attr(feature = "utoipa", schema(value_type = Option<String>))]
         id: Option<Id>,
     },
-    DevicePairing,
     IdpSecurity,
     ManagementSecurity,
     StorageCatalog,
@@ -250,13 +243,9 @@ impl PermissionEvaluationRequest {
                 | A::DevicesEnroll
                 | A::DevicesRename
                 | A::DevicesRevoke
-                | A::DeviceRestrictionsRead
-                | A::DeviceRestrictionsUpdate,
+                | A::DevicesSetRule,
                 IdentityResource::Device { id: Some(id) },
             ) => !id.is_nil(),
-            (A::DevicePairingRead | A::DevicePairingUpdate, IdentityResource::DevicePairing) => {
-                true
-            }
             (A::IdpSecuritySync | A::KeysRotate, IdentityResource::IdpSecurity)
             | (A::ManagementSecuritySync, IdentityResource::ManagementSecurity)
             | (
@@ -553,15 +542,5 @@ mod tests {
             },
         };
         assert_eq!(request.policy_namespace(), Some(Id::nil()));
-        request.action = IdentityAction::DevicePairingUpdate;
-        request.target = PermissionTarget::Installation {
-            resource: IdentityResource::DevicePairing,
-        };
-        assert_eq!(request.policy_namespace(), Some(Id::nil()));
-        request.target = PermissionTarget::Application {
-            application_id: Id::from_u128(1),
-            resource: IdentityResource::DevicePairing,
-        };
-        assert!(request.policy_namespace().is_none());
     }
 }

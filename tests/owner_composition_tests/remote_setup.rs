@@ -14,7 +14,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-use device_service::{DeviceRepo, ofdb::DbDeviceRepo};
 use idp_service::{PasswordConfig, ofdb::DbUserRepo, repo::UserRepo};
 use of_model::idp::model::Id;
 use reqwest::StatusCode;
@@ -161,21 +160,12 @@ async fn remote_setup_child() {
     management_service::ofdb::up(&identity.client())
         .await
         .expect("Management schema");
-    let devices = db::Database::open(root.join("owners/devices.redb")).expect("Device owner");
-    device_service::ofdb::up(&devices)
-        .await
-        .expect("Device migration");
     let identity_address = std::net::TcpListener::bind("127.0.0.1:0")
         .expect("reserve identity SQL")
         .local_addr()
         .expect("address");
-    let device_address = std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("reserve Device SQL")
-        .local_addr()
-        .expect("address");
     let sql_shutdown = CancellationToken::new();
     let identity_stop = sql_shutdown.clone();
-    let device_stop = sql_shutdown.clone();
     let identity_task = tokio::spawn(async move {
         identity
             .serve_tcp_with_mtls(
@@ -186,28 +176,19 @@ async fn remote_setup_child() {
             )
             .await
     });
-    let device_task = tokio::spawn(async move {
-        devices
-            .serve_tcp_with_mtls(device_address, None, None, device_stop.cancelled_owned())
-            .await
-    });
-    let shared = (remote(identity_address), remote(device_address));
-    {
-        fs::write(
-            root.join("source/shared-sql.json"),
-            serde_json::to_vec(&shared).expect("remote config JSON"),
-        )
-        .expect("remote config")
-    };
-    for config in [&shared.0, &shared.1] {
-        tokio::time::timeout(Duration::from_secs(10), async {
-            while config.connect().await.is_err() {
-                tokio::time::sleep(Duration::from_millis(25)).await;
-            }
-        })
-        .await
-        .expect("SQL startup");
-    }
+    let shared = remote(identity_address);
+    fs::write(
+        root.join("source/shared-sql.json"),
+        serde_json::to_vec(&shared).expect("remote config JSON"),
+    )
+    .expect("remote config");
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while shared.connect().await.is_err() {
+            tokio::time::sleep(Duration::from_millis(25)).await;
+        }
+    })
+    .await
+    .expect("SQL startup");
     let http = LocalTls::verification_client().expect("verified HTTPS");
     let source_root = root.join("source");
     let source_stop = CancellationToken::new();
@@ -218,7 +199,6 @@ async fn remote_setup_child() {
     wait(&http, &source, true).await;
     let (source_endpoint, _, _) = normal_use(&http, &source).await;
     assert!(!source_root.join("idp/idp.redb").exists());
-    assert!(!source_root.join("device/devices.redb").exists());
     source_stop.cancel();
     for server in source_servers {
         server.await.expect("source task").expect("source shutdown");
@@ -236,8 +216,7 @@ async fn remote_setup_child() {
     }
     let reset_config = device_server::AppConfig {
         data_dir: source_root.join("device").to_string_lossy().into_owned(),
-        device_database: Some(shared.1.clone()),
-        identity_database: Some(shared.0.clone()),
+        identity_database: Some(shared.clone()),
         ..Default::default()
     };
     let retained = source_root.join("device/shared-owner.redb");
@@ -256,20 +235,7 @@ async fn remote_setup_child() {
     device_server::reset_independent(&reset_config, true, || Ok(()))
         .await
         .expect("consumer-only Device reset");
-    let device_client = shared
-        .1
-        .connect()
-        .await
-        .expect("remote Device query client");
-    assert!(
-        DbDeviceRepo::new(device_client)
-            .find_approved_by_public_key(&source_endpoint)
-            .await
-            .expect("retained remote Device")
-            .is_some()
-    );
     let identity_client = shared
-        .0
         .connect()
         .await
         .expect("shared identity query client");
@@ -283,7 +249,7 @@ async fn remote_setup_child() {
     idp_server::reset_independent(
         &idp_server::AppConfig {
             data_dir: source_root.join("idp").to_string_lossy().into_owned(),
-            identity_database: Some(shared.0.clone()),
+            identity_database: Some(shared.clone()),
             ..Default::default()
         },
         true,
@@ -304,8 +270,4 @@ async fn remote_setup_child() {
         .await
         .expect("identity task")
         .expect("identity SQL shutdown");
-    device_task
-        .await
-        .expect("Device task")
-        .expect("Device SQL shutdown");
 }

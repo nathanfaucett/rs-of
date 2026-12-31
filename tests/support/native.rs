@@ -22,8 +22,7 @@ use idp_service::{
     ofdb::{DbClientRepo, DbKeyRepo},
     repo::{ClientRepo, KeyService, PrivateKeyKeyringRepo},
 };
-use iroh::{SecretKey, endpoint::presets};
-use iroh_chain::{EndpointIdStore, Server};
+use iroh::SecretKey;
 use management_service::LocalPermissions;
 use of_model::contract::{
     authorization_details::{
@@ -174,14 +173,11 @@ impl Listener {
 pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 
 pub struct Fixture {
-    pub(crate) control: Arc<device_service::HostedControlPlane>,
     pub(crate) issuer: String,
     pub(crate) binding: NodeSignerBinding,
     pub(crate) keys: Arc<KeyService<DbKeyRepo, PrivateKeyKeyringRepo>>,
     pub(crate) idp: Arc<Database>,
-    pub(crate) devices: Arc<Database>,
     pub(crate) clients: DbClientRepo,
-    pub(crate) device: device_service::DeviceEndpointIdentity,
     pub(crate) owner: Id,
     pub(crate) scope: StorageNamespace,
     pub(crate) resource: FileSystemId,
@@ -189,7 +185,7 @@ pub struct Fixture {
     pub(crate) databases: Arc<DatabaseRuntime>,
     pub(crate) client: IdpClient,
     pub(crate) http: reqwest::Client,
-    pub(crate) identity: Server,
+    pub(crate) endpoint: iroh::EndpointId,
     pub(crate) idp_listener: Listener,
     pub(crate) storage_listener: Listener,
     pub(crate) _directory: TestDirectory,
@@ -207,14 +203,7 @@ impl Fixture {
         remote: bool,
     ) -> Self {
         let directory = TestDirectory::new();
-        let secret = SecretKey::generate();
-        let identity = Server::bind_with_secret_key(
-            presets::Minimal,
-            secret.clone(),
-            EndpointIdStore::default(),
-        )
-        .await
-        .expect("Node endpoint");
+        let endpoint = SecretKey::generate().public();
         let mut config = idp_server::AppConfig {
             data_dir: directory.0.join("idp").to_string_lossy().into_owned(),
             ..Default::default()
@@ -224,7 +213,7 @@ impl Fixture {
         let binding = NodeSignerBinding {
             member_id: Id::now_v7(),
             key_id: Id::now_v7(),
-            endpoint_id: identity.endpoint().id().to_string(),
+            endpoint_id: endpoint.to_string(),
         };
         config.oauth2.local_signer = Some(binding.clone());
         let store = crate::support::identity::test_keyring_store();
@@ -322,44 +311,14 @@ impl Fixture {
             ))
             .await
             .expect("native human Application client");
-        let device_database = Arc::new(
-            Database::open(directory.0.join("devices.redb")).expect("separate Device store"),
-        );
-        device_service::ofdb::up(&device_database)
-            .await
-            .expect("native policy schema");
-        let devices = Arc::new(device_service::ofdb::DbDeviceRepo::new(
-            device_database.clone().client(),
-        ));
-        crate::support::seed_approved_device(devices.as_ref(), "API Node", &binding.endpoint_id)
-            .await;
         let runtime = idp_server::build_runtime(
             &config,
             idp.client(),
-            Some(devices.clone()),
-            Arc::new(
-                device_service::device_identity_from_server(&identity, secret)
-                    .expect("injected endpoint identity"),
-            ),
-            identity.clone(),
             Some(LocalPermissions::new(idp.client())),
         )
         .await
         .expect("integrated owner-local IdP runtime");
         let runtime = Arc::new(runtime);
-        let control = Arc::new(
-            crate::support::owner_adapters::build_control_plane(
-                runtime.clone(),
-                devices,
-                "http://127.0.0.1:1",
-                &config.oauth2.issuer,
-            )
-            .expect("bound Device owner"),
-        );
-        let device = control
-            .get_storage_endpoint_identity(&identity.endpoint().id().to_string())
-            .await
-            .expect("current Device owner");
         let mut idp_router = runtime.router();
         if let Some(gate) = catalog_gate.clone().filter(|_| remote) {
             let calls = Arc::new(AtomicUsize::new(0));
@@ -414,7 +373,7 @@ impl Fixture {
             ScopedFileSystemRuntime::new(
                 directory.0.join("files"),
                 &replica_root.clone(),
-                identity.endpoint().id(),
+                endpoint,
             )
             .expect("native filesystems"),
         );
@@ -438,7 +397,7 @@ impl Fixture {
         );
         let gated = storage_router(Arc::new(GatedAuthorizer { actual, gate }));
         let router = resource_router(
-            RouterState::new("https://storage.test", identity.endpoint().id().to_string())
+            RouterState::new("https://storage.test", endpoint.to_string())
                 .with_idp_client(client.clone()),
             Some(databases.clone()),
             Some(files.clone()),
@@ -446,14 +405,11 @@ impl Fixture {
         .nest("/gated", gated);
         let storage_listener = Listener::start(router).await;
         Self {
-            control,
             issuer: config.oauth2.issuer,
             binding,
             keys,
             idp,
-            devices: device_database,
             clients,
-            device,
             owner,
             scope,
             resource,
@@ -461,7 +417,7 @@ impl Fixture {
             databases,
             client,
             http: reqwest::Client::new(),
-            identity,
+            endpoint,
             idp_listener,
             storage_listener,
             _directory: directory,
@@ -592,7 +548,6 @@ impl Fixture {
     pub(crate) async fn stop(mut self) {
         self.storage_listener.stop().await;
         self.idp_listener.stop().await;
-        self.identity.endpoint().close().await;
     }
 }
 

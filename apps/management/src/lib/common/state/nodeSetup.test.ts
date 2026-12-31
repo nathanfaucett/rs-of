@@ -72,25 +72,21 @@ it("uses the Node selected in Settings instead of the build default", async () =
   expect(fetch).toHaveBeenCalledWith(`${custom}/setup/node`, expect.anything());
 });
 
-it.each(["create", "join"] as const)(
-  "hands the code to %s only after successful choice",
-  async (choice) => {
-    const setup = await import("./nodeSetup");
-    fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
-    await expect(setup.chooseNodeSetup(choice, code)).rejects.toThrow("not accepted");
-    expect(setup.nodeSetupCode(choice)).toBe("");
+it("hands the setup code to Create only after the Node accepts it", async () => {
+  const setup = await import("./nodeSetup");
+  fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
+  await expect(setup.startNodeSetup(code)).rejects.toThrow("not accepted");
+  expect(setup.nodeSetupCode()).toBe("");
 
-    fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
-    await setup.chooseNodeSetup(choice, code);
-    expect(setup.nodeSetupCode(choice)).toBe(code);
-    expect(setup.nodeSetupCode(choice === "create" ? "join" : "create")).toBe("");
-    selected.idp = "https://other.test/idp";
-    expect(setup.nodeSetupCode(choice)).toBe("");
-    selected.idp = `${origin}/idp`;
-    vi.resetModules();
-    expect((await import("./nodeSetup")).nodeSetupCode(choice)).toBe("");
-  }
-);
+  fetch.mockResolvedValueOnce(new Response(null, { status: 204 }));
+  await setup.startNodeSetup(code);
+  expect(setup.nodeSetupCode()).toBe(code);
+  selected.idp = "https://other.test/idp";
+  expect(setup.nodeSetupCode()).toBe("");
+  selected.idp = `${origin}/idp`;
+  vi.resetModules();
+  expect((await import("./nodeSetup")).nodeSetupCode()).toBe("");
+});
 
 it("reads protected recovery and sends only the exact Create and cancel fields", async () => {
   const setup = await import("./nodeSetup");
@@ -251,11 +247,4 @@ it("directs the operator to the Node terminal after Create admission fails", asy
   const { readNodeCreateIntent } = await import("./nodeSetup");
   fetch.mockResolvedValueOnce(new Response(null, { status: 401 }));
   await expect(readNodeCreateIntent(code)).rejects.toThrow(/terminal/);
-});
-
-it("explains how to resume Join after a lost response", async () => {
-  vi.stubGlobal("location", window.location);
-  const { joinAction } = await import("../../../routes/setup/join/joinApi");
-  fetch.mockRejectedValueOnce(new TypeError("Failed to fetch"));
-  await expect(joinAction(origin, code, { action: "resume" })).rejects.toThrow(/Resume join/);
 });

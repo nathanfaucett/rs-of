@@ -1,6 +1,6 @@
 # Container deployment
 
-Run these examples from the repository root with Docker and Compose. Run one example at a time. Both compositions use loopback port 8080. The separate composition also needs Linux host networking and free loopback ports 3000–3003 and 8081–8082.
+Run these examples from the repository root with Docker and Compose. Run one example at a time. Both compositions use loopback port 8080. The separate composition also needs Linux host networking and free loopback ports 3000–3003, 8080 and 8081.
 
 The images serve HTTP. Put a TLS proxy in front of the public APIs for browser use. Set the advertised URLs to those that clients can reach. Keep the data volumes and public URLs across restarts. The browser apps run separately.
 
@@ -35,13 +35,15 @@ curl --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8080/
 docker compose -p of-unified-check -f docker-compose.unified.yml down
 ```
 
-Use the [Node descriptor](../openapi/node.json) to check setup status. Listener health can return 200 before the Installation is ready, and `/setup/node` returns 503 while the setup runtime starts. Unified service health handlers under `/idp/health`, `/management/health`, `/device/health`, and `/storage/health` return 503 while their service is stopped. A joined Node uses the existing IdP. See [Unified setup](../services/unified-server/README.md#set-up-and-restart) and [peer signaling](../services/unified-server/README.md#peer-signaling).
+Use the [Node descriptor](../openapi/node.json) to check setup status. Listener health can return 200 before the Installation is ready, and `/setup/node` returns 503 while the setup runtime starts. Unified service health handlers under `/idp/health`, `/management/health`, `/device/health`, and `/storage/health` return 503 while their service is stopped. See [Unified setup](../services/unified-server/README.md#set-up-and-restart) and [peer signaling](../services/unified-server/README.md#peer-signaling).
+
+To let other Nodes reach a server in a container, publish the UDP port of its Node. Set that port as `bind` in `network.json` under the `node` directory of the data volume. An invitation contains only the addresses that the container sees. See the [data Node network settings](../services/data-node/README.md#network-settings).
 
 For a disposable project, add `--volumes` to `down` after the probe to remove its data.
 
 ## Separate services
 
-Use the [separate composition](../docker-compose.separate.yml) to serve an already provisioned Installation. Supply the matching identity and Device databases, IdP signer key store and binding, and service state together. The Compose file does not provision an Installation. See [configuration samples](../config/README.md#separate-service-state) and [independent setup process tests](../tests/system/README.md#ignored-independent-process-scenarios). The process tests use their own fixtures.
+Use the [separate composition](../docker-compose.separate.yml) to serve an already provisioned Installation. Supply the matching identity database, IdP signer key store and binding, and service state together. The Compose file does not provision an Installation. See [configuration samples](../config/README.md#separate-service-state) and [independent setup process tests](../tests/system/README.md#ignored-independent-process-scenarios). The process tests use their own fixtures.
 
 Inject the retained credentials into the Compose invocation through your private environment. Compose requires these values:
 
@@ -58,6 +60,6 @@ curl --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:3000/
 docker compose -p of-separate-check -f docker-compose.separate.yml down
 ```
 
-The discovery response must advertise the expected IdP issuer. Check readiness with authenticated requests through each needed service contract before sending user traffic. The separate example advertises loopback HTTP. When you deploy it behind TLS, configure the public service origins, issuer, and audience bindings together. Keep both domain SQL owners on loopback. Use the domain database images from the Compose file for their data. CI also builds the generic `ofdb-sql-server` (port 8081) and `ofdb-kv-server` (port 8080) images. They do not run the domain migrations, so do not use them for `identity.redb` or `devices.redb`.
+The discovery response must advertise the expected IdP issuer. Check readiness with authenticated requests through each needed service contract before sending user traffic. The separate example advertises loopback HTTP. When you deploy it behind TLS, configure the public service origins, issuer, and audience bindings together. Keep the identity SQL owner on loopback. Use the identity database image from the Compose file for its data. CI also builds the generic `ofdb-sql-server` (port 8081) and `ofdb-kv-server` (port 8080) images. They do not run the domain migrations, so do not use them for `identity.redb`.
 
 The standalone signaling service listens on `127.0.0.1:8080`. Set `HOST` or `PORT` in its environment to change its listener.

@@ -39,7 +39,7 @@ fn router() -> Router {
         keys,
         OAuth2Config::default(),
     );
-    let state = crate::router::state::RouterState::new_oauth(
+    let state = crate::router::state::RouterState::new(
         "https://ui.test/prefix/",
         "https://idp.test/idp",
         engine,
