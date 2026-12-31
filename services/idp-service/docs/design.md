@@ -38,7 +38,17 @@ Setup creates an owner-only `idp-signing.secret` in the services data directory.
 
 To replace the deployment secret, stop the IdP, take a consistent backup and run `cargo run -p idp-server --bin rewrap-signing-keys -- /path/to/data`. The IdP and unified container images include it as `/app/rewrap-signing-keys`. Back up the new secret. If interrupted, rerun the command with the staged file intact. Rewrapping preserves the issuer key and sessions.
 
-If the secret is lost, restore a matching database and secret backup. Without a matching backup a new issuer key must be provisioned and everyone must sign in again. For this unreleased setup, reset and provision a new Installation. Rotation from Management also invalidates all existing tokens immediately. It stages the replacement in KV, switches public trust in one SQL transaction, then deletes the old private key. A retry finishes interrupted cleanup.
+If someone may have the deployment secret, replace it and then rotate the issuer key in Management. Replacing the secret alone does not protect the issuer key. KV history keeps records encrypted with the old secret, so the old secret still opens any database copy, including one made later. Keep this order: a key created before the replacement is also stored under the old secret. Rotation signs everyone out.
+
+If the secret is lost, first try to restore a matching database and secret backup. Without one, stop the IdP, take a consistent backup and run:
+
+```sh
+cargo run -p idp-server --bin rewrap-signing-keys -- --replace-lost-secret /path/to/data
+```
+
+This creates a new secret and issuer key and removes the unreadable records. Everyone must sign in again. Accounts, Clients and grants do not change. The command refuses to run if the current secret still works. If interrupted, rerun it. For a separate deployment, also stop the identity database and add `--identity-database /path/to/identity.redb`. If the IdP configuration sets `key_namespace`, pass the same value with `--key-namespace`.
+
+Rotation from Management also invalidates all existing tokens immediately. It stages the replacement in KV, switches public trust in one SQL transaction, then deletes the old private key. A retry finishes interrupted cleanup.
 
 Access JWT verification uses trusted issuer public keys and signed claims, not records for the User, Client, or authentication root. A verifier with a trusted JWKS snapshot can check a JWT without contacting the issuer. The OAuth token endpoint still checks current Principal, Client, and grant state before it issues or refreshes tokens. Resource and Device authorization remain separate. An actor header or authenticated transport endpoint does not prove API identity.
 

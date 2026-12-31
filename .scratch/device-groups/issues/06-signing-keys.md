@@ -41,7 +41,20 @@ Rotation stages the new key in KV, switches the active key in one SQL transactio
 
 **Contract change:** joined Storage no longer falls back to saved issuer keys. It denies new requests while the IdP is unreachable, even with an unexpired token. The fallback would have accepted tokens after rotation. Local browser vaults still work offline.
 
-### Validation, 2026-12-31
+### Lost and leaked secrets, 2026-12-31
+
+`rewrap-signing-keys --replace-lost-secret` creates a new secret and issuer key offline and leaves accounts, Clients and grants alone. It refuses while the current secret works, and a rerun finishes an interrupted run.
+
+**For the security review in ticket 08:** KV keeps earlier ciphertext. A temporary test replaced and then deleted a KV value. Both old values stayed in the redb file and in `export_snapshots`, the history that sync sends.
+
+- Replacing the secret does not protect the current issuer key from someone who has the old secret. Any copy of the database will do, including one made after the replacement.
+- Once this database syncs, every Node that receives it gets the ciphertext written under each earlier secret.
+- After a leak, replace the secret first, then rotate the issuer key. `design.md` and the command output say so.
+- Records of retired issuer keys also stay readable with their old secret, but no service trusts those keys.
+
+### Validation before merging main, 2026-12-31
+
+These results come from before the merge of `b2750687`. The next section has the later ones.
 
 Workspace crates were built with `opt-level = 0` and `RUST_MIN_STACK=33554432`, because optimized builds did not finish on the shared host.
 
@@ -62,3 +75,17 @@ Not qualified:
 - All six `system_create` scenarios failed before signing-key setup, while storing the setup Client secret. This host has no OS secret service.
 - Clippy with `-D warnings` stops on four existing lints in `services/db/src/device_group.rs`. Without that flag it reports nothing in the files this ticket changed.
 - Container images were not built.
+
+### Validation after merging main, 2026-12-31
+
+Run on the final tree, with the same build settings. All passed:
+
+- `idp-service` (86), `idp-server` (62, 1 ignored), `device-service` (45), `data-node` (39).
+- `storage-server` library, identity policy, replication selection and storage selection (79, 1 ignored).
+- `unified-server` (47), with the composition startup limit raised to 90 seconds. It covers lost-secret recovery: the same User signs in with the same password and the old token is rejected.
+- `owner_boundaries` (45, 9 ignored).
+- Clippy without `-D warnings` for `idp-service`, `idp-server` and `unified-server`. It reports nothing in the signing-key files.
+
+Issuer rotation still stops replication sessions at once: main's `affects_policy` filter ignores only `oauth2_` tables, and a test checks that rotation writes to another table.
+
+Not repeated after the merge: the ignored independent and `system_create` scenarios, the rest of the `storage-server` suite and the Management checks.

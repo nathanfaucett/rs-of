@@ -736,6 +736,58 @@ async fn assert_saved_resource(client: &reqwest::Client, url: &str, read: &str) 
 
 #[path = "composition/account_security.rs"]
 mod account_security;
+
+fn password_grant(client: &Client, base: &str) -> RequestBuilder {
+    client.post(format!("{base}/idp/oauth2/token")).form(&[
+        ("grant_type", "password"),
+        ("client_id", "01a22309-c40d-7a69-be00-aafa0eda997c"),
+        ("username", "retained-user"),
+        ("password", "retained-password"),
+        ("scope", "openid"),
+    ])
+}
+
+#[tokio::test]
+async fn lost_secret_recovery_keeps_accounts_and_rejects_earlier_tokens() {
+    let root = tempfile::tempdir().expect("deployment");
+    let seed = tempfile::NamedTempFile::new().expect("seed file");
+    fs::write(
+        seed.path(),
+        br#"{"users":[{"username":"retained-user","password":"retained-password"}]}"#,
+    )
+    .expect("write seed");
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("available port")
+        .local_addr()
+        .expect("address")
+        .port();
+    let base = format!("http://127.0.0.1:{port}");
+    let userinfo = |client: &Client, token: &str| {
+        client
+            .get(format!("{base}/idp/userinfo"))
+            .bearer_auth(token)
+    };
+
+    let (server, client, _) = start_seeded(root.path(), port, &base, Some(seed.path())).await;
+    let login = response_json(password_grant(&client, &base)).await;
+    let old = login["access_token"].as_str().expect("access token");
+    let subject = response_json(userinfo(&client, old)).await["sub"].clone();
+    drop(server);
+
+    fs::remove_file(root.path().join(idp_server::SIGNING_SECRET)).expect("lose secret");
+    idp_server::replace_lost_signing_secret(root.path(), None, "of:local")
+        .await
+        .expect("recover signing");
+
+    // This start has no seed, so only the retained account can sign in.
+    let (server, client, _) = start_seeded(root.path(), port, &base, None).await;
+    assert_status(userinfo(&client, old), StatusCode::UNAUTHORIZED).await;
+    let login = response_json(password_grant(&client, &base)).await;
+    let new = login["access_token"].as_str().expect("access token");
+    assert_eq!(response_json(userinfo(&client, new)).await["sub"], subject);
+    drop(server);
+}
+
 #[path = "composition/device_lifecycle.rs"]
 mod device_lifecycle;
 

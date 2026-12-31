@@ -26,6 +26,12 @@ pub struct NodeSignerBinding {
     pub endpoint_id: String,
 }
 
+/// Returns the ID of the key that replaces `current`, so a retry finds the same staged key.
+#[must_use]
+pub fn replacement_issuer_key(current: Id) -> Id {
+    Id::new_v5(&current, b"issuer-rotation")
+}
+
 impl<R: KeyRepo, P: PrivateKeyRepo> KeyService<R, P> {
     #[must_use]
     pub fn issuer_namespace(&self, key: Id) -> String {

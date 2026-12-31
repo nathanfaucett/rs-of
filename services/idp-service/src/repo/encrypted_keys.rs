@@ -6,7 +6,7 @@ use aes_gcm::{
     aead::{Aead, Payload},
 };
 use bip32::DerivationPath;
-use key::derived_key::DerivedKey;
+use key::{derived_key::DerivedKey, master_key::MasterKey};
 use of_model::id::Id;
 use ofdb_kv::{Client, Database, SharedHost, Value};
 use tokio::runtime::Builder;
@@ -101,6 +101,45 @@ impl EncryptedKeys {
         })?;
         self.secret = replacement;
         Ok(())
+    }
+
+    /// Replaces every record with a new key in one transaction, for use after the deployment
+    /// secret is lost. `lost` and `replacement` are key namespaces.
+    ///
+    /// # Errors
+    /// Changes nothing and returns an error if the database has no key for `lost`.
+    pub fn replace_lost(
+        storage: &SharedHost,
+        secret: [u8; 32],
+        lost: &str,
+        replacement: &str,
+    ) -> RepoResult<Self> {
+        let path = DerivationPath::default();
+        let client = Database::open_shared(storage, "idp-private-keys")
+            .map_err(error)?
+            .client();
+        let key = DerivedKey::from(MasterKey::from_entropy_with_passphrase(
+            MasterKey::entropy()?,
+            "",
+        )?);
+        let id = key_id(replacement, &path);
+        let value = Self::encrypt(&secret, &id, key.to_xprv_string().as_bytes())?;
+        run(async {
+            let mut tx = client.transaction().await.map_err(error)?;
+            let records = tx.scan_all().await.map_err(error)?;
+            let lost = key_id(lost, &path);
+            if !records.iter().any(|(id, _)| *id == lost) {
+                return Err(error(
+                    "the signing database has no record for the active issuer key: check the key namespace and that the databases belong together",
+                ));
+            }
+            for (id, _) in records {
+                tx.delete(&id).await.map_err(error)?;
+            }
+            tx.set(&id, value, None).await.map_err(error)?;
+            tx.commit().await.map_err(error)
+        })?;
+        Ok(Self { client, secret })
     }
 }
 

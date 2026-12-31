@@ -90,6 +90,8 @@ use crate::{
 
 use crate::oauth2::config::OAuth2Config;
 
+use crate::oauth2::node_signer::replacement_issuer_key;
+
 use crate::oauth2::scope::intersect_scopes;
 
 use crate::oauth2::scope::parse_scopes;
@@ -1508,14 +1510,14 @@ where
         let repo = self.key_service.key_repo();
         let prior = Id::parse_str(&previous.kid).map_err(RepoError::other)?;
         if let Some(retired) = repo.retired_issuer_key(issuer).await? {
-            if Id::new_v5(&retired, b"issuer-rotation") != prior {
+            if replacement_issuer_key(retired) != prior {
                 return Err(ErrorResponse::new(ErrorCode::ServerError));
             }
             self.finish_rotation(retired).await?;
             return Ok(JwkPublic::from(previous));
         }
         // The retry finds the same staged random private key before publication.
-        let next = Id::new_v5(&prior, b"issuer-rotation");
+        let next = replacement_issuer_key(prior);
         let replacement = self.key_service.prepare_issuer_key(next)?;
         repo.rotate_issuer_key(issuer, &replacement, &previous.kid)
             .await?;

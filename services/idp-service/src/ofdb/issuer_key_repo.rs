@@ -139,6 +139,29 @@ impl DbIssuerKeyRepo {
         }
     }
 
+    /// Returns the issuer that this database signs for.
+    ///
+    /// # Errors
+    /// Returns an error unless exactly one issuer is active.
+    pub async fn active_issuer(&self) -> RepoResult<String> {
+        let mut results = self
+            .engine
+            .translate_and_execute(
+                "SELECT active_issuer FROM issuer_keys WHERE active_issuer IS NOT NULL",
+                &SqlTranslator,
+            )
+            .await
+            .map_err(RepoError::other)?;
+        let rows = results.pop().ok_or_else(invalid)?.rows;
+        let [row] = rows.as_slice() else {
+            return Err(invalid());
+        };
+        match row.values.as_slice() {
+            [Value::Text(issuer)] => Ok(issuer.clone()),
+            _ => Err(invalid()),
+        }
+    }
+
     /// # Errors
     /// Returns an error if the active row cannot be read.
     pub async fn retired_key(&self, issuer: &str) -> RepoResult<Option<Id>> {

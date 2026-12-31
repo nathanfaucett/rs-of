@@ -1,50 +1,47 @@
-use std::{
-    env, fs,
-    io::{self, Write},
-    path::PathBuf,
-};
+use std::{env, ffi::OsString, io, path::PathBuf};
 
-use db::open_private_storage;
-use idp_server::{SIGNING_SECRET, read_signing_secret};
-use idp_service::repo::EncryptedKeys;
-use server_common::{random_capability, setup_files};
+use idp_server::{AppConfig, replace_lost_signing_secret, rewrap_signing_keys};
 
-fn main() -> io::Result<()> {
-    let mut args = env::args_os().skip(1);
-    let directory = PathBuf::from(
-        args.next()
-            .filter(|_| args.next().is_none())
-            .ok_or_else(|| io::Error::other("usage: rewrap-signing-keys DATA_DIRECTORY"))?,
-    );
-    let current = directory.join(SIGNING_SECRET);
-    let staged = directory.join("idp-signing.next");
-    let old = read_signing_secret(&current)?;
-    let unified = directory.join("unified.redb");
-    let standalone = directory.join("idp-keys.redb");
-    let path = match (unified.is_file(), standalone.is_file()) {
-        (true, false) => unified,
-        (false, true) => standalone,
-        _ => return Err(io::Error::other("expected exactly one signing database")),
-    };
-    let host = open_private_storage(&path)?;
-    let existing = setup_files::present(&staged)?;
-    let keys = EncryptedKeys::open(&host, old);
-    if !existing {
-        keys.as_ref().map_err(|e| io::Error::other(e.to_string()))?;
-        let mut file = setup_files::private_options(true).open(&staged)?;
-        file.write_all(random_capability()?.as_bytes())?;
-        file.sync_all()?;
-        setup_files::sync_ancestry(&directory)?;
+const USAGE: &str = "usage: rewrap-signing-keys DATA_DIRECTORY
+       rewrap-signing-keys --replace-lost-secret DATA_DIRECTORY [--identity-database PATH] [--key-namespace NAME]";
+
+#[tokio::main]
+async fn main() -> io::Result<()> {
+    let usage = || io::Error::other(USAGE);
+    let mut args = env::args_os().skip(1).peekable();
+    let recover = args
+        .next_if(|value| value == "--replace-lost-secret")
+        .is_some();
+    let directory = args
+        .next()
+        .filter(|value| !value.to_string_lossy().starts_with('-'))
+        .map(PathBuf::from)
+        .ok_or_else(usage)?;
+    if !recover {
+        if args.next().is_some() {
+            return Err(usage());
+        }
+        rewrap_signing_keys(&directory)?;
+        println!(
+            "Back up the replacement IdP signing secret separately from the database.
+The issuer key did not change. If someone may have the old secret, start the IdP and rotate the issuer key in Management now. They can still read the issuer key from any copy of the database, old or new. Rotation signs everyone out."
+        );
+        return Ok(());
     }
-    let next = read_signing_secret(&staged)?;
-    match keys {
-        Ok(mut repo) => repo.rewrap(next).map_err(io::Error::other)?,
-        Err(_) => {
-            EncryptedKeys::open(&host, next).map_err(io::Error::other)?;
+    let mut identity = None;
+    let mut namespace = AppConfig::default().key_namespace;
+    while let Some(option) = args.next() {
+        let value: OsString = args.next().ok_or_else(usage)?;
+        match option.to_str() {
+            Some("--identity-database") => identity = Some(PathBuf::from(value)),
+            Some("--key-namespace") => namespace = value.into_string().map_err(|_value| usage())?,
+            _ => return Err(usage()),
         }
     }
-    fs::rename(staged, current)?;
-    setup_files::sync_ancestry(&directory)?;
-    println!("Back up the replacement IdP signing secret separately from the database.");
+    replace_lost_signing_secret(&directory, identity.as_deref(), &namespace).await?;
+    println!(
+        "The IdP has a working signing secret and issuer key. Unless this run finished an interrupted secret replacement, the issuer key is new and everyone must sign in again.
+Back up the new IdP signing secret separately from the database."
+    );
     Ok(())
 }

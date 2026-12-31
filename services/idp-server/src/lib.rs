@@ -103,6 +103,8 @@ mod private_keys;
 pub use private_keys::{
     SIGNING_SECRET, private_key_repo, read_signing_secret, setup_signing_secret, signing_secret,
 };
+mod signing_operations;
+pub use signing_operations::{replace_lost_signing_secret, rewrap_signing_keys};
 
 mod node_provisioning;
 #[cfg(test)]
