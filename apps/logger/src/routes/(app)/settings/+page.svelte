@@ -34,7 +34,7 @@ async function toggleReminders() {
         <p role="status">Checking the local workspace…</p>
       {/if}
     </Card>
-    <SyncServerSettings account={application} normalizeOrigin={normalizeNodeOrigin} signedIn={application.isAuthenticated} signInBlocked={application.syncMode?.kind === "direct"}>
+    <SyncServerSettings account={application} normalizeOrigin={normalizeNodeOrigin} signedIn={application.isAuthenticated} signInBlocked={application.usesDevices}>
       <SyncStatus />
       {#if application.isAuthenticated && application.activeAccountLabel}
         <p class="text-sm text-muted-foreground">Signed in as {application.activeAccountLabel}.</p>
@@ -53,9 +53,9 @@ async function toggleReminders() {
       {#if application.syncError}
         <Alert tone="warning">{application.syncError}</Alert>
       {/if}
-      {#if application.syncError || application.directStatus === "error" || application.directStatus === "signaling"}
+      {#if application.syncError}
         <p>Keep editing locally. Check your connection, then retry.</p>
-        <Button variant="secondary" onclick={application.retryRoom}>Retry sync</Button>
+        <Button variant="secondary" onclick={application.retrySync}>Retry sync</Button>
       {/if}
     </SyncServerSettings>
 

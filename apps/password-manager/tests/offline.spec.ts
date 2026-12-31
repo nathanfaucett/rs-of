@@ -70,21 +70,21 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await page.getByRole("menuitem", { name: "New secure note" }).click();
   await page.getByRole("textbox", { name: "Name", exact: true }).fill("Offline note");
   await page.getByLabel("Notes", { exact: true }).fill("Saved without a network");
-  await page.evaluate(failNextSave, { database: "password-manager", commit: true });
+  await page.evaluate(failNextSave, { database: "password-manager.vault", commit: true });
   await page.getByRole("button", { name: "Create item" }).click();
   await expect(page.getByRole("button", { name: "Offline note", exact: true })).toBeVisible();
   await page.getByRole("button", { name: "Offline note", exact: true }).click();
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByRole("button", { name: "Show Notes", exact: true }).click();
   await page.getByLabel("Notes", { exact: true }).fill("Recovered edit");
-  await page.evaluate(failNextSave, { database: "password-manager", commit: true });
+  await page.evaluate(failNextSave, { database: "password-manager.vault", commit: true });
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByRole("button", { name: "Save changes" })).toHaveCount(0);
   await page.getByRole("button", { name: "Offline note", exact: true }).click();
   await page.getByRole("button", { name: "Edit", exact: true }).click();
   await page.getByRole("button", { name: "Show Notes", exact: true }).click();
   await page.getByLabel("Notes", { exact: true }).fill("Unconfirmed draft");
-  await page.evaluate(failNextSave, { database: "password-manager", commit: false });
+  await page.evaluate(failNextSave, { database: "password-manager.vault", commit: false });
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText(/^Save is unconfirmed/)).toBeVisible();
   await page.getByRole("button", { name: "Save changes" }).click();
@@ -106,7 +106,7 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await page.getByRole("button", { name: "Show Notes", exact: true }).click();
   await page.getByLabel("Notes", { exact: true }).fill("Commit confirmed after lock");
   await page.evaluate(failNextSave, {
-    database: "password-manager",
+    database: "password-manager.vault",
     commit: true,
     holdResult: true,
   });

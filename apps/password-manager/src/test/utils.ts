@@ -1,4 +1,5 @@
-import type { MigrationFiles } from "@ofsdk/sql";
+import { Database, type MigrationFiles } from "@ofsdk/sql";
+import { app } from "$lib/app";
 import {
   localIdentityDatabaseNames,
   localVaultDatabaseNames,
@@ -7,24 +8,14 @@ import { openVaultDatabase } from "$lib/vault/storage/shared-database";
 import { vaultMigrations } from "$lib/vault/storage/vault-format";
 import { listVaults, unlockVault } from "$lib/vault/vault";
 
-async function deleteDatabase(name: string): Promise<void> {
-  await new Promise<void>((resolve, reject) => {
-    const request = indexedDB.deleteDatabase(name);
-    request.onsuccess = () => resolve();
-    request.onerror = () => reject(request.error);
-    request.onblocked = () => reject(new Error(`${name} is still open`));
-  });
-}
-
+/** Starts each test on a clean device, without any vault, identity, or local setting. */
 export async function clearStorage(): Promise<void> {
-  // Delete every vault database to free quota, and every local identity database so each test starts a clean device
   const vaultNames = await localVaultDatabaseNames();
   const identityNames = await localIdentityDatabaseNames();
-  await Promise.all([
-    ...[...vaultNames, ...identityNames].map((name) => deleteDatabase(`ofdb:sql:${name}`)),
-    deleteDatabase("password-manager-lock-policy"),
-    deleteDatabase("password-manager-shared-vaults"),
-  ]);
+  await Promise.all([...vaultNames, ...identityNames].map((name) => Database.delete(name)));
+  await app.local.update(async (settings) => {
+    for (const { key } of await settings.scanPrefix("")) await settings.delete(key);
+  });
 }
 
 export async function getStorageClient(databaseName: string): Promise<{

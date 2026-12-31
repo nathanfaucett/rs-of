@@ -1,5 +1,5 @@
 import * as v from "valibot";
-import { withProfileStore } from "./storage/profile-store";
+import { app } from "$lib/app";
 
 // Consumers:
 // - LockSettings.svelte (UI)
@@ -25,18 +25,18 @@ export const LOCK_TIMEOUT_OPTIONS = [
   { value: 30, label: "30 minutes" },
 ] as const;
 
-const settingsStore = "password-manager-lock-policy";
+const settingKey = (subject: string) => `lock-policy:${subject}`;
 
 export async function loadLockPolicy(subject: string): Promise<LockSettings> {
-  const value = await withProfileStore(settingsStore, "readonly", (store) => store.get(subject));
+  const value = await app.local.get(settingKey(subject));
   return value === undefined ? DEFAULT_LOCK_SETTINGS : v.parse(LockSettingsSchema, value);
 }
 
 export function saveLockPolicy(subject: string, value: LockSettings, guard: () => void) {
   const settings = v.parse(LockSettingsSchema, value);
-  return withProfileStore(settingsStore, "readwrite", (store) => {
+  return app.local.update((transaction) => {
     guard();
-    return store.put(settings, subject);
+    return transaction.set(settingKey(subject), settings);
   });
 }
 

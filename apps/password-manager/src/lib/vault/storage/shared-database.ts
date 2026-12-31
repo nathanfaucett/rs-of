@@ -1,5 +1,5 @@
 import type { Database } from "@ofsdk/sql";
-import { recordPristineVault } from "$lib/devices/vault-binding";
+import { recordPristineVault } from "$lib/devices/room-vault";
 import { openMigratedDatabase, vaultMigrations } from "./vault-format";
 
 async function recordProvenance(database: Database, name: string) {

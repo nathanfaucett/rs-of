@@ -1,17 +1,35 @@
 # Shared domain
 
-Canonical vocabulary for the Installation and its local-first data contexts. Ownership rules live in [target architecture](docs/architecture.md); protocol and implementation details live in the relevant topic documents.
+Canonical vocabulary for offline-first applications, direct sync, and the Installation. Ownership rules live in [target architecture](docs/architecture.md); protocol and implementation details live in the relevant topic documents.
 
 ## Language
+
+**Direct Sync**:
+Synchronization of one application's stores between the Devices of its Device Group. It does not use an Installation.
+
+**Server Sync**:
+Synchronization of an application's store with a Resource on a Sync Server.
+
+**Device Group**:
+A set of Devices that trust each other and sync. Each application has its own group on a User's Devices. An Installation has one group of Nodes.
+
+**Sync Rule**:
+What a Device gets from its group. Without a rule, it gets everything.
+
+**Room**:
+The meeting place in which the Devices of an application's Device Group find each other. Presence in a Room is not membership.
 
 **Installation**:
 The top-level identity and policy boundary containing Users, Applications, Devices, permissions, and Resources.
 
 **Node**:
-A process that hosts Installation service contexts and retained local state.
+A process that holds Installation data and syncs it with other Nodes. In the target, it runs no services. Current Nodes also host the services.
 
 **Sync Server**:
-A Node exposed as an HTTPS synchronization backend. The term describes an operational role, not a privileged domain authority.
+The public services of an Installation, as an application sees them.
+
+**Local host**:
+An optional desktop program that runs the services and a Node on a User's computer.
 
 **User**:
 A human or service identity registered with the IdP.
@@ -33,7 +51,7 @@ A secret or public-key method for authenticating a User. Credentials are local t
 A credential issued by the IdP for API identity and action constraints. A Token alone is not Device approval or Selection.
 
 **Node Signer**:
-An approved token-signing identity held independently by one Node.
+The current per-Node token-signing identity. The target replaces it with one issuer key for the Installation.
 _Avoid_: Replica Signer
 
 **Role**:
@@ -46,7 +64,7 @@ An atomic action that Management can grant to a Principal for a target.
 A grant of a Role to a Principal for a target.
 
 **Device**:
-An approved Installation endpoint that can retain authorized Resource replicas. A Device is not owned by one User and may serve multiple Users and Applications.
+A member of a Device Group, identified by its public key. A Device in one group is not a member of another.
 
 **Endpoint**:
 A uniquely identified network participant. Endpoint identity alone does not establish Device approval or Resource access.
@@ -67,7 +85,7 @@ The access limit of a Resource Grant: read-only permits reads; read-write permit
 A Device-local copy of a Resource.
 
 **Selection**:
-The desired replication relationship between one Resource and one Device.
+The current per-Resource replication setting for a Node. The target replaces it with a Sync Rule.
 
 **Residency**:
 A Device-local choice about retained content: Full retains metadata and content; Passthrough retains metadata and reads content from an authorized Full provider.

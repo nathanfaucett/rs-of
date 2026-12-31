@@ -2,41 +2,23 @@ import {
   type ApplicationSdk,
   checkNodeHealth,
   createBrowserApplicationSdk,
-  createRoomPhrase,
-  type DirectSyncScope,
-  type DirectSyncSession,
-  fileSystemPeer,
-  getBrowserPeerStore,
+  type DeviceSync,
+  type DeviceSyncStatus,
+  defaultSignalingUrl,
   NodeSetupRequiredError,
-  type PeerConnection,
-  type PeerStoreSettings,
+  parseStunServers,
   type Session,
   type SqlNamedSyncStatus,
-  startDirectSyncSession,
-  watchFileSystemSync,
 } from "@ofsdk/sdk";
+import { deviceChannelStatus, unifiedSignalingUrl } from "@ofsdk/ui";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
-import {
-  claimLoggerSyncMode,
-  clearLoggerSyncMode,
-  type LoggerSyncMode,
-  loggerRoomLock,
-  readLoggerSyncMode,
-  restartLoggerSyncMode,
-  saveDeviceSettings,
-} from "$lib/devices/sync-binding";
-import { attachmentsRoot } from "$lib/domain/attachment";
+import { app, imagesName, recordsName } from "$lib/app";
 import { loggerState } from "$lib/state/logger.svelte";
 import { notifications } from "$lib/state/notifications.svelte";
 import { openAttachmentsFileSystem } from "$lib/store/attachments";
-import {
-  LOGGER_DATABASE_NAME,
-  type LoggerStore,
-  loggerHistoryRecords,
-  validateLoggerDatabase,
-} from "$lib/store/logger";
+import { type LoggerStore, loggerHistoryRecords, validateLoggerDatabase } from "$lib/store/logger";
 import {
   accountLabelOf,
   accountScopeOf,
@@ -52,20 +34,15 @@ import {
   saveNodeOrigin,
 } from "./node-origin";
 
-type WorkspaceSettlement = {
-  resolve: () => void;
-  reject: (cause: unknown) => void;
-};
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
-type Status = "idle" | "connecting" | "syncing" | "synced" | "error" | "signaling";
-let direct = $state.raw<DirectSyncSession | undefined>(undefined);
-let roomEvents: BroadcastChannel | undefined;
-let roomRun: AbortController | undefined;
-let activeRoom: Promise<void> | undefined;
-let workspaceSettled: Promise<void> = Promise.resolve();
-let roomNeedsRepair = $state(false);
-let mode = $state.raw<LoggerSyncMode | undefined>(undefined);
-let directStatus = $state<Status>("idle");
+/** Settles when the latest run has opened its workspace. */
+type WorkspaceSettlement = PromiseWithResolvers<void> & { settled: boolean };
+
+let deviceStatus = $state.raw<DeviceSyncStatus | undefined>(undefined);
+let settlement = newSettlement();
+/** Tells other tabs that this profile uses another workspace. */
+const workspaceTabs = new BroadcastChannel(app.name("workspace"));
+workspaceTabs.onmessage = () => restartSync();
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
 let cloudGeneration: number | undefined;
@@ -82,8 +59,6 @@ const activeAccountLabel = $derived(
     : undefined
 );
 type CloudStatus = SqlNamedSyncStatus["status"];
-let roomRecords = $state<CloudStatus>("idle");
-let roomImages = $state<CloudStatus>("idle");
 let recordStatus = $state<CloudStatus>("idle");
 let imageStatus = $state<CloudStatus>("idle");
 const syncError = $derived(
@@ -143,7 +118,7 @@ function getSdk() {
         const next = authenticated ? session.generation : undefined;
         if (cloudGeneration === next) return;
         if (
-          !mode &&
+          !deviceStatus?.room &&
           authenticated &&
           session.identity &&
           loggerState.workspace?.account !== undefined &&
@@ -153,7 +128,7 @@ function getSdk() {
           loggerState.beginWorkspaceSwitch();
         }
         cloudGeneration = next;
-        if (!mode) retryRoom();
+        if (!deviceStatus?.room) restartSync();
       });
       return sdk;
     })
@@ -189,7 +164,8 @@ function applyWorkspaceSwitchUi(
   }
 }
 
-async function runStorage(signal: AbortSignal, settleWorkspace: WorkspaceSettlement) {
+/** Opens the account workspace, then syncs it with Storage until the signal aborts. */
+async function runStorage(signal: AbortSignal) {
   const session = currentSession;
   if (!authenticated || !sdkPromise) {
     try {
@@ -198,18 +174,16 @@ async function runStorage(signal: AbortSignal, settleWorkspace: WorkspaceSettlem
       signal.throwIfAborted();
       const { switched } = await loggerState.openWorkspace(workspace);
       if (switched) applyWorkspaceSwitchUi(previousAccount, workspace.account);
-      settleWorkspace.resolve();
+      settle(signal);
     } catch (cause) {
-      if (!signal.aborted) settleWorkspace.reject(cause);
+      settle(signal, cause);
     }
     return;
   }
   const sdk = await sdkPromise;
   signal.throwIfAborted();
   if (session?.status !== "authenticated" || !session.identity) {
-    if (!signal.aborted) {
-      settleWorkspace.reject(new Error("Authenticated session is missing verified identity."));
-    }
+    settle(signal, new Error("Authenticated session is missing verified identity."));
     return;
   }
   if (sdk.session.status !== "authenticated" || sdk.session.generation !== session.generation) {
@@ -237,12 +211,12 @@ async function runStorage(signal: AbortSignal, settleWorkspace: WorkspaceSettlem
       applyWorkspaceSwitchUi(previousAccount, planned.workspace.account);
     }
     if (planned.changed) {
-      roomChannel().postMessage("refresh");
+      workspaceTabs.postMessage("refresh");
     }
     store = opened.store;
-    settleWorkspace.resolve();
+    settle(signal);
   } catch (cause) {
-    if (!signal.aborted) settleWorkspace.reject(cause);
+    settle(signal, cause);
     return;
   }
   let records: Attachment | undefined;
@@ -254,7 +228,7 @@ async function runStorage(signal: AbortSignal, settleWorkspace: WorkspaceSettlem
     cloudDatabase = store.databaseName;
     records = sdk.attachSqlDatabase({
       database: store.database,
-      creationKey: LOGGER_DATABASE_NAME,
+      creationKey: recordsName,
       records: loggerHistoryRecords,
       validate: validateLoggerDatabase,
     });
@@ -263,7 +237,7 @@ async function runStorage(signal: AbortSignal, settleWorkspace: WorkspaceSettlem
       signal.throwIfAborted();
       images = sdk.attachFileSystem({
         fileSystem,
-        name: attachmentsRoot,
+        name: imagesName,
         onStatus(next) {
           if (signal.aborted) return;
           imageStatus = next.status;
@@ -291,257 +265,74 @@ async function runStorage(signal: AbortSignal, settleWorkspace: WorkspaceSettlem
     }
   } finally {
     cloudDatabase = undefined;
+    if (signal.aborted) {
+      recordStatus = "idle";
+      imageStatus = "idle";
+    }
     await Promise.allSettled([records?.detach(), images?.detach()]);
   }
 }
 
-function roomChannel() {
-  if (!roomEvents) {
-    roomEvents = new BroadcastChannel(loggerRoomLock);
-    roomEvents.onmessage = () => retryRoom();
-  }
-  return roomEvents;
+function newSettlement(): WorkspaceSettlement {
+  const deferred = Promise.withResolvers<void>();
+  deferred.promise.catch(() => {});
+  return { ...deferred, settled: false };
 }
 
-async function loadSyncMode() {
-  const bound = await readLoggerSyncMode();
-  if (!roomRun) {
-    mode = bound;
-    retryRoom();
-  }
-  return bound;
+/** A replaced run leaves the settlement to its successor. */
+function settle(signal: AbortSignal | undefined, cause?: unknown) {
+  if (signal?.aborted || settlement.settled) return;
+  settlement.settled = true;
+  if (cause === undefined) settlement.resolve();
+  else settlement.reject(cause);
 }
 
-function retryRoom() {
-  cloudDatabase = undefined;
-  recordStatus = "idle";
-  imageStatus = "idle";
-  roomRun?.abort();
-  const run = new AbortController();
-  roomRun = run;
-  let settled = false;
-  let resolvePromise = () => {};
-  let rejectPromise: (cause: unknown) => void = () => {};
-  workspaceSettled = new Promise<void>((resolve, reject) => {
-    resolvePromise = resolve;
-    rejectPromise = reject;
-  });
-  workspaceSettled.catch(() => {});
-  const settleWorkspace: WorkspaceSettlement = {
-    resolve() {
-      if (settled) return;
-      settled = true;
-      resolvePromise();
-    },
-    reject(cause) {
-      if (settled) return;
-      settled = true;
-      rejectPromise(cause);
-    },
-  };
-  roomChannel();
-  void (async () => {
-    await navigator.locks.request(
-      loggerRoomLock,
-      { mode: "shared", signal: run.signal },
-      async () => {
-        await (activeRoom ?? Promise.resolve());
-        run.signal.throwIfAborted();
-        const task = runRoom(run.signal, settleWorkspace).catch((cause: unknown) => {
-          settleWorkspace.reject(cause);
-          if (!run.signal.aborted && mode?.kind === "direct") roomNeedsRepair = true;
-        });
-        activeRoom = task;
-        return task.finally(() => {
-          settleWorkspace.resolve();
-          activeRoom = undefined;
-        });
-      }
-    );
-  })().catch((cause: unknown) => {
-    if (!run.signal.aborted) {
-      settleWorkspace.reject(cause);
-      if (mode?.kind === "direct") roomNeedsRepair = true;
-    } else {
-      settleWorkspace.resolve();
-    }
-  });
+function restartSync() {
+  if (settlement.settled) settlement = newSettlement();
+  deviceSync.refresh();
 }
 
-async function changeRoomSettings<T>(change: () => Promise<T>): Promise<T> {
-  const channel = roomChannel();
-  const wake = () => {
-    retryRoom();
-    channel.postMessage("refresh");
-  };
-  try {
-    // Queue the writer first. Paused tabs reacquire behind it and read the durable binding.
-    const writer = navigator.locks.request(
-      loggerRoomLock,
-      { signal: AbortSignal.timeout(15_000) },
-      change
-    );
-    wake();
-    return await writer;
-  } catch (cause) {
-    wake();
-    if (cause instanceof DOMException && cause.name === "TimeoutError") {
-      throw new Error(
-        "Logger sync is still active in another tab. Close other Logger tabs and retry."
-      );
-    }
-    throw cause;
-  }
-}
-
-async function runRoom(signal: AbortSignal, settleWorkspace: WorkspaceSettlement) {
-  let bound: LoggerSyncMode | undefined;
-  try {
-    bound = await readLoggerSyncMode();
-  } catch (cause) {
-    if (!signal.aborted) roomNeedsRepair = true;
-    throw cause;
-  }
-  signal.throwIfAborted();
-  mode = bound;
-  roomNeedsRepair = false;
-  if (!bound) return runStorage(signal, settleWorkspace);
-  const store = await getBrowserPeerStore();
-  const settings = await store.reloadSettings();
-  if (settings.roomId !== bound.roomId) {
-    await store.saveSettings({ ...settings, roomId: bound.roomId });
-  }
-  if (!settings.signalingUrl) {
-    settleWorkspace.resolve();
-    return;
-  }
-  const loggerStore = await loggerState.start();
-  settleWorkspace.resolve();
-  signal.throwIfAborted();
-  const { database } = loggerStore;
-  const roomId = bound.roomId;
-  const running = new Set<Promise<void>>();
-  const scope: DirectSyncScope = {
-    protocol: "of/logger/records",
-    kind: "sql",
-    store: roomId,
-    version: 1,
-  };
-  let records: CloudStatus = "idle";
-  let imageRound: CloudStatus = "connecting";
-  function publishDirectStatus() {
-    if (signal.aborted || direct !== session) return;
-    const { signaling, state } = session.status;
-    roomRecords = running.size > 0 ? "syncing" : records;
-    roomImages = imageRound;
-    directStatus =
-      signaling === "unreachable"
-        ? "signaling"
-        : state === "joining"
-          ? "connecting"
-          : combineStatus(roomRecords, roomImages);
-  }
-  const imagesStop = new AbortController();
-  const session = startDirectSyncSession({
-    signalingUrl: settings.signalingUrl,
-    roomId,
-    identity: store.identity,
-    approvals: store.approvals,
-    scope,
-    watchChanges: (wake) => database.onCommit(wake),
-    onTransport(transport, peer) {
-      if (signal.aborted) {
-        transport.close();
-        return;
-      }
-      records = "syncing";
-      publishDirectStatus();
-      const task = syncDirectLogger(loggerStore, transport, peer, scope).then(
-        () => {
-          if (!signal.aborted) records = "synced";
-        },
-        (cause: unknown) => {
-          if (!signal.aborted) records = "error";
-          throw cause;
-        }
-      );
-      running.add(task);
-      return task.finally(() => {
-        running.delete(task);
-        publishDirectStatus();
-      });
-    },
-  });
-  let unwatchStatus: (() => void) | undefined;
-  let images: ReturnType<typeof watchFileSystemSync> | undefined;
-  try {
-    direct = session;
-    unwatchStatus = session.watch(publishDirectStatus);
-    const fileSystem = await openAttachmentsFileSystem(loggerStore.fileSystemName).catch(
-      (cause: unknown) => {
-        if (!signal.aborted) {
-          imageRound = "error";
-          console.warn("Logger image sync is unavailable", cause);
-          publishDirectStatus();
-        }
-        return undefined;
-      }
-    );
-    signal.throwIfAborted();
-    if (fileSystem) {
-      images = watchFileSystemSync(
-        fileSystem,
-        fileSystemPeer({
-          room: () => session.room,
-          watchRoom: (listener) => session.watch(listener),
-          identity: store.identity,
-          approvals: store.approvals,
-        }),
+/** Device sync decides which exchange runs: the bound Room, or Storage without one. */
+const deviceSync: DeviceSync = app.syncDevices({
+  signalingUrl: () =>
+    unifiedSignalingUrl(loadNodeOrigin() ?? env["PUBLIC_UNIFIED_ORIGIN"]) ||
+    env["PUBLIC_SIGNALING_URL"] ||
+    defaultSignalingUrl,
+  stunServers: parseStunServers(env["PUBLIC_STUN_SERVERS"]),
+  async open(_room, signal) {
+    const store = await loggerState.start();
+    settle(signal);
+    return {
+      sql: [
         {
-          store: roomId,
-          signal: imagesStop.signal,
-          onStatus(next) {
-            if (signal.aborted) return;
-            imageRound = next.status;
-            if (next.status === "synced" || next.status === "error") imageRevision += 1;
-            publishDirectStatus();
+          database: store.database,
+          records: loggerHistoryRecords,
+          validate: validateLoggerDatabase,
+        },
+      ],
+      files: [
+        {
+          name: "images",
+          fileSystem: () => openAttachmentsFileSystem(store.fileSystemName),
+          onSync() {
+            imageRevision += 1;
           },
-        }
-      );
+        },
+      ],
+    };
+  },
+  async unpaired(signal) {
+    try {
+      await runStorage(signal);
+    } finally {
+      settle(signal);
     }
-    await untilStopped(signal);
-  } finally {
-    // Close transports first, then keep the shared lock until every exchange has settled.
-    unwatchStatus?.();
-    session.stop();
-    imagesStop.abort();
-    await Promise.allSettled([images?.close(), ...running]);
-    direct = undefined;
-    roomRecords = roomImages = "idle";
-    directStatus = "idle";
-  }
-}
-
-/** Hands one admitted transport to the validated SQL history workflow. */
-async function syncDirectLogger(
-  store: LoggerStore,
-  transport: PeerConnection,
-  peer: string,
-  scope: DirectSyncScope
-) {
-  try {
-    transport.closed.throwIfAborted();
-    const { protocol, version, store: roomId } = scope;
-    await store.database.syncDirectReplica(transport, {
-      scope: `${protocol}/v${version}/${roomId}`,
-      peerKey: peer,
-      records: loggerHistoryRecords,
-      validate: validateLoggerDatabase,
-    });
-  } finally {
-    transport.close();
-  }
-}
+  },
+});
+deviceSync.watch((next) => {
+  deviceStatus = next;
+  if (next.error) settle(undefined, next.error);
+});
 
 function showAuthError(cause: unknown, fallback: string) {
   if (cause instanceof NodeSetupRequiredError) {
@@ -556,7 +347,7 @@ function showAuthError(cause: unknown, fallback: string) {
 
 function restore() {
   startup ??= (async () => {
-    if (await loadSyncMode()) return;
+    if (await deviceSync.room()) return;
     const sdk = await getSdk();
     try {
       await checkNodeHealth(resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]));
@@ -603,7 +394,11 @@ export const application = {
     return accountSwitchNotice;
   },
   get syncParts() {
-    if (mode) return { Records: roomRecords, Images: roomImages };
+    if (deviceStatus?.room) {
+      const state = (kind: "sql" | "files") =>
+        deviceStatus?.stores.find((store) => store.kind === kind)?.state ?? "idle";
+      return { Records: state("sql"), Images: state("files") };
+    }
     return authenticated ? { Records: recordStatus, Images: imageStatus } : undefined;
   },
   get syncStatus() {
@@ -624,14 +419,13 @@ export const application = {
   get setupUrl() {
     return setupUrl;
   },
-  get syncMode() {
-    return mode;
+  deviceSync,
+  /** Whether this profile syncs with devices in a Room instead of with Storage. */
+  get usesDevices() {
+    return deviceStatus?.room !== undefined;
   },
-  get directStatus() {
-    return directStatus;
-  },
-  get directSession() {
-    return direct;
+  get deviceStatus() {
+    return deviceChannelStatus(deviceStatus);
   },
   get nodeOrigin() {
     return resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]);
@@ -646,6 +440,7 @@ export const application = {
     startup = undefined;
     error = null;
     setupUrl = null;
+    restartSync();
   },
   resetNodeOrigin() {
     if (authenticated) throw new Error("Sign out before changing the Node URL.");
@@ -654,38 +449,30 @@ export const application = {
     startup = undefined;
     error = null;
     setupUrl = null;
+    restartSync();
   },
-  allowDirect,
-  startNewChain,
-  resetSyncChain,
-  retryRoom,
-  get roomNeedsRepair() {
-    return roomNeedsRepair;
-  },
-  saveSettings(settings: PeerStoreSettings) {
-    return changeRoomSettings(() => saveDeviceSettings(settings));
-  },
+  retrySync: restartSync,
   restore,
   async signin() {
     await restore();
-    if (mode?.kind === "direct" || logoutError || authenticated || !sdkPromise) return;
+    if (deviceStatus?.room || logoutError || authenticated || !sdkPromise) return;
     error = null;
     setupUrl = null;
     try {
-      if ((await loadSyncMode())?.kind !== "direct") await (await getSdk()).signin();
+      if (!(await deviceSync.room())) await (await getSdk()).signin();
     } catch (cause) {
       showAuthError(cause, "Could not start sign-in.");
     }
   },
   async handleSigninCallback(url: URL) {
-    if (await loadSyncMode()) throw new Error("This browser profile uses direct sync.");
+    if (await deviceSync.room()) throw new Error("This browser profile uses device sync.");
     const sdk = await getSdk();
     await sdk.handleSigninCallback(url);
-    if (await readLoggerSyncMode()) {
+    if (await deviceSync.room()) {
       await sdk.signout().catch(() => {});
-      throw new Error("This browser profile uses direct sync.");
+      throw new Error("This browser profile uses device sync.");
     }
-    await workspaceSettled;
+    await settlement.promise;
     startup = Promise.resolve();
   },
   async signout() {
@@ -705,35 +492,3 @@ export const application = {
     }
   },
 };
-
-/** A committed restart succeeds even if derived settings need repair. */
-async function startNewChain(expected: LoggerSyncMode | undefined): Promise<string | undefined> {
-  if (!expected) throw new Error("Bind Logger to this Room first.");
-  const phrase = createRoomPhrase();
-  await changeRoomSettings(async () => {
-    mode = await restartLoggerSyncMode(expected, phrase);
-  });
-  return phrase;
-}
-
-/** Leaves the Room binding, so this profile can claim a Room again. */
-async function resetSyncChain(expected: LoggerSyncMode | undefined): Promise<void> {
-  if (!expected) throw new Error("Bind Logger to this Room first.");
-  await changeRoomSettings(async () => {
-    await clearLoggerSyncMode();
-    const store = await getBrowserPeerStore();
-    await store.saveSettings({ ...store.settings, roomId: "" });
-  });
-  roomRun?.abort();
-  roomRun = undefined;
-  direct = undefined;
-  mode = undefined;
-  roomNeedsRepair = false;
-  retryRoom();
-}
-
-async function allowDirect(roomId: string, code: string) {
-  await changeRoomSettings(async () => {
-    mode = await claimLoggerSyncMode(roomId, code);
-  });
-}

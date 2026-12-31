@@ -1,12 +1,14 @@
 import { expect, type Page, test } from "@playwright/test";
 
 const { DEVICES_SIGNAL_PORT = "4184" } = process.env;
+/** The build uses this server as the default, instead of the public one. */
 const server = `ws://127.0.0.1:${DEVICES_SIGNAL_PORT}`;
-/** The client appends the WebSocket path to the saved base URL. */
-const socketUrl = `${server}/v1/ws`;
+const customServer = `ws://localhost:${DEVICES_SIGNAL_PORT}`;
 const confirm = (page: Page) => page.getByRole("button", { name: "Confirm device", exact: true });
 
-test("invalid endpoints open advanced settings and block sync", async ({ page }) => {
+test("each connection server can be replaced, and an unreachable one blocks pairing", async ({
+  page,
+}) => {
   const replacement = "https://replacement.test";
   await page.route("**/setup/node", (route) => {
     if (new URL(route.request().url()).origin !== replacement) {
@@ -24,13 +26,18 @@ test("invalid endpoints open advanced settings and block sync", async ({ page })
   const add = page.getByRole("button", { name: "Add a device", exact: true });
   await expect(node).toBeVisible();
   await expect(signIn).toBeDisabled();
-  await expect(signaling).toBeVisible();
-  await expect(add).toBeDisabled();
+  await expect(add).toBeEnabled();
+  await expect(signaling).toBeHidden();
   await expect(page.getByRole("button", { name: "Scan invitation" })).toBeEnabled();
 
   await node.fill(replacement);
   await page.getByRole("button", { name: "Save Sync Server URL" }).click();
   await expect(signIn).toBeEnabled();
+  // A configured Node also provides the default signaling server.
+  await expect(page.getByText("The connection server did not answer")).toBeVisible();
+  await expect(add).toBeDisabled();
+  await openOptions(page, "Advanced connection settings");
+  await expect(signaling).toHaveValue("wss://replacement.test/signaling");
   await signaling.fill(server);
   await page.getByRole("button", { name: "Save signaling URL" }).click();
   await expect(add).toBeEnabled();
@@ -53,12 +60,12 @@ async function openOptions(page: Page, name: string) {
   }
 }
 
-async function saveSignalingUrl(page: Page) {
+async function saveSignalingUrl(page: Page, url = server) {
   await page.goto("/settings");
   await openOptions(page, "Advanced connection settings");
   const input = page.getByLabel("Signaling URL");
   await expect(input).toBeVisible();
-  await input.fill(server);
+  await input.fill(url);
   await page.getByRole("button", { name: "Save signaling URL" }).click();
   await expect(page.getByText("Signaling URL saved")).toBeVisible();
 }
@@ -154,25 +161,37 @@ const devices = test.extend<{ first: Page; second: Page }>({
   },
 });
 
-test("Devices shows connection settings when no server is set and reports invalid URLs in a popup", async ({
-  page,
-}) => {
+test("a custom server survives a reload and resets to the default", async ({ page }) => {
   await page.goto("/settings");
   const devices = page.getByRole("region", { name: "Devices" });
-  const input = devices.locator("form").first().getByLabel("Signaling URL");
-  await expect(input).toBeVisible();
-  await expect(devices.getByRole("button", { name: "Add a device" })).toBeDisabled();
-  await expect(devices.getByRole("button", { name: "Scan invitation" })).toBeEnabled();
+  await openOptions(page, "Advanced connection settings");
+  const input = devices.getByLabel("Signaling URL");
+  const save = devices.getByRole("button", { name: "Save signaling URL" });
+  const reset = devices.getByRole("button", { name: "Use default server" });
+  await expect(input).toHaveValue(server);
+  await expect(reset).toHaveCount(0);
   await input.fill("https://example.com/v1/ws");
-  await devices.getByRole("button", { name: "Save signaling URL" }).click();
+  await save.click();
   const message = /Enter a secure signaling URL/;
   await expect(page.getByRole("alert").filter({ hasText: message })).toBeVisible();
   await expect(devices.getByText(message)).toHaveCount(0);
-  await expect(page.getByRole("heading", { name: "Local Data" })).toHaveCount(0);
+
+  await input.fill(customServer);
+  await save.click();
+  await expect(page.getByText("Signaling URL saved")).toBeVisible();
+  await page.reload();
+  await openOptions(page, "Advanced connection settings");
+  await expect(input).toHaveValue(customServer);
+  await reset.click();
+  await expect(input).toHaveValue(server);
+  await page.reload();
+  await openOptions(page, "Advanced connection settings");
+  await expect(input).toHaveValue(server);
+  await expect(reset).toHaveCount(0);
 });
 
 test("open tabs recover the code from the first Room claim", async ({ page }) => {
-  await saveSignalingUrl(page);
+  await page.goto("/settings");
   await expect(
     page.getByText(/Default workspace.*records and images.*stops server sync/)
   ).toBeVisible();
@@ -185,7 +204,6 @@ test("open tabs recover the code from the first Room claim", async ({ page }) =>
 });
 
 test("the sync code survives reload and a new sync chain replaces it", async ({ page }) => {
-  await saveSignalingUrl(page);
   const oldCode = await startSync(page);
   await page.reload();
   await expect(page.getByText("Device sync is on.")).toBeVisible();
@@ -209,134 +227,60 @@ test("the sync code survives reload and a new sync chain replaces it", async ({ 
   await expect(code).toHaveValue(newCode);
 });
 
-test("restart distinguishes commit failure from settings repair failure", async ({ page }) => {
-  await saveSignalingUrl(page);
+test("a failed restart keeps the current Room", async ({ page }) => {
+  await page.goto("/settings");
   const oldCode = await startSync(page);
   const code = page.getByLabel("Sync code");
   const dialog = page.getByRole("dialog", { name: "Start a new sync chain" });
   await openOptions(page, "Sync code and reset options");
-  const restart = page.getByRole("button", { name: "Start a new sync chain" });
   const confirmRestart = dialog.getByRole("button", { name: "Start the new sync chain" });
   await page.evaluate(() => {
     const put = IDBObjectStore.prototype.put;
     IDBObjectStore.prototype.put = function (value, key) {
       const request = put.call(this, value, key);
-      if (key === "loggerSyncMode") {
+      if (this.transaction.db.name === "logger.peer" && key === "settings") {
         IDBObjectStore.prototype.put = put;
         this.transaction.abort();
       }
       return request;
     };
   });
-  await restart.click();
+  await page.getByRole("button", { name: "Start a new sync chain" }).click();
   await confirmRestart.click();
-  await expect(page.getByRole("alert").filter({ hasText: /transaction aborted/ })).toBeVisible();
+  await expect(
+    page.getByRole("alert").filter({ hasText: /Could not start a new sync chain/ })
+  ).toBeVisible();
   await expect(code).toHaveValue(oldCode);
-  await page.evaluate(() => {
-    const put = IDBObjectStore.prototype.put;
-    IDBObjectStore.prototype.put = function (value, key) {
-      if (this.transaction.db.name === "ofsdk-peer-store" && key === "settings") {
-        const request = put.call(this, value, key);
-        this.transaction.abort();
-        return request;
-      }
-      return put.call(this, value, key);
-    };
-  });
+  await expect(page.getByText("Device sync is on.")).toBeVisible();
   await confirmRestart.click();
   await expect(dialog).toBeHidden();
-  await expect(page.getByText(/Room code saved. Sync setup is incomplete/)).toBeVisible();
   await expect(code).not.toHaveValue(oldCode);
   const newCode = await code.inputValue();
-  expect(newCode.split(" ")).toHaveLength(12);
   await page.reload();
   await expect(code).toHaveValue(newCode);
-  await expect(page.getByText("Device sync is on.")).toBeVisible();
-  await expect(page.getByText(/Room code saved. Sync setup is incomplete/)).toBeHidden();
 });
 
-test("the committed code is available even when the peer store cannot open", async ({ page }) => {
-  await saveSignalingUrl(page);
-  const oldCode = await startSync(page);
-  const code = page.getByLabel("Sync code");
-  await openOptions(page, "Sync code and reset options");
-  await page.getByRole("button", { name: "Start a new sync chain" }).click();
-  await page.getByRole("button", { name: "Start the new sync chain" }).click();
-  await expect(code).not.toHaveValue(oldCode);
-  const committed = await code.inputValue();
+test("an image store failure is reported while the Room stays on", async ({ page }) => {
+  await page.goto("/settings");
+  const code = await startSync(page);
   await page.addInitScript(() => {
-    const open = IDBFactory.prototype.open;
-    IDBFactory.prototype.open = function (name, version) {
-      if (name === "ofsdk-peer-store") throw new Error("Injected peer store failure");
-      return open.call(this, name, version);
-    };
-  });
-  await page.reload();
-  await expect(page.getByText(/Room code saved. Sync setup is incomplete/)).toBeVisible();
-  await expect(code).toHaveValue(committed);
-});
-
-test("image watcher setup failure closes the real Room socket", async ({ page }) => {
-  await saveSignalingUrl(page);
-  await startSync(page);
-  await page.addInitScript(() => {
-    let socketCreated = false;
-    window.WebSocket = new Proxy(WebSocket, {
-      construct(target, args) {
-        const socket = Reflect.construct(target, args);
-        socketCreated = true;
-        return socket;
-      },
-    });
-    const add = window.addEventListener;
-    window.addEventListener = function (
-      type: string,
-      listener: EventListenerOrEventListenerObject,
-      options?: boolean | AddEventListenerOptions
-    ) {
-      if (type === "pageshow" && socketCreated) throw new Error("Injected image watcher failure");
-      return add.call(this, type, listener, options);
-    };
-  });
-  const socket = page.waitForEvent("websocket", (socket) => socket.url() === socketUrl);
-  await page.reload();
-  const room = await socket;
-  await expect(page.getByRole("button", { name: "Retry device sync setup" })).toBeVisible();
-  await expect.poll(() => room.isClosed()).toBe(true);
-});
-
-test("a writer that cannot queue wakes Room reconciliation", async ({ page }) => {
-  await saveSignalingUrl(page);
-  const initialSocket = page.waitForEvent("websocket", (socket) => socket.url() === socketUrl);
-  const oldCode = await startSync(page);
-  const room = await initialSocket;
-  await page.evaluate(() => {
-    const request = navigator.locks.request;
+    const { request } = navigator.locks;
     navigator.locks.request = new Proxy(request, {
       apply(target, receiver, args) {
-        if (args[0] === "logger-room" && !args[1].mode) {
-          throw new Error("Injected writer failure");
-        }
+        if (args[0] === "offs:logger.images") throw new Error("Injected image store failure");
         return Reflect.apply(target, receiver, args);
       },
     });
   });
-  await openOptions(page, "Sync code and reset options");
-  await page.getByRole("button", { name: "Start a new sync chain" }).click();
-  const replacement = page.waitForEvent("websocket", (socket) => socket.url() === socketUrl);
-  await page.getByRole("button", { name: "Start the new sync chain" }).click();
-  await expect(
-    page.getByRole("alert").filter({ hasText: /Injected writer failure/ })
-  ).toBeVisible();
-  await expect(page.getByLabel("Sync code")).toHaveValue(oldCode);
-  await replacement;
-  await expect.poll(() => room.isClosed()).toBe(true);
+  await page.reload();
+  await expect(page.getByText("Images: Needs attention")).toBeVisible({ timeout: 20_000 });
+  await expect(page.getByRole("button", { name: "Retry device sync" })).toBeVisible();
+  await expect(page.getByLabel("Sync code")).toHaveValue(code);
 });
 
 test("a stale restart confirmation cannot replace a Room committed by another tab", async ({
   page,
 }) => {
-  await saveSignalingUrl(page);
   const oldCode = await startSync(page);
   const tab = await page.context().newPage();
   await tab.goto("/settings");
@@ -352,13 +296,12 @@ test("a stale restart confirmation cannot replace a Room committed by another ta
   const newCode = await code.inputValue();
   await expect(tab.getByLabel("Sync code")).toHaveValue(newCode);
   await confirmRestart(tab).click();
-  await expect(tab.getByRole("alert").filter({ hasText: /binding changed/ })).toBeVisible();
+  await expect(tab.getByRole("alert").filter({ hasText: /changed in another tab/ })).toBeVisible();
   await tab.reload();
   await expect(tab.getByLabel("Sync code")).toHaveValue(newCode);
 });
 
 test("two tabs in the same browser profile cannot pair as different devices", async ({ page }) => {
-  await saveSignalingUrl(page);
   await startSync(page);
   const otherTab = await page.context().newPage();
   await otherTab.goto("/settings");
@@ -380,7 +323,6 @@ devices(
   "direct Logger sync shares a Log and its records between approved devices",
   async ({ first, second }) => {
     test.setTimeout(120_000);
-    await saveSignalingUrl(first);
     const code = await startSync(first);
     await pair(first, second);
     await second.reload();
@@ -444,7 +386,6 @@ devices(
 );
 
 devices("an approved QR invitation can update a different sync code", async ({ first, second }) => {
-  await Promise.all([saveSignalingUrl(first), saveSignalingUrl(second)]);
   const [code, previousCode] = await Promise.all([startSync(first), startSync(second)]);
   expect(code).not.toBe(previousCode);
   await pair(first, second, previousCode);
@@ -454,8 +395,10 @@ devices("an approved QR invitation can update a different sync code", async ({ f
 devices(
   "adds a device in one step, saves a name, and confirms removal",
   async ({ first, second }) => {
-    await saveSignalingUrl(first);
+    // The other device uses the default server and takes this one from the invitation.
+    await saveSignalingUrl(first, customServer);
     await pair(first, second);
+    await expect(second.getByLabel("Signaling URL")).toHaveValue(customServer);
     await expect(second.getByRole("heading", { name: "Sync Server" })).toBeVisible();
     await expect(second.getByRole("button", { name: "Sign in to sync" })).toBeDisabled();
 
@@ -481,8 +424,6 @@ devices(
   "restart waits for the exchange boundary and syncs only in the new Room",
   async ({ browser, baseURL, first, second }) => {
     test.setTimeout(120_000);
-    await saveSignalingUrl(first);
-    await saveSignalingUrl(second);
     const oldCode = await startSync(first);
     await useCode(second, oldCode);
     await pair(first, second);
@@ -531,7 +472,7 @@ devices(
       () =>
         new Promise<void>((ready) => {
           void navigator.locks.request(
-            "logger-room",
+            "logger.sync",
             { mode: "shared" },
             () =>
               new Promise<void>((release) => {
@@ -559,16 +500,13 @@ devices(
     const code = await first.getByLabel("Sync code").inputValue();
     expect(code).not.toBe(oldCode);
     await expect(tab.getByLabel("Sync code")).toHaveValue(code);
-    await expect(
-      tab.getByRole("alert").filter({ hasText: /Could not save signaling URL/ })
-    ).toBeVisible();
+    await expect(tab.getByText("Signaling URL saved")).toBeVisible();
     await tab.close();
     await expect(first.getByText("Device options", { exact: true })).toHaveCount(1);
 
     const context = await browser.newContext({ baseURL });
     try {
       const third = await context.newPage();
-      await saveSignalingUrl(third);
       await useCode(third, code);
       await pair(first, third);
       await first.getByRole("link", { name: "All Logs" }).click();
@@ -593,8 +531,6 @@ devices(
   "direct Logger sync delivers image content to an approved device",
   async ({ first, second }) => {
     test.setTimeout(120_000);
-    await saveSignalingUrl(first);
-    await saveSignalingUrl(second);
     const code = await startSync(first);
     await useCode(second, code);
     await pair(first, second);

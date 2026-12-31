@@ -3,23 +3,24 @@ import {
   type HistoryRecord,
   MigrationError,
   type MigrationFiles,
+  SqlError,
   type SqlValue,
 } from "@ofsdk/sql";
 import * as v from "valibot";
+import { app } from "$lib/app";
 import { fromBase64, toBase64 } from "./crypto";
 
 /** The owner's first vault keeps this database name, which is also its Storage creation key. */
-export const PRIMARY_VAULT_DATABASE_NAME = "password-manager";
+export const PRIMARY_VAULT_DATABASE_NAME = app.name("vault");
 const UNSUPPORTED_MESSAGE =
   "Unsupported Password Manager vault format. Keep your vault data. To start over, reset Password Manager site data or use a new browser profile.";
-const VAULT_DATABASE_PREFIX = `${PRIMARY_VAULT_DATABASE_NAME}-vault-`;
 
 export function vaultDatabaseName(vaultId: string): string {
-  return `${VAULT_DATABASE_PREFIX}${vaultId}`;
+  return app.name("vault", vaultId);
 }
 
 export function isVaultDatabaseName(name: string): boolean {
-  return name === PRIMARY_VAULT_DATABASE_NAME || name.startsWith(VAULT_DATABASE_PREFIX);
+  return name === PRIMARY_VAULT_DATABASE_NAME || name.startsWith(`${PRIMARY_VAULT_DATABASE_NAME}.`);
 }
 
 export const vaultMigrations = import.meta.glob<string>("./migrations/*.sql", {
@@ -28,25 +29,43 @@ export const vaultMigrations = import.meta.glob<string>("./migrations/*.sql", {
   eager: true,
 });
 
+const MAX_READ_ATTEMPTS = 16;
+
+/** SQL fails a read with a storage error when another commit lands during it. */
+export async function retryRead<T>(read: () => Promise<T>): Promise<T> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await read();
+    } catch (cause) {
+      const transient = cause instanceof SqlError && cause.kind === "storage";
+      if (!transient || attempt === MAX_READ_ATTEMPTS) throw cause;
+    }
+  }
+}
+
 /** Execute rejects tables that no migration recorded, such as a retired format. */
 function isUnsupportedHistory({ kind, phase }: MigrationError): boolean {
   return kind === "validation" || (kind === "rejected" && phase === "Execute");
 }
 
 /** An unused database stays empty, because only an empty database can receive a restore. */
+async function migrateUsedDatabase(database: Database, migrations: MigrationFiles): Promise<void> {
+  if (await database.initialRestoreIsEligible()) return;
+  const client = database.client();
+  try {
+    await client.migrate(migrations);
+  } finally {
+    client.close();
+  }
+}
+
 export async function openMigratedDatabase(
   name: string,
   migrations: MigrationFiles
 ): Promise<Database> {
   const database = await Database.open(name);
   try {
-    if (await database.initialRestoreIsEligible()) return database;
-    const client = database.client();
-    try {
-      await client.migrate(migrations);
-    } finally {
-      client.close();
-    }
+    await retryRead(() => migrateUsedDatabase(database, migrations));
     return database;
   } catch (cause) {
     database.close();

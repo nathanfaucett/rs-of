@@ -59,10 +59,14 @@ async function startSession(
         roomId,
         identity: window.identity,
         approvals: window.approvals,
-        scope,
-        onTransport: (transport, peer) => {
-          window.transports.push({ peer, role: transport.role, transport });
-        },
+        channels: [
+          {
+            scope,
+            onTransport: (transport, peer) => {
+              window.transports.push({ peer, role: transport.role, transport });
+            },
+          },
+        ],
         onStatus: (status) => {
           window.statuses.push(status);
           window.syncStatus = status;

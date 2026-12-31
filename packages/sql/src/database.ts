@@ -12,6 +12,7 @@ import {
 } from "./direct-replica.js";
 import { SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
+import { deleteDatabase, listDatabases } from "./stored-databases.js";
 import type { SyncRole, SyncTransport } from "./sync.js";
 import type { WasmSqlDatabase } from "./wasm.js";
 import { loadWasm } from "./wasm.js";
@@ -68,6 +69,24 @@ export class Database {
   static async inMemory(): Promise<Database> {
     const { SqlDatabase: WasmSqlDatabase } = await loadWasm();
     return new Database(WasmSqlDatabase.in_memory());
+  }
+
+  /** Names of the databases stored on this origin, including those of other apps. */
+  static list(): Promise<string[]> {
+    return listDatabases();
+  }
+
+  /**
+   * Delete a stored database and its synchronization state. Close its handles in every tab
+   * first, because they stop working. Rejects while the outcome of a publication is unknown.
+   */
+  static async delete(name: string): Promise<void> {
+    assertDatabaseName(name);
+    try {
+      await deleteDatabase(name);
+    } catch (error) {
+      throw wrapError(error, SqlError);
+    }
   }
 
   /** The local storage name, or undefined for a disposable database. */

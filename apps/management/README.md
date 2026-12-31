@@ -12,7 +12,7 @@ pnpm frontend:prepare
 
 Follow the [local backend setup](../../README.md#local-backend) to start Unified and the apps. Open the Management URL that Portless prints. Create a disposable Installation, set its first administrator, and sign in. The **Dashboard** opens after setup.
 
-Use **Devices** for Installation Device approval. Use **Storage** for Resource Selection. A Selection requests a Replica on an approved Device. Storage checks Resource access separately. See the [ownership rules](../../docs/architecture.md#identity-device-access-and-selection).
+Use **Devices** for Installation Device approval. Use **Storage** for Resource Selection. A Selection requests a Replica on an approved Device. Storage checks Resource access separately. See the [ownership rules](../../docs/architecture.md#identity-and-access).
 
 Stop the development processes with Ctrl+C. Keep the same data root and URLs if you want to reopen the Installation.
 

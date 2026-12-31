@@ -284,7 +284,7 @@ test("two Users share one vault and sync it directly and through Storage", async
       .poll(
         async () => {
           try {
-            resource = await ownerClient.findSqlDatabaseByCreationKey("password-manager");
+            resource = await ownerClient.findSqlDatabaseByCreationKey("password-manager.vault");
           } catch {
             return false;
           }
@@ -630,7 +630,7 @@ test("two Users share one vault and sync it directly and through Storage", async
       await verifySecureNoteEventually(page, directNote, reverseBody);
       await expect(page.getByRole("button", { name: directNote, exact: true })).toHaveCount(1);
     }
-    expect((await ownerClient.findSqlDatabaseByCreationKey("password-manager"))?.id).toBe(
+    expect((await ownerClient.findSqlDatabaseByCreationKey("password-manager.vault"))?.id).toBe(
       resourceId
     );
 

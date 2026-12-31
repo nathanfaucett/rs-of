@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Eye, EyeOff, Vault, WandSparkles } from "@lucide/svelte";
+import { Eye, EyeOff, Lock, WandSparkles } from "@lucide/svelte";
 import { Alert, Button, buttonVariants, Card, FormField, focusFirstInvalid, Input, Page, PageHeader } from "@ofsdk/ui";
 import { isRedirect } from "@sveltejs/kit";
 import { onMount } from "svelte";
@@ -145,7 +145,7 @@ function generateMasterPassword() {
             <Button variant="secondary" type="button" onclick={vaultStateModule.showVaultSelector}>Try again</Button>
         {:else if view.status !== "unlocked" || switching}
             {#if !switching}
-                <span class="grid size-12 place-items-center rounded-xl bg-primary text-primary-foreground"><Vault class="size-6" aria-hidden="true" /></span>
+                <span class="grid size-12 place-items-center rounded-xl bg-primary text-primary-foreground"><Lock class="size-6" aria-hidden="true" /></span>
             {/if}
             <PageHeader
                 title={title}

@@ -1,7 +1,4 @@
-<script
-    lang="ts"
-    generics="Mode extends import('./device-sync').DeviceSyncMode"
->
+<script lang="ts">
     import ChevronDown from "@lucide/svelte/icons/chevron-down";
     import CircleAlert from "@lucide/svelte/icons/circle-alert";
     import CircleCheck from "@lucide/svelte/icons/circle-check";
@@ -10,19 +7,13 @@
     import DevicesIcon from "@lucide/svelte/icons/monitor-smartphone";
     import RefreshCw from "@lucide/svelte/icons/refresh-cw";
     import {
-        checkSignalingUrl,
-        createRoomPhrase,
-        type DirectSyncSession,
-        deriveRoomId,
-        getBrowserPeerStore,
+        type DeviceSyncStatus,
         type PairingInvitation,
         type PairingState,
-        PeerPairing,
+        type PeerPairing,
         pairingQuery,
         pairingQueryKey,
         parsePairingQuery,
-        watchApprovedPeers,
-        watchPeerPresence,
     } from "@ofsdk/sdk";
     import QrScanner from "qr-scanner";
     import QRCode from "qrcode";
@@ -30,106 +21,98 @@
     import ConfirmDialog from "./ConfirmDialog.svelte";
     import {
         composeSignalingUrl,
-        type DevicePeer,
         type DeviceSettingsProps,
-        type DeviceSyncStatus,
         splitSignalingUrl,
         suggestedDeviceName,
-        unifiedSignalingUrl,
     } from "./device-sync";
     import { Button } from "./index";
     import type { NotificationTone } from "./Notification.svelte";
 
     let {
+        sync,
         settingsPath,
-        mode,
         serverSyncNotice,
-        directStatus,
-        directSession,
-        unifiedOrigin,
-        saveSettings,
-        allowSync,
-        roomCode,
-        startNewChain,
-        resetSyncChain,
+        details,
         notify,
-    }: DeviceSettingsProps<Mode> = $props();
+    }: DeviceSettingsProps = $props();
 
-    type PeerStore = Awaited<ReturnType<typeof getBrowserPeerStore>>;
-    const deviceLabelPrefix = "ofsdk:device-label:";
-    /** The Room phrase stays on this device. The ID alone goes to signaling. */
-    const phrasePrefix = "ofsdk:room-phrase:";
-
-    let store = $state<PeerStore>();
-    let settings = $state<{ roomId: string; signalingUrl: string }>({
-        roomId: "",
-        signalingUrl: "",
-    });
+    let status = $state.raw<DeviceSyncStatus>();
+    let deviceId = $state("");
     let url = $state("");
     let username = $state("");
     let password = $state("");
     let phrase = $state("");
-    let created = $state("");
     let copied = $state(false);
     let entering = $state(false);
     let newChain = $state(false);
     let resetChain = $state(false);
     let confirmRemoval = $state(false);
     let removalKey = $state("");
-    let restartFrom: typeof mode;
+    /** The binding shown when the User asked to replace or remove it. */
+    let changeFrom = "";
     let link = $state("");
     let qr = $state("");
     let label = $state("");
     let pasted = $state("");
     let review = $state("");
     let failedRemoval = $state("");
-    let labels = $state<Record<string, string>>({});
-    let peers = $state.raw<readonly DevicePeer[]>([]);
+    let labelVersion = $state(0);
     let pairingState = $state.raw<PairingState>();
     let pairing = $state<PeerPairing>();
     let starting = $state(false);
     let saving = $state(false);
     let cameraOpen = $state(false);
     let joining = $state(false);
+    let updateCode = $state(false);
+    let resolveUpdate: ((confirmed: boolean) => void) | undefined;
+    let invitePending: PairingInvitation | undefined;
+    let attempt: AbortController | undefined;
+    let verifiedSignalingUrl = $state("");
+    let signalingError = $state("");
+    let signalingCheck = $state(0);
+    let advancedConnection = $state(false);
+
+    const ready = $derived(
+        status !== undefined &&
+            status.state !== "loading" &&
+            (status.state !== "error" || status.room !== undefined),
+    );
+    const room = $derived(status?.room);
+    const peers = $derived(status?.devices ?? []);
+    const signalingUrl = $derived(status?.signalingUrl ?? "");
+    const labels = $derived.by(() => {
+        void labelVersion;
+        return Object.fromEntries(
+            peers.map(({ publicKey }) => [publicKey, deviceLabel(publicKey)]),
+        );
+    });
     const candidate = $derived(
         pairingState?.status === "review" ? pairingState.publicKey : review,
     );
-    const generated = $derived(created !== "" && phrase === created);
-
-    let unwatchSettings: (() => void) | undefined;
-    let updateCode = $state(false);
-    let resolveUpdate: ((confirmed: boolean) => void) | undefined;
+    const pairReady = $derived(
+        signalingUrl !== "" && signalingUrl === verifiedSignalingUrl,
+    );
+    const missingSignalingMessage =
+        "No connection server is set. Enter the address from your provider, or scan an invite from your other device.";
+    const unreachableSignalingMessage =
+        "The signaling server did not answer. Rooms meet there, so check the URL and the server, then retry.";
+    const unreachableDefaultMessage =
+        "The connection server did not answer. Check your internet connection, then retry. Local data is still available.";
+    const lifetime = new AbortController();
+    const field =
+        "w-full rounded-md border border-border bg-background p-2 font-mono";
+    /** Temporary messages go to the app's top-level popup, never to inline card text. */
+    const fail = (message: string) => notify(message, "error");
+    const failWith = (cause: unknown, fallback: string) =>
+        fail(cause instanceof Error && cause.message ? cause.message : fallback);
+    const note = (message: string, tone: NotificationTone = "info") =>
+        notify(message, tone);
 
     function answerUpdate(confirmed: boolean) {
         resolveUpdate?.(confirmed);
         resolveUpdate = undefined;
         updateCode = false;
     }
-
-    let invitePending: PairingInvitation | undefined;
-    let attempt: AbortController | undefined;
-    const defaultSignalingUrl = $derived(unifiedSignalingUrl(unifiedOrigin));
-    /** The saved URL wins. Without one, the Node origin is the default meeting point. */
-    const activeSignalingUrl = $derived(
-        settings.signalingUrl || defaultSignalingUrl,
-    );
-    let verifiedSignalingUrl = $state("");
-    let signalingError = $state("");
-    let advancedConnection = $state(false);
-    const pairReady = $derived(
-        !!activeSignalingUrl && activeSignalingUrl === verifiedSignalingUrl,
-    );
-    const missingSignalingMessage =
-        "No connection server is set. Enter the address from your provider, or scan an invite from your other device.";
-    const unreachableSignalingMessage =
-        "The signaling server did not answer. Rooms meet there, so check the URL and the server, then retry.";
-    const lifetime = new AbortController();
-    const field =
-        "w-full rounded-md border border-border bg-background p-2 font-mono";
-    /** Temporary messages go to the app's top-level popup, never to inline card text. */
-    const fail = (message: string) => notify(message, "error");
-    const note = (message: string, tone: NotificationTone = "info") =>
-        notify(message, tone);
 
     function receiveLink() {
         const current = new URL(location.href);
@@ -140,7 +123,7 @@
             history.replaceState(history.state, "", clean);
             try {
                 invitePending = readInvitation(current.href, settingsUrl());
-                if (store) void acceptPending();
+                if (ready) void acceptPending();
             } catch {
                 fail("Invalid pairing invitation");
             }
@@ -149,112 +132,67 @@
 
     onMount(() => {
         receiveLink();
-        void initialize();
         return () => {
             answerUpdate(false);
             lifetime.abort();
             attempt?.abort();
-            unwatchSettings?.();
         };
     });
 
-    async function initialize() {
-        try {
-            const loaded = await getBrowserPeerStore();
-            if (lifetime.signal.aborted) return;
-            store = loaded;
-            showSignalingUrl(
-                loaded.settings.signalingUrl || defaultSignalingUrl,
-            );
-            unwatchSettings = loaded.watchSettings((next) => {
-                settings = next;
-            });
-            const kept = savedPhrase(loaded.settings.roomId);
-            if (kept) {
-                phrase = kept;
-                created = kept;
-            }
-            await acceptPending();
-        } catch {
-            fail("Could not load local device settings");
-        }
-    }
-
-    function requireSignalingUrl(message: string) {
-        verifiedSignalingUrl = "";
-        signalingError = message;
-        advancedConnection = true;
-    }
+    $effect(() =>
+        sync.watch((next) => {
+            status = next;
+        }),
+    );
 
     $effect(() => {
-        const configured = activeSignalingUrl;
-        if (
-            !store ||
-            (configured && configured === untrack(() => verifiedSignalingUrl))
-        )
+        if (!ready) return;
+        void sync.deviceId().then(
+            (id) => {
+                deviceId = id;
+            },
+            () => fail("Could not load local device settings"),
+        );
+        untrack(() => void acceptPending());
+    });
+
+    $effect(() => {
+        if (signalingUrl) showSignalingUrl(signalingUrl);
+    });
+
+    $effect(() => {
+        const configured = signalingUrl;
+        void signalingCheck;
+        if (!ready) return;
+        if (!configured) {
+            signalingError = missingSignalingMessage;
+            advancedConnection = true;
             return;
-        let current = true;
-        if (!configured) requireSignalingUrl(missingSignalingMessage);
-        else {
-            signalingError = "";
-            void checkSignalingUrl(configured).then(
-                () => {
-                    if (current) verifiedSignalingUrl = configured;
-                },
-                () => {
-                    if (current)
-                        requireSignalingUrl(unreachableSignalingMessage);
-                },
-            );
         }
+        if (configured === untrack(() => verifiedSignalingUrl)) return;
+        let current = true;
+        signalingError = "";
+        void sync.checkSignaling(configured).then(
+            () => {
+                if (current) verifiedSignalingUrl = configured;
+            },
+            () => {
+                if (current) reportUnreachable();
+            },
+        );
         return () => {
             current = false;
         };
     });
 
-    $effect(() => {
-        const local = store;
-        const selected = settings;
-        const session = directSession;
-        // Switch from preview presence to the session's Room after consent.
-        if (
-            !local ||
-            (mode?.kind === "direct" && mode.roomId !== selected.roomId)
-        )
-            return;
-        return observePresence(local, session);
-    });
-
-    function observePresence(
-        local: PeerStore,
-        session: DirectSyncSession | undefined,
-    ) {
-        const publish = (entries: readonly DevicePeer[]) => {
-            peers = entries;
-            labels = Object.fromEntries(
-                entries.map(({ publicKey }) => [
-                    publicKey,
-                    deviceLabel(publicKey),
-                ]),
-            );
-        };
-        // A joined session reports the same approved devices with live Room presence.
-        if (mode?.kind === "direct") {
-            return session
-                ? session.watch((status) => publish(status.peers))
-                : watchApprovedPeers(local.approvals, undefined, publish);
+    /** The User never has to look at the default server's address. */
+    function reportUnreachable() {
+        verifiedSignalingUrl = "";
+        if (status?.defaultSignaling) signalingError = unreachableDefaultMessage;
+        else {
+            signalingError = unreachableSignalingMessage;
+            advancedConnection = true;
         }
-        if (!settings.roomId || !pairReady)
-            return watchApprovedPeers(local.approvals, undefined, publish);
-        return watchPeerPresence(
-            {
-                signalingUrl: activeSignalingUrl,
-                roomId: settings.roomId,
-                identity: local.identity,
-                approvals: local.approvals,
-            },
-            publish,
-        );
     }
 
     function settingsUrl() {
@@ -289,151 +227,94 @@
         return key.match(/.{1,8}/g)?.join(" ") ?? "";
     }
 
+    function labelKey(key: string): string {
+        return `${sync.appId}.device-label.${key}`;
+    }
+
     function deviceLabel(key: string): string {
-        return localStorage.getItem(`${deviceLabelPrefix}${key}`) ?? "";
+        return localStorage.getItem(labelKey(key)) ?? "";
     }
 
-    function savedPhrase(roomId: string): string {
-        return roomId
-            ? (localStorage.getItem(`${phrasePrefix}${roomId}`) ?? "")
-            : "";
+    function setDeviceLabel(key: string, value: string): void {
+        if (value.trim()) localStorage.setItem(labelKey(key), value.trim());
+        else localStorage.removeItem(labelKey(key));
+        labelVersion += 1;
     }
 
-    function keepPhrase(roomId: string, value: string): void {
-        if (roomId && value)
-            localStorage.setItem(`${phrasePrefix}${roomId}`, value);
-    }
-
-    /** Leaves the bound Room and starts a new sync chain, then shows the new code. */
-    async function newSyncChain(): Promise<void> {
-        if (!pairReady || saving || starting || pairing) return;
+    /** Runs one binding change at a time and reports its error. */
+    async function change(run: () => Promise<unknown>, fallback: string) {
+        if (saving) return false;
         saving = true;
         try {
-            const words = await startNewChain(restartFrom);
-            if (words) {
-                phrase = words;
-                created = words;
-                if (store) keepPhrase(store.settings.roomId, words);
-            }
-            copied = false;
-            newChain = false;
+            await run();
+            return true;
         } catch (cause) {
-            fail(
-                cause instanceof Error
-                    ? cause.message
-                    : "Could not start a new sync chain",
-            );
+            failWith(cause, fallback);
+            return false;
         } finally {
             saving = false;
         }
+    }
+
+    const roomDetails = $derived(details === undefined ? {} : { details });
+
+    /** Leaves the bound Room and starts a new sync chain, then shows the new code. */
+    async function newSyncChain(): Promise<void> {
+        if (!pairReady || starting || pairing) return;
+        copied = false;
+        if (
+            await change(
+                () => sync.createRoom({ ...roomDetails, replace: changeFrom }),
+                "Could not start a new sync chain",
+            )
+        )
+            newChain = false;
     }
 
     /** Removes the Room binding; this profile can claim a Room again. */
     async function resetSyncChainNow(): Promise<void> {
-        if (saving || !resetSyncChain) return;
-        saving = true;
-        try {
-            await resetSyncChain(restartFrom);
-            newChain = false;
+        if (
+            await change(
+                () => sync.leaveRoom(changeFrom),
+                "Could not reset the sync chain",
+            )
+        ) {
             resetChain = false;
             note("The Room binding is removed from this browser profile.");
-        } catch (cause) {
-            fail(
-                cause instanceof Error
-                    ? cause.message
-                    : "Could not reset the sync chain",
-            );
-        } finally {
-            saving = false;
         }
-    }
-
-    function setDeviceLabel(key: string, value: string): void {
-        const storageKey = `${deviceLabelPrefix}${key}`;
-        if (value.trim()) localStorage.setItem(storageKey, value.trim());
-        else localStorage.removeItem(storageKey);
     }
 
     /** One click setup: a new private code, direct sync on, and the code on screen. */
     async function startDirectSync(invite = false) {
-        const local = store;
-        if (!local || !pairReady || saving) return;
-        saving = true;
-        try {
-            phrase = createRoomPhrase();
-            created = phrase;
-            copied = false;
-            await claimRoom(local, await deriveRoomId(phrase), true);
-            if (invite) {
-                await tick();
-                await start();
-            }
-        } catch (cause) {
-            created = "";
-            fail(
-                cause instanceof Error
-                    ? cause.message
-                    : "Could not start device sync",
-            );
-        } finally {
-            saving = false;
+        if (!pairReady) return;
+        copied = false;
+        const created = await change(
+            () => sync.createRoom(roomDetails),
+            "Could not start device sync",
+        );
+        if (created && invite) {
+            await tick();
+            await start();
         }
     }
 
     async function useCode() {
-        const local = store;
-        if (!local || !pairReady || saving) return;
-        saving = true;
-        try {
-            created = phrase;
-            copied = false;
-            await claimRoom(local, await deriveRoomId(phrase));
-        } catch (cause) {
-            created = "";
-            fail(
-                cause instanceof Error
-                    ? cause.message
-                    : "Could not use this sync code",
-            );
-        } finally {
-            saving = false;
-        }
-    }
-
-    /** Stores the Room and turns direct sync on. Both are defaults; only errors stop it. */
-    async function claimRoom(
-        local: PeerStore,
-        roomId: string,
-        createdHere?: true,
-    ) {
-        await saveSettings({
-            ...local.settings,
-            roomId,
-            signalingUrl: activeSignalingUrl,
-        });
-        keepPhrase(roomId, phrase);
-        await allowSync(roomId, phrase, createdHere);
-    }
-
-    async function allowDirect() {
-        if (!pairReady || saving) return;
-        saving = true;
-        try {
-            await allowSync(settings.roomId, savedPhrase(settings.roomId));
-        } catch (cause) {
-            fail(
-                cause instanceof Error
-                    ? cause.message
-                    : "Could not save sync consent",
-            );
-        } finally {
-            saving = false;
+        if (!pairReady) return;
+        copied = false;
+        if (
+            await change(
+                () => sync.joinRoom(phrase, roomDetails),
+                "Could not use this sync code",
+            )
+        ) {
+            phrase = "";
+            entering = false;
         }
     }
 
     async function copyPhrase() {
         try {
-            await navigator.clipboard.writeText(roomCode ?? phrase);
+            await navigator.clipboard.writeText(room?.phrase ?? "");
             copied = true;
         } catch {
             fail("Could not copy the code. Select it and copy it manually.");
@@ -448,54 +329,39 @@
     }
 
     async function saveUrl() {
-        const local = store;
-        if (!local || saving) return;
         let signaling: string;
         try {
             signaling = composeSignalingUrl(url, username, password);
         } catch (cause) {
-            fail(
-                cause instanceof Error
-                    ? cause.message
-                    : "Enter a secure signaling URL.",
-            );
+            failWith(cause, "Enter a secure signaling URL.");
             return;
         }
-        saving = true;
-        try {
-            // The server is checked before the URL is trusted for sync and pairing.
-            await checkSignalingUrl(signaling);
-        } catch {
-            fail(unreachableSignalingMessage);
-            saving = false;
-            return;
-        }
-        try {
-            await saveSettings({ ...local.settings, signalingUrl: signaling });
-            verifiedSignalingUrl = signaling;
-            signalingError = "";
-            showSignalingUrl(signaling);
+        if (
+            await change(
+                () => sync.useSignalingServer(signaling),
+                "Could not save signaling URL.",
+            )
+        )
             note("Signaling URL saved", "success");
-        } catch (cause) {
-            const detail =
-                cause instanceof Error && cause.message
-                    ? ` ${cause.message}`
-                    : "";
-            fail(`Could not save signaling URL.${detail}`);
-        } finally {
-            saving = false;
-        }
+    }
+
+    async function useDefaultServer() {
+        if (
+            await change(
+                () => sync.useSignalingServer(),
+                "Could not use the default server.",
+            )
+        )
+            note("This device uses the default server", "success");
     }
 
     /** Start pairing without changing the current sync chain. */
     async function acceptPending() {
         const pending = invitePending;
         if (!pending) return;
-        const local = store;
-        if (!local) return;
         invitePending = undefined;
         if (saving || starting || pairing) return;
-        if (pending.publicKey === local.identity.publicKey) {
+        if (pending.publicKey === (await sync.deviceId())) {
             fail(
                 "This invitation is from the same browser profile. Use a different browser profile or device.",
             );
@@ -504,62 +370,15 @@
         await start(pending);
     }
 
-    async function adoptCode(
-        code: string,
-        signalingUrl: string,
-        signal: AbortSignal,
-    ) {
-        const local = store;
-        if (!local || signal.aborted) return false;
-        const adopted = await deriveRoomId(code);
-        const previous = local.settings.roomId;
-        if (previous && previous !== adopted) {
-            const reset = resetSyncChain;
-            if (!reset || signal.aborted) return false;
-            const expected = mode;
-            const confirmed = await new Promise<boolean>((resolve) => {
-                resolveUpdate = resolve;
-                updateCode = true;
-            });
-            if (
-                !confirmed ||
-                signal.aborted ||
-                local.settings.roomId !== previous ||
-                mode !== expected
-            )
-                return false;
-            await reset(expected);
-        }
-        if (signal.aborted) return false;
-        if (
-            local.settings.roomId !== adopted ||
-            local.settings.signalingUrl !== signalingUrl
-        ) {
-            await saveSettings({ roomId: adopted, signalingUrl });
-            showSignalingUrl(signalingUrl);
-        }
-        if (mode?.roomId !== adopted) await allowSync(adopted, code);
-        phrase = code;
-        created = code;
-        copied = false;
-        keepPhrase(adopted, code);
-        return true;
+    function confirmReplace(): Promise<boolean> {
+        return new Promise((resolve) => {
+            resolveUpdate = resolve;
+            updateCode = true;
+        });
     }
 
     async function start(invitation?: PairingInvitation) {
-        const local = store;
-        if (
-            !local ||
-            starting ||
-            pairing ||
-            (!invitation && (!pairReady || (mode && !consent)))
-        )
-            return;
-        const signalingUrl = invitation?.signalingUrl ?? activeSignalingUrl;
-        if (!signalingUrl) {
-            fail(missingSignalingMessage);
-            return;
-        }
+        if (starting || pairing || (!invitation && !pairReady)) return;
         cameraOpen = false;
         label = "";
         review = "";
@@ -569,51 +388,32 @@
         attempt = controller;
         try {
             try {
-                // A Room joins on the signaling server, so prove it answers first.
-                await checkSignalingUrl(signalingUrl);
+                // Pairing meets on the signaling server, so prove it answers first.
+                await sync.checkSignaling(
+                    invitation?.signalingUrl ?? signalingUrl,
+                );
             } catch {
                 if (!controller.signal.aborted) {
-                    if (signalingUrl === activeSignalingUrl)
-                        requireSignalingUrl(unreachableSignalingMessage);
+                    if (!invitation) reportUnreachable();
                     fail(unreachableSignalingMessage);
                 }
                 return;
             }
             if (controller.signal.aborted) return;
             const options = {
-                identity: local.identity,
-                approvals: local.approvals,
                 deviceName: suggestedDeviceName(
                     navigator.userAgent,
                     navigator.maxTouchPoints,
                 ),
                 signal: controller.signal,
             };
-            const code = roomCode ?? savedPhrase(local.settings.roomId);
-            if (!invitation) {
-                const roomId = await deriveRoomId(code).catch(() => undefined);
-                if (controller.signal.aborted) return;
-                if (!roomId || roomId !== local.settings.roomId) {
-                    fail(
-                        "Could not find the sync code for this Room. Use an invitation from a device that has the current code.",
-                    );
-                    return;
-                }
-            }
             const session = invitation
-                ? await PeerPairing.request(
-                      {
-                          ...options,
-                          adopt: (code) =>
-                              adoptCode(code, signalingUrl, controller.signal),
-                      },
-                      invitation,
-                  )
-                : await PeerPairing.invite({
+                ? await sync.accept(invitation, {
                       ...options,
-                      signalingUrl,
-                      phrase: code,
-                  });
+                      ...roomDetails,
+                      confirmReplace,
+                  })
+                : await sync.invite(options);
             if (controller.signal.aborted) return;
             pairing = session;
             session.watch((state) => {
@@ -638,12 +438,6 @@
                         if (name) {
                             try {
                                 setDeviceLabel(state.publicKey, name);
-                                labels = {
-                                    ...labels,
-                                    [state.publicKey]: deviceLabel(
-                                        state.publicKey,
-                                    ),
-                                };
                             } catch {
                                 fail(
                                     "Device added, but its name could not be saved.",
@@ -652,9 +446,7 @@
                         }
                         note(
                             joining
-                                ? settings.roomId
-                                    ? "Device added on this device"
-                                    : "Device added. Enter the same sync code on this device to start syncing."
+                                ? "Device added on this device"
                                 : "Pairing complete",
                             "success",
                         );
@@ -752,7 +544,7 @@
 
     function reviewPasted() {
         const key = pasted.trim().toLowerCase();
-        if (!/^[0-9a-f]{64}$/.test(key) || key === store?.identity.publicKey) {
+        if (!/^[0-9a-f]{64}$/.test(key) || key === deviceId) {
             fail("Enter a different device’s 64-character public key");
             return;
         }
@@ -761,25 +553,17 @@
     }
 
     async function confirm(key: string) {
-        const local = store;
-        if (!local || saving) return;
+        if (saving) return;
         const session = pairing;
         saving = true;
         try {
             if (session) await session.confirm();
             else {
-                await local.approvals.add(key);
+                await sync.approveDevice(key);
                 review = "";
                 pasted = "";
+                if (label.trim()) setDeviceLabel(key, label);
                 note("Device approved on this device only", "success");
-            }
-            if (
-                !session &&
-                label.trim() &&
-                !local.approvals.signal(key).aborted
-            ) {
-                setDeviceLabel(key, label);
-                labels = { ...labels, [key]: deviceLabel(key) };
             }
         } catch {
             fail(
@@ -791,11 +575,10 @@
     }
 
     async function remove(key: string) {
-        const local = store;
-        if (!local || saving) return;
+        if (saving) return;
         saving = true;
         try {
-            await local.removeApproval(key);
+            await sync.removeDevice(key);
             failedRemoval = "";
         } catch {
             failedRemoval = key;
@@ -812,17 +595,19 @@
 
     const syncStatusText = $derived(
         {
+            loading: "Loading…",
+            off: "Device sync is off",
             idle: "Waiting for your other devices",
             connecting: "Connecting to your Room…",
             signaling:
                 "The signaling server is not reachable. Rooms need it, so device sync waits for it. Local data is still available.",
+            blocked:
+                "Your devices found each other, but their networks did not let them connect. Put both devices on the same network and retry. Local data is still available.",
             syncing: "Synchronizing…",
             synced: "Direct sync complete",
             error: "Direct sync needs attention. Local data is still available.",
-        }[directStatus],
+        }[status?.state ?? "loading"],
     );
-    /** This profile's data travels in the Room only after this profile consents to it. */
-    const consent = $derived(!!mode && mode.roomId === settings.roomId);
 </script>
 
 <svelte:window onpopstate={receiveLink} />
@@ -836,14 +621,14 @@
     onclose={() => answerUpdate(false)}
 />
 
-{#snippet resourceStatus(value: DeviceSyncStatus, text: string)}
+{#snippet resourceStatus(value: DeviceSyncStatus["state"] | undefined, text: string)}
     <span class="flex items-center gap-2 text-sm" role="status" title={text}>
         {#if value === "synced"}
             <CircleCheck
                 class="size-4 shrink-0 text-muted-foreground"
                 aria-hidden="true"
             />
-        {:else if value === "error"}
+        {:else if value === "error" || value === "signaling" || value === "blocked"}
             <CircleAlert
                 class="size-4 shrink-0 text-destructive"
                 aria-hidden="true"
@@ -880,13 +665,13 @@
 {/snippet}
 
 {#snippet codeCard()}
-    {#if roomCode || (settings.roomId && generated)}
+    {#if room}
         <label class="grid gap-1 text-sm">
             Sync code
             <textarea
                 class={field}
                 readonly
-                value={roomCode ?? phrase}
+                value={room.phrase}
                 rows="2"
                 spellcheck="false"></textarea>
         </label>
@@ -915,10 +700,10 @@
         Sync automatically when both devices have the app open. No sign-in
         needed.
     </p>
-    {#if store}
+    {#if ready}
         {#if serverSyncNotice}<p class="text-sm">{serverSyncNotice}</p>{/if}
-        <p class="text-sm text-muted-foreground">Pairing approves a device. A Room connects data for sync. Pairing alone does not transfer data.</p>
-        {#if !settings.roomId}
+        <p class="text-sm text-muted-foreground">When you add a device, both devices approve each other and join one Room. Their data then syncs directly.</p>
+        {#if !room}
             <div class="flex flex-wrap gap-2">
                 <Button
                     type="button"
@@ -972,7 +757,7 @@
         {#if joining && pairingState?.status === "waiting"}
             <p class="break-all text-sm">
                 Device code: <code>
-                    {fingerprint(store.identity.publicKey)}
+                    {fingerprint(deviceId)}
                 </code>
             </p>
         {/if}
@@ -994,23 +779,17 @@
                 </Button>
             </div>
         {/if}
-        {#if settings.roomId}
-            {#if consent}
-                <p class="text-sm">Device sync is on.</p>
-                {@render resourceStatus(directStatus, syncStatusText)}
-            {:else}
-                <p class="text-sm">
-                    Finish binding this data to the Room. Approved devices can
-                    sync even when the app is locked.
-                </p>
+        {#if room}
+            <p class="text-sm">Device sync is on.</p>
+            {@render resourceStatus(status?.state, syncStatusText)}
+            {#if status?.state === "error" || status?.state === "blocked"}
                 <div>
                     <Button
                         variant="secondary"
                         type="button"
-                        disabled={!pairReady || saving}
-                        onclick={() => void allowDirect()}
+                        onclick={() => sync.refresh()}
                     >
-                        Allow direct sync
+                        Retry device sync
                     </Button>
                 </div>
             {/if}
@@ -1027,7 +806,7 @@
                         type="button"
                         disabled={!pairReady || saving || starting || !!pairing}
                         onclick={() => {
-                            restartFrom = mode;
+                            changeFrom = room?.revision ?? "";
                             newChain = true;
                         }}
                     >
@@ -1042,31 +821,29 @@
                         onconfirm={() => void newSyncChain()}
                     />
                 </div>
-                {#if resetSyncChain}
-                    <div
-                        class="grid justify-items-start gap-2 border-t border-border pt-4"
+                <div
+                    class="grid justify-items-start gap-2 border-t border-border pt-4"
+                >
+                    <Button
+                        variant="danger"
+                        type="button"
+                        disabled={saving || starting || !!pairing}
+                        onclick={() => {
+                            changeFrom = room?.revision ?? "";
+                            resetChain = true;
+                        }}
                     >
-                        <Button
-                            variant="danger"
-                            type="button"
-                            disabled={saving || starting || !!pairing}
-                            onclick={() => {
-                                restartFrom = mode;
-                                resetChain = true;
-                            }}
-                        >
-                            Turn off device sync
-                        </Button>
-                        <ConfirmDialog
-                            bind:open={resetChain}
-                            title="Turn off device sync"
-                            description="This removes the Room binding from this browser profile. You can create a Room or join one with a sync code again. Data on every device, including this one, stays as it is."
-                            confirmLabel="Turn off device sync"
-                            busy={saving}
-                            onconfirm={() => void resetSyncChainNow()}
-                        />
-                    </div>
-                {/if}
+                        Turn off device sync
+                    </Button>
+                    <ConfirmDialog
+                        bind:open={resetChain}
+                        title="Turn off device sync"
+                        description="This removes the Room binding from this browser profile. You can create a Room or join one with a sync code again. Data on every device, including this one, stays as it is."
+                        confirmLabel="Turn off device sync"
+                        busy={saving}
+                        onconfirm={() => void resetSyncChainNow()}
+                    />
+                </div>
             </details>
 
             <div class="grid gap-2">
@@ -1197,6 +974,8 @@
                                             >
                                                 {peer.attempt === "live"
                                                     ? "Connected"
+                                                    : peer.blocked
+                                                      ? "Could not connect over this network"
                                                     : peer.presence === "recent"
                                                       ? "Seen recently"
                                                       : "Waiting for this device"}
@@ -1229,13 +1008,6 @@
                                                         peer.publicKey,
                                                         name,
                                                     );
-                                                    labels = {
-                                                        ...labels,
-                                                        [peer.publicKey]:
-                                                            deviceLabel(
-                                                                peer.publicKey,
-                                                            ),
-                                                    };
                                                     note(
                                                         "Device name saved",
                                                         "success",
@@ -1415,7 +1187,7 @@
                         autocomplete="off"
                         spellcheck="false"
                         bind:value={url}
-                        placeholder={defaultSignalingUrl}
+                        placeholder="wss://signal.example.com"
                         required
                     />
                 </label>
@@ -1447,9 +1219,10 @@
                     URL, including its mount path if it has one. Use
                     wss://node.example.com/signaling for Unified or
                     wss://signal.example.com for standalone. The URL and
-                    credentials are saved in this browser profile.
+                    credentials are saved in this browser profile. Devices in
+                    one Room must use the same server.
                 </p>
-                <div>
+                <div class="flex flex-wrap gap-2">
                     <Button
                         variant="secondary"
                         type="submit"
@@ -1457,9 +1230,19 @@
                     >
                         Save signaling URL
                     </Button>
+                    {#if status && !status.defaultSignaling}
+                        <Button
+                            variant="secondary"
+                            type="button"
+                            disabled={saving || starting || !!pairing}
+                            onclick={() => void useDefaultServer()}
+                        >
+                            Use default server
+                        </Button>
+                    {/if}
                 </div>
             </form>
-            {#if settings.roomId}
+            {#if room}
                 <details class="mt-3 border-t border-border pt-3">
                     <summary class="text-sm font-semibold">
                         Manual device approval
@@ -1473,7 +1256,7 @@
                         <input
                             class={field}
                             readonly
-                            value={store.identity.publicKey}
+                            value={deviceId}
                         />
                     </label>
                     <form
@@ -1500,13 +1283,34 @@
                 </details>
             {/if}
         </details>
-        {#if signalingError}<p
-                role="status"
-                class="text-sm text-muted-foreground"
-            >
+        {#if signalingError}
+            <p role="status" class="text-sm text-muted-foreground">
                 {signalingError}
-            </p>{/if}
-    {:else}
-        {@render codeCard()}
+            </p>
+            {#if signalingUrl}
+                <div>
+                    <Button
+                        variant="secondary"
+                        type="button"
+                        onclick={() => (signalingCheck += 1)}
+                    >
+                        Retry connection
+                    </Button>
+                </div>
+            {/if}
+        {/if}
+    {:else if status?.error}
+        <p role="status" class="text-sm text-muted-foreground">
+            {status.error.message}
+        </p>
+        <div>
+            <Button
+                variant="secondary"
+                type="button"
+                onclick={() => sync.refresh()}
+            >
+                Retry device sync
+            </Button>
+        </div>
     {/if}
 </section>

@@ -6,9 +6,6 @@ import { groupings, type Log } from "$lib/domain/log";
 import { validateSchedule } from "$lib/domain/schedule";
 import { isValidTimeZone, parseDate } from "$lib/domain/time";
 
-/** Stable SQL Database name and Storage creation key for all Logger records. */
-export const LOGGER_DATABASE_NAME = "logger";
-
 export const loggerMigrations = import.meta.glob<string>("./migrations/*.sql", {
   query: "?raw",
   import: "default",

@@ -35,8 +35,8 @@ describe("stored override", () => {
   });
 
   it("ignores a stored value that no longer validates", () => {
-    localStorage.setItem("logger:node-origin", "not a url");
+    localStorage.setItem("logger.node-origin", "not a url");
     expect(loadNodeOrigin()).toBeUndefined();
-    expect(localStorage.getItem("logger:node-origin")).toBeNull();
+    expect(localStorage.getItem("logger.node-origin")).toBeNull();
   });
 });

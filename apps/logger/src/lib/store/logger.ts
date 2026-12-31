@@ -16,12 +16,8 @@ import {
   type SqlValue,
   type Transaction,
 } from "@ofsdk/sql";
-import {
-  type Attachment,
-  attachmentPath,
-  attachmentsRoot,
-  validateAttachment,
-} from "$lib/domain/attachment";
+import { imagesName, recordsName } from "$lib/app";
+import { type Attachment, attachmentPath, validateAttachment } from "$lib/domain/attachment";
 import {
   type Entry,
   type EntryValues,
@@ -47,7 +43,6 @@ import {
   decodeField,
   decodeLog,
   decodeSummary,
-  LOGGER_DATABASE_NAME,
   loggerMigrations,
 } from "./schema";
 
@@ -174,8 +169,8 @@ export class LoggerStore {
   static async open(
     options: { databaseName?: string; fileSystemName?: string } = {}
   ): Promise<LoggerStore> {
-    const databaseName = options.databaseName ?? LOGGER_DATABASE_NAME;
-    const fileSystemName = options.fileSystemName ?? attachmentsRoot;
+    const databaseName = options.databaseName ?? recordsName;
+    const fileSystemName = options.fileSystemName ?? imagesName;
     const database = await Database.open(databaseName);
     const client = database.client();
     try {
@@ -1107,4 +1102,3 @@ async function insertAttachment(
 }
 
 export { loggerHistoryRecords, validateLoggerDatabase } from "./schema";
-export { LOGGER_DATABASE_NAME };

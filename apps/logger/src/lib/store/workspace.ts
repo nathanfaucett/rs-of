@@ -1,5 +1,4 @@
-import { attachmentsRoot } from "$lib/domain/attachment";
-import { LOGGER_DATABASE_NAME } from "./schema";
+import { app, imagesName, recordsName } from "$lib/app";
 
 export type LoggerAccountBinding = Readonly<{
   scope: string;
@@ -18,10 +17,9 @@ export type WorkspaceActivation = Readonly<{
   switched: boolean;
 }>;
 
-const databaseName = "logger-workspaces";
-const objectStore = "local";
-const activeKey = "active";
-const accountKeyPrefix = "account:";
+const keyPrefix = "workspace:";
+const activeKey = `${keyPrefix}active`;
+const accountKeyPrefix = `${keyPrefix}account:`;
 const maxAccountLabelLength = 120;
 const workspaceNamePattern = /^[A-Za-z0-9](?:[A-Za-z0-9._~-]*[A-Za-z0-9])?$/;
 // biome-ignore lint/suspicious/noControlCharactersInRegex: strip ASCII control and Unicode bidi characters from display labels.
@@ -29,8 +27,8 @@ const unsafeLabelChars = /[\u0000-\u001f\u007f-\u009f\u200e\u200f\u202a-\u202e\u
 
 export function defaultLoggerWorkspace(): LoggerWorkspace {
   return {
-    databaseName: LOGGER_DATABASE_NAME,
-    fileSystemName: attachmentsRoot,
+    databaseName: recordsName,
+    fileSystemName: imagesName,
   };
 }
 
@@ -67,33 +65,9 @@ export async function workspaceNamesForScope(
     byte.toString(16).padStart(2, "0")
   ).join("");
   return {
-    databaseName: `${LOGGER_DATABASE_NAME}-${suffix}`,
-    fileSystemName: `${attachmentsRoot}-${suffix}`,
+    databaseName: app.name("records", suffix),
+    fileSystemName: app.name("images", suffix),
   };
-}
-
-function openDatabase(): Promise<IDBDatabase> {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open(databaseName, 1);
-    request.onupgradeneeded = () => request.result.createObjectStore(objectStore);
-    request.onsuccess = () => resolve(request.result);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-function read<T>(store: IDBObjectStore, key: string): Promise<T | undefined> {
-  return new Promise((resolve, reject) => {
-    const request = store.get(key);
-    request.onsuccess = () => resolve(request.result as T | undefined);
-    request.onerror = () => reject(request.error);
-  });
-}
-
-function committed(tx: IDBTransaction): Promise<void> {
-  return new Promise((resolve, reject) => {
-    tx.oncomplete = () => resolve();
-    tx.onabort = () => reject(tx.error ?? new Error("Logger workspace transaction aborted."));
-  });
 }
 
 function isAccountScope(scope: string): boolean {
@@ -147,15 +121,7 @@ function parseWorkspace(value: unknown): LoggerWorkspace | undefined {
 }
 
 export async function readActiveWorkspace(): Promise<LoggerWorkspace> {
-  const db = await openDatabase();
-  try {
-    return (
-      parseWorkspace(await read(db.transaction(objectStore).objectStore(objectStore), activeKey)) ??
-      defaultLoggerWorkspace()
-    );
-  } finally {
-    db.close();
-  }
+  return parseWorkspace(await app.local.get(activeKey)) ?? defaultLoggerWorkspace();
 }
 
 export async function planAccountWorkspace(
@@ -166,18 +132,11 @@ export async function planAccountWorkspace(
     scope: account.scope,
     label: cleanLabelPart(account.label) || "Account",
   };
-  // Precompute digest before opening the transaction so awaiting crypto never auto-commits it.
   const isolated = await workspaceNamesForScope(normalized.scope);
-  const accountKey = `${accountKeyPrefix}${normalized.scope}`;
-  const db = await openDatabase();
-  let activeRaw: unknown;
-  let existingRaw: unknown;
-  try {
-    const store = db.transaction(objectStore, "readonly").objectStore(objectStore);
-    [activeRaw, existingRaw] = await Promise.all([read(store, activeKey), read(store, accountKey)]);
-  } finally {
-    db.close();
-  }
+  const [activeRaw, existingRaw] = await Promise.all([
+    app.local.get(activeKey),
+    app.local.get(`${accountKeyPrefix}${normalized.scope}`),
+  ]);
   const active = parseWorkspace(activeRaw) ?? defaultLoggerWorkspace();
   const existing = parseWorkspace(existingRaw);
   let next: LoggerWorkspace;
@@ -220,37 +179,25 @@ export async function commitAccountWorkspace(workspace: LoggerWorkspace): Promis
   if (!parsed?.account) {
     throw new Error("Account binding is required to commit a Logger workspace.");
   }
-  const db = await openDatabase();
-  try {
-    const tx = db.transaction(objectStore, "readwrite", { durability: "strict" });
-    const done = committed(tx);
-    const store = tx.objectStore(objectStore);
-    store.put(parsed, `${accountKeyPrefix}${parsed.account.scope}`);
-    store.put(parsed, activeKey);
-    await done;
-  } finally {
-    db.close();
-  }
-}
-
-export async function activateAccountWorkspace(
-  account: LoggerAccountBinding
-): Promise<WorkspaceActivation> {
-  const plan = await planAccountWorkspace(account);
-  await commitAccountWorkspace(plan.workspace);
-  return plan.previousAccount
-    ? { workspace: plan.workspace, previousAccount: plan.previousAccount, switched: plan.switched }
-    : { workspace: plan.workspace, switched: plan.switched };
+  const { account } = parsed;
+  await app.local.update(async (settings) => {
+    for (const { value } of await settings.scanPrefix(keyPrefix)) {
+      const saved = parseWorkspace(value);
+      if (
+        saved?.account &&
+        saved.databaseName === parsed.databaseName &&
+        saved.account.scope !== account.scope
+      ) {
+        throw new Error("Another tab signed in with a different account. Sign in again.");
+      }
+    }
+    await settings.set(`${accountKeyPrefix}${account.scope}`, parsed);
+    await settings.set(activeKey, parsed);
+  });
 }
 
 export async function clearLoggerWorkspaces(): Promise<void> {
-  const db = await openDatabase();
-  try {
-    const tx = db.transaction(objectStore, "readwrite", { durability: "strict" });
-    const done = committed(tx);
-    tx.objectStore(objectStore).clear();
-    await done;
-  } finally {
-    db.close();
-  }
+  await app.local.update(async (settings) => {
+    for (const { key } of await settings.scanPrefix(keyPrefix)) await settings.delete(key);
+  });
 }

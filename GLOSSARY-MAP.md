@@ -2,7 +2,7 @@
 
 ## Shared model
 
-- [Shared vocabulary](GLOSSARY.md): Installation, Node, Sync Server, User, Application, Device, Resource, Replica, and Selection.
+- [Shared vocabulary](GLOSSARY.md): Direct Sync, Device Group, Sync Rule, Room, Installation, Node, Sync Server, User, Application, Device, Resource, Replica, and Selection.
 - [Product goal](docs/goal.md): north-star workflow, milestones, and non-goals.
 - [Target architecture](docs/architecture.md): ownership and trust boundaries.
 - [Current support](README.md#current-status): implemented and qualified behavior.
@@ -25,6 +25,7 @@ Password Manager defines [vault sharing terms](apps/password-manager/GLOSSARY.md
 
 ## Relationships
 
+- The SDK owns application Device Groups. In the target, the Device service owns the Node group and Sync Rules, which replace Selection. The Selection entries here describe current contracts.
 - IdP owns identity and OAuth trust. It does not own Devices or Resources.
 - Management owns authorization policy. Device owns Device records and lifecycle.
 - Device approval permits an Installation endpoint. Selection states which Resource should have a replica on that Device.

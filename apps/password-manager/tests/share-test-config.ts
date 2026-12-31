@@ -36,6 +36,7 @@ export const memberEmail = "share-member@local.test";
 /** The service bases the password-manager dev server reads for this composition. */
 export const appEnvContents = [
   `PUBLIC_UNIFIED_ORIGIN=${nodeOrigin}`,
+  "PUBLIC_STUN_SERVERS=none",
   `PUBLIC_IDP_BASE_URL=${nodeOrigin}/idp`,
   `PUBLIC_DEVICE_BASE_URL=${nodeOrigin}/device`,
   `PUBLIC_STORAGE_BASE_URL=${nodeOrigin}/storage`,

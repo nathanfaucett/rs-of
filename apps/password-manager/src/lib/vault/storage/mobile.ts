@@ -1,10 +1,11 @@
 import type { Database, HistoryRecord } from "@ofsdk/sql";
+import { app } from "$lib/app";
 import type { VaultHandle } from "../encrypted-vault";
 import { snapshot } from "./autofill";
 
 type Bridge = (revision: string, encrypted?: string) => Promise<void>;
 const bridge = (globalThis as typeof globalThis & { updateAutofill?: Bridge }).updateAutofill;
-const ownerKey = "password-manager:autofill-vault";
+const ownerKey = app.name("autofill-vault");
 let revision: string;
 let pending = Promise.resolve();
 

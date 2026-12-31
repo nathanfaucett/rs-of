@@ -24,6 +24,7 @@
   },
   "dependencies": {
     "@ofsdk/file-system": "workspace:*",
+    "@ofsdk/kv": "workspace:*",
     "@ofsdk/oidc-client": "workspace:*",
     "@ofsdk/signaling-client": "workspace:*",
     "@ofsdk/sql": "workspace:*",
@@ -37,6 +38,7 @@
     "@types/node": "^26.1.2",
     "fake-indexeddb": "^6.2.7",
     "typescript": "^5.9.3",
+    "vite": "^8.2.0",
     "vitest": "4.1.10"
   }
 }

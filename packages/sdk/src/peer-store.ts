@@ -1,17 +1,32 @@
+import { parseSignalingUrl } from "@ofsdk/signaling-client";
+import { appName } from "./app-names.js";
 import { PeerApprovals } from "./peer-approvals.js";
 import { hex, isPeerKey, type PeerIdentity } from "./peer-identity.js";
 
-/** Device settings kept in origin-local storage, including any signaling URL credentials. */
-export type PeerStoreSettings = Readonly<{
+export type AppJson = string | number | boolean | null | AppJson[] | { [key: string]: AppJson };
+
+/** The one Room this app's data synchronizes in on this device. */
+export type PeerRoom = Readonly<{
+  id: string;
+  phrase: string;
+  /** Fixed when the Room is bound, so a later default change cannot separate its devices. */
   signalingUrl: string;
-  roomId: string;
+  /** Changes with every binding, so a stale tab cannot replace a newer one. */
+  revision: string;
+  /** What the app chose to sync in this Room. */
+  details?: AppJson;
 }>;
 
-const databaseName = "ofsdk-peer-store";
-const objectStore = "local";
-const revocationsChannel = "ofsdk-peer-store-revocations";
+/** Device settings kept in app-local storage, including any signaling URL credentials. */
+export type PeerStoreSettings = Readonly<{
+  /** The User's own signaling server, or empty to use the app default. */
+  signalingUrl: string;
+  room?: PeerRoom;
+}>;
 
-function openDatabase(): Promise<IDBDatabase> {
+const objectStore = "local";
+
+function openDatabase(databaseName: string): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
     const request = indexedDB.open(databaseName, 1);
     request.onupgradeneeded = () => request.result.createObjectStore(objectStore);
@@ -64,47 +79,33 @@ async function loadIdentity(db: IDBDatabase): Promise<PeerIdentity> {
   });
 }
 
-function checkSettings(settings: PeerStoreSettings): PeerStoreSettings {
-  const { roomId, signalingUrl } = settings;
-  if (typeof roomId !== "string" || typeof signalingUrl !== "string")
-    throw new Error("Invalid device settings");
-  if (roomId !== "" && !isPeerKey(roomId)) throw new Error("Invalid device settings");
-  if (signalingUrl !== "") {
-    let url: URL;
-    try {
-      url = new URL(signalingUrl);
-    } catch {
-      throw new Error("Invalid device settings");
-    }
-    if (
-      !["https:", "http:", "wss:", "ws:"].includes(url.protocol) ||
-      Boolean(url.username) !== Boolean(url.password)
-    )
-      throw new Error("Invalid device settings");
-  }
-  return Object.freeze({ roomId, signalingUrl });
-}
-
 function parseSettings(value: unknown): PeerStoreSettings {
-  if (value === undefined) return Object.freeze({ roomId: "", signalingUrl: "" });
-  if (typeof value !== "object" || value === null)
-    throw new Error("Could not read device settings");
-  const { roomId, signalingUrl } = value as Record<string, unknown>;
-  if (typeof roomId !== "string" || typeof signalingUrl !== "string")
-    throw new Error("Could not read device settings");
-  return checkSettings({ roomId, signalingUrl });
+  if (value === undefined) return Object.freeze({ signalingUrl: "" });
+  try {
+    const { signalingUrl, room } = value as PeerStoreSettings;
+    if (signalingUrl !== "") parseSignalingUrl(signalingUrl);
+    if (room === undefined) return Object.freeze({ signalingUrl });
+    if (
+      !isPeerKey(room.id) ||
+      ![room.phrase, room.revision].every((text) => typeof text === "string" && text !== "")
+    )
+      throw new Error("Invalid Room");
+    parseSignalingUrl(room.signalingUrl);
+    return Object.freeze({ signalingUrl, room: Object.freeze({ ...room }) });
+  } catch (cause) {
+    throw new Error("Could not read device settings", { cause });
+  }
 }
 
 /**
- * The origin-local browser peer store: one nonextractable device identity, a persistent
- * approvals ACL, and device settings, shared by every consumer on the origin.
+ * One app's browser peer store: one nonextractable device identity, a persistent approvals
+ * ACL, and device settings. Other apps on the origin use their own store.
  */
 export class BrowserPeerStore {
   readonly identity: PeerIdentity;
   readonly approvals: PeerApprovals;
   readonly #db: IDBDatabase;
   readonly #revocations: BroadcastChannel;
-  readonly #watchers = new Set<(settings: PeerStoreSettings) => void>();
   #settings: PeerStoreSettings;
   #closed: boolean = false;
 
@@ -134,9 +135,10 @@ export class BrowserPeerStore {
     });
   }
 
-  static async open(): Promise<BrowserPeerStore> {
-    const db = await openDatabase();
-    const revocations = new BroadcastChannel(revocationsChannel);
+  static async open(appId: string): Promise<BrowserPeerStore> {
+    const name = appName(appId, "peer");
+    const db = await openDatabase(name);
+    const revocations = new BroadcastChannel(name);
     const pending = new Set<string>();
     let store: BrowserPeerStore | undefined;
     revocations.onmessage = ({ data }) => {
@@ -168,20 +170,6 @@ export class BrowserPeerStore {
     return this.#settings;
   }
 
-  watchSettings(listener: (settings: PeerStoreSettings) => void): () => void {
-    this.#watchers.add(listener);
-    listener(this.#settings);
-    return () => this.#watchers.delete(listener);
-  }
-
-  watchApprovals(listener: (keys: readonly string[]) => void): () => void {
-    return this.approvals.watch(listener);
-  }
-
-  addApproval(key: string): Promise<void> {
-    return this.approvals.add(key);
-  }
-
   /** Removes a key and fans the revocation out to live tabs, even if the write fails. */
   async removeApproval(key: string): Promise<void> {
     if (!isPeerKey(key) || key === this.identity.publicKey) throw new Error("Invalid Peer key");
@@ -192,23 +180,36 @@ export class BrowserPeerStore {
 
   async reloadSettings(): Promise<PeerStoreSettings> {
     const store = this.#db.transaction(objectStore).objectStore(objectStore);
-    const next = parseSettings(await read(store, "settings"));
-    this.#publishSettings(next);
-    return next;
+    this.#settings = parseSettings(await read(store, "settings"));
+    return this.#settings;
   }
 
-  async saveSettings(settings: PeerStoreSettings): Promise<void> {
-    const next = checkSettings(settings);
-    const tx = this.#db.transaction(objectStore, "readwrite");
+  /**
+   * Replaces the settings in one transaction. An error from `change` keeps the saved ones.
+   * The caller coordinates other tabs.
+   */
+  async updateSettings(
+    change: (saved: PeerStoreSettings) => PeerStoreSettings
+  ): Promise<PeerStoreSettings> {
+    const tx = this.#db.transaction(objectStore, "readwrite", { durability: "strict" });
     const done = committed(tx);
-    tx.objectStore(objectStore).put(next, "settings");
+    const store = tx.objectStore(objectStore);
+    const request = store.get("settings");
+    let next: PeerStoreSettings | undefined;
+    let failure: { cause: unknown } | undefined;
+    request.onsuccess = () => {
+      try {
+        next = parseSettings(change(parseSettings(request.result)));
+        store.put(next, "settings");
+      } catch (cause) {
+        failure = { cause };
+      }
+    };
     await done;
-    this.#publishSettings(next);
-  }
-
-  #publishSettings(next: PeerStoreSettings): void {
+    if (failure) throw failure.cause;
+    if (!next) throw new Error("Could not save device settings");
     this.#settings = next;
-    for (const listener of this.#watchers) listener(next);
+    return next;
   }
 
   close(): void {
@@ -218,13 +219,17 @@ export class BrowserPeerStore {
   }
 }
 
-let shared: Promise<BrowserPeerStore> | undefined;
+const shared = new Map<string, Promise<BrowserPeerStore>>();
 
-/** One shared store per origin between a Settings UI and a sync coordinator. */
-export function getBrowserPeerStore(): Promise<BrowserPeerStore> {
-  shared ??= BrowserPeerStore.open().catch((error: unknown) => {
-    shared = undefined;
-    throw error;
-  });
-  return shared;
+/** One shared store per app in this page. */
+export function getBrowserPeerStore(appId: string): Promise<BrowserPeerStore> {
+  let store = shared.get(appId);
+  if (!store) {
+    store = BrowserPeerStore.open(appId).catch((error: unknown) => {
+      shared.delete(appId);
+      throw error;
+    });
+    shared.set(appId, store);
+  }
+  return store;
 }
