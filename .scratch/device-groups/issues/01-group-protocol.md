@@ -29,3 +29,5 @@ Build on SQL history, its record rules, and staged validation. Do not add a sync
 The SDK and Rust consume the same JSON schema, history policy and fixtures. The SDK SQL history test checks both merge directions, a concurrent rename, a deleted removal and a changed key. The removal row has a constant marker because the SQL history policy requires a nonempty envelope.
 
 The three focused Rust tests passed with the device-group feature alone. The SDK shared cases and SQL history tests passed with the generated SQL WebAssembly module. Both owners reject missing removals before publishing a candidate. Transport integration and enforcement by a running Node are separate tickets.
+
+The merge with the SQL migration work moved the schema into `migrations` in the same JSON file. Both languages run it with the SQL migration runner, and the history policy lists `_ofdb_migrations`. A group database from an earlier build has no migration history and needs a reset.
