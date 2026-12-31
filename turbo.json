@@ -3,6 +3,7 @@
   "envMode": "loose",
   "globalPassThroughEnv": ["npm_execpath", "OPENAPI_SPEC_FILE", "GITHUB_REPOSITORY"],
   "ui": "stream",
+  "globalDependencies": ["tsconfig.base.json"],
   "tasks": {
     "build": {
       "dependsOn": ["^build"],
@@ -18,6 +19,14 @@
         "!pkg/**"
       ],
       "outputs": ["esm/**", "types/**", "browser/**", "dist/**", "pkg/**"]
+    },
+    "check": {
+      "dependsOn": ["^build"],
+      "inputs": ["$TURBO_DEFAULT$", ".env*", "$TURBO_ROOT$/tests/*.ts"]
+    },
+    "test": {
+      "dependsOn": ["^build"],
+      "cache": false
     }
   }
 }

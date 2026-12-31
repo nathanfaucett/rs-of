@@ -18,7 +18,12 @@ import { app, imagesName, recordsName } from "$lib/app";
 import { loggerState } from "$lib/state/logger.svelte";
 import { notifications } from "$lib/state/notifications.svelte";
 import { openAttachmentsFileSystem } from "$lib/store/attachments";
-import { type LoggerStore, loggerHistoryRecords, validateLoggerDatabase } from "$lib/store/logger";
+import {
+  type LoggerStore,
+  loggerHistoryRecords,
+  migrateLoggerDatabase,
+  validateLoggerDatabase,
+} from "$lib/store/logger";
 import {
   accountLabelOf,
   accountScopeOf,
@@ -230,6 +235,7 @@ async function runStorage(signal: AbortSignal) {
       database: store.database,
       creationKey: recordsName,
       records: loggerHistoryRecords,
+      migrate: migrateLoggerDatabase,
       validate: validateLoggerDatabase,
     });
     try {
@@ -307,6 +313,7 @@ const deviceSync: DeviceSync = app.syncDevices({
         {
           database: store.database,
           records: loggerHistoryRecords,
+          migrate: migrateLoggerDatabase,
           validate: validateLoggerDatabase,
         },
       ],

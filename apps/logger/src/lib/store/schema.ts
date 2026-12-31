@@ -6,73 +6,16 @@ import { groupings, type Log } from "$lib/domain/log";
 import { validateSchedule } from "$lib/domain/schedule";
 import { isValidTimeZone, parseDate } from "$lib/domain/time";
 
-export const LOGGER_SCHEMA = `
-CREATE TABLE IF NOT EXISTS logs (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  time_zone TEXT NOT NULL,
-  grouping TEXT NOT NULL DEFAULT 'day',
-  first_weekday INTEGER NOT NULL DEFAULT 1,
-  schedule TEXT,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS fields (
-  id TEXT PRIMARY KEY,
-  log_id TEXT NOT NULL,
-  kind TEXT NOT NULL,
-  label TEXT NOT NULL,
-  help_text TEXT NOT NULL DEFAULT '',
-  required INTEGER NOT NULL DEFAULT 0,
-  ord INTEGER NOT NULL DEFAULT 0,
-  archived INTEGER NOT NULL DEFAULT 0,
-  config TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_fields_log ON fields(log_id);
-CREATE TABLE IF NOT EXISTS entries (
-  id TEXT PRIMARY KEY,
-  log_id TEXT NOT NULL,
-  occurred_at TEXT NOT NULL,
-  values TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_entries_log ON entries(log_id, occurred_at);
-CREATE TABLE IF NOT EXISTS summaries (
-  id TEXT PRIMARY KEY,
-  log_id TEXT NOT NULL,
-  occurred_at TEXT NOT NULL,
-  text TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_summaries_log ON summaries(log_id, occurred_at);
-CREATE TABLE IF NOT EXISTS attachments (
-  id TEXT PRIMARY KEY,
-  log_id TEXT NOT NULL,
-  entry_id TEXT,
-  field_id TEXT NOT NULL,
-  path TEXT NOT NULL UNIQUE,
-  media_type TEXT NOT NULL,
-  size_bytes INTEGER NOT NULL,
-  width INTEGER,
-  height INTEGER,
-  caption TEXT,
-  created_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_attachments_log ON attachments(log_id);
-CREATE INDEX IF NOT EXISTS idx_attachments_entry ON attachments(entry_id);
-CREATE TABLE IF NOT EXISTS attachment_deletion_intents (
-  id TEXT PRIMARY KEY,
-  path TEXT NOT NULL
-);
-`;
+export const loggerMigrations = import.meta.glob<string>("./migrations/*.sql", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
 
 // No resolveBy: Logger rows are updated partially (e.g. only `archived`), and
 // the engine requires every resolve_by column to be co-written in one change.
 // Disjoint-row merges need no selector; same-row conflicts surface as errors.
+// Generated UUIDs still use the `id` column as their replicated row identity.
 export const loggerHistoryRecords: HistoryRecord[] = [
   {
     table: "logs",
@@ -109,6 +52,11 @@ export const loggerHistoryRecords: HistoryRecord[] = [
     identity: "id",
     envelope: ["path"],
   },
+  {
+    table: "_ofdb_migrations",
+    identity: "id",
+    envelope: ["version", "description", "fingerprint", "execution_time"],
+  },
 ];
 
 // --- row codecs: SQL rows <-> validated domain records ---------------------
@@ -130,7 +78,7 @@ function cellOf(row: Row, key: string): SqlValue | undefined {
 export function decodeLog(row: Row): Log {
   const scheduleCell = cellOf(row, "schedule");
   return {
-    id: expectText(row, "id", "logs.id"),
+    id: expectText(row, "id", "logs.id", "uuid"),
     name: expectText(row, "name", "logs.name"),
     timeZone: expectText(row, "time_zone", "logs.time_zone"),
     history: {
@@ -148,8 +96,8 @@ export function decodeLog(row: Row): Log {
 
 export function decodeField(row: Row): Field {
   return {
-    id: expectText(row, "id", "fields.id"),
-    logId: expectText(row, "log_id", "fields.log_id"),
+    id: expectText(row, "id", "fields.id", "uuid"),
+    logId: expectText(row, "log_id", "fields.log_id", "uuid"),
     kind: expectText(row, "kind", "fields.kind") as Field["kind"],
     label: expectText(row, "label", "fields.label"),
     helpText: expectText(row, "help_text", "fields.help_text"),
@@ -167,8 +115,8 @@ export function decodeField(row: Row): Field {
 
 export function decodeEntry(row: Row): Entry {
   return {
-    id: expectText(row, "id", "entries.id"),
-    logId: expectText(row, "log_id", "entries.log_id"),
+    id: expectText(row, "id", "entries.id", "uuid"),
+    logId: expectText(row, "log_id", "entries.log_id", "uuid"),
     occurredAt: expectText(row, "occurred_at", "entries.occurred_at"),
     values: parseJson(
       expectText(row, "values", "entries.values"),
@@ -188,8 +136,8 @@ export function decodeSummary(row: Row): {
   updatedAt: string;
 } {
   return {
-    id: expectText(row, "id", "summaries.id"),
-    logId: expectText(row, "log_id", "summaries.log_id"),
+    id: expectText(row, "id", "summaries.id", "uuid"),
+    logId: expectText(row, "log_id", "summaries.log_id", "uuid"),
     occurredAt: expectText(row, "occurred_at", "summaries.occurred_at"),
     text: expectText(row, "text", "summaries.text"),
     createdAt: expectText(row, "created_at", "summaries.created_at"),
@@ -204,12 +152,12 @@ export function decodeAttachment(row: Row): Attachment {
   const caption = cellOf(row, "caption");
   return {
     id: expectText(row, "id", "attachments.id"),
-    logId: expectText(row, "log_id", "attachments.log_id"),
+    logId: expectText(row, "log_id", "attachments.log_id", "uuid"),
     entryId:
       entryId && entryId.type !== "null"
-        ? expectText(row, "entry_id", "attachments.entry_id")
+        ? expectText(row, "entry_id", "attachments.entry_id", "uuid")
         : null,
-    fieldId: expectText(row, "field_id", "attachments.field_id"),
+    fieldId: expectText(row, "field_id", "attachments.field_id", "uuid"),
     path: expectText(row, "path", "attachments.path"),
     mediaType: expectText(row, "media_type", "attachments.media_type"),
     sizeBytes: expectInteger(row, "size_bytes", "attachments.size_bytes"),
@@ -243,14 +191,15 @@ function cellType(cell: SqlValue | undefined): string {
   return cell === undefined ? "missing" : cell.type;
 }
 
-function expectText(row: Row, column: string, what: string): string {
+function expectText(
+  row: Row,
+  column: string,
+  what: string,
+  type: "text" | "uuid" = "text"
+): string {
   const cell = cellOf(row, column);
-  if (
-    cell === undefined ||
-    (cell.type !== "text" && cell.type !== "uuid") ||
-    typeof cell.value !== "string"
-  ) {
-    throw new Error(`Invalid Logger row: ${what} must be text, got ${cellType(cell)}.`);
+  if (cell?.type !== type || typeof cell.value !== "string") {
+    throw new Error(`Invalid Logger row: ${what} must be ${type}, got ${cellType(cell)}.`);
   }
   return cell.value;
 }
@@ -265,11 +214,19 @@ function expectInteger(row: Row, column: string, what: string): number {
 
 // --- whole-database validation used by the synchronization stage ----------
 
-export async function validateLoggerDatabase(database: Database): Promise<void> {
-  // The sync stage enforces `loggerHistoryRecords`. This checks the schema and the values.
-  if (!(await database.matchesSchema(LOGGER_SCHEMA))) {
-    throw new Error("Invalid Logger database schema.");
+export async function migrateLoggerDatabase(database: Database): Promise<void> {
+  const client = database.client();
+  try {
+    await client.migrate(loggerMigrations);
+  } finally {
+    client.close();
   }
+}
+
+/** The sync stage enforces `loggerHistoryRecords`. This checks the migrations and the values. */
+export async function validateLoggerDatabase(database: Database): Promise<void> {
+  // Rejects history that does not match the files.
+  await migrateLoggerDatabase(database);
   const check = database.client();
   try {
     const logs = await check.execute("SELECT * FROM logs", decodeLog);

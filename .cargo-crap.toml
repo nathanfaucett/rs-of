@@ -1,0 +1,4 @@
+# An edit to a function above the threshold fails only if it makes the function more complex.
+fail-changed-over = false
+# The Linux coverage run does not build browser and desktop code, so it cannot score it.
+missing = "skip"

@@ -34,17 +34,7 @@ Use test secrets only. Do not infer production cryptographic, browser, or remote
 
 ## Bitwarden transfer
 
-In the web app and extension, open **Tools → Import items** or **Tools → Export vault**. The current unlocked vault is the destination for import and the source for export.
-
-- **Import:** Select Bitwarden JSON, password-protected JSON, or personal CSV. Choose a file or paste the data (16 MiB maximum). For an encrypted file, enter its export password. An optional existing folder receives only unfiled items. The app validates all input before it writes. Import adds copies with new IDs in one local batch; it does not merge or replace records.
-- **Export:** Select a format and confirm the vault master password. For password-protected JSON, set and confirm a separate export password. All exports omit Trash, attachments, vault settings, and sharing. Restore items from Trash before export if you want to transfer them.
-- **Recover:** Create a new vault and import your password-protected JSON file with its export password.
-
-Both JSON variants preserve cards, identities, SSH keys, folders, favorites, notes, text/hidden/boolean custom fields, login URIs and match settings, TOTP values, passkeys on login items, password history, and creation and revision timestamps. The app stores passkeys in the encrypted vault and preserves them in JSON exports. It does not use them to sign in to sites. CSV export rejects login items with passkeys; use password-protected JSON to transfer them. The app preserves all password history; Bitwarden imports only the first five entries per item. Password-protected JSON export uses PBKDF2-SHA256. Import accepts bounded PBKDF2-SHA256 and Argon2id settings (up to 256 MiB). Account-restricted files require the original Bitwarden account. Import rejects organization or collection data, unsupported item types, linked fields, attachment records, HTTP authentication settings, password reprompts, archived or deleted items, and unknown fields.
-
-CSV covers personal logins and secure notes. It does not carry IDs or timestamps. Export refuses data that CSV cannot preserve, such as password history, typed custom fields, URI match rules, empty folders, and duplicate folder names. It also refuses cells that a spreadsheet may treat as formulas. Use JSON when CSV export stops.
-
-Transfer runs locally. Anyone with an unencrypted export can read its secrets. Keep it out of shared or synced folders and remove it after transfer. See the [released-client test harness](docs/bitwarden-cli-harness.md) and [Password Manager scope](bitwarden-scope.md). A local fixture does not qualify a round trip with a released client. To run the offline file-transfer check in Firefox or WebKit, set `OF_OFFLINE_BROWSER=firefox` or `OF_OFFLINE_BROWSER=webkit` and run `pnpm test:offline --grep 'transfers Bitwarden JSON'` from this app.
+In the web app and extension, open **Tools → Import items** or **Tools → Export vault**. Keep a password-protected JSON export as your recovery copy. See [Bitwarden transfer](docs/bitwarden-transfer.md) for formats, limits and recovery.
 
 ## Local User identity API
 
@@ -100,23 +90,11 @@ See the [vault data guide](docs/vault-data.md) for the local data format and the
 
 ## Device settings
 
-Open **Settings → Devices**. No account or unlocked vault is required. Use the same Password Manager HTTPS origin on both devices, and use a different browser profile or browser for the second Device. Tabs in one browser profile share one Device identity and cannot pair with each other.
+1. On each device, open **Settings → Devices**. Use the same Password Manager HTTPS origin.
+2. On the first device, select **Add a device**. On the other device, scan the QR code or open the invite link.
+3. Compare the device codes and select **Confirm device** on the first device.
 
-- Select **Add a device**. On your other device, scan the QR code or open the invite link. On the first device, check the device code, keep or edit the suggested name, and select **Confirm device**. Pairing shares a short device label, such as Linux desktop or Android phone, not the full browser identifier. Keep the invite private. It expires after 5 minutes. The link does not contain the 12-word sync code. The inviting device sends it encrypted after you confirm the other device. If the other browser uses a different code, it asks before switching sync chains. The app host can still see any connection server credentials in the link.
-- To enter a code without an invitation, open **Use a sync code instead**. Joining by code does not approve devices. The invitation handles both setup and approval.
-- The sidebar shows sync icons. Settings names the Room vault and shows sync results and recovery steps. A completed exchange does not confirm that every device has the latest changes. The vault selector has no manual connect, restore, merge, attach, or sync controls.
-- To approve a device on this browser only, open **Advanced connection settings → Manual device approval**, paste its public key, review the fingerprint, and confirm. Labels and approvals stay local. You can remove an offline device. If a removal cannot be saved, the current tab blocks that key and asks you to retry. Reopen other tabs to pick up saved changes.
-- Open **Device options** to see its device code, rename it on this device, or remove it. Presence is an unverified hint, not a connection or an approval. Approved devices exchange encrypted vault history on their own; there is no sync button.
-- Pairing needs no server address. The published app uses the project's [signaling server](../../services/signaling-server/README.md) so that devices can find each other. It does not receive app data. To use another server, open **Advanced connection settings** and save its **Signaling URL**. Enter the base URL with its mount path if it has one, for example `wss://signal.example.com` for standalone or `wss://node.example.com/signaling` for Unified. If the server requires credentials, enter them in the **Username** and **Password** fields; they are saved in this browser profile. The app checks a server before it saves the URL. **Use default server** removes the saved URL. An invitation carries its server to the other device. If you join by typing a sync code, save the same URL on both devices. If the server does not answer, the Devices page says so; devices that are already connected stay connected.
-- If the page reports that the networks between the devices did not connect, try both devices on the same Wi-Fi. There is no relay. You can keep working on each device. See [direct peer transport](../../packages/sdk/direct-peer-transport.md#servers).
-
-Password Manager keeps its device identity, approvals, and Room in its own `password-manager.peer` database. The identity is a nonextractable Ed25519 key. Another app on the same origin has separate ones, so pair each app. This does not protect them from compromised same-origin code. Clearing browser site data removes the device identity, approvals, and sync code. Pairing does not create a vault, add an Installation Device, or attach a store.
-
-### Direct vault sync
-
-On both devices, use the same sync code and approve the other device. **Create a new room** or **I have a sync code** binds one local vault database to that Room. The binding persists after restart. Use **Start a new sync chain** to move the bound vault to a different Room. For a shared vault, both Users open the same vault before they bind it to the Room. Binding keeps the existing Storage attachment and Resource ID. Both paths use the same local vault and can transfer encrypted history while it is locked. Neither path needs the master password or vault key. Other databases keep their Storage attachments. A retained database without known local provenance cannot bind to a Room. To move supported items to a vault that can bind to a Room, use [Bitwarden transfer](#bitwarden-transfer).
-
-Vault history sync starts when approved devices are online in the same Room. When you create a Room for an owned vault while signed out, its creator can also send the password-encrypted local identity to an approved device that has no local identity. The receiving device stores it separately from the vault and still needs the vault password. Pair only devices you trust with that encrypted identity. Rooms do not replace an existing identity or transfer signed-in User identities. Use Storage to restore signed-in User identities.
+Approved devices exchange encrypted vault history when both are online. See [device pairing and direct vault sync](docs/devices.md) for codes, signaling servers, Room binding and recovery.
 
 ## Local development
 
@@ -164,110 +142,33 @@ Get the current builds from the project's [GitHub Pages index](../../docs/pages.
 
 ## Linux app
 
-Install the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Run the frontend setup through `pnpm frontend:prepare`. Then run from the repository root:
+Build the desktop app from the repository root after `pnpm frontend:prepare`:
 
 ```sh
-pnpm --filter @ofsdk/password-manager desktop
 pnpm --filter @ofsdk/password-manager desktop:build --bundles deb,appimage
 ```
 
-The first command starts Vite on loopback port 1420 and opens the development window. The second bundles the static app. Close the development window before you build. Find the packages under `apps/password-manager/src-tauri/target/release/bundle`.
-
-- Debian or Ubuntu: run `sudo apt install ./password-manager-linux-amd64.deb`.
-- AppImage: run `chmod +x password-manager-linux-amd64.AppImage`, then start the file.
-
-Linux sign-in requires a Management web build that distinguishes its own native host from other Tauri apps.
-
-For sign-in, set `PUBLIC_OIDC_APPLICATION_URI` at build time to the same Application URI as the web deployment. The packaged default is `https://password-manager.localhost:1355`. Keep the callback on the packaged origin.
+See [Linux setup, installation and sign-in](docs/native-apps.md#linux-app).
 
 ## Android app
 
-To install a published build, open the APK on the device and permit installation from that source.
-
-To build a debug APK, prepare the frontend as above. Install JDK 21, Android SDK Platform 36, Build Tools 36, Platform Tools, and the NDK. Set `JAVA_HOME` and `ANDROID_HOME` to the JDK and SDK directories. Start an x86_64 emulator. Run from the repository root.
-
-```sh
-export NDK_HOME="$ANDROID_HOME/ndk/29.0.13599879"
-rustup target add x86_64-linux-android
-cd apps/password-manager
-pnpm exec tauri android build --debug --apk --target x86_64
-"$ANDROID_HOME/platform-tools/adb" install -r src-tauri/gen/android/app/build/outputs/apk/universal/debug/app-universal-debug.apk
-```
-
-For an ARM64 phone, use `aarch64-linux-android` and `--target aarch64`. Open **Password Manager** from the launcher. The APK includes the static app and uses private WebView storage. It does not need a development server. Use test data only. Copy writes to the Android clipboard. The app does not clear it automatically.
-
-### Android password filling
-
-Use Android 9 or later for Autofill and Android 14 or later for Credential Manager. In Android Settings, search for **Autofill** or **Passwords, passkeys & accounts** and enable Password Manager as the preferred service. Disable it there to stop filling.
-
-Open the vault to use for filling. Save a login with a username, password, and HTTPS website. Matching uses the exact origin in signed Google Chrome. Use Chrome 135 or later. In Chrome, open **Settings → Autofill Services** and select **Autofill using another service**. For a native app, add a website of the form `androidapp://com.example.app/<sha256>`. Replace the package and use the lowercase SHA-256 signing certificate digest without separators. Use a trusted app publisher's certificate. Package name alone does not qualify.
-
-Close Password Manager. Choose **Unlock Password Manager** in a login form or password request. Check the target, enter your master password, and select a username. Cancel to return without filling. The provider cannot save logins. An encrypted copy covers only the last opened vault. Reopen that vault after account changes or changes received while locked.
+Install a published APK, or build a debug APK. See [Android build and password filling](docs/native-apps.md#android-app).
 
 ## iOS sources
 
-iOS is not supported. The sources are kept for later work. Nobody has compiled or run them on macOS.
-
-Use macOS with Xcode, the iOS SDK, an iOS simulator runtime, XcodeGen, CocoaPods, and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/). Open Xcode once to finish setup. Install the workspace dependencies with the frozen lockfile and run `pnpm frontend:prepare` at the repository root.
-
-```sh
-rustup target add aarch64-apple-ios aarch64-apple-ios-sim x86_64-apple-ios
-pnpm --filter @ofsdk/password-manager ios:init
-pnpm --filter @ofsdk/password-manager ios:build
-```
-
-Install the Ruby gem with `gem install xcodeproj` before initialization. Run `ios:init` once per checkout. It generates the Xcode project under `src-tauri/gen/apple` and applies the app icon. It also embeds the AutoFill extension. Keep changes outside this generated directory. To regenerate, close Xcode, move the directory aside, and run `ios:init` again.
-
-`ios:build` builds the static frontend and opens Xcode. Keep the command running. Select the iOS app scheme and a simulator or connected iPhone. For a device, select your team under Signing & Capabilities and enable Developer Mode on the phone. Use Edit Scheme to set Run to Release. Select Product → Run. Stop the app, disconnect the network, and launch it from the Home Screen. No Vite server is required.
-
-The app uses installation-local WebView storage. Installed iOS behavior and sync are unverified.
-
-### iOS AutoFill
-
-Use the same Apple Developer team for the app and AutoFill targets. Register `group.com.aicacia.passwordmanager` for both App IDs. Check that both provisioning profiles permit App Groups and AutoFill Credential Provider. The group holds the encrypted login snapshot. The extension has no sync or editing controls.
-
-Enable Password Manager in iOS AutoFill settings. Open a login page in Safari or an app with a matching associated domain. Choose Password Manager, check the displayed HTTPS origin, enter the master password, and select a username. The extension requires one service identifier from iOS and rejects ambiguous requests. Device behavior is unverified.
+iOS is not supported. See [the retained iOS sources](docs/native-apps.md#ios-sources).
 
 ## Chrome extension
 
-Create a master password in the popup on first use. After setup or unlock, choose a vault or create one with a name. The popup and full extension tab use the same worker unlock session.
-
-The web build and the Chrome extension (Manifest V3) are separate targets sharing one app. `build` is the web app with plain `@sveltejs/adapter-static`. `build:chrome-extension` sets `BUILD_TARGET=chrome-extension`, which switches `svelte.config.js` to `scripts/extension-adapter.mjs`: it extracts the SvelteKit bootstrap into an external script (extension pages forbid inline scripts), renames the `_app` asset dir to `app` in the extension output only (Chrome reserves `_`-prefixed names inside extension directories; the web build keeps `_app`), and copies `extension/` (`manifest.json` with the `wasm-unsafe-eval` CSP needed for the WASM bundles, plus icons) into `build-extension/`. `src/hooks.ts` maps `/index.html` to the SPA root. The app detects extension pages with `isExtension` in `src/lib/shared/runtime.ts`, tags `<html>` with `extension` (plus `extension-popup` inside the action popup) in `src/hooks.client.ts`, and skips web service-worker offline setup there. The popup is sized via `html.extension-popup` (380px wide, 480px min-height) in `@ofsdk/ui/base.css`; narrow windows generally get a 320px minimum width on `html, body`, so small screens are handled app-wide rather than per-target.
+Build the extension:
 
 ```bash
 pnpm --filter @ofsdk/password-manager build:chrome-extension
-# Then in Chrome: chrome://extensions → Load unpacked → select apps/password-manager/build-extension
 ```
 
-Extension pages are file-based, so there is no SPA fallback: reloading a client-side route (for example `/vault`) fails; reopen through `index.html`, as the popup always does. The background worker owns the unlocked vault session and can resume it when Chromium restarts the worker. The extension origin has its own IndexedDB, separate from the web app. Use [Bitwarden transfer](#bitwarden-transfer) to move supported items between them.
+In Chrome, open `chrome://extensions`, turn on **Developer mode**, select **Load unpacked**, and choose `apps/password-manager/build-extension`. Open the popup, create a master password, and create a vault.
 
-To synchronize through Storage, open **Settings → Sync Server**, save the **Sync Server URL**, and select **Sign in to sync**. Chromium opens the server sign-in in a tab. After consent, the callback returns to the extension. The worker saves the Sync Server URL and OIDC client state in extension-origin IndexedDB. This includes the PKCE verifier keyed by OAuth state during sign-in, and the token response (access, ID, and refresh tokens when issued) afterward. These values are not encrypted by the vault. Content scripts cannot read this store. **Sign out** removes the saved session, stops Storage exchange, and locks the local vault. The master password and decrypted items are not retained. The resume capability contains vault key material and is never written to durable storage or available to content scripts. The extension ID determines its OAuth Application identity. Use the same extension ID in each profile that should synchronize the same vault. One verified Sync Server account can sync the extension profile. Signing out does not release that binding. Use a separate Chrome profile for a different account. Shared-vault grants are managed in the web app, not the extension.
-
-The SDK runs exchange on local database commits and worker wake events, such as a message, an existing alarm, or browser startup. Worker sleep can pause exchange. The extension does not poll, renew tokens on a timer, or promise continuous delivery. An owned vault keeps its Storage attachment when you pair it with a device. Run `pnpm --filter @ofsdk/password-manager test:extension-sync` to test the unpacked Chromium build against a fresh Sync Server. CI runs this as a separate step in the Extension acceptance job.
-
-In **Settings → Automatic lock**, choose 1, 5, 15, or 30 minutes of inactivity, or **Browser session**. Browser session means **lock when Chromium ends the browser session**, not when the popup closes or the worker stops. An unexpired timed unlock also resumes after a worker stop. Chromium keeps the capability and deadline in trusted `chrome.storage.session` and clears them on browser restart. The worker checks the saved deadline before granting access and extends it on popup input and user-initiated fill, save, and command activity. Badge and status checks do not extend it. Use **Lock vault** to end the session now.
-
-Timed mode uses an in-memory timer and a one-shot Chromium alarm. Browser-session mode schedules no alarm, and neither mode uses periodic keep-alive. The [Chromium 156.0.8078.4 source](https://chromium.googlesource.com/chromium/src/+/refs/tags/156.0.8078.4/extensions/browser/api/alarms/alarms_api_constants.h) sets a 1-second minimum for unpacked and packed Manifest V3 alarms. This is a floor, not a delivery guarantee. [Chrome's alarm documentation](https://developer.chrome.com/docs/extensions/reference/api/alarms) notes that delivery can be late and does not wake a sleeping device. The first worker request after an expired deadline cannot extend the session. Worker termination retires in-flight requests; the next worker checks the saved capability before resuming.
-
-In the popup, select **Open full app in a tab** to use the same extension vault in a larger window. When the vault is unlocked and the active tab matches saved logins, **Autofill** shows suggestions above **Search items**. The worker returns only item IDs, names, and usernames for the suggestions, not passwords. Suggestions refresh when the active tab changes, a tab reports navigation or load updates, or the vault session changes. Select **Fill** to fill a login. Search and filters remain available. The worker checks the current top-level HTTP(S) document before fill and refuses a mismatched site or stale target. Fill requires a detected login form and does not submit it. If there is more than one form, focus a field in the intended form first.
-
-Beside a form with a usable `autocomplete="new-password"` field, select **Password Manager — Generate password** to fill its first new-password field. Enter any confirmation yourself. A trusted same-origin POST submit can offer to save the generated password if the form identifies the username with `autocomplete="username"` and any new-password confirmation matches. The extension does not fill a stored login into the new-password field or save without confirmation.
-
-Use **Alt+Shift+L** to open the fill menu or **Alt+Shift+G** to generate into a focused field. Chrome can change or decline these default shortcuts; see `chrome://extensions/shortcuts`. You can also right-click a text, search, or password input and select **Generate password**. On the **Generate** page, set **Length** and select **Use this length for browser fill**. Browser fill uses all default character sets and a length of 20 unless you save another length. It does not unlock the vault or save the password. It only works in usable inputs on top-level HTTP(S) pages and does not truncate passwords to fit a field.
-
-On top-level HTTP and HTTPS pages, choose **Password Manager** beside a detected login form, then choose a matching login. The extension checks the current tab URL again before it releases the selected credentials. Fill does not submit the form. A separate **Submit login** action is available for same-origin POST forms that target the current page; site validation and policy still apply. Chromium tab access lets the worker verify the tab URL and set its match-count badge. Form detection is heuristic. Local Chromium fixtures cover this behavior, including a strict CSP page. Live sites and other browsers are not qualified.
-
-In an unlocked vault, a trusted user submit of a detected same-origin POST login form can show **Save login** or **Update login**. Choose a name and folder for a new item, or choose **Not now** to discard the offer. An accepted update keeps the old password in the item's history. Submitted credentials stay in memory until the offer is used, dismissed, or expires. The extension does not delay navigation. It can carry the offer in the same tab through one same-origin server redirect that commits within five seconds of submission. The offer expires after 30 seconds. Cross-origin hops, client-side redirects, and later navigation do not carry the offer. A prompt does not prove that the site accepted the login. Only local Chromium fixtures cover this behavior; real sites and other browsers are not qualified.
-
-The manifest requests `storage` for the browser-fill preference, `unlimitedStorage` for the local vault database, `alarms` for timed lock, and `contextMenus` for password generation. `tabs` lets the worker read the current tab URL even without a toolbar click, for fill and badge updates. `activeTab` only gives temporary access after a user gesture and does not cover passive badge updates. `webNavigation` lets the worker check the active top-level document before it sends a fill action. Sign-in uses a tab and an extension callback, not the `identity` permission.
-
-Chromium injects the declared content script into top-level HTTP(S) pages. This is broad site access for that script and can produce a site-access warning even though the manifest has no `host_permissions` or `optional_host_permissions`. Those keys grant separate origin access, for example cross-origin requests from extension pages or programmatic injection with the `scripting` permission. The callback resource declaration lets matching pages load `callback.html`; it does not grant the extension access to those origins.
-
-Run `pnpm --filter @ofsdk/password-manager test:extension` to build the extension and load it unpacked in headless Chromium. It checks the produced manifest and verifies that a vault item and the lock setting survive replacing the unpacked files with a higher-version build at the same path and restarting with the same profile. By default, the old version uses the same bundle and storage format. The suite also checks the per-tab badge on local fixture pages and checks that Chromium registers both shortcuts. The default command and context menu tests invoke registered handlers, not native browser controls. The suite stops the real worker through Chromium diagnostics. It needs no Sync Server and no network beyond loopback. CI runs it in the Extension acceptance job. This does not qualify store install warnings, store updates, or other browsers.
-
-For an update comparison with the original popup-only build, build commit `48461cc9ee7e250b5fc6093df8f417f66fdc3af3` in a detached worktree. In that worktree, run `pnpm install --frozen-lockfile --ignore-scripts`, `pnpm exec turbo run build --filter='@ofsdk/password-manager^...'`, and `pnpm --filter @ofsdk/password-manager build:chrome-extension`. Set `OF_EXTENSION_PREVIOUS_BUILD` to the absolute path of that worktree's `apps/password-manager/build-extension` when you run `test:extension` in the current checkout. The test copies the old build without changing its manifest or files.
-
-On Linux with X11 and `xdotool` installed, run `OF_EXTENSION_XDOTOOL=xdotool xvfb-run -a pnpm --filter @ofsdk/password-manager test:extension` to also test browser delivery of **Alt+Shift+L**. This test sends X11 key events to headed Chromium and checks that the fill menu opens. It does not test native context menu selection.
+See the [Chrome extension guide](docs/chrome-extension.md) for sync, automatic lock, browser fill, permissions and tests.
 
 ## Reference-app scope
 
@@ -287,4 +188,4 @@ pnpm --filter @ofsdk/password-manager test:share
 
 Offline checks use a production build and a real service worker. They do not replace remote synchronization qualification. Record failures and qualification limits in CI results rather than claiming success from unit tests.
 
-`test:share` starts a fresh Unified Node and uses two distinct Users with different vault master passwords. In Chromium it tests a new full-access invitation, rejection of a duplicate invitation over an existing read-only grant, account vault switching and lock, and isolation from the owner's other vault. It also blocks Storage exchange while an edit reaches the locked member directly. The member then delivers that edit through the original Resource to a third, server-only profile. The test checks the reverse handoff and convergence after both Users edit offline. It does not qualify native, extension, or WAN sharing.
+Before `test:share`, run `pnpm exec portless proxy start --port 1355`. `test:share` starts a fresh Unified Node and uses two distinct Users with different vault master passwords. In Chromium it tests a new full-access invitation, rejection of a duplicate invitation over an existing read-only grant, account vault switching and lock, and isolation from the owner's other vault. It also blocks Storage exchange while an edit reaches the locked member directly. The member then delivers that edit through the original Resource to a third, server-only profile. The test checks the reverse handoff and convergence after both Users edit offline. It does not qualify native, extension, or WAN sharing.

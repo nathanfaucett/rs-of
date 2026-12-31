@@ -1,34 +1,5 @@
 import { expect, test } from "./test.js";
 
-test.describe("Database schema matching", () => {
-  test.beforeEach(async ({ page }) => {
-    await page.goto(process.env.SQL_TEST_PAGE ?? "/browser-tests/index.html");
-    await page.waitForFunction(() => "sql" in window);
-  });
-
-  test("accepts equivalent schemas and rejects incompatible schemas", async ({ page }) => {
-    const result = await page.evaluate(async () => {
-      const database = await window.sql.Database.inMemory();
-      const client = database.client();
-      try {
-        await client.executeRaw("CREATE TABLE entries (id TEXT PRIMARY KEY, body TEXT NOT NULL)");
-        return {
-          equivalent: await database.matchesSchema(
-            "CREATE TABLE entries (id TEXT PRIMARY KEY, body TEXT NOT NULL)"
-          ),
-          incompatible: await database.matchesSchema(
-            "CREATE TABLE entries (id TEXT PRIMARY KEY, body BLOB NOT NULL)"
-          ),
-        };
-      } finally {
-        client.close();
-        database.close();
-      }
-    });
-    expect(result).toEqual({ equivalent: true, incompatible: false });
-  });
-});
-
 for (const handle of ["Client", "Transaction"]) {
   test.describe(handle, () => {
     test.beforeEach(async ({ page }) => {

@@ -2,14 +2,14 @@ import { randomUUID } from "node:crypto";
 import { expect } from "@playwright/test";
 import {
   openReceivingProfile,
+  publishFromReceiver,
   pullNativeSecretEnvelopes,
   setUpNativeVault,
-  waitForReceivingWriteSession,
 } from "./native-vault-setup.js";
 import {
   changedSecretCiphertext,
   editLoginPassword,
-  readRemote,
+  type readRemote,
   signInFromPasswordManager,
   unlockExistingVault,
   verifyLoginPassword,
@@ -27,7 +27,7 @@ test("selected native vault converges after independent edits and a cold restart
   joinedNode,
 }) => {
   const vault = await setUpNativeVault(page, request, syncNode, joinedNode);
-  const { context, receiver, sockets, sourceAttempts } = await openReceivingProfile(
+  const { context, receiver, sourceAttempts } = await openReceivingProfile(
     browser,
     vault.username,
     vault.password
@@ -35,8 +35,8 @@ test("selected native vault converges after independent edits and a cold restart
   const open = (target: typeof page) =>
     unlockExistingVault(target, passwordManagerOrigin, vault.vaultName, vault.master);
   const aEdit = `A-password-${randomUUID()}`;
-  const base = await readRemote(vault.storage, vault.resource.id);
   const syncToken = await vault.storage.getStorageToken("storage:sync", ["read"]);
+  let base: Awaited<ReturnType<typeof readRemote>>;
   let aSnapshot: Awaited<ReturnType<typeof readRemote>>;
   const verifyNoteInTrash = async (target: typeof page) => {
     await expect(target.getByRole("button", { name: vault.noteName, exact: true })).toHaveCount(0);
@@ -49,14 +49,16 @@ test("selected native vault converges after independent edits and a cold restart
     await verifySecureNote(receiver, vault.noteName, vault.noteSecret);
     const synced = receiver.getByLabel("Cloud sync: Synced", { exact: true });
     await expect(synced).toBeVisible();
-    await waitForReceivingWriteSession({ receiver, sockets });
+    base = await publishFromReceiver(vault, receiver);
+    await expect(synced).toBeVisible();
     await syncNode.stop();
     await expect
       .poll(async () => (await vault.localLookup("password-manager.vault")).status(), {
         timeout: 15_000,
       })
       .toBe(503);
-    await receiver.getByRole("button", { name: "Close details", exact: true }).click();
+    const close = receiver.getByRole("button", { name: "Close details", exact: true });
+    if (await close.isVisible()) await close.click();
     const note = receiver.getByRole("button", { name: vault.noteName, exact: true });
     const row = receiver.getByRole("listitem").filter({ has: note });
     await row

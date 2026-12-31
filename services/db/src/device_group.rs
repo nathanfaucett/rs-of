@@ -5,7 +5,9 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 pub struct Protocol<'a> {
-    pub schema: &'a str,
+    /// SQL text of each migration file, by file name.
+    #[serde(borrow)]
+    pub migrations: BTreeMap<&'a str, &'a str>,
     pub devices: &'a str,
     pub removals: &'a str,
     pub add: &'a str,
@@ -40,11 +42,8 @@ impl Protocol<'_> {
     }
 }
 
-/// Returns the shared Device Group protocol definition.
-///
 /// # Panics
-///
-/// Panics if the embedded definition is invalid.
+/// Panics if the embedded protocol file is invalid.
 #[must_use]
 pub fn protocol() -> Protocol<'static> {
     serde_json::from_str(include_str!("../../../packages/sdk/src/device-group.json"))
@@ -309,10 +308,10 @@ impl Group {
 mod tests {
     use std::ptr;
 
-    use super::{Change, Data, Group, protocol};
-    use crate::ofdb::initialize;
-    use ofdb_sql::{Database, QueryParams, Value};
+    use ofdb_sql::{Database, Migration, QueryParams, Value};
     use serde::Deserialize;
+
+    use super::{Change, Data, Group, protocol};
 
     #[derive(Deserialize)]
     struct Fixtures {
@@ -332,7 +331,8 @@ mod tests {
         let db = Database::in_memory();
         let client = db.client();
         let p = protocol();
-        initialize(&client, p.schema).await.expect("group schema");
+        let migrations = Migration::from_files(p.migrations).expect("group migrations");
+        client.migrate(&migrations).await.expect("group schema");
         for row in rows {
             let params = QueryParams::Positional(row.into_iter().map(Value::Text).collect());
             client
@@ -425,7 +425,7 @@ mod tests {
             .expect("simulate deleted removal");
         Group::stage(&local, &other)
             .await
-            .expect_err("invalid history is rejected");
+            .expect_err("a deleted removal must reject the stage");
         assert!(
             Group::read(&local)
                 .await

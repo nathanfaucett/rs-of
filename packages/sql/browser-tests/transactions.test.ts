@@ -31,14 +31,14 @@ test("atomic commit, rollback, stale writers and consumed handles survive page r
     await client.executeRaw("INSERT INTO items VALUES (6,'later')");
     const readConflict = await staleRead.executeRaw("SELECT id FROM items ORDER BY id").then(
       () => false,
-      (error) => error instanceof window.sql.SqlError && error.kind === "storage"
+      (error) => error instanceof window.sql.SqlError && error.kind === "conflict"
     );
     staleRead.close();
     const conflict = await stale.commit().then(
       () => undefined,
       (error) => ({
-        typed: error instanceof CommitError,
-        outcome: error instanceof CommitError ? error.outcome : undefined,
+        unknown: error instanceof CommitError,
+        kind: error instanceof window.sql.SqlError ? error.kind : undefined,
       })
     );
     let consumed = 0;
@@ -69,7 +69,7 @@ test("atomic commit, rollback, stale writers and consumed handles survive page r
   ]);
   expect(before.repeated).toEqual(before.snapshot);
   expect(before.readConflict).toBe(true);
-  expect(before.conflict).toEqual({ typed: true, outcome: "unknown" });
+  expect(before.conflict).toEqual({ unknown: false, kind: "conflict" });
   expect(before.consumed).toBe(3);
   await page.reload();
   await page.waitForFunction(() => "sql" in window);
@@ -331,4 +331,102 @@ test("an autocommit read succeeds while other commits land", async ({ page }) =>
   });
   expect(rows.failures).toEqual([]);
   expect(rows.count).toBeGreaterThanOrEqual(600);
+});
+
+test("autocommit writes from two connections all commit once", async ({ page }) => {
+  const count = await page.evaluate(async () => {
+    const { Database } = window.sql;
+    const left = await Database.open("concurrent-writes");
+    const right = await Database.open("concurrent-writes");
+    const clients = [left.client(), right.client()];
+    await clients[0].executeRaw("CREATE TABLE items (id INTEGER PRIMARY KEY)");
+    await Promise.all(
+      clients.map(async (client, side) => {
+        for (let n = 0; n < 10; n++)
+          await client.executeRaw(`INSERT INTO items VALUES (${side * 10 + n})`);
+      })
+    );
+    const [{ rows }] = await clients[0].executeRaw("SELECT id FROM items");
+    for (const handle of [...clients, left, right]) handle.close();
+    return rows.length;
+  });
+  expect(count).toBe(20);
+});
+
+test("a conflict keeps its kind at every read of a changed row", async ({ page }) => {
+  const kinds = await page.evaluate(async () => {
+    const { Database, SqlError } = window.sql;
+    const db = await Database.open("conflict-kinds");
+    const other = await Database.open("conflict-kinds");
+    const client = db.client();
+    const writer = other.client();
+    await client.executeRaw("CREATE TABLE items (id INTEGER PRIMARY KEY, text TEXT)");
+    for (let id = 0; id < 5; id++) await client.executeRaw(`INSERT INTO items VALUES (${id},'a')`);
+    const kinds = new Set<string>();
+    // Different delays make the commit land at different reads of catalog and row history.
+    for (let delay = 0; delay < 40; delay++) {
+      const tx = await client.transaction();
+      const commit = new Promise((resolve) => setTimeout(resolve, delay / 4)).then(() =>
+        writer.executeRaw(`UPDATE items SET text = '${delay}' WHERE id = ${delay % 5}`)
+      );
+      try {
+        for (let id = 0; id < 5; id++) {
+          await tx.executeRaw(`UPDATE items SET text = 'b${delay}' WHERE id = ${id}`);
+          await tx.executeRaw(`INSERT INTO items VALUES (${1000 + delay * 5 + id},'c')`);
+        }
+        await commit;
+        await tx.commit();
+      } catch (error) {
+        kinds.add(error instanceof SqlError ? error.kind : String(error));
+      }
+      await commit;
+      tx.close();
+    }
+    for (const handle of [client, writer, db, other]) handle.close();
+    return [...kinds];
+  });
+  expect(kinds).toEqual(["conflict"]);
+});
+
+test("withTransaction starts again after a conflict and commits once", async ({ page }) => {
+  const result = await page.evaluate(async () => {
+    const { Database, SqlError } = window.sql;
+    const db = await Database.open("transaction-runner");
+    const client = db.client();
+    await client.executeRaw("CREATE TABLE items (id INTEGER PRIMARY KEY)");
+    // One conflict appears at a read, the other at the commit.
+    const attempts = { read: 0, commit: 0, always: 0, failure: 0 };
+    await client.withTransaction(async (tx) => {
+      if (attempts.read++ === 0) await client.executeRaw("INSERT INTO items VALUES (1)");
+      await tx.executeRaw("SELECT id FROM items");
+      await tx.executeRaw("INSERT INTO items VALUES (2)");
+    });
+    await client.withTransaction(async (tx) => {
+      await tx.executeRaw("INSERT INTO items VALUES (4)");
+      if (attempts.commit++ === 0) await client.executeRaw("INSERT INTO items VALUES (3)");
+    });
+    const kind = await client
+      .withTransaction(async (tx) => {
+        await tx.executeRaw("INSERT INTO items VALUES (99)");
+        await client.executeRaw(`INSERT INTO items VALUES (${100 + attempts.always++})`);
+      })
+      .catch((error) => (error instanceof SqlError ? error.kind : String(error)));
+    const failure = await client
+      .withTransaction(async (tx) => {
+        attempts.failure++;
+        await tx.executeRaw("INSERT INTO items VALUES (98)");
+        throw new Error("stop");
+      })
+      .catch((error) => error.message);
+    const [{ rows }] = await client.executeRaw("SELECT id FROM items WHERE id < 100 ORDER BY id");
+    client.close();
+    db.close();
+    return { attempts, kind, failure, ids: rows.map(([id]) => ("value" in id ? id.value : null)) };
+  });
+  expect(result).toEqual({
+    attempts: { read: 2, commit: 2, always: 17, failure: 1 },
+    kind: "conflict",
+    failure: "stop",
+    ids: ["1", "2", "3", "4"],
+  });
 });

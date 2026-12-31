@@ -25,3 +25,5 @@ storage-data.setup-host/
 
 !packages/sql-wasm/pkg
 !packages/fs-wasm/pkg
+/.claude/skills/.gitignore
+/.claude/skills/ui-sdk

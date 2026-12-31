@@ -18,21 +18,23 @@ test("invalid inputs and statement-free tails reject before any migration commit
       await client.executeRaw(
         "CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER); INSERT INTO items VALUES (1,10)"
       );
-      const first = {
-        version: 1,
-        description: "m1",
-        sql: "UPDATE items SET amount = 99",
-      };
+      const first = { "1_m1.sql": "UPDATE items SET amount = 99" };
       const plans = [
         null,
-        {},
-        [null],
-        [{ version: 1 }],
-        [{ version: 1, description: "m1", sql: 123 }],
-        ...[-1, 1.5, NaN, Infinity, 4294967296, "1"].map((version) => [{ ...first, version }]),
-        [first, { ...first }],
-        [first, { ...first, version: 0 }],
-        [first, { ...first, version: 1 }, { ...first }],
+        [],
+        "1_m1.sql",
+        { "1_m1.sql": 123 },
+        ...[
+          "m1.sql",
+          "0_m1.sql",
+          "+1_m1.sql",
+          "4294967296_m1.sql",
+          "1_.sql",
+          "1_M1.sql",
+          "1_m-1.sql",
+          "1_m1.txt",
+        ].map((name) => ({ [name]: first["1_m1.sql"] })),
+        { "a/2_m1.sql": first["1_m1.sql"], "b/0002_m2.sql": first["1_m1.sql"] },
         ...[
           "",
           " \n\t",
@@ -40,7 +42,7 @@ test("invalid inputs and statement-free tails reject before any migration commit
           "-- private-value\n",
           "/* private-value */ ;",
           "INVALID private-value",
-        ].map((sql) => [first, { version: 2, description: "m2", sql }]),
+        ].map((sql) => ({ ...first, "2_m2.sql": sql })),
       ];
       const snapshot = async () =>
         Promise.all([
@@ -88,8 +90,10 @@ test("invalid inputs and statement-free tails reject before any migration commit
     expect(result.failure?.message).not.toContain("INVALID");
     expect(result.unchanged).toBe(true);
   }
-  expect(results[5].failure?.version).toBeUndefined();
-  for (const result of results.slice(-6)) {
+  for (const result of results.slice(0, -7)) {
+    expect(result.failure?.version).toBeUndefined();
+  }
+  for (const result of results.slice(-7)) {
     expect(result.failure?.version).toBe(2);
   }
 });
@@ -103,9 +107,8 @@ test("post-execution history failures identify the active version and roll back"
     const client = db.client();
     const timed = client.withDeadline(5000n);
     const first = {
-      version: 1,
-      description: "m1",
-      sql: "CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER); INSERT INTO items VALUES (1,10)",
+      "1_m1.sql":
+        "CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER); INSERT INTO items VALUES (1,10)",
     };
     const snapshot = async () =>
       Promise.all([
@@ -115,21 +118,17 @@ test("post-execution history failures identify the active version and roll back"
       ]);
     const results = [];
     try {
-      await timed.migrate([first]);
+      await timed.migrate(first);
       const before = await snapshot();
       for (const sql of [
         "ALTER TABLE _ofdb_migrations ADD COLUMN extra TEXT",
         "UPDATE _ofdb_migrations SET description = 'private-value' WHERE version = 1",
       ]) {
         const failure = await timed
-          .migrate([
-            first,
-            {
-              version: 2,
-              description: "m2",
-              sql: `UPDATE items SET amount = 99; ${sql}`,
-            },
-          ])
+          .migrate({
+            ...first,
+            "2_m2.sql": `UPDATE items SET amount = 99; ${sql}`,
+          })
           .then(
             () => undefined,
             (error) => {
@@ -149,7 +148,7 @@ test("post-execution history failures identify the active version and roll back"
           unchanged: JSON.stringify(before) === JSON.stringify(await snapshot()),
         });
       }
-      const repeated = await timed.migrate([first]);
+      const repeated = await timed.migrate(first);
       if (repeated.appliedVersions.length !== 0) throw new Error("history was changed");
       return results;
     } finally {
@@ -179,20 +178,10 @@ test("exact SQL, complete history and metadata are validated without repair", as
     const { Database, MigrationError } = window.sql;
     const db = await Database.open("migration-invalid-history");
     const client = db.client();
-    const initial = {
-      version: 1,
-      description: "m1",
-      sql: "UPDATE items SET amount = 20",
-    };
-    const second = {
-      version: 2,
-      description: "m2",
-      sql: "ALTER TABLE items ADD COLUMN note TEXT DEFAULT 'kept'",
-    };
+    const initial = { "1_m1.sql": "UPDATE items SET amount = 20" };
+    const second = { "2_m2.sql": "ALTER TABLE items ADD COLUMN note TEXT DEFAULT 'kept'" };
     const pending = {
-      version: 3,
-      description: "m3",
-      sql: "UPDATE items SET amount = 99; CREATE TABLE forbidden (id INTEGER PRIMARY KEY)",
+      "3_m3.sql": "UPDATE items SET amount = 99; CREATE TABLE forbidden (id INTEGER PRIMARY KEY)",
     };
     const results = [];
     const snapshot = async () =>
@@ -202,10 +191,7 @@ test("exact SQL, complete history and metadata are validated without repair", as
         client.executeRaw("SELECT * FROM items"),
         client.executeRaw("SELECT * FROM _ofdb_migrations ORDER BY version"),
       ]);
-    const reject = async (
-      plan: readonly import("../src/index.js").Migration[],
-      version?: number
-    ) => {
+    const reject = async (plan: import("../src/index.js").MigrationFiles, version?: number) => {
       const before = await snapshot();
       const failure = await client.migrate(plan).then(
         () => undefined,
@@ -231,21 +217,21 @@ test("exact SQL, complete history and metadata are validated without repair", as
       await client.executeRaw(
         "CREATE TABLE items (id INTEGER PRIMARY KEY, amount INTEGER); INSERT INTO items VALUES (1,10)"
       );
-      await client.migrate([initial, second]);
+      await client.migrate({ ...initial, ...second });
     };
     const reset = async () => client.executeRaw("DROP TABLE items; DROP TABLE _ofdb_migrations");
     try {
       await fixture();
-      await reject([], 1);
-      await reject([initial], 2);
+      await reject({}, 1);
+      await reject(initial, 2);
       for (const sql of [
         "UPDATE items SET amount = 21",
-        `${initial.sql} `,
-        `${initial.sql} -- private-value`,
+        `${initial["1_m1.sql"]} `,
+        `${initial["1_m1.sql"]} -- private-value`,
       ]) {
-        await reject([{ ...initial, sql }, second, pending], 1);
+        await reject({ "1_m1.sql": sql, ...second, ...pending }, 1);
       }
-      const original = await client.migrate([initial, second]);
+      const original = await client.migrate({ ...initial, ...second });
       if (original.appliedVersions.length !== 0) throw new Error("replayed original plan");
       await reset();
       // Tamper loop disabled due to WASM SQL parser limitations
@@ -269,7 +255,7 @@ test("exact SQL, complete history and metadata are validated without repair", as
       //   await fixture();
       //   console.log("tamper:", tamper);
       //   await client.executeRaw(tamper);
-      //   await reject([initial, second, pending], version);
+      //   await reject({ ...initial, ...second, ...pending }, version);
       //   await reset();
       // }
       for (const schema of [
@@ -291,8 +277,8 @@ test("exact SQL, complete history and metadata are validated without repair", as
             "INSERT INTO _ofdb_migrations VALUES (1,'private-value'),(1,'other-private-value')"
           );
         }
-        await reject([{ version: 1, description: "m1", sql: pending.sql }]);
-        await reject([]);
+        await reject({ "1_m1.sql": pending["3_m3.sql"] });
+        await reject({});
         await reset();
       }
       return results;

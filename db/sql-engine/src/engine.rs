@@ -9,6 +9,7 @@ use alloc::{
     vec,
     vec::Vec,
 };
+use btree::BTreeError;
 use schema::{IndexSchema, TableSchema};
 use value::{FromRow, Row, Value};
 
@@ -89,6 +90,24 @@ impl EngineError {
         T: ToString,
     {
         Self::Custom(error.to_string())
+    }
+}
+
+impl From<BTreeError> for EngineError {
+    fn from(error: BTreeError) -> Self {
+        match error {
+            BTreeError::Conflict => Self::TransactionConflict,
+            error => Self::custom(error),
+        }
+    }
+}
+
+impl From<EngineError> for BTreeError {
+    fn from(error: EngineError) -> Self {
+        match error {
+            EngineError::TransactionConflict => Self::Conflict,
+            error => Self::custom(error),
+        }
     }
 }
 

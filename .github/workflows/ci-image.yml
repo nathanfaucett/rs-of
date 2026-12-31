@@ -21,6 +21,7 @@ jobs:
         id: ci-args
         run: |
           echo "playwright=$(node -p 'require("./package.json").devDependencies["@playwright/test"]')" >> "$GITHUB_OUTPUT"
+          echo "rust=$(sed -n 's/^channel = "\(.*\)"$/\1/p' rust-toolchain.toml)" >> "$GITHUB_OUTPUT"
           echo "pnpm=$(node -p 'require("./package.json").packageManager')" >> "$GITHUB_OUTPUT"
 
       - uses: docker/setup-buildx-action@v4
@@ -32,6 +33,7 @@ jobs:
           load: true
           tags: of-ci
           build-args: |
+            RUST_VERSION=${{ steps.ci-args.outputs.rust }}
             PLAYWRIGHT_VERSION=${{ steps.ci-args.outputs.playwright }}
             PNPM_PACKAGE=${{ steps.ci-args.outputs.pnpm }}
           cache-from: type=gha,scope=ci

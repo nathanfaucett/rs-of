@@ -3,6 +3,7 @@ const categories = {
   rejected: true,
   unsupported: true,
   "limit-exceeded": true,
+  conflict: true,
   storage: true,
   timeout: true,
   connect: true,

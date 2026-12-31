@@ -1,7 +1,7 @@
 # 01 — Align product and architecture guidance
 
 Status: ready-for-agent
-Work status: open
+Work status: resolved
 
 **Blocked by** None
 
@@ -15,10 +15,10 @@ The architecture diagram assigns sync commands to Tauri. The service overview ca
 
 ## Acceptance checks
 
-- [ ] Review all project guides against the glossary map, service contracts and real consumers. Resolve conflicting claims about the first single-User workflow and later sharing.
+- [x] Review all project guides against the glossary map, service contracts and real consumers. Resolve conflicting claims about the first single-User workflow and later sharing.
 - [x] Trace offline use, sign-in, explicit linking, automatic sync and restore. Verify consent and restore against the production Node browser scenario.
 - [x] Show Storage runtime ownership of native replication. Distinguish grants, Device approval, Selection, Residency and readiness. Check the Selection API and native tests. Separate browser direct sync from both signed-in and native sync.
-- [ ] Complete the specification’s example and API checks for this scope. Record results and remaining limits.
+- [x] Complete the specification’s example and API checks for this scope. Record results and remaining limits.
 
 ## Comments
 
@@ -34,3 +34,9 @@ The architecture diagram assigns sync commands to Tauri. The service overview ca
 - `pnpm --filter @ofsdk/password-manager test:sync --grep 'production Node restart|require explicit linking'` passed both Chromium scenarios against the Unified Node built from this checkout. The checks covered explicit link consent, encrypted upload and edits, and clean-browser restore after restart. The explicit-linking run logged one vault refresh SQL conflict and still passed all assertions.
 - Ticket 02 owns the stale Selection sentence in `services/README.md`. Ticket 04 owns the same conflict in `packages/device-client/README.md`. The root and component READMEs are outside this edit.
 - The full guide and example audit and a clean-checkout replay remain open. These documentation changes do not change contracts, stored data, or wire protocols.
+
+### Final results
+
+- Rechecked the service design, security, and sync guides. They now describe current ownership and point to the target documents. New apps are directed to the offline app guide.
+- Compared every HTTP route named in the guides with OpenAPI. All match.
+- `just test` and `pnpm test` pass.

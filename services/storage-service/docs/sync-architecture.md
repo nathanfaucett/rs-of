@@ -88,13 +88,15 @@ The SDK checks SQL Resource watermarks in batches once per minute per visible br
 
 The generated Rust Storage API client contains the HTTP APIs and models. TypeScript packages contain a raw WebSocket session and SQL owner adapter code. Their presence does not qualify every browser application flow.
 
-## Target boundaries
+## Boundaries
 
-In the accepted target, an Installation Device may hold authorized replicas for multiple Users and Applications. Resource Selection is desired Device replication state; Storage still enforces each Resource's `(User subject, Application)` namespace. Device revocation does not transfer Resource ownership or remotely erase copies.
+An Installation Device may hold authorized replicas for multiple Users and Applications. Resource Selection is desired Device replication state; Storage still enforces each Resource's `(User subject, Application)` namespace. Device revocation does not transfer Resource ownership or remotely erase copies.
 
-Device owner/transfer and Device-owned Selection contracts are removed. Storage-owned SQL Selection and connected-peer multi-User replication have focused coverage. KV Selection and native replication have focused coverage across multiple Users and Applications. Filesystem Selection, local deselection/Residency boundaries, and Storage-authorized connected-peer metadata exchange have focused coverage; broader filesystem synchronization, offline convergence, and complete revocation are not qualified. See [target architecture](../../../docs/architecture.md).
+SQL and KV Selection and connected-peer replication have focused coverage across multiple Users; KV also covers multiple Applications. Filesystem Selection, local deselection/Residency boundaries, and Storage-authorized connected-peer metadata exchange have focused coverage; broader filesystem synchronization, offline convergence, and complete revocation are not qualified.
 
-Services consume only `ofdb-sql`/`ofdb-kv` in the target: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Transport adapters must not import internal engine or redb crates. Current dependencies are not fully migrated.
+In the [target architecture](../../../docs/architecture.md#nodes), Sync Rules replace Selection and Nodes replicate without the services.
+
+Services consume only `ofdb-sql`/`ofdb-kv`: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Storage also reads commit notifications through `ofdb-sync` change subscriptions. Transport adapters must not import internal engine or redb crates.
 
 Transport choice does not require one shared physical database or one database file per server process.
 

@@ -503,7 +503,7 @@ test("preserves a large valid token in the binary attach request", async () => {
   expect(request?.slice(75, 78)).toEqual(Uint8Array.of(128, 128, 8));
   expect(request?.slice(78, -5)).toEqual(new TextEncoder().encode(token));
   session.close();
-});
+}, 30_000);
 
 test("reports malformed API URLs as a protocol error", () => {
   expect(

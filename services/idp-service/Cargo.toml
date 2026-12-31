@@ -102,7 +102,10 @@ ofdb-sql = { path = "../../db/sql", default-features = false, features = [
     "remote",
     "server",
     "sql",
+    "sync",
     "validated-history",
+] }
+ofdb-sync = { package = "ofdb-sync", path = "../../db/sync", default-features = false, features = [
 ] }
 
 # Existing test dependencies

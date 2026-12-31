@@ -25,12 +25,13 @@ Generated files must come from their checked-in generators and existing package 
 - WASM work: `wasm-pack` and the `wasm32-unknown-unknown` target.
 - Browser package tests: Chromium where a package Playwright or Vitest browser suite requires it.
 
-Install JavaScript dependencies from the repository root:
+Install dependencies and build the frontend packages from the repository root:
 
 ```bash
-pnpm install --frozen-lockfile --ignore-scripts
-pnpm rebuild wasm-pack
+just setup
 ```
+
+Run `just doctor` first. It reports missing tools and system libraries.
 
 ## Change workflow
 
@@ -61,16 +62,16 @@ Each directory with a `Cargo.toml` or `package.json` needs a `README.md`. CI run
 
 ## Validation by change
 
-| Change               | Required focused checks                                           | Broader checks when behavior or risk requires                                |
-| -------------------- | ----------------------------------------------------------------- | ---------------------------------------------------------------------------- |
-| Documentation only   | `git diff --check`, `pnpm check:docs`                             | Render or execute changed examples where practical                           |
-| Rust crate           | Focused crate tests, `cargo fmt --all -- --check`, focused Clippy | `just test` (workspace plus curated feature sets)                            |
-| TypeScript package   | Filtered build, test, lint, and type check                        | `pnpm check`, `pnpm lint`, `pnpm test`, dependent package checks             |
-| Public HTTP contract | OpenAPI export, generation, and SDK builds                        | Local unified composition and owner process tests                            |
-| Browser/WASM         | Filtered WASM build and package browser tests                     | `pnpm test:browser` (package suites run in CI), supported browser matrix     |
-| Deployment/lifecycle | Focused process tests                                             | Independent Create, restart, and Device admission and platform qualification |
+| Change               | Required focused checks                       | Broader checks when behavior or risk requires                                |
+| -------------------- | --------------------------------------------- | ---------------------------------------------------------------------------- |
+| Documentation only   | `git diff --check`, `pnpm check:docs`         | Render or execute changed examples where practical                           |
+| Rust crate           | `just test <crate>`, `just check <crate>`     | `just test-rust` (workspace plus curated feature sets)                       |
+| TypeScript package   | `just test <package>`, `just check <package>` | `just check-web`, `just test-web`                                            |
+| Public HTTP contract | `just openapi`, `just openapi-check`          | Local unified composition and owner process tests                            |
+| Browser/WASM         | `just test <package>`                         | `just test-browser`, `just test-extension`, `just test-sync`                 |
+| Deployment/lifecycle | Focused process tests                         | Independent Create, restart, and Device admission and platform qualification |
 
-Validate new code with tests that run it. The CI pipeline runs the CRAP check, so you do not need a local CRAP run. It fails when the score of a function rises above the last result from `main`.
+Validate new code with tests that run it. The CI pipeline runs the CRAP check, so you do not need a local CRAP run. It fails when a change adds a function with a score above 30, or makes an edited function above 30 more complex.
 
 Do not claim a check passed unless you ran it or can link to a specific CI result. Record unrun or failed qualification explicitly.
 
@@ -81,21 +82,25 @@ gh run list
 gh run view --log-failed
 ```
 
-Useful commands:
+`just` is the entry point for local work and CI. Run `just` to list the recipes.
 
 ```bash
-just build
-just test
-just clippy
-pnpm check
-pnpm lint
-pnpm test
-pnpm test:browser
-pnpm frontend:prepare
-pnpm packages:prepare
+just doctor                 # Report missing tools and libraries
+just setup                  # Install dependencies and build the frontend packages
+just check                  # Formatting, lint, and types
+just check @ofsdk/sdk       # Lint and type-check one package
+just check ofdb-btree       # Format check and Clippy for one crate
+just test                   # All package, app, Rust, and browser suites
+just test @ofsdk/sdk        # One package
+just test idp-service --features ofdb
+just ci                     # Every check CI requires, except image, desktop, and mobile builds
 ```
 
-Run `pnpm packages:prepare` after a change under `packages/` and before frontend `check`, `test`, or `dev`. Consumers resolve their workspace dependencies from generated output, so a stale `dist/`, `esm/`, or `types/` directory breaks at runtime and type-check time. The command runs the `build` task of each package with Turborepo: it builds only packages whose inputs changed, builds dependencies first, and restores the rest from a local cache in `.turbo/cache`. It needs `wasm-pack`, because the WASM packages `sql`, `kv`, `file-system`, and `net` are part of the same graph. No remote cache is used.
+Apps and packages resolve their workspace dependencies from generated output (`dist/`, `esm/`, `types/`, `pkg/`). The `just` recipes and the root `check` and `test` scripts rebuild stale output first. Before you run a script inside one package, run `pnpm packages:prepare` yourself.
+
+Turborepo builds only packages whose inputs changed, builds dependencies first, and restores the rest from a local cache in `.turbo/cache`. No remote cache is used; in CI, the `packages` job builds once and passes this cache to the other jobs. It also skips a type check whose inputs did not change; it always runs tests. The WASM packages `sql`, `kv`, `file-system`, and `net` compile Rust crates outside their package directory. When one of those crates gains a workspace dependency, add its directory to the `inputs` in the package's `turbo.json`, or Turborepo restores stale WASM.
+
+`just test-net-wasm` needs Chrome and public relays, so CI does not run it.
 
 For an affected package, run its `lint`, `check`, `test`, and `build` scripts through `pnpm --filter <package> run <script>`. Use `lint:fix` only for safe Biome fixes. `pnpm check` covers all TypeScript, Svelte, example, and service type checks. `pnpm lint` checks the full tree with Biome and fails on warnings. Run whole-package checks before completion; changed-file checks do not prove dependent code is safe. Do not suppress broad error classes or use unsafe automatic fixes.
 

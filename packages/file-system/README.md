@@ -105,7 +105,7 @@ pnpm install --frozen-lockfile
 pnpm --filter @ofsdk/file-system run build
 pnpm --filter @ofsdk/file-system run check
 pnpm --filter @ofsdk/file-system run lint
-pnpm exec playwright test --config packages/file-system/browser-tests/playwright.config.mjs
+pnpm --filter @ofsdk/file-system run test
 ```
 
 `build` builds the WASM module and TypeScript output. The generated `pkg/`,

@@ -9,7 +9,6 @@ import {
   completeAuthorization,
   createVaultAndRecords,
   editLoginPassword,
-  linkLocalVault,
   persistenceFiles,
   readRemote,
   setUpInstallation,
@@ -69,9 +68,7 @@ test("unpacked Chromium uploads, restores, and merges encrypted vault history wi
       [markers[0], markers[1]]
     );
     await signin(first);
-    await first.popup.goto(firstHome);
-    await unlockExistingVault(first.popup, firstHome, vaultName, master);
-    await linkLocalVault(first.popup, `chrome-extension://${first.extensionId}`);
+    // The extension worker syncs its vaults after sign-in. Only the web app links them first.
     await expect.poll(() => identity.subjectToken, { timeout: 60_000 }).toBeTruthy();
     const client = storageClient(first.context, nodeOrigin, identity);
     const resource = async () => {

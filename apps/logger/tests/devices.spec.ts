@@ -435,25 +435,35 @@ devices(
     await expect(first.getByRole("heading", { name: "Before restart", exact: true })).toBeVisible();
     await first.goto("/settings");
 
-    // Stall application frames on a real, authenticated peer channel until restart closes it.
+    // Stall data frames on real, authenticated peer channels until the restart closes them.
+    // A reload can replace the first channel, so every channel stalls.
     await first.addInitScript(() => {
       const send = RTCDataChannel.prototype.send;
+      const stalled = new Set<RTCDataChannel>();
+      const report = () =>
+        document.documentElement.setAttribute(
+          "data-stalled-exchange",
+          stalled.size > 0 ? "" : "closed"
+        );
       RTCDataChannel.prototype.send = new Proxy(send, {
         apply(target, channel: RTCDataChannel, args) {
           if (
             channel.label === "of/direct-peer/v1" &&
             typeof args[0] !== "string" &&
-            !sessionStorage.getItem("stalled-exchange")
+            !sessionStorage.getItem("release-exchange")
           ) {
-            sessionStorage.setItem("stalled-exchange", "1");
-            document.documentElement.setAttribute("data-stalled-exchange", "");
-            channel.addEventListener(
-              "close",
-              () => {
-                document.documentElement.setAttribute("data-stalled-exchange", "closed");
-              },
-              { once: true }
-            );
+            if (!stalled.has(channel)) {
+              stalled.add(channel);
+              channel.addEventListener(
+                "close",
+                () => {
+                  stalled.delete(channel);
+                  report();
+                },
+                { once: true }
+              );
+              report();
+            }
             return;
           }
           return Reflect.apply(target, channel, args);
@@ -497,12 +507,14 @@ devices(
     await tab.evaluate(() => window.dispatchEvent(new Event("release-test-exchange")));
     await expect(dialog).toBeHidden();
     await expect(first.locator("html")).toHaveAttribute("data-stalled-exchange", "closed");
+    await first.evaluate(() => sessionStorage.setItem("release-exchange", "1"));
     const code = await first.getByLabel("Sync code").inputValue();
     expect(code).not.toBe(oldCode);
     await expect(tab.getByLabel("Sync code")).toHaveValue(code);
     await expect(tab.getByText("Signaling URL saved")).toBeVisible();
     await tab.close();
-    await expect(first.getByText("Device options", { exact: true })).toHaveCount(1);
+    // Members belong to the old Room and do not move to the new one.
+    await expect(first.getByText("Device options", { exact: true })).toHaveCount(0);
 
     const context = await browser.newContext({ baseURL });
     try {

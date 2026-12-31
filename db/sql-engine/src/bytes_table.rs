@@ -93,7 +93,7 @@ macro_rules! read {
                     self.transaction
                         .get_bytes(&self.table, key)
                         .await
-                        .map_err(BTreeError::custom)
+                        .map_err(BTreeError::from)
                 }
             }
 
@@ -110,7 +110,7 @@ macro_rules! read {
                 stream! {
                     pin_mut!(entries);
                     while let Some(entry) = entries.next().await {
-                        yield entry.map_err(BTreeError::custom);
+                        yield entry.map_err(BTreeError::from);
                     }
                 }
             }
@@ -132,7 +132,7 @@ impl<T: WriteTransaction + MaybeSend + MaybeSync> BTreeTransaction<Vec<u8>, Vec<
         self.transaction
             .put_bytes(&self.table, key, value)
             .await
-            .map_err(BTreeError::custom)
+            .map_err(BTreeError::from)
     }
 
     async fn update<F>(&mut self, key: Vec<u8>, update_fn: F) -> BTreeResult<Option<()>>
@@ -155,7 +155,7 @@ impl<T: WriteTransaction + MaybeSend + MaybeSync> BTreeTransaction<Vec<u8>, Vec<
         self.transaction
             .remove_bytes(&self.table, key)
             .await
-            .map_err(BTreeError::custom)
+            .map_err(BTreeError::from)
     }
 
     fn remove_range<R>(

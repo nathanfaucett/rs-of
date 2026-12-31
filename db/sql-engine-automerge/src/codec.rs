@@ -147,7 +147,7 @@ impl AutomergeRowCodec {
                 let mut rows = Vec::new();
                 let mut history: Vec<(DocumentChangeKey, Vec<u8>)> = Vec::new();
                 for (key, bytes) in &source {
-                    let key = DocumentChangeKey::decode_ordered(key).map_err(EngineError::custom)?;
+                    let key = DocumentChangeKey::decode_ordered(key).map_err(EngineError::from)?;
                     let completed = if history.first().is_some_and(|(previous, _)| previous.id() != key.id()) {
                         Box::pin(self.catalog_state(table, take(&mut history))).await?
                     } else {
@@ -223,7 +223,7 @@ impl AutomergeRowCodec {
                 .next()
                 .await
                 .ok_or_else(|| EngineError::custom("Missing catalog document"))?
-                .map_err(EngineError::custom)?;
+                .map_err(EngineError::from)?;
             (doc_id, Self::decode_row(&document, &columns)?)
         };
         self.catalog.insert(table, doc_id, history, value.clone());
@@ -384,7 +384,7 @@ impl AutomergeRowCodec {
         let mut current: Option<DocumentId> = None;
         while let Some(entry) = entries.next().await {
             let (raw_key, data) = entry?;
-            let key = DocumentChangeKey::decode_ordered(&raw_key).map_err(EngineError::custom)?;
+            let key = DocumentChangeKey::decode_ordered(&raw_key).map_err(EngineError::from)?;
             if current.as_ref() == Some(key.id()) {
                 continue;
             }
@@ -465,7 +465,7 @@ impl AutomergeRowCodec {
         let mut chunk_count = 0u32;
         let mut chunk_bytes = 0u64;
         while let Some(entry) = entries.next().await {
-            let (key, data) = entry.map_err(EngineError::custom)?;
+            let (key, data) = entry.map_err(EngineError::from)?;
             if key.r#type().is_summary() {
                 summary = Some(RowSummary::from_bytes(&data)?);
                 continue;
@@ -584,7 +584,7 @@ impl AutomergeRowCodec {
                 AutomergeChangeStore::new(BytesTableTransaction::non_logical(transaction, table));
             let saved_bytes = run_compaction(&mut store, id, document)
                 .await
-                .map_err(EngineError::custom)?;
+                .map_err(EngineError::from)?;
             (1u32, saved_bytes as u64)
         } else {
             let delta = document.save_after(previous_heads);
@@ -597,7 +597,7 @@ impl AutomergeRowCodec {
                 ));
                 let saved_bytes = run_compaction(&mut store, id, document)
                     .await
-                    .map_err(EngineError::custom)?;
+                    .map_err(EngineError::from)?;
                 (1u32, saved_bytes as u64)
             } else {
                 let chunk_key =
@@ -657,7 +657,7 @@ impl AutomergeRowCodec {
 
             while let Some(entry) = entries.next().await {
                 let (raw_key, data) = entry?;
-                let key = DocumentChangeKey::decode_ordered(&raw_key).map_err(EngineError::custom)?;
+                let key = DocumentChangeKey::decode_ordered(&raw_key).map_err(EngineError::from)?;
                 if current_id.as_ref().is_some_and(|id| id != key.id()) {
                     let id = current_id.take().expect("current id present");
                     let summary = current_summary.take();
@@ -1452,7 +1452,7 @@ impl AutomergeRowCodec {
             AutomergeChangeStore::new(BytesTableTransaction::non_logical(transaction, table));
         run_compaction(&mut store, &id, &mut document)
             .await
-            .map_err(EngineError::custom)?;
+            .map_err(EngineError::from)?;
         Ok(true)
     }
 
@@ -2589,7 +2589,7 @@ impl RowReconciler for AutomergeRowCodec {
             pin_mut!(entries);
             let mut previous = None;
             while let Some(entry) = entries.next().await {
-                let (key, _) = entry.map_err(EngineError::custom)?;
+                let (key, _) = entry.map_err(EngineError::from)?;
                 if previous.as_ref() == Some(key.id()) {
                     continue;
                 }
@@ -2717,7 +2717,7 @@ impl RowReconciler for AutomergeRowCodec {
             AutomergeChangeStore::new(BytesTableTransaction::non_logical(transaction, table));
         let saved_bytes = run_compaction(&mut store, &id, &mut document)
             .await
-            .map_err(EngineError::custom)?;
+            .map_err(EngineError::from)?;
         let mut heads: Vec<[u8; 32]> = document.get_heads().into_iter().map(|h| h.0).collect();
         heads.sort_unstable();
         heads.dedup();

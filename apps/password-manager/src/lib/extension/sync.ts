@@ -135,7 +135,15 @@ async function exchange() {
       existing.attachment.sync();
       continue;
     }
-    const options = await openSyncDatabase(name);
+    let options: Awaited<ReturnType<typeof openSyncDatabase>>;
+    try {
+      options = await openSyncDatabase(name);
+    } catch (cause) {
+      statuses = { ...statuses, [name]: "error" };
+      errors = { ...errors, [name]: cause instanceof Error ? cause.message : String(cause) };
+      announce();
+      continue;
+    }
     try {
       if (sdk.session.generation !== generation) {
         options.database.close();

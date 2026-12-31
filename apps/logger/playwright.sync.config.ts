@@ -1,3 +1,5 @@
+import { homedir } from "node:os";
+import { join } from "node:path";
 import { defineConfig } from "@playwright/test";
 import {
   loggerOrigin,
@@ -7,7 +9,8 @@ import {
   repositoryRoot,
 } from "./tests/sync-test-config.js";
 
-const portlessEnv = { PORTLESS_PORT: process.env.PORTLESS_PORT ?? "1355" };
+const { PORTLESS_PORT = "1355", PORTLESS_STATE_DIR = join(homedir(), ".portless") } = process.env;
+const portlessEnv = { PORTLESS_PORT };
 
 export default defineConfig({
   testDir: "tests",
@@ -33,7 +36,8 @@ export default defineConfig({
       timeout: 300_000,
       reuseExistingServer: false,
       gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
-      env: portlessEnv,
+      // The Node calls its own public URL, and the system may not trust the Portless CA.
+      env: { ...portlessEnv, SSL_CERT_FILE: join(PORTLESS_STATE_DIR, "ca.pem") },
     },
     {
       command: `exec ${repositoryRoot}/node_modules/.bin/portless run --name management --app-port ${managementPort} ./node_modules/.bin/vite dev --host 127.0.0.1`,
