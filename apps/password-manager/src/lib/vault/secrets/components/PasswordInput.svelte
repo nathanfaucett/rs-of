@@ -43,7 +43,7 @@ let revealed = $state(false);
                 {#if revealed}<EyeOff class="size-5" />{:else}<Eye class="size-5" />{/if}
                 {#if rows !== undefined}{revealed ? "Hide" : "Show"} {label}{/if}
             </Button>
-            <CopyButton {label} value={value ?? ""} disabled={disabled || !value} class="h-9 w-11 p-0" />
+            <CopyButton {label} value={value ?? ""} disabled={disabled || !value} class="h-9 w-11 p-0" messageClass="right-0 bottom-full mb-1" />
         </div>
     </div>
 </div>

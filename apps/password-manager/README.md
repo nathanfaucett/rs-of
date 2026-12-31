@@ -22,7 +22,7 @@ Use the production build to verify an offline reload. See [Local development](#l
 
 - Press Enter to submit master-password setup, unlock, or vault creation. Setup shows the password rule and includes the password generator.
 - Vault names are not encrypted. A Sync Server that stores the vault can read them. Item names, folder names, passwords, and notes stay encrypted.
-- Protected values start masked. Use **Show** to reveal one field. Changing a populated hidden custom field to another type asks before clearing its draft value. Saved secure notes also start masked in the editor. Copy feedback appears below the field for a short time and does not include the value. The application does not clear the clipboard automatically.
+- Protected values start masked. Use **Show** to reveal one field. Changing a populated hidden custom field to another type asks before clearing its draft value. Saved secure notes also start masked in the editor. Copy feedback appears beside the field label for a short time and does not include the value. The application does not clear the clipboard automatically.
 - A confirmed inactivity timeout save starts a new deadline for the unlocked vault. Unlock loads the saved setting from the encrypted vault. Returning to the vault selector with the browser Back button ends the unlocked session.
 - Leaving a dirty item draft asks for confirmation. Locking does not ask: it clears the decrypted view and discards unsaved edits. A save already written to local storage can still be present after unlock.
 - If an item save is unconfirmed, use **Save** again in the same editor to check the stored item. The editor keeps the draft until it confirms the save or you leave the editor.

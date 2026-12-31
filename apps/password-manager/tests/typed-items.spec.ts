@@ -148,6 +148,10 @@ test("shows login fields first and copies them in place", async ({ page, context
       await page.keyboard.press("Enter");
       const message = field(name).getByText(/^Copied\./);
       await expect(message).toBeInViewport({ ratio: 1 });
+      const [inner, outer] = await Promise.all([message.boundingBox(), field(name).boundingBox()]);
+      if (!inner || !outer) throw new Error("Expected a visible message");
+      expect(inner.y).toBeGreaterThanOrEqual(outer.y);
+      expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height);
       expect(await Promise.all(fields.map((item) => item.boundingBox()))).toEqual(before);
       expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(value);
       await expect(copy).toBeFocused();
