@@ -1,7 +1,8 @@
 import {
-  USER_IDENTITY_SCHEMA,
+  openIdentityDatabase,
   userIdentityDatabaseName,
   userIdentityHistoryRecords,
+  validateIdentityStage,
 } from "$lib/user-identity";
 import { accountVault } from "$lib/vault/storage/account-vaults";
 import {
@@ -13,11 +14,10 @@ import {
   readSharedVaultBinding,
 } from "$lib/vault/storage/local-shared-vaults";
 import { autofillVault, invalidateMergedAutofill } from "$lib/vault/storage/mobile";
-import { openIdentityDatabase, openVaultDatabase } from "$lib/vault/storage/shared-database";
+import { openVaultDatabase } from "$lib/vault/storage/shared-database";
 import {
   PRIMARY_VAULT_DATABASE_NAME,
   parseText,
-  VAULT_SCHEMA,
   validateVaultDatabase,
   vaultHistoryRecords,
 } from "$lib/vault/storage/vault-format";
@@ -70,16 +70,14 @@ async function validateIdentityDatabase(
   database: Awaited<ReturnType<typeof openIdentityDatabase>>,
   stage: Awaited<ReturnType<typeof openIdentityDatabase>>
 ) {
-  if (!(await stage.isSchemaInitialized(USER_IDENTITY_SCHEMA))) {
-    throw new Error("This database is not a Password Manager User identity.");
-  }
-  if (await database.isSchemaInitialized(USER_IDENTITY_SCHEMA)) {
+  await validateIdentityStage(stage);
+  if (!(await database.initialRestoreIsEligible())) {
     await invalidateMergedAutofill(database, stage, userIdentityHistoryRecords);
   }
 }
 
 async function readVaultId(database: Awaited<ReturnType<typeof openVaultDatabase>>) {
-  if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) return;
+  if (await database.initialRestoreIsEligible()) return;
   const client = database.client();
   try {
     const rows = await client.execute("SELECT id FROM vaults LIMIT 2", (row) =>

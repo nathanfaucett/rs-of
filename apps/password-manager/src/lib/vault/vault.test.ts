@@ -1,8 +1,16 @@
 // @vitest-environment playwright
 
+import { Database, MigrationError } from "@ofsdk/sql";
 import { afterEach, assert, expect, it, vi } from "vitest";
 import { openSyncDatabase } from "$lib/auth/sync-databases";
-import { clearStorage, getStorageClient, secureNote, unlockVaultById } from "../../test/utils";
+import { userIdentityDatabaseName, userIdentityMigrations } from "$lib/user-identity";
+import {
+  changedMigrations,
+  clearStorage,
+  getStorageClient,
+  secureNote,
+  unlockVaultById,
+} from "../../test/utils";
 import { type VaultDatabase, VaultHandle } from "./encrypted-vault";
 import type { Secret } from "./secrets/secret";
 import { VaultSession } from "./session";
@@ -14,6 +22,7 @@ import {
   parseText,
   sharedEncryptedRows,
   vaultDatabaseName,
+  vaultMigrations,
 } from "./storage/vault-format";
 import { createVault, deleteVault, joinSharedVault, listVaults } from "./vault";
 
@@ -276,7 +285,13 @@ it("creates a vault and reopens without repeating schema changes", async () => {
     const tables = await client.execute("SELECT name FROM tables ORDER BY name", (row) =>
       parseText(row, "name")
     );
-    expect(tables).toEqual(["folders", "protected_vault_keys", "secrets", "vaults"]);
+    expect(tables).toEqual([
+      "_ofdb_migrations",
+      "folders",
+      "protected_vault_keys",
+      "secrets",
+      "vaults",
+    ]);
     const vaultFields = await client.execute(
       "SELECT name FROM table_fields WHERE table = 'vaults' ORDER BY position",
       (row) => parseText(row, "name")
@@ -308,21 +323,20 @@ it("creates a vault and reopens without repeating schema changes", async () => {
   await reopened.close();
 }, 15000);
 
-it("rejects an unsupported extra column without changing retained history", async () => {
-  const name = `test-unsupported-schema-${crypto.randomUUID()}`;
-  const vault = await createVault("test-only-master-password", name);
-  const id = vault.id;
+it("rejects a replica with an unsupported extra column", async () => {
+  const vault = await createVault("test-only-master-password", "Extra column");
   await vault.close();
-  const database = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
-  const client = database.client();
+  const storage = await openSyncDatabase(vault.databaseName);
+  const stage = await storage.database.stageHistory(storage.database, storage.records);
+  const client = stage.client();
   try {
+    await storage.validate(stage);
     await client.executeRaw(`ALTER TABLE secrets ADD COLUMN future_note TEXT`);
-    const before = await database.historyRevision();
-    await expect(unlockVaultById("test-only-master-password", id)).rejects.toThrow();
-    expect(await database.historyRevision()).toEqual(before);
+    await expect(storage.validate(stage)).rejects.toThrow("Incompatible history table schemas");
   } finally {
     client.close();
-    database.close();
+    stage.close();
+    storage.database.close();
   }
 }, 15000);
 
@@ -628,3 +642,35 @@ it("rejects a valid vault snapshot for a different shared vault", async () => {
     await other.close();
   }
 }, 20000);
+
+it.each([
+  ["vault", async () => vaultDatabaseName(crypto.randomUUID()), vaultMigrations],
+  ["User identity", () => userIdentityDatabaseName("member"), userIdentityMigrations],
+] as const)("rejects a %s replica that ran different SQL", async (_kind, databaseName, files) => {
+  const storage = await openSyncDatabase(await databaseName());
+  const stage = await Database.inMemory();
+  const client = stage.client();
+  try {
+    await client.migrate(changedMigrations(files));
+    await expect(storage.validate(stage)).rejects.toThrow(MigrationError);
+    expect(await storage.database.initialRestoreIsEligible()).toBe(true);
+  } finally {
+    client.close();
+    stage.close();
+    storage.database.close();
+  }
+});
+
+it.each([
+  ["vault", async () => vaultDatabaseName(crypto.randomUUID())],
+  ["User identity", () => userIdentityDatabaseName("member")],
+] as const)("rejects an empty %s replica", async (_kind, databaseName) => {
+  const storage = await openSyncDatabase(await databaseName());
+  const stage = await Database.inMemory();
+  try {
+    await expect(storage.validate(stage)).rejects.toThrow();
+  } finally {
+    stage.close();
+    storage.database.close();
+  }
+});

@@ -23,7 +23,7 @@ import {
   dbParams,
   PRIMARY_VAULT_DATABASE_NAME,
   parseText,
-  VAULT_SCHEMA,
+  vaultMigrations,
 } from "$lib/vault/storage/vault-format";
 import { listVaults } from "$lib/vault/vault";
 import { clearStorage, getStorageClient, secureNote } from "../../test/utils";
@@ -136,7 +136,10 @@ function createFakeStorage() {
       const { name, createdAt } = metadata;
       if (!(await database.initialRestoreIsEligible()))
         throw new Error("The vault already has history");
-      await database.withSchemaTransaction(VAULT_SCHEMA, async (tx) => {
+      const client = database.client();
+      try {
+        const tx = await client.transaction();
+        await tx.migrate(vaultMigrations);
         await tx.executeRaw(
           "INSERT INTO vaults (id, name, created_at) VALUES (?, ?, ?)",
           dbParams(id, name, createdAt)
@@ -145,7 +148,10 @@ function createFakeStorage() {
           "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
           dbParams(crypto.randomUUID(), id, grant.wrappedKey)
         );
-      });
+        await tx.commit();
+      } finally {
+        client.close();
+      }
     },
     submitResourceGrantPublicKey: vi.fn(
       async (_kind: string, resourceId: string, publicKey: string) => {

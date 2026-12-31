@@ -1,9 +1,12 @@
 import { Database } from "@ofsdk/sql";
 import { expect, it } from "vitest";
+import { changedMigrations } from "../test/utils";
 import {
   changeUserIdentityPassword,
   openUserIdentity,
+  readUserIdentity,
   userIdentityDatabaseName,
+  userIdentityMigrations,
 } from "./user-identity";
 
 const password = "identity test password";
@@ -74,4 +77,46 @@ it("changes only the encrypted private key and keeps the same RSA keypair", asyn
   const ciphertext = await crypto.subtle.encrypt("RSA-OAEP", publicKey, new Uint8Array([42]));
   const plaintext = await crypto.subtle.decrypt("RSA-OAEP", privateKey, ciphertext);
   expect(new Uint8Array(plaintext)).toEqual(new Uint8Array([42]));
+});
+
+it("keeps the database empty until the migration history commits with the first identity", async () => {
+  const subject = crypto.randomUUID();
+  expect(await readUserIdentity(subject)).toBeUndefined();
+  let checks = 0;
+  await expect(
+    openUserIdentity(subject, password, true, () => {
+      checks += 1;
+      if (checks > 1) throw new Error("Cancelled");
+    })
+  ).rejects.toThrow("Cancelled");
+  const database = await Database.open(await userIdentityDatabaseName(subject));
+  const client = database.client();
+  try {
+    expect(await database.initialRestoreIsEligible()).toBe(true);
+    await openUserIdentity(subject, password);
+    expect(await client.migrate(userIdentityMigrations)).toEqual({
+      currentVersion: 1,
+      appliedVersions: [],
+    });
+  } finally {
+    client.close();
+    database.close();
+  }
+});
+
+it("refuses an identity created from different SQL without modifying it", async () => {
+  const subject = crypto.randomUUID();
+  const database = await Database.open(await userIdentityDatabaseName(subject));
+  const client = database.client();
+  try {
+    await client.migrate(changedMigrations(userIdentityMigrations));
+    const before = await database.historyRevision();
+    await expect(openUserIdentity(subject, password)).rejects.toThrow(
+      "Unsupported Password Manager vault format. Keep your vault data."
+    );
+    expect(await database.historyRevision()).toEqual(before);
+  } finally {
+    client.close();
+    database.close();
+  }
 });

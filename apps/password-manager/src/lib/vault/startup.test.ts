@@ -1,10 +1,10 @@
 // @vitest-environment playwright
 import { Database } from "@ofsdk/sql";
 import { afterEach, expect, it } from "vitest";
-import { clearStorage } from "../../test/utils";
+import { changedMigrations, clearStorage } from "../../test/utils";
 import { openVaultDatabase } from "./storage/shared-database";
-import { PRIMARY_VAULT_DATABASE_NAME, VAULT_SCHEMA } from "./storage/vault-format";
-import { listVaults } from "./vault";
+import { PRIMARY_VAULT_DATABASE_NAME, vaultMigrations } from "./storage/vault-format";
+import { createVault, listVaults, unlockVault } from "./vault";
 
 afterEach(async () => {
   await clearStorage();
@@ -13,17 +13,67 @@ afterEach(async () => {
 it("lists an empty store repeatedly without retaining SQL history", async () => {
   const database = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
   const before = Array.from(await database.historyRevision());
-  expect(await database.isSchemaInitialized(VAULT_SCHEMA)).toBe(false);
+  expect(await database.initialRestoreIsEligible()).toBe(true);
   database.close();
 
   await expect(Promise.all([listVaults(), listVaults()])).resolves.toEqual([[], []]);
 
   const reopened = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
   try {
-    expect(await reopened.isSchemaInitialized(VAULT_SCHEMA)).toBe(false);
+    expect(await reopened.initialRestoreIsEligible()).toBe(true);
     expect(Array.from(await reopened.historyRevision())).toEqual(before);
   } finally {
     reopened.close();
+  }
+});
+
+it("commits the migration history with the first vault", async () => {
+  const password = "synthetic-vault-password";
+  let checks = 0;
+  await expect(
+    createVault(password, "Cancelled", () => {
+      checks += 1;
+      if (checks > 1) throw new Error("Cancelled");
+    })
+  ).rejects.toThrow("Cancelled");
+  const pristine = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
+  expect(await pristine.initialRestoreIsEligible()).toBe(true);
+  pristine.close();
+
+  const created = await createVault(password, "First");
+  await created.close();
+  const [identity] = await listVaults();
+  if (!identity) throw new Error("Expected the first vault");
+  const reopened = await unlockVault(password, identity);
+  expect(reopened.id).toBe(created.id);
+  await reopened.close();
+
+  const database = await Database.open(PRIMARY_VAULT_DATABASE_NAME);
+  const client = database.client();
+  try {
+    expect(await client.migrate(vaultMigrations)).toEqual({
+      currentVersion: 1,
+      appliedVersions: [],
+    });
+  } finally {
+    client.close();
+    database.close();
+  }
+}, 20000);
+
+it("refuses a vault created from different SQL without modifying it", async () => {
+  const database = await Database.open(PRIMARY_VAULT_DATABASE_NAME);
+  const client = database.client();
+  try {
+    await client.migrate(changedMigrations(vaultMigrations));
+    const before = await database.historyRevision();
+    await expect(listVaults()).rejects.toThrow(
+      /^Unsupported Password Manager vault format\. Keep your vault data\. To start over, reset Password Manager site data or use a new browser profile\.$/
+    );
+    expect(await database.historyRevision()).toEqual(before);
+  } finally {
+    client.close();
+    database.close();
   }
 });
 

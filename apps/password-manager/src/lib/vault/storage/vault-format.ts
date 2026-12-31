@@ -1,9 +1,17 @@
-import { Database, type HistoryRecord, type SqlValue } from "@ofsdk/sql";
+import {
+  Database,
+  type HistoryRecord,
+  MigrationError,
+  type MigrationFiles,
+  type SqlValue,
+} from "@ofsdk/sql";
 import * as v from "valibot";
 import { fromBase64, toBase64 } from "./crypto";
 
 /** The owner's first vault keeps this database name, which is also its Storage creation key. */
 export const PRIMARY_VAULT_DATABASE_NAME = "password-manager";
+const UNSUPPORTED_MESSAGE =
+  "Unsupported Password Manager vault format. Keep your vault data. To start over, reset Password Manager site data or use a new browser profile.";
 const VAULT_DATABASE_PREFIX = `${PRIMARY_VAULT_DATABASE_NAME}-vault-`;
 
 export function vaultDatabaseName(vaultId: string): string {
@@ -14,38 +22,40 @@ export function isVaultDatabaseName(name: string): boolean {
   return name === PRIMARY_VAULT_DATABASE_NAME || name.startsWith(VAULT_DATABASE_PREFIX);
 }
 
-export const VAULT_SCHEMA = `
-CREATE TABLE IF NOT EXISTS vaults (
-  id TEXT PRIMARY KEY,
-  name TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  status TEXT NOT NULL DEFAULT 'ready'
-);
-CREATE TABLE IF NOT EXISTS protected_vault_keys (
-  id TEXT PRIMARY KEY,
-  vault_id TEXT NOT NULL,
-  ciphertext TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_protected_vault_keys_vault ON protected_vault_keys(vault_id);
-CREATE TABLE IF NOT EXISTS secrets (
-  id TEXT PRIMARY KEY,
-  vault_id TEXT NOT NULL,
-  ciphertext TEXT NOT NULL,
-  nonce TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_secrets_vault ON secrets(vault_id);
-CREATE TABLE IF NOT EXISTS folders (
-  id TEXT PRIMARY KEY,
-  vault_id TEXT NOT NULL,
-  ciphertext TEXT NOT NULL,
-  nonce TEXT NOT NULL,
-  created_at TEXT NOT NULL,
-  updated_at TEXT NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_folders_vault ON folders(vault_id)
-`;
+export const vaultMigrations = import.meta.glob<string>("./migrations/*.sql", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
+
+/** Execute rejects tables that no migration recorded, such as a retired format. */
+function isUnsupportedHistory({ kind, phase }: MigrationError): boolean {
+  return kind === "validation" || (kind === "rejected" && phase === "Execute");
+}
+
+/** An unused database stays empty, because only an empty database can receive a restore. */
+export async function openMigratedDatabase(
+  name: string,
+  migrations: MigrationFiles
+): Promise<Database> {
+  const database = await Database.open(name);
+  try {
+    if (await database.initialRestoreIsEligible()) return database;
+    const client = database.client();
+    try {
+      await client.migrate(migrations);
+    } finally {
+      client.close();
+    }
+    return database;
+  } catch (cause) {
+    database.close();
+    if (cause instanceof MigrationError && isUnsupportedHistory(cause)) {
+      throw new Error(UNSUPPORTED_MESSAGE, { cause });
+    }
+    throw cause;
+  }
+}
 
 const encryptedFields = {
   envelope: ["ciphertext", "nonce", "updated_at"],
@@ -55,6 +65,11 @@ const encryptedItem = {
   identity: "id",
   stable: ["vault_id", "created_at"],
   ...encryptedFields,
+};
+export const migrationHistoryRecord: HistoryRecord = {
+  table: "_ofdb_migrations",
+  identity: "id",
+  envelope: ["version", "description", "fingerprint", "execution_time"],
 };
 export const vaultHistoryRecords: HistoryRecord[] = [
   { table: "folders", ...encryptedItem },
@@ -71,6 +86,7 @@ export const vaultHistoryRecords: HistoryRecord[] = [
     stable: ["vault_id"],
     envelope: ["ciphertext"],
   },
+  migrationHistoryRecord,
 ];
 
 export function parseText(row: Record<string, SqlValue>, key: string): string {
@@ -186,16 +202,29 @@ async function validateVaultRows(database: Database): Promise<void> {
   }
 }
 
-export async function validateVaultDatabase(database: Database): Promise<void> {
+/** Checks a private stage against a database that ran the same files. */
+export async function validateMigratedDatabase(
+  stage: Database,
+  migrations: MigrationFiles,
+  records: readonly HistoryRecord[]
+): Promise<void> {
   const reference = await Database.inMemory();
-  const client = reference.client();
+  const stageClient = stage.client();
+  const referenceClient = reference.client();
   try {
-    await client.executeRaw(VAULT_SCHEMA);
-    const checked = await database.stageHistory(reference, vaultHistoryRecords);
+    // Rejects history that does not match the files.
+    await stageClient.migrate(migrations);
+    await referenceClient.migrate(migrations);
+    const checked = await stage.stageHistory(reference, records);
     checked.close();
   } finally {
-    client.close();
+    stageClient.close();
+    referenceClient.close();
     reference.close();
   }
+}
+
+export async function validateVaultDatabase(database: Database): Promise<void> {
+  await validateMigratedDatabase(database, vaultMigrations, vaultHistoryRecords);
   await validateVaultRows(database);
 }
