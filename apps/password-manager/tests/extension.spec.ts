@@ -51,6 +51,16 @@ test("the extension page requires master password setup without offline setup er
   try {
     await expect(popup.getByRole("heading", { name: "Create master password" })).toBeVisible();
     await expect(popup.getByRole("button", { name: "Create new vault" })).toHaveCount(0);
+    const password = popup.getByLabel("Master password", { exact: true });
+    await password.fill("passwordpassword");
+    await popup.getByLabel("Confirm master password", { exact: true }).fill("passwordpassword");
+    await popup.getByRole("button", { name: "Create master password", exact: true }).click();
+    await expect(password).toHaveAccessibleDescription(/Avoid repeated words/);
+    expect(
+      await popup.evaluate(() =>
+        chrome.runtime.sendMessage({ type: "vault:setup", password: "passwordpassword" })
+      )
+    ).toMatchObject({ ok: false, error: expect.stringContaining("Avoid repeated words") });
     expect(
       await popup.evaluate(() =>
         chrome.runtime.sendMessage({
