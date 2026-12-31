@@ -17,7 +17,9 @@ import { Database } from "@ofsdk/sql";
 const database = await Database.inMemory();
 const client = database.client();
 try {
-  await client.executeRaw("CREATE TABLE entries (id INTEGER PRIMARY KEY, text TEXT)");
+  await client.executeRaw(
+    "CREATE TABLE entries (id INTEGER PRIMARY KEY, text TEXT)",
+  );
   await client.executeRaw("INSERT INTO entries VALUES ($1, $2)", [
     { type: "integer", value: "9223372036854775807" },
     { type: "text", value: "YWJj" },
@@ -132,7 +134,9 @@ start again by themselves. For several statements, use `withTransaction`:
 ```ts
 await client.withTransaction(async (transaction) => {
   await transaction.executeRaw("DELETE FROM drafts WHERE id = 1");
-  await transaction.executeRaw("INSERT INTO notes (id, text) VALUES (1, 'Ready')");
+  await transaction.executeRaw(
+    "INSERT INTO notes (id, text) VALUES (1, 'Ready')",
+  );
 });
 ```
 
@@ -194,7 +198,7 @@ fetch can be retried in the same realm. No Node polyfills are needed.
 ## Rebuild and qualify
 
 Use the Rust version in `rust-toolchain.toml`, Node `26.5.0`, and the pnpm version in the root `package.json`.
-`wasm-pack` `0.13.1` is an exact package dev dependency. `Cargo.lock` pins
+`wasm-pack` `0.15.2` is an exact package dev dependency. `Cargo.lock` pins
 wasm-bindgen `0.2.130`. `pnpm-lock.yaml` pins JS build dependencies. Run from the
 repository root:
 

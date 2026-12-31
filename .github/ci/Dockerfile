@@ -33,7 +33,7 @@ RUN cargo install just --locked \
     && cargo install cargo-llvm-cov --locked \
     && cargo install cargo-crap --locked \
     && cargo install cargo-hack --locked \
-    && cargo install wasm-pack --version 0.13.1 --locked
+    && cargo install wasm-pack --version 0.15.2 --locked
 
 ARG PNPM_PACKAGE
 RUN npm install --global "${PNPM_PACKAGE}"
