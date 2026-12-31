@@ -16,9 +16,9 @@
     "format": "biome format .",
     "format:fix": "biome format --write .",
     "test": "vitest run",
-    "test:devices": "vite build && playwright test --config playwright.devices.config.ts",
-    "test:history": "vite build && playwright test --config playwright.history-interactions.config.ts",
-    "test:offline": "vite build && playwright test --config playwright.offline.config.ts",
+    "test:devices": "PUBLIC_SIGNALING_URL=ws://127.0.0.1:4184 PUBLIC_STUN_SERVERS=none vite build && playwright test --config playwright.devices.config.ts",
+    "test:history": "PUBLIC_SIGNALING_URL=ws://127.0.0.1:9 PUBLIC_STUN_SERVERS=none vite build && playwright test --config playwright.history-interactions.config.ts",
+    "test:offline": "PUBLIC_SIGNALING_URL=ws://127.0.0.1:9 PUBLIC_STUN_SERVERS=none vite build && playwright test --config playwright.offline.config.ts",
     "test:sync": "cargo build --locked -p unified-server && playwright test --config playwright.sync.config.ts"
   },
   "devDependencies": {

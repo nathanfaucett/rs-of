@@ -276,7 +276,12 @@ describe("response messages", () => {
         hasMasterPassword: true,
         profileUnlocked: false,
         vaults: [
-          { id: vaultId, label: "Local vault", status: "ready", databaseName: "password-manager" },
+          {
+            id: vaultId,
+            label: "Local vault",
+            status: "ready",
+            databaseName: "password-manager.vault",
+          },
         ],
         unlocked: null,
         lockSettings: null,

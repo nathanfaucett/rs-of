@@ -61,7 +61,7 @@ GitHub Actions records current and historical check results.
 | [System tests](tests/system/README.md) and [Contributing](CONTRIBUTING.md)                                                    | Local checks and validation       |
 | [Goal](docs/goal.md), [target architecture](docs/architecture.md), and [glossaries](GLOSSARY-MAP.md)                          | Product scope and ownership       |
 
-The [signaling server](services/signaling-server/README.md) supplies Room presence for [direct browser sync](packages/sdk/direct-peer-transport.md). It can run alone or [in Unified](services/unified-server/README.md#peer-signaling).
+The [signaling server](services/signaling-server/README.md) supplies Room presence for [direct browser sync](packages/sdk/direct-peer-transport.md). It can run alone or [in Unified](services/unified-server/README.md#peer-signaling). The applications use the project's server, `wss://of.nathanfaucett.com/signaling`, unless the User saves another one or a build configures a Node. Set `PUBLIC_SIGNALING_URL` to change the default of a build. The Pages workflow reads it from the repository variable of the same name.
 
 ## Development
 

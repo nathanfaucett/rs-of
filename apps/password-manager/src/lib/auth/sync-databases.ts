@@ -26,7 +26,7 @@ export async function syncDatabaseNames(): Promise<string[]> {
   const names = await localVaultDatabaseNames();
   const vaults = [];
   for (const name of names) {
-    if (!accountVault(name) && !(await readSharedVaultBinding(name))) vaults.push(name);
+    if (!(await accountVault(name)) && !(await readSharedVaultBinding(name))) vaults.push(name);
   }
   if (!names.length) vaults.push(PRIMARY_VAULT_DATABASE_NAME);
   return [await userIdentityDatabaseName(LOCAL_IDENTITY_SUBJECT), ...vaults];

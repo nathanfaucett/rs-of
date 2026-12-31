@@ -22,7 +22,6 @@ export interface Attachment {
   createdAt: string;
 }
 
-export const attachmentsRoot = "logger-attachments";
 export const attachmentsDir = "attachments";
 
 export function attachmentPath(id: string, mediaType: string): string {

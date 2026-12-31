@@ -1,3 +1,4 @@
+import { type ApplicationSdk, createBrowserApplicationSdk } from "@ofsdk/sdk";
 import { afterEach, expect, test, vi } from "vitest";
 import { syncState, wakeSync } from "./sync";
 
@@ -13,14 +14,7 @@ const { session, databaseNames, attach, detach, sync } = vi.hoisted(() => ({
   sync: vi.fn(),
 }));
 
-vi.mock("@ofsdk/sdk", () => ({
-  createBrowserApplicationSdk: async () => ({
-    session,
-    restore: async () => {},
-    subscribe: () => {},
-    attachSqlDatabase: attach,
-  }),
-}));
+vi.mock("@ofsdk/sdk", { spy: true });
 vi.mock("./sync-session-store", async (importOriginal) => ({
   ...(await importOriginal<typeof import("./sync-session-store")>()),
   readSyncSession: async () => ({ node: "https://node.localhost", entries: {} }),
@@ -31,6 +25,12 @@ vi.mock("$lib/auth/sync-databases", () => ({
 }));
 
 test("a later wake reuses the attachment, but a different account cannot attach the profile", async () => {
+  vi.mocked(createBrowserApplicationSdk).mockResolvedValue({
+    session,
+    restore: async () => {},
+    subscribe: () => {},
+    attachSqlDatabase: attach,
+  } as unknown as ApplicationSdk);
   const firstRead = Promise.withResolvers<void>();
   const finishFirst = Promise.withResolvers<string[]>();
   vi.stubGlobal("chrome", {

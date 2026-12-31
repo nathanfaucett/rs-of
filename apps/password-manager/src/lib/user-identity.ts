@@ -1,4 +1,5 @@
 import { Database, type HistoryRecord, type SqlValue } from "@ofsdk/sql";
+import { app } from "./app";
 import { deriveKey, fromBase64, PBKDF2_ITERATIONS, toBase64 } from "./vault/storage/crypto";
 import { localIdentityDatabaseNames } from "./vault/storage/local-databases";
 import { dbParams, parseText } from "./vault/storage/vault-format";
@@ -59,7 +60,7 @@ export async function userIdentityDatabaseName(subject: string): Promise<string>
   if (!subject) throw new Error("A User subject is required.");
   const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(subject));
   const suffix = Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0"));
-  return `password-manager-user-identity-${suffix.join("")}`;
+  return app.name("identity", suffix.join(""));
 }
 
 function parseRecord(row: Record<string, SqlValue>): UserIdentityRecord {

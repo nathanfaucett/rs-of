@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Notes</title>
+  </head>
+  <body>
+    <form id="add">
+      <input id="text" aria-label="Note" required />
+      <input id="photo" type="file" aria-label="Photo" />
+      <button type="submit">Add</button>
+    </form>
+    <p id="message"></p>
+    <ul id="notes"></ul>
+    <button type="button" id="sort">Change order</button>
+    <hr />
+    <p id="status"></p>
+    <button type="button" id="invite">Add a device</button>
+    <button type="button" id="confirm" hidden>Approve this device</button>
+    <button type="button" id="off">Turn off device sync</button>
+    <p id="pairing"></p>
+    <script type="module" src="./main.ts"></script>
+  </body>
+</html>

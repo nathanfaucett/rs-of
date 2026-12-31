@@ -8,7 +8,7 @@
     import { clearNodeSetupCode, nodeSetupCode, unifiedNode } from "$lib/common/state/nodeSetup";
     import { type JoinIntent, type JoinView, joinAction, joinClient, joinStatus, signInForUnifiedJoin } from "./joinApi";
 
-    const storageKey = "node-join-v1";
+    const storageKey = "management.join";
     const fields: [keyof JoinIntent, string][] = [
         ["issuer", "Installation issuer"],
         ["device", "Device API"],

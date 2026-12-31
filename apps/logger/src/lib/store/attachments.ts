@@ -1,19 +1,14 @@
 /**
  * Attachment content storage. Image bytes live in the offline-first
- * `logger-attachments` File System (OPFS + IndexedDB); SQL owns only the
+ * `logger.images` File System (OPFS + IndexedDB); SQL owns only the
  * Attachment metadata and Entry references. Content is immutable: editing an
  * image creates a new Attachment identity and path.
  */
 
 import { FileSystem } from "@ofsdk/file-system";
-import { getBrowserPeerStore } from "@ofsdk/sdk";
+import { app, imagesName } from "$lib/app";
 import { maxImageBytes, newId } from "$lib/domain";
-import {
-  type Attachment,
-  attachmentPath,
-  attachmentsDir,
-  attachmentsRoot,
-} from "$lib/domain/attachment";
+import { type Attachment, attachmentPath, attachmentsDir } from "$lib/domain/attachment";
 
 /** Bounded web-friendly import: max edge in pixels. */
 export const maxImageEdge = 2048;
@@ -29,12 +24,11 @@ export interface ImportedImage {
 const fileSystems = new Map<string, Promise<FileSystem>>();
 
 /** Open the attachment store only when a caller needs image content. */
-export function openAttachmentsFileSystem(root = attachmentsRoot): Promise<FileSystem> {
+export function openAttachmentsFileSystem(root = imagesName): Promise<FileSystem> {
   let pending = fileSystems.get(root);
   if (!pending) {
     const created = (async () => {
-      const { publicKey } = (await getBrowserPeerStore()).identity;
-      const fs = await FileSystem.open(root, { peerId: publicKey });
+      const fs = await FileSystem.open(root, { peerId: await app.deviceId() });
       await fs.createDir(attachmentsDir).catch(() => {}); // Already exists.
       return fs;
     })().catch((cause: unknown) => {
@@ -47,7 +41,7 @@ export function openAttachmentsFileSystem(root = attachmentsRoot): Promise<FileS
   return pending;
 }
 
-export async function closeAttachmentsFileSystem(root = attachmentsRoot): Promise<void> {
+export async function closeAttachmentsFileSystem(root = imagesName): Promise<void> {
   const pending = fileSystems.get(root);
   if (!pending) return;
   fileSystems.delete(root);
@@ -131,7 +125,7 @@ export async function prepareAttachment(
 export async function writeAttachmentContent(
   attachment: Attachment,
   bytes: Uint8Array,
-  root = attachmentsRoot
+  root = imagesName
 ): Promise<string> {
   const fs = await openAttachmentsFileSystem(root);
   return (await fs.write(attachment.path, bytes)).meta.revision;
@@ -139,7 +133,7 @@ export async function writeAttachmentContent(
 
 export async function readAttachmentContent(
   path: string,
-  root = attachmentsRoot
+  root = imagesName
 ): Promise<Uint8Array | undefined> {
   try {
     return await (await openAttachmentsFileSystem(root)).read(path);
@@ -153,6 +147,6 @@ export async function readAttachmentContent(
  * evidence when the bytes never arrived, so a late Delivery cannot restore the
  * content of a removed Attachment. Failures propagate.
  */
-export async function retireAttachmentPath(path: string, root = attachmentsRoot): Promise<void> {
+export async function retireAttachmentPath(path: string, root = imagesName): Promise<void> {
   await (await openAttachmentsFileSystem(root)).retireFile(path);
 }

@@ -3,9 +3,11 @@ import type { PeerApprovals } from "./peer-approvals.js";
 import type { PeerIdentity } from "./peer-identity.js";
 import {
   acceptPeerTransport,
+  checkStunServers,
   openPeerTransport,
   type PeerConnection,
   type PeerTransportOptions,
+  PeerUnreachableError,
   watchPeerRequests,
 } from "./peer-transport.js";
 
@@ -17,6 +19,8 @@ export type DirectSyncPeerStatus = Readonly<{
   /** Unverified discovery hint, not an authenticated connection. */
   presence: "recent" | "absent" | "unknown";
   attempt?: "opening" | "listening" | "live";
+  /** The last attempt found the device, but the networks between them did not connect. */
+  blocked: boolean;
 }>;
 
 export type DirectSyncSignaling = "connecting" | "unreachable";
@@ -28,17 +32,23 @@ export type DirectSyncStatus = Readonly<{
   peers: readonly DirectSyncPeerStatus[];
 }>;
 
+/** One store that exchanges over its own transport to each approved Peer. */
+export interface DirectSyncChannel {
+  scope: DirectSyncScope;
+  /** Receives each admitted transport. The owner closes it; a failure closes it here. */
+  onTransport: (transport: PeerConnection, peer: string) => void | Promise<void>;
+  /** For one-shot owners: start exchanges on changes rather than on transport close. */
+  watchChanges?: (wake: () => void) => () => void;
+}
+
 export interface DirectSyncSessionOptions {
   signalingUrl: string;
   roomId: string;
   identity: PeerIdentity;
   approvals: PeerApprovals;
-  scope: DirectSyncScope;
-  /** Receives each admitted transport. The owner closes it; a failure closes it here. */
-  onTransport: (transport: PeerConnection, peer: string) => void | Promise<void>;
+  channels: readonly DirectSyncChannel[];
+  stunServers?: readonly string[];
   onStatus?: (status: DirectSyncStatus) => void;
-  /** For one-shot owners: start exchanges on changes rather than on transport close. */
-  watchChanges?: (wake: () => void) => () => void;
   reconnect?: Readonly<{ initialDelayMs?: number; maxDelayMs?: number }>;
 }
 
@@ -54,6 +64,8 @@ const DEFAULT_INITIAL_DELAY = 500;
 const DEFAULT_MAX_DELAY = 8_000;
 
 type Attempt = {
+  channel: DirectSyncChannel;
+  key: string;
   opening: boolean;
   cancel: AbortController;
   live: PeerConnection | undefined;
@@ -70,7 +82,7 @@ function scope(value: unknown): value is DirectSyncScope {
   );
 }
 
-/** Start a direct-sync session. The SDK owns the Room; the caller owns the scope and each store. */
+/** Start a direct-sync session. The SDK owns the Room; the caller owns each channel's store. */
 export function startDirectSyncSession(options: DirectSyncSessionOptions): DirectSyncSession {
   return new DirectSyncSessionManager(options);
 }
@@ -78,15 +90,16 @@ export function startDirectSyncSession(options: DirectSyncSessionOptions): Direc
 class DirectSyncSessionManager implements DirectSyncSession {
   readonly #options: DirectSyncSessionOptions;
   readonly #stop = new AbortController();
-  readonly #attempts = new Map<string, Attempt>();
+  readonly #attempts = new Map<DirectSyncChannel, Map<string, Attempt>>();
+  readonly #blocked = new Set<string>();
   readonly #watchers = new Set<(status: DirectSyncStatus) => void>();
   #room: SignalingRoom | undefined;
   #signaling: DirectSyncSignaling = "connecting";
   #unwatchRoom: (() => void) | undefined;
   #unwatchAcl: (() => void) | undefined;
-  #unwatchChanges: (() => void) | undefined;
-  #unwatchRequests: (() => void) | undefined;
-  readonly #pending = new Set<string>();
+  readonly #unwatchChanges: (() => void)[] = [];
+  #unwatchRequests: (() => void)[] = [];
+  readonly #pending = new Set<Attempt>();
   #joining: Promise<void> | undefined;
   #woken = new AbortController();
   #initialDelay: number;
@@ -105,8 +118,12 @@ class DirectSyncSessionManager implements DirectSyncSession {
   constructor(options: DirectSyncSessionOptions) {
     parseSignalingUrl(options.signalingUrl);
     if (!/^[0-9a-f]{64}$/.test(options.roomId)) throw new Error("Invalid Room ID");
-    if (!scope(options.scope)) throw new Error("Invalid direct-sync scope");
-    if (typeof options.onTransport !== "function") throw new Error("Missing transport owner");
+    for (const channel of options.channels) {
+      if (!scope(channel.scope)) throw new Error("Invalid direct-sync scope");
+      if (typeof channel.onTransport !== "function") throw new Error("Missing transport owner");
+      this.#attempts.set(channel, new Map());
+    }
+    checkStunServers(options.stunServers ?? []);
     this.#initialDelay = options.reconnect?.initialDelayMs ?? DEFAULT_INITIAL_DELAY;
     this.#maxDelay = options.reconnect?.maxDelayMs ?? DEFAULT_MAX_DELAY;
     if (!(this.#initialDelay > 0) || this.#maxDelay < this.#initialDelay)
@@ -115,7 +132,10 @@ class DirectSyncSessionManager implements DirectSyncSession {
     this.#options = options;
     this.#status = this.#snapshot("joining");
     this.#unwatchAcl = options.approvals.watch((keys) => this.#revoked(keys));
-    this.#unwatchChanges = options.watchChanges?.(() => this.#wake());
+    for (const channel of options.channels) {
+      const unwatch = channel.watchChanges?.(() => this.#wake(channel));
+      if (unwatch) this.#unwatchChanges.push(unwatch);
+    }
     if (typeof window !== "undefined") window.addEventListener("online", this.#onOnline);
     void this.#join();
   }
@@ -139,13 +159,14 @@ class DirectSyncSessionManager implements DirectSyncSession {
     this.#stop.abort();
     this.#unwatchAcl?.();
     this.#unwatchRoom?.();
-    this.#unwatchRequests?.();
-    this.#unwatchChanges?.();
+    for (const unwatch of [...this.#unwatchRequests, ...this.#unwatchChanges]) unwatch();
     this.#room?.close();
     this.#room = undefined;
     if (typeof window !== "undefined") window.removeEventListener("online", this.#onOnline);
-    for (const attempt of this.#attempts.values()) attempt.cancel.abort();
-    this.#attempts.clear();
+    for (const attempts of this.#attempts.values()) {
+      for (const attempt of attempts.values()) attempt.cancel.abort();
+      attempts.clear();
+    }
     this.#publish();
   }
 
@@ -172,12 +193,14 @@ class DirectSyncSessionManager implements DirectSyncSession {
           this.#room = room;
           this.#signaling = "connecting";
           this.#delay = this.#initialDelay;
-          if (this.#options.watchChanges) {
-            const { identity, approvals, scope } = this.#options;
-            this.#unwatchRequests = watchPeerRequests(room, identity, approvals, scope, (key) => {
-              if (!this.#attempts.has(key)) this.#attempt(room, key);
-            });
-          }
+          const { identity, approvals, channels } = this.#options;
+          this.#unwatchRequests = channels
+            .filter(({ watchChanges }) => watchChanges)
+            .map((channel) =>
+              watchPeerRequests(room, identity, approvals, channel.scope, (key) =>
+                this.#attempt(room, channel, key)
+              )
+            );
           this.#unwatchRoom = room.watch(() => this.#wake());
           room.closed.addEventListener("abort", () => this.#lost(), {
             once: true,
@@ -214,46 +237,54 @@ class DirectSyncSessionManager implements DirectSyncSession {
     this.#room = undefined;
     this.#unwatchRoom?.();
     this.#unwatchRoom = undefined;
-    this.#unwatchRequests?.();
-    this.#unwatchRequests = undefined;
+    for (const unwatch of this.#unwatchRequests.splice(0)) unwatch();
     this.#publish();
     void this.#join();
   }
 
-  /** Start one attempt per approved Peer. An idle responder waits until canceled. */
-  #wake(): void {
+  /** Start one attempt per approved Peer and channel. An idle responder waits until canceled. */
+  #wake(...channels: readonly DirectSyncChannel[]): void {
     const room = this.#room;
     if (room && !room.closed.aborted && !this.#stop.signal.aborted) {
       const present = new Set(room.peers.map(({ metadata: { publicKey } }) => publicKey));
-      for (const key of this.#options.approvals.list()) {
-        if (this.#options.watchChanges && !present.has(key)) continue;
-        if (this.#options.watchChanges && this.#attempts.has(key)) this.#pending.add(key);
-        else this.#attempt(room, key);
+      for (const channel of channels.length > 0 ? channels : this.#options.channels) {
+        for (const key of this.#options.approvals.list()) {
+          if (!channel.watchChanges) this.#attempt(room, channel, key);
+          else if (present.has(key)) {
+            const running = this.#attempts.get(channel)?.get(key);
+            if (running) this.#pending.add(running);
+            else this.#attempt(room, channel, key);
+          }
+        }
       }
     }
     this.#publish();
   }
 
-  #attempt(room: SignalingRoom, key: string, retries = 0): void {
-    if (room.closed.aborted || this.#stop.signal.aborted || this.#attempts.has(key)) return;
+  #attempt(room: SignalingRoom, channel: DirectSyncChannel, key: string, retries = 0): void {
+    const attempts = this.#attempts.get(channel);
+    if (!attempts || room.closed.aborted || this.#stop.signal.aborted || attempts.has(key)) return;
     if (this.#options.approvals.signal(key).aborted) return;
-    const opening = !!this.#options.watchChanges || this.#options.identity.publicKey < key;
     const attempt: Attempt = {
-      opening,
+      channel,
+      key,
+      opening: !!channel.watchChanges || this.#options.identity.publicKey < key,
       cancel: new AbortController(),
       live: undefined,
     };
-    this.#attempts.set(key, attempt);
+    attempts.set(key, attempt);
     this.#publish();
-    void this.#exchange(room, key, attempt, retries);
+    void this.#exchange(room, attempt, retries);
   }
 
-  async #exchange(
-    room: SignalingRoom,
-    key: string,
-    attempt: Attempt,
-    retries: number
-  ): Promise<void> {
+  /** Ends an attempt unless a newer one already replaced it. */
+  #finish(attempt: Attempt): boolean {
+    const attempts = this.#attempts.get(attempt.channel);
+    return attempts?.get(attempt.key) === attempt && attempts.delete(attempt.key);
+  }
+
+  async #exchange(room: SignalingRoom, attempt: Attempt, retries: number): Promise<void> {
+    const { channel, key } = attempt;
     let failed = false;
     try {
       const transport = await (attempt.opening ? openPeerTransport : acceptPeerTransport)({
@@ -261,11 +292,13 @@ class DirectSyncSessionManager implements DirectSyncSession {
         identity: this.#options.identity,
         approvals: this.#options.approvals,
         peer: key,
-        scope: this.#options.scope,
+        scope: channel.scope,
         signal: AbortSignal.any([attempt.cancel.signal, this.#stop.signal]),
+        stunServers: this.#options.stunServers ?? [],
       });
+      this.#blocked.delete(key);
       // A late result from a canceled or obsolete open is closed, never handed over.
-      if (this.#attempts.get(key) !== attempt || attempt.cancel.signal.aborted) {
+      if (this.#attempts.get(channel)?.get(key) !== attempt || attempt.cancel.signal.aborted) {
         transport.close();
         return;
       }
@@ -275,29 +308,27 @@ class DirectSyncSessionManager implements DirectSyncSession {
         "abort",
         () => {
           if (attempt.live === transport) attempt.live = undefined;
-          if (!this.#options.watchChanges && this.#attempts.get(key) === attempt) {
-            this.#attempts.delete(key);
-            this.#wake();
-          }
+          if (!channel.watchChanges && this.#finish(attempt)) this.#wake(channel);
           this.#publish();
         },
         { once: true }
       );
       try {
-        await this.#options.onTransport(transport, key);
+        await channel.onTransport(transport, key);
       } catch {
         failed = true;
         transport.close();
       }
-    } catch {
+    } catch (cause) {
       failed = true;
+      if (cause instanceof PeerUnreachableError) this.#blocked.add(key);
     } finally {
-      if (this.#attempts.get(key) === attempt && !attempt.live) {
-        this.#attempts.delete(key);
-        if (!this.#options.watchChanges) this.#wake();
-        else if (this.#pending.delete(key) && this.#room) this.#attempt(this.#room, key);
+      const pending = this.#pending.delete(attempt);
+      if (!attempt.live && this.#finish(attempt)) {
+        if (!channel.watchChanges) this.#wake(channel);
+        else if (pending && this.#room) this.#attempt(this.#room, channel, key);
         else if (failed && retries < 3 && this.#room === room)
-          this.#attempt(room, key, retries + 1);
+          this.#attempt(room, channel, key, retries + 1);
       }
       this.#publish();
     }
@@ -307,13 +338,14 @@ class DirectSyncSessionManager implements DirectSyncSession {
   #revoked(keys: readonly string[]): void {
     if (this.#stop.signal.aborted) return;
     const approved = new Set(keys);
-    for (const [key, attempt] of this.#attempts) {
-      if (!approved.has(key)) {
-        this.#attempts.delete(key);
-        this.#pending.delete(key);
+    for (const attempts of this.#attempts.values()) {
+      for (const [key, attempt] of attempts) {
+        if (approved.has(key)) continue;
+        attempts.delete(key);
         attempt.cancel.abort();
       }
     }
+    for (const key of this.#blocked) if (!approved.has(key)) this.#blocked.delete(key);
     this.#wake();
   }
 
@@ -324,7 +356,7 @@ class DirectSyncSessionManager implements DirectSyncSession {
         ? undefined
         : new Set(room.peers.map(({ metadata: { publicKey } }) => publicKey));
     const peers = this.#options.approvals.list().map((publicKey) => {
-      const attempt = this.#attempts.get(publicKey);
+      const running = [...this.#attempts.values()].flatMap((all) => all.get(publicKey) ?? []);
       return {
         publicKey,
         presence: !present
@@ -332,13 +364,15 @@ class DirectSyncSessionManager implements DirectSyncSession {
           : present.has(publicKey)
             ? ("recent" as const)
             : ("absent" as const),
-        attempt: !attempt
-          ? undefined
-          : attempt.live
-            ? ("live" as const)
-            : attempt.opening
-              ? ("opening" as const)
-              : ("listening" as const),
+        attempt:
+          running.length === 0
+            ? undefined
+            : running.some(({ live }) => live)
+              ? ("live" as const)
+              : running.some(({ opening }) => opening)
+                ? ("opening" as const)
+                : ("listening" as const),
+        blocked: this.#blocked.has(publicKey),
       };
     });
     return Object.freeze({

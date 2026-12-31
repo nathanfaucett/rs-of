@@ -76,7 +76,7 @@ test("unpacked Chromium uploads, restores, and merges encrypted vault history wi
     const client = storageClient(first.context, nodeOrigin, identity);
     const resource = async () => {
       try {
-        return await client.findSqlDatabaseByCreationKey("password-manager");
+        return await client.findSqlDatabaseByCreationKey("password-manager.vault");
       } catch (cause) {
         if (!(cause instanceof DatabaseOperationError) || cause.status !== 503) throw cause;
         return undefined;

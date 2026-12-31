@@ -56,7 +56,9 @@ test("selected native vault converges after independent edits and a cold restart
     await waitForReceivingWriteSession({ receiver, sockets });
     await syncNode.stop();
     await expect
-      .poll(async () => (await vault.localLookup("password-manager")).status(), { timeout: 15_000 })
+      .poll(async () => (await vault.localLookup("password-manager.vault")).status(), {
+        timeout: 15_000,
+      })
       .toBe(200);
     await receiver.getByRole("button", { name: "Close details", exact: true }).click();
     const note = receiver.getByRole("button", { name: vault.noteName, exact: true });
@@ -98,11 +100,17 @@ test("selected native vault converges after independent edits and a cold restart
     expect((await request.get(`${nodeOrigin}/setup/node`).catch(() => undefined))?.ok()).not.toBe(
       true
     );
-    expect((await (await vault.localLookup("password-manager")).json()).id).toBe(vault.resource.id);
+    expect((await (await vault.localLookup("password-manager.vault")).json()).id).toBe(
+      vault.resource.id
+    );
     expect((await vault.localLookup(vault.identityKey)).status()).toBe(200);
-    expect((await vault.localLookup("password-manager", vault.accessToken)).status()).toBe(401);
+    expect((await vault.localLookup("password-manager.vault", vault.accessToken)).status()).toBe(
+      401
+    );
     expect((await vault.localLookup(vault.controlKey)).status()).toBe(404);
-    expect((await vault.localLookup("password-manager", otherApplication)).status()).toBe(404);
+    expect((await vault.localLookup("password-manager.vault", otherApplication)).status()).toBe(
+      404
+    );
     const retained = await pullNativeSecretEnvelopes(browser, vault.resource.id, syncToken);
     expect(retained).toHaveLength(base.secrets.length);
     expect(retained).toContainEqual(bEdit);

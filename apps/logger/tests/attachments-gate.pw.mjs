@@ -6,7 +6,7 @@ import { test as base, expect } from "@playwright/test";
 import { expectFiles, writeImages } from "./photo-corpus.ts";
 
 const ORIGIN_PAGE = "/packages/sql/browser-tests/history-sync.html";
-const STORE = "logger-attachments";
+const STORE = "logger.images";
 const ROOM = "ab".repeat(32);
 const MIB = 1024 * 1024;
 const CORPUS_MIB = 100;
@@ -115,7 +115,7 @@ test("an approved File System peer can connect after the first request", async (
           {
             protocol: "of/filesystem/metadata",
             kind: "filesystem",
-            store: "logger-attachments",
+            store: "logger.images",
             version: 3,
           },
           AbortSignal.timeout(5_000)

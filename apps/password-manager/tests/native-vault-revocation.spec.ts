@@ -105,15 +105,15 @@ test("Deselection and learned revocation stop vault exchange without erasing the
       (await placements.json()).items.map((item: { resourceId: string }) => item.resourceId)
     ).not.toContain(resourceId);
     expect(await deviceState()).toBe("approved");
-    await expect.poll(() => lookupStatus("password-manager")).toBe(404);
+    await expect.poll(() => lookupStatus("password-manager.vault")).toBe(404);
     expect(await lookupStatus(identityKey)).toBe(200);
 
     const whileDeselected = `deselected-${randomUUID()}`;
     const deselectedEdit = await publishFromA(before, whileDeselected);
     await expectLocalPassword(vault.loginSecret);
-    expect(await lookupStatus("password-manager")).toBe(404);
+    expect(await lookupStatus("password-manager.vault")).toBe(404);
     await row.getByRole("button", { name: "Select for Device", exact: true }).click();
-    await expect.poll(() => lookupStatus("password-manager"), { timeout: 60_000 }).toBe(200);
+    await expect.poll(() => lookupStatus("password-manager.vault"), { timeout: 60_000 }).toBe(200);
     await expect(async () => {
       await receiver.goto(passwordManagerOrigin);
       await unlockExistingVault(receiver, passwordManagerOrigin, vault.vaultName, vault.master);
@@ -159,7 +159,7 @@ test("Deselection and learned revocation stop vault exchange without erasing the
     await joinedNode.start("ready");
     // Both selections were live. The loss of both lookups shows B learned the Device restriction.
     await expect.poll(() => lookupStatus(identityKey)).toBe(404);
-    expect(await lookupStatus("password-manager")).toBe(404);
+    expect(await lookupStatus("password-manager.vault")).toBe(404);
 
     const afterRevocation = `revoked-A-${randomUUID()}`;
     const sourceEdit = await publishFromA(deselectedEdit, afterRevocation);
@@ -169,7 +169,7 @@ test("Deselection and learned revocation stop vault exchange without erasing the
     await expect(
       receiver.getByRole("status", { name: "Cloud sync: Needs attention", exact: true }).first()
     ).toBeVisible({ timeout: 30_000 });
-    expect(await lookupStatus("password-manager")).toBe(404);
+    expect(await lookupStatus("password-manager.vault")).toBe(404);
     const after = await readRemote(storage, resourceId);
     expect(changedSecretCiphertext(sourceEdit, after)).toBe(false);
     const noteOnA = after.secrets.find((row) => text(row, "id") === stagedNote.id);

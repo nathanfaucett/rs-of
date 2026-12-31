@@ -8,8 +8,11 @@ import { build } from "vite";
 /** The Manifest V3 background service worker of module type, built into the extension output. */
 const WORKER_ENTRY = "src/extension/background.ts";
 const WORKER_OUTPUT = "background.js";
-/** The SQL WASM bundle the worker loads at runtime, next to the worker file. */
-const SQL_WASM = "ofdb_sql_wasm_bg.wasm";
+/** The WASM bundles the worker loads at runtime, next to the worker file. */
+const WORKER_WASM = {
+  "@ofsdk/sql": "ofdb_sql_wasm_bg.wasm",
+  "@ofsdk/kv": "ofdb_kv_wasm_bg.wasm",
+};
 
 /**
  * adapter-static plus Manifest V3 fixes, used only when
@@ -21,7 +24,7 @@ const SQL_WASM = "ofdb_sql_wasm_bg.wasm";
  * - files from extension/ (manifest.json, icons) are copied to the output.
  * - the background service worker of module type is bundled into the output.
  *   The worker owns every vault database of the extension origin, so it is one
- *   module with every package inside it, plus the SQL WASM bundle it loads
+ *   module with every package inside it, plus the WASM bundles it loads
  *   from the same directory.
  */
 export default function (options = {}) {
@@ -78,7 +81,7 @@ function extractInlineScripts(file) {
 
 /**
  * Builds the worker entry into one module in the extension output. An SSR build
- * is used, not a library build, because the SQL WASM bundle keeps its own file
+ * is used, not a library build, because each WASM bundle keeps its own file
  * instead of inlining 14 MB of base64 data into the worker.
  */
 async function bundleBackgroundWorker(out, root) {
@@ -107,6 +110,8 @@ async function bundleBackgroundWorker(out, root) {
       },
     },
   });
-  const sqlPackage = import.meta.resolve("@ofsdk/sql/package.json");
-  await copyFile(new URL(`pkg/${SQL_WASM}`, sqlPackage), join(root, out, SQL_WASM));
+  for (const [name, file] of Object.entries(WORKER_WASM)) {
+    const manifest = import.meta.resolve(`${name}/package.json`);
+    await copyFile(new URL(`pkg/${file}`, manifest), join(root, out, file));
+  }
 }

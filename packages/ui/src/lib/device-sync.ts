@@ -1,18 +1,12 @@
-import type { DirectSyncSession, PeerStoreSettings } from "@ofsdk/sdk";
+import type { AppJson, DeviceSync, DeviceSyncStatus } from "@ofsdk/sdk";
 import type { NotificationTone } from "./Notification.svelte";
+import type { SyncChannelStatus } from "./SyncStatus.svelte";
 
-/** The Room this browser profile's data synchronizes in. */
-export type DeviceSyncMode = Readonly<{ kind: "direct"; roomId: string }>;
-
-export type DeviceSyncStatus = "idle" | "connecting" | "syncing" | "synced" | "error" | "signaling";
-
-/** One approved device in the list, with its unverified discovery hints. */
-export type DevicePeer = Readonly<{
-  publicKey: string;
-  presence: "recent" | "absent" | "unknown";
-  /** Live direct-session connection state, when a session runs. */
-  attempt?: "opening" | "listening" | "live";
-}>;
+/** The device channel for `SyncStatus`, from the status of the SDK. */
+export function deviceChannelStatus(status: DeviceSyncStatus | undefined): SyncChannelStatus {
+  const state = status?.state ?? "off";
+  return state === "off" || state === "loading" ? "idle" : state;
+}
 
 export function suggestedDeviceName(userAgent: string, maxTouchPoints: number): string {
   if (/iPhone|iPod/i.test(userAgent)) return "iPhone";
@@ -29,31 +23,21 @@ export function suggestedDeviceName(userAgent: string, maxTouchPoints: number): 
   return /Mobile/i.test(userAgent) ? "Phone" : "Browser device";
 }
 
-export interface DeviceSettingsProps<Mode extends DeviceSyncMode> {
+export interface DeviceSettingsProps {
+  /** The app's device sync. It owns the Room, approvals, and connections. */
+  sync: DeviceSync;
   settingsPath: string;
-  mode?: Mode;
+  /** What a Room does with this app's data, in the app's words. */
   serverSyncNotice?: string;
-  directStatus: DeviceSyncStatus;
-  /** Live direct session, when one runs. Supplies Room presence for each device. */
-  directSession?: DirectSyncSession;
-  unifiedOrigin?: string;
-
-  saveSettings(settings: PeerStoreSettings): Promise<void>;
-  allowSync(roomId: string, code: string, createdHere?: true): Promise<void>;
-  /** Durable code, when the application retains it with the binding. */
-  roomCode?: string;
-  /** Starts a new sync chain from the binding shown at confirmation. */
-  startNewChain(expected: Mode | undefined): Promise<string | undefined>;
-  /** Removes the Room binding, when the application can claim a Room again. */
-  resetSyncChain?: (expected: Mode | undefined) => Promise<void>;
+  /** Passed to the app's `bind` hook for a new Room, such as the data shown to the User. */
+  details?: AppJson;
   /** Reports a temporary message through the app's top-level popup system. */
   notify: (message: string, tone: NotificationTone) => void;
 }
 
 /**
- * Suggested signaling server for a configured Unified Node origin, as a base
- * URL. A build with no configured origin suggests no local address; the person
- * enters the URL of their own signaling server.
+ * The signaling server of a configured Unified Node, as a base URL. Without a
+ * configured Node, the result is empty and the app default applies.
  */
 export function unifiedSignalingUrl(origin?: string): string {
   if (!origin) return "";

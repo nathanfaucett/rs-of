@@ -56,7 +56,7 @@ export async function setUpNativeVault(
     .poll(
       async () => {
         resource = await storage
-          .findSqlDatabaseByCreationKey("password-manager")
+          .findSqlDatabaseByCreationKey("password-manager.vault")
           .catch(() => undefined);
         return resource?.id;
       },
@@ -76,7 +76,7 @@ export async function setUpNativeVault(
     .poll(
       async () => {
         const resource = (await storage.listDatabases()).find((entry) =>
-          entry.name?.startsWith("password-manager-user-identity-")
+          entry.name?.startsWith("password-manager.identity.")
         );
         if (resource?.name) unlockIdentity = { id: resource.id, name: resource.name };
         return unlockIdentity?.id;
@@ -217,7 +217,7 @@ export async function setUpNativeVault(
       headers: { Authorization: `Bearer ${token}` },
     });
   await expect
-    .poll(async () => (await localLookup("password-manager")).status(), { timeout: 90_000 })
+    .poll(async () => (await localLookup("password-manager.vault")).status(), { timeout: 90_000 })
     .toBe(200);
   const identityKey = unlockIdentity.name;
   await expect

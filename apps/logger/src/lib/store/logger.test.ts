@@ -175,7 +175,7 @@ it.each([false, true])(
       );
       expect(await store.getAttachment(removed.id)).toBeUndefined();
       expect(await store.pendingAttachmentDeletions()).toBe(1);
-      const database = store.database.storageName ?? "logger";
+      const database = store.database.storageName ?? "logger.records";
       const root = store.fileSystemName;
       store.close();
       await closeAttachmentsFileSystem(root);
@@ -447,11 +447,11 @@ it("isolates SQL rows, attachment bytes, and retirements between two store works
   const suffix = crypto.randomUUID();
   const namesA = {
     databaseName: `logger-iso-a-${suffix}`,
-    fileSystemName: `logger-attachments-iso-a-${suffix}`,
+    fileSystemName: `logger.images.iso-a-${suffix}`,
   };
   const namesB = {
     databaseName: `logger-iso-b-${suffix}`,
-    fileSystemName: `logger-attachments-iso-b-${suffix}`,
+    fileSystemName: `logger.images.iso-b-${suffix}`,
   };
   const storeA = await LoggerStore.open(namesA);
   const storeB = await LoggerStore.open(namesB);

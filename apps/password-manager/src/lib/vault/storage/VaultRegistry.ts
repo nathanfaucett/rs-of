@@ -46,7 +46,7 @@ export class VaultRegistry {
       }
     );
     if (results.length === 0) return results;
-    const owned = accountVault(databaseName);
+    const owned = await accountVault(databaseName);
     const subject = owned ? owned.subject : (await readSharedVaultBinding(databaseName))?.subject;
     return results.map((vault) => ({ ...vault, subject }));
   }

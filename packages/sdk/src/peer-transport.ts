@@ -16,7 +16,25 @@ export interface PeerTransportOptions {
     version?: number;
   }>;
   signal?: AbortSignal;
+  /** `stun:` or `stuns:` URLs. Without them, only devices on one network can connect. */
+  stunServers?: readonly string[];
 }
+
+/** Both devices agreed to connect, but no network path between them worked. */
+export class PeerUnreachableError extends Error {
+  override name = "PeerUnreachableError";
+
+  constructor() {
+    super("The devices could not reach each other over their networks");
+  }
+}
+
+export function checkStunServers(servers: readonly string[]): readonly string[] {
+  if (!servers.every((url) => /^stuns?:[^\s@/?#]+$/.test(url)))
+    throw new Error("Invalid STUN server URL");
+  return Object.freeze([...servers]);
+}
+
 const bytes = (value: unknown) => new TextEncoder().encode(JSON.stringify(value));
 const nonce = () => crypto.randomUUID();
 type Scope = PeerTransportOptions["scope"];
@@ -118,6 +136,11 @@ const PROBE_TTL = 2_000;
 const CLOCK_SKEW = 5_000;
 // Share the discovery budget across attempts on one socket. Leave room for setup messages.
 const PROBE_INTERVAL = 80;
+// Send the description with the first network addresses. An unanswered STUN request can
+// delay complete gathering for longer, so later addresses follow in batches.
+const GATHER_WINDOW = 500;
+const CANDIDATE_BATCH = 200;
+const MAX_CANDIDATES = 64;
 const nextProbe = new WeakMap<SignalingRoom, number>();
 function fingerprint(desc: RTCSessionDescription | null) {
   const prints = new Set(
@@ -135,7 +158,7 @@ export function acceptPeerTransport(options: PeerTransportOptions) {
   return connect(options, false);
 }
 async function connect(
-  { room, identity, approvals, peer, scope, signal }: PeerTransportOptions,
+  { room, identity, approvals, peer, scope, signal, stunServers = [] }: PeerTransportOptions,
   opening: boolean
 ): Promise<PeerConnection> {
   const acl = approvals.signal(peer);
@@ -151,6 +174,7 @@ async function connect(
     (version !== undefined && (!Number.isSafeInteger(version) || version < 1))
   )
     throw new Error("Invalid Peer scope");
+  const iceServers = checkStunServers(stunServers).map((urls) => ({ urls }));
   const binding = scopeBinding(scope);
   const exclusive = binding.join("\u0000");
   const taken = busy.get(acl);
@@ -165,6 +189,12 @@ async function connect(
       remote = "",
       state = opening ? "request" : "listen";
     let pc: RTCPeerConnection | undefined, channel: RTCDataChannel | undefined;
+    let unreachable = false,
+      channelOpened = false;
+    const localCandidates: RTCIceCandidateInit[] = [];
+    const remoteCandidates: RTCIceCandidateInit[] = [];
+    let remoteCandidateCount = 0;
+    let candidateTimer: ReturnType<typeof setTimeout> | undefined;
     const local = identity.publicKey;
     const close = () => end.abort();
     let timer: ReturnType<typeof setTimeout> | undefined;
@@ -174,9 +204,14 @@ async function connect(
       clearTimeout(timer);
       timer = setTimeout(close, PROBE_TTL);
     };
+    /** After both descriptions are known, a failure means that the networks did not connect. */
+    const connectFailed = () => {
+      if (pc?.remoteDescription && !channelOpened) unreachable = true;
+      close();
+    };
     const scheduleHandshakeTimeout = () => {
       clearTimeout(timer);
-      timer = setTimeout(close, Math.max(0, deadline - performance.now()));
+      timer = setTimeout(connectFailed, Math.max(0, deadline - performance.now()));
     };
     if (opening) resetProbeTimer();
     // Scope and keys are signed locally; neither scope nor history enters the Room payload.
@@ -242,6 +277,7 @@ async function connect(
         resolve(frameConnection(dc, opening ? "initiator" : "responder", closed, close));
       };
       dc.onopen = () => {
+        channelOpened = true;
         void (async () => {
           const sig = hex(await identity.sign(proof(local)));
           fresh();
@@ -271,12 +307,43 @@ async function connect(
     }
     function rtc() {
       fresh();
-      const conn = new RTCPeerConnection();
+      const conn = new RTCPeerConnection({ iceServers });
       pc = conn;
       conn.onconnectionstatechange = () => {
-        if (["failed", "closed"].includes(conn.connectionState)) close();
+        if (conn.connectionState === "failed") connectFailed();
+        else if (conn.connectionState === "closed") close();
+      };
+      conn.onicecandidate = ({ candidate }) => {
+        if (candidate?.candidate) localCandidates.push(candidate.toJSON());
       };
       return conn;
+    }
+    /** Late addresses can only improve the connection, so a failed send does not end it. */
+    function sendCandidates() {
+      if (closed.aborted || state === "live") return;
+      candidateTimer = setTimeout(() => {
+        const batch = localCandidates.splice(0);
+        if (batch.length > 0)
+          void send(remote, "candidates", JSON.stringify(batch)).catch(() => {});
+        if (pc?.iceGatheringState !== "complete" || localCandidates.length > 0) sendCandidates();
+      }, CANDIDATE_BATCH);
+    }
+    async function describeRemote(conn: RTCPeerConnection, type: "offer" | "answer", sdp: string) {
+      await conn.setRemoteDescription({ type, sdp });
+      for (const candidate of remoteCandidates.splice(0)) addCandidate(conn, candidate);
+    }
+    function addCandidate(conn: RTCPeerConnection, candidate: RTCIceCandidateInit) {
+      conn.addIceCandidate(candidate).catch(() => {});
+    }
+    function receiveCandidates(data: string) {
+      const batch: unknown = JSON.parse(data);
+      if (!Array.isArray(batch)) throw Error();
+      remoteCandidateCount += batch.length;
+      if (remoteCandidateCount > MAX_CANDIDATES) throw Error();
+      for (const candidate of batch as RTCIceCandidateInit[]) {
+        if (pc?.remoteDescription) addCandidate(pc, candidate);
+        else remoteCandidates.push(candidate);
+      }
     }
     async function describe(conn: RTCPeerConnection, type: "offer" | "answer") {
       await conn.setLocalDescription(
@@ -285,13 +352,24 @@ async function connect(
       fresh();
       if (conn.iceGatheringState !== "complete")
         await new Promise<void>((done, fail) => {
+          const window = setTimeout(done, GATHER_WINDOW);
           conn.onicegatheringstatechange = () => {
             if (conn.iceGatheringState === "complete") done();
           };
-          closed.addEventListener("abort", () => fail(Error()), { once: true });
+          closed.addEventListener(
+            "abort",
+            () => {
+              clearTimeout(window);
+              fail(Error());
+            },
+            { once: true }
+          );
         });
       fresh();
+      // The description carries every address found so far.
+      localCandidates.length = 0;
       await send(remote, type, conn.localDescription?.sdp);
+      if (conn.iceGatheringState !== "complete" || localCandidates.length > 0) sendCandidates();
     }
     const off = room.onMessage(({ from, payload }) => {
       void (async () => {
@@ -349,15 +427,16 @@ async function connect(
           return;
         }
         if (cookie !== challenge) return;
-        if (type === "offer" && state === "accepted") {
+        if (type === "candidates") receiveCandidates(data);
+        else if (type === "offer" && state === "accepted") {
           state = "answering";
           const conn = rtc();
           conn.ondatachannel = (e) => admit(e.channel);
-          await conn.setRemoteDescription({ type, sdp: data });
+          await describeRemote(conn, type, data);
           await describe(conn, "answer");
         } else if (type === "answer" && state === "offered" && pc) {
           state = "connecting";
-          await pc.setRemoteDescription({ type, sdp: data });
+          await describeRemote(pc, type, data);
         }
       })().catch(close);
     });
@@ -393,6 +472,7 @@ async function connect(
     function cleanup() {
       clearTimeout(timer);
       clearTimeout(probe);
+      clearTimeout(candidateTimer);
       off();
       unwatch();
       room.closed.removeEventListener("abort", close);
@@ -405,7 +485,7 @@ async function connect(
         if (taken?.delete(exclusive) && taken.size === 0) busy.delete(acl);
         channel?.close();
         pc?.close();
-        reject(new Error("Peer transport closed"));
+        reject(unreachable ? new PeerUnreachableError() : new Error("Peer transport closed"));
       },
       { once: true }
     );

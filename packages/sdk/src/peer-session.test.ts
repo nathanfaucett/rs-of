@@ -11,8 +11,12 @@ const base = {
   roomId: "12".repeat(32),
   identity,
   approvals: new PeerApprovals(identity.publicKey),
-  scope: { protocol: "demo", kind: "sql", store: "12".repeat(32), version: 1 },
-  onTransport: () => {},
+  channels: [
+    {
+      scope: { protocol: "demo", kind: "sql", store: "12".repeat(32), version: 1 },
+      onTransport: () => {},
+    },
+  ],
 };
 
 it("rejects invalid session input before any network use", () => {
@@ -23,9 +27,14 @@ it("rejects invalid session input before any network use", () => {
   expect(() =>
     startDirectSyncSession({
       ...base,
-      scope: { protocol: "", kind: "sql", store: "s", version: 1 },
+      channels: [
+        { scope: { protocol: "", kind: "sql", store: "s", version: 1 }, onTransport: () => {} },
+      ],
     })
   ).toThrow("Invalid direct-sync scope");
+  expect(() =>
+    startDirectSyncSession({ ...base, stunServers: ["turn:relay.example:3478"] })
+  ).toThrow("Invalid STUN server URL");
   expect(() => startDirectSyncSession({ ...base, reconnect: { maxDelayMs: 1 } })).toThrow(
     "Invalid reconnect delays"
   );
