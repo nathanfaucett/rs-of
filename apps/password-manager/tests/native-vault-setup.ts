@@ -4,8 +4,10 @@ import { join } from "node:path";
 import { type APIRequestContext, type Browser, expect, type Page } from "@playwright/test";
 import {
   captureStorageIdentity,
+  changedSecretCiphertext,
   createVaultAndRecords,
   linkLocalVault,
+  readRemote,
   setUpInstallation,
   signInFromPasswordManager,
   storageClient,
@@ -326,36 +328,30 @@ export async function pullNativeSecretEnvelopes(
   }
 }
 
-// Initial restore can be read-only. Wake both attachments while A can issue write tokens.
-export async function waitForReceivingWriteSession({
-  receiver,
-  sockets,
-}: {
-  receiver: Page;
-  sockets: string[];
-}) {
-  const synced = receiver.getByLabel("Cloud sync: Synced", { exact: true });
-  await expect(synced).toBeVisible();
-  const joinedSocket = `${joinedNodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`;
-  const countJoinedSockets = () => sockets.filter((url) => url === joinedSocket).length;
-  const beforeWake = countJoinedSockets();
-  const writes = new Set();
-  const observeWrite = (response: import("@playwright/test").Response) => {
-    if (!response.ok() || response.url() !== `${nodeOrigin}/idp/oauth2/token`) return;
-    const form = new URLSearchParams(response.request().postData() ?? "");
-    if (
-      form.get("resource") === "storage:sync" &&
-      form.get("authorization_details") === '[{"type":"storage","actions":["read","write"]}]'
-    )
-      writes.add(response.request());
-  };
-  receiver.on("response", observeWrite);
-  try {
-    await receiver.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect.poll(() => writes.size).toBeGreaterThanOrEqual(2);
-    await expect.poll(countJoinedSockets).toBeGreaterThanOrEqual(beforeWake + 2);
-    await expect(synced).toBeVisible();
-  } finally {
-    receiver.off("response", observeWrite);
-  }
+export async function editReceiverNote(receiver: Page, noteName: string, note: string) {
+  const close = receiver.getByRole("button", { name: "Close details", exact: true });
+  if (await close.isVisible()) await close.click();
+  await receiver.getByRole("button", { name: `Edit: ${noteName}`, exact: true }).click();
+  await receiver.getByRole("button", { name: "Show Notes", exact: true }).click();
+  await receiver.getByLabel("Notes", { exact: true }).fill(note);
+  await receiver.getByRole("button", { name: "Save changes", exact: true }).click();
+  await expect(receiver).toHaveURL(`${passwordManagerOrigin}/vault`);
+}
+
+/**
+ * Edits the note through B and returns the snapshot that A then holds. A restored vault only
+ * reads, so this first edit gets the write token that later edits need while A is stopped.
+ */
+export async function publishFromReceiver(
+  { storage, resource, noteName }: Awaited<ReturnType<typeof setUpNativeVault>>,
+  receiver: Page
+) {
+  const before = await readRemote(storage, resource.id);
+  await editReceiverNote(receiver, noteName, `published-B-${randomUUID()}`);
+  return waitForRemote(
+    storage,
+    resource.id,
+    (after) => changedSecretCiphertext(before, after),
+    "A did not receive the edit from B"
+  );
 }
