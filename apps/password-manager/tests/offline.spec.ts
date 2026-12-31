@@ -101,13 +101,14 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await expect(page.getByLabel("Notes", { exact: true })).toHaveValue("Unconfirmed draft");
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Lock vault" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/\?return=/);
 
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(page.getByRole("link", { name: "Sync and device settings" })).toBeVisible();
   await expect(page.getByText("Offline note", { exact: true })).toBeHidden();
   await unlockProfile(page, password);
   await page.getByRole("button", { name: "Offline vault", exact: true }).click();
+  await page.getByRole("link", { name: "Vault", exact: true }).click();
   await page.getByRole("button", { name: "Offline note", exact: true }).click();
   await page.getByRole("button", { name: "Show Notes", exact: true }).click();
   await expect(page.getByText("Recovered edit", { exact: true })).toBeVisible();
@@ -123,12 +124,13 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await expect(page.locator("html")).toHaveAttribute("data-test-commit-held", "true");
   page.once("dialog", (dialog) => dialog.accept());
   await page.getByRole("button", { name: "Lock vault" }).click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/\?return=/);
   await page.evaluate(() => window.dispatchEvent(new Event("release-test-commit")));
   await expect(page.getByText("Commit confirmed after lock", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
   await unlockProfile(page, password);
   await page.getByRole("button", { name: "Offline vault", exact: true }).click();
+  await page.getByRole("link", { name: "Vault", exact: true }).click();
   await page.getByRole("button", { name: "Offline note", exact: true }).click();
   await page.getByRole("button", { name: "Show Notes", exact: true }).click();
   await expect(page.getByText("Commit confirmed after lock", { exact: true })).toBeVisible();
@@ -239,13 +241,9 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   await expect(page.getByLabel("Vault data")).toBeEmpty();
 
   await page.getByRole("button", { name: "Lock vault" }).last().click();
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/\?return=/);
   await unlockProfile(page, password);
   await page.getByRole("button", { name: "Transfer vault", exact: true }).click();
-  await page
-    .getByRole("navigation", { name: "Main navigation" })
-    .getByText("Tools", { exact: true })
-    .click();
   await page.getByRole("link", { name: "Export vault", exact: true }).click();
   const exportPassword = page.getByLabel("Vault master password", { exact: true });
   const downloadButton = page.getByRole("button", { name: "Download unencrypted export" });
@@ -508,11 +506,12 @@ test("one offline unlock opens two local vaults until the session locks", async 
   await expect(page.locator("html")).toHaveAttribute("data-test-encrypting", "true");
   await button("Lock vault").last().click();
   await page.evaluate(() => window.dispatchEvent(new Event("release-test-encryption")));
-  await expect(page).toHaveURL("/");
+  await expect(page).toHaveURL(/\/\?return=/);
   await expect(page.getByLabel("Notes", { exact: true })).toHaveCount(0);
   await expect(button("Work vault")).toHaveCount(0);
   await unlockProfile(page, password);
   await button("Work vault").click();
+  await page.getByRole("link", { name: "Vault", exact: true }).click();
   await expect(button("Work note")).toBeVisible();
 
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
@@ -533,6 +532,106 @@ test("one offline unlock opens two local vaults until the session locks", async 
   await expect(button("Work note")).toHaveCount(0);
   await expect(button("Personal vault")).toHaveCount(0);
   await expect(masterPassword).toBeVisible();
+});
+
+test("a page opened while locked returns after unlock", async ({ page, context }) => {
+  test.setTimeout(60_000);
+  const password = "synthetic-return-master";
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  async function unlockVault(vault: string) {
+    await unlockProfile(page, password);
+    await button(vault).click();
+  }
+
+  await page.goto("/");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await context.setOffline(true);
+  await setUpMasterPassword(page, password);
+  await createNamedVault(page, "Return vault");
+  await button("New item").click();
+  await page.getByRole("menuitem", { name: "New secure note" }).click();
+  await name.fill("Return note");
+  await button("Create item").click();
+  await button("Return note").click();
+  await button("Edit").click();
+  await expect(name).toHaveValue("Return note");
+  const editUrl = page.url();
+
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  await unlockVault("Return vault");
+  await expect(page).toHaveURL(editUrl);
+  await expect(name).toHaveValue("Return note");
+
+  // A locked session keeps the page but not the draft, also after a reload of the unlock page.
+  await name.fill("Discarded draft");
+  await button("Lock vault").last().click();
+  await expect(page.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
+  await page.reload();
+  await unlockVault("Return vault");
+  await expect(page).toHaveURL(editUrl);
+  await expect(name).toHaveValue("Return note");
+
+  // The item is not in the vault that the User chooses.
+  await button("Switch vault").click();
+  await createNamedVault(page, "Other vault");
+  await expect(page).toHaveURL("/vault");
+  await context.setOffline(false);
+  await page.goto(editUrl);
+  await unlockVault("Other vault");
+  await expect(page).toHaveURL("/vault");
+  await expect(page.getByRole("alert")).toContainText("Item not found");
+
+  for (const path of ["/trash", "/tools/import", "/tools/export", "/vault/new?kind=card"]) {
+    await page.goto(path);
+    await unlockVault("Return vault");
+    await expect(page).toHaveURL(path);
+  }
+  await button("Lock vault").last().click();
+  await unlockVault("Return vault");
+  await expect(page).toHaveURL("/vault/new?kind=card");
+
+  for (const address of [
+    "https://example.com/vault",
+    "//example.com/vault",
+    "/callback",
+    "/none",
+  ]) {
+    await page.goto(`/?return=${encodeURIComponent(address)}`);
+    await unlockVault("Return vault");
+    await expect(page).toHaveURL("/vault");
+  }
+});
+
+test("an unknown page keeps the app layout and links to the vault and Settings", async ({
+  page,
+}) => {
+  await page.goto("/no-such-page");
+  await expect(page.getByRole("heading", { level: 1, name: "Page not found" })).toBeVisible();
+  await expect(page.getByRole("navigation", { name: "Main navigation" })).toBeVisible();
+  const main = page.getByRole("main");
+  await expect(main.getByRole("link", { name: "Open Settings" })).toHaveAttribute(
+    "href",
+    "/settings"
+  );
+  await main.getByRole("link", { name: "Open vault" }).click();
+  await expect(page.getByRole("heading", { name: "Create master password" })).toBeVisible();
+});
+
+test("a page that fails to render keeps the app layout", async ({ page }) => {
+  await page.addInitScript(() => {
+    Math.log2 = () => {
+      throw new Error("Synthetic render failure");
+    };
+  });
+  await page.goto("/tools/generate");
+  await expect(
+    page.getByRole("heading", { level: 1, name: "This page could not open" })
+  ).toBeVisible();
+  await expect(page.getByText("Synthetic render failure")).toHaveCount(0);
+  await page.getByRole("main").getByRole("link", { name: "Open Settings" }).click();
+  await expect(page).toHaveURL("/settings");
+  await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
 });
 
 test("failed callback allows one retry and a return to local work", async ({ page }) => {

@@ -50,6 +50,11 @@ function button(name: string) {
   return result;
 }
 
+/** The live region is present before a copy, so a screen reader announces the change. */
+function feedback(label: string) {
+  return button(`Copy ${label}`).parentElement?.querySelector("[aria-live]")?.textContent;
+}
+
 it("gives each protected control an exact label, unique descriptions, and independent reveal", () => {
   document.body.append(target);
   field("first", "Password");
@@ -83,19 +88,17 @@ it("reports clipboard denial and success without leaking the value or exception"
     mount(ProtectedValue, { target, props: { label: "History password", value: secret } })
   );
   flushSync();
+  expect(feedback("Password")).toBe("");
+  expect(feedback("History password")).toBe("");
   const write = vi
     .spyOn(navigator.clipboard, "writeText")
     .mockRejectedValueOnce(new Error("PRIVATE-CLIPBOARD-ERROR"))
     .mockResolvedValueOnce();
 
   button("Copy Password").click();
-  await expect
-    .poll(() => target.querySelector('[role="alert"]')?.textContent)
-    .toContain("Copy failed.");
+  await expect.poll(() => feedback("Password")).toContain("Copy failed.");
   button("Copy History password").click();
-  await expect
-    .poll(() => target.querySelector('[role="status"]')?.textContent)
-    .toContain("Copied.");
+  await expect.poll(() => feedback("History password")).toContain("Copied.");
   expect(write.mock.calls).toEqual([[secret], [secret]]);
   expect(target.textContent).not.toContain(secret);
   expect(target.textContent).not.toContain("PRIVATE-CLIPBOARD-ERROR");

@@ -38,7 +38,6 @@ async function unlockTestVault(
 
 vi.mock("@ofsdk/sdk", { spy: true });
 vi.mock("$app/navigation", () => ({ goto: vi.fn().mockResolvedValue(undefined) }));
-vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
 vi.mock("$env/dynamic/public", () => ({
   env: { PUBLIC_SIGNALING_URL: "ws://127.0.0.1:9", PUBLIC_STUN_SERVERS: "none" },
 }));

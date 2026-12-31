@@ -15,6 +15,6 @@ export async function copyValue(value: string): Promise<boolean> {
 
 export function clipboardFeedback(copied: boolean): string {
   return copied
-    ? "Copied. Clipboard is not cleared automatically."
+    ? "Copied. Not cleared automatically."
     : "Copy failed. Clipboard access is unavailable or denied.";
 }

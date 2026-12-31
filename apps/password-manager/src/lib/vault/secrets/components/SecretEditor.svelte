@@ -6,6 +6,7 @@ import { beforeNavigate } from "$app/navigation";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { generatePassword } from "../generate-password";
+import { uriMatchLabels } from "../secret";
 import type { EditableKind } from "../secret-draft";
 import { typedFields } from "../typed-fields";
 import { createLocalSecretWorkflow } from "../workflow.svelte";
@@ -16,9 +17,10 @@ interface Props {
     kind?: EditableKind;
     recordId?: string | null;
     onExit: () => void;
+    onMissing?: () => void;
 }
 
-let { vault, kind = "login", recordId, onExit }: Props = $props();
+let { vault, kind = "login", recordId, onExit, onMissing }: Props = $props();
 
 /** Writes a new password into the draft and mirrors it into the confirmation field. */
 function generateForLogin() {
@@ -51,7 +53,6 @@ onDestroy(() => {
     workflow.dispose();
 });
 
-let error = $state("");
 let initialized = false;
 
 $effect(() => {
@@ -60,7 +61,7 @@ $effect(() => {
     // Seed the editor once so later commit refreshes do not replace an in-progress draft.
     untrack(() => {
         const item = recordId ? workflow.records.find((value) => value.id === recordId) : null;
-        if (recordId && !item) error = "Item not found.";
+        if (recordId && !item) onMissing?.();
         else workflow.edit(item ?? null, kind);
     });
 });
@@ -75,8 +76,8 @@ async function handleSave() {
 
 </script>
 
-{#if error || workflow.loadError}
-    <Alert tone="danger">{error || workflow.loadError}</Alert>
+{#if workflow.loadError}
+    <Alert tone="danger">{workflow.loadError}</Alert>
 {:else if workflow.loading}
     <div class="flex items-center justify-center h-64">
         <p class="text-muted-foreground">Loading item...</p>
@@ -125,12 +126,9 @@ async function handleSave() {
                                     {#snippet children(control)}
                                         <Select {...control} bind:value={uri.match}>
                                             <option value={null}>No rule</option>
-                                            <option value="domain">Domain</option>
-                                            <option value="host">Host</option>
-                                            <option value="startsWith">Starts with</option>
-                                            <option value="exact">Exact</option>
-                                            <option value="regex">Regex</option>
-                                            <option value="never">Never</option>
+                                            {#each Object.entries(uriMatchLabels) as [match, label] (match)}
+                                                <option value={match}>{label}</option>
+                                            {/each}
                                         </Select>
                                     {/snippet}
                                 </FormField>
