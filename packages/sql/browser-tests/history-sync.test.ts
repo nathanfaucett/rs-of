@@ -265,10 +265,8 @@ test("restore refuses retained history from another IndexedDB handle during exch
             async send(bytes: Uint8Array) {
               if (first) {
                 first = false;
-                await otherHandle.withSchemaTransaction(
-                  "CREATE TABLE local_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL)",
-                  (transaction) =>
-                    transaction.executeRaw("INSERT INTO local_items VALUES (1, 'local vault')")
+                await writer.executeRaw(
+                  "CREATE TABLE local_items (id INTEGER PRIMARY KEY, name TEXT NOT NULL); INSERT INTO local_items VALUES (1, 'local vault')"
                 );
               }
               await pull.send(bytes);

@@ -54,8 +54,6 @@ a build: retain its checksum. No database format migration is provided.
 Database.open(name: string): Promise<Database>
 Database.inMemory(): Promise<Database>
 database.client(): Client
-database.isSchemaInitialized(sql: string): Promise<boolean>
-database.withSchemaTransaction<T>(sql: string, action: (transaction: Transaction) => Promise<T>): Promise<T>
 database.close(): void
 
 database.synchronizeHistory(transport: SyncTransport, role?: SyncRole): Promise<SqlHistoryResult>
@@ -87,13 +85,6 @@ and `password-manager-v2`. Names contain only letters, digits, `.`, `_`, `~`, or
 `-`, and start and end with a letter or digit. Whitespace, escapes, separators,
 and path-like names are rejected before WASM loads or IndexedDB opens. Names are
 not rewritten.
-
-`database.isSchemaInitialized(sql)` returns false only when the store has no
-retained catalog history. It rejects retained history that does not match the
-supplied schema. `database.withSchemaTransaction(sql, action)` runs the action
-in one transaction, applying the schema first only for a pristine store. Use it
-for a first local write so schema and data commit together; a failed or stale
-transaction does not overwrite a restore or another local commit.
 
 `database.stageHistory(other, records)` returns a disposable in-memory database
 for checking a candidate against application rules. It does not write either
@@ -336,6 +327,8 @@ try {
 
 `Transaction.migrate()` runs all pending versions and never commits. A `Plan`
 error changes nothing. After any other error, the transaction cannot commit.
+Use it for the first local write to a database that can also receive a restore:
+only a database without retained history can be restored.
 
 Rust validates the complete plan before mutations. Comment-only and
 semicolon-only SQL are empty batches and fail during `Plan`, as do invalid SQL,

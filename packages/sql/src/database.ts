@@ -12,9 +12,7 @@ import {
 } from "./direct-replica.js";
 import { SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
-import { matchesSchema } from "./schema.js";
 import type { SyncRole, SyncTransport } from "./sync.js";
-import type { Transaction } from "./transaction.js";
 import type { WasmSqlDatabase } from "./wasm.js";
 import { loadWasm } from "./wasm.js";
 
@@ -86,64 +84,6 @@ export class Database {
   /** Create a query handle sharing this database's storage. */
   client(): Client {
     return new Client(this.handle.get().client());
-  }
-
-  /** Check whether this database has the complete table and index schema in `sql`. */
-  async matchesSchema(sql: string): Promise<boolean> {
-    const expected = await Database.inMemory();
-    const actualClient = this.client();
-    const expectedClient = expected.client();
-    try {
-      await expectedClient.executeRaw(sql);
-      return await matchesSchema(actualClient, expectedClient);
-    } catch (error) {
-      throw wrapError(error, SqlError);
-    } finally {
-      actualClient.close();
-      expectedClient.close();
-      expected.close();
-    }
-  }
-
-  /** Return false for a pristine store; reject retained stores with a different schema. */
-  async isSchemaInitialized(sql: string): Promise<boolean> {
-    if (await this.initialRestoreIsEligible()) return false;
-    if (!(await this.matchesSchema(sql))) {
-      throw new SqlError(
-        "unsupported",
-        "Database has retained history with an unsupported schema."
-      );
-    }
-    return true;
-  }
-
-  /** Run a transaction with `sql` applied first only when the database is pristine. */
-  async withSchemaTransaction<T>(
-    sql: string,
-    action: (transaction: Transaction) => Promise<T>
-  ): Promise<T> {
-    const initialized = await this.isSchemaInitialized(sql);
-    const client = this.client();
-    let transaction: Transaction | undefined;
-    try {
-      transaction = await client.transaction();
-      if (!initialized) await transaction.executeRaw(sql);
-      const result = await action(transaction);
-      await transaction.commit();
-      return result;
-    } catch (error) {
-      if (transaction) {
-        try {
-          await transaction.rollback();
-        } catch {
-          // Commit may have consumed the transaction before reporting its outcome.
-        }
-      }
-      throw wrapError(error, SqlError);
-    } finally {
-      transaction?.close();
-      client.close();
-    }
   }
 
   /**
