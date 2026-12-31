@@ -171,6 +171,8 @@ struct Peer {
     busy: Option<Database>,
     published: AtomicBool,
     writes: AtomicUsize,
+    /// A replica that is written after each pull session, and the number of writes.
+    typing: Option<(Database, usize)>,
     /// Edits made to the peer, one before each later pull session.
     churn: AtomicUsize,
     pulls: AtomicUsize,
@@ -192,6 +194,7 @@ impl Peer {
             busy: None,
             published: AtomicBool::new(false),
             writes: AtomicUsize::new(0),
+            typing: None,
             churn: AtomicUsize::new(0),
             pulls: AtomicUsize::new(0),
             stalled: false,
@@ -241,6 +244,16 @@ impl HistoryReplicaPeer for Peer {
                 local,
                 &format!("INSERT INTO items VALUES ('busy-{write}', 'x')"),
             ));
+        }
+        if let Some((local, limit)) = &self.typing {
+            let write = self.writes.load(Ordering::Relaxed);
+            if write < *limit && write < self.pulls.load(Ordering::Relaxed) {
+                self.writes.store(write + 1, Ordering::Relaxed);
+                block_on(execute(
+                    local,
+                    &format!("INSERT INTO items VALUES ('typed-{write}', 'x')"),
+                ));
+            }
         }
         true
     }
@@ -841,6 +854,42 @@ async fn a_paged_pull_keeps_its_pages_while_the_source_is_written() {
 }
 
 /// A new login takes over the checkpoint, so old logins leave nothing behind.
+#[tokio::test]
+async fn a_local_write_during_a_pull_is_uploaded() {
+    LocalSet::new()
+        .run_until(async {
+            for established in [false, true] {
+                let (local, mut peer) = replicas(4).await;
+                if established {
+                    reconcile(&local, &peer).await.expect("agree first");
+                }
+                peer.pulls.store(0, Ordering::Relaxed);
+                peer.typing = Some((local.clone(), 1));
+                execute(&peer.remote, "INSERT INTO items VALUES ('remote', 'x')").await;
+
+                reconcile(&local, &peer).await.expect("compare again");
+
+                assert_eq!(peer.writes.load(Ordering::Relaxed), 1);
+                assert_converged(&local, &peer.remote).await;
+            }
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn local_writes_during_every_pull_end_the_round_as_a_conflict() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, mut peer) = replicas(4).await;
+            peer.typing = Some((local.clone(), usize::MAX));
+
+            let error = reconcile(&local, &peer).await.expect_err("never settles");
+
+            assert!(error.contains("DestinationChanged"), "{error}");
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn a_new_login_replaces_the_checkpoint_of_the_old_one() {
     LocalSet::new()
