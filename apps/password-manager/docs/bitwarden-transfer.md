@@ -2,7 +2,7 @@
 
 In the web app and extension, open **Tools → Import items** or **Tools → Export vault**. The current unlocked vault is the destination for import and the source for export.
 
-- **Import:** Select Bitwarden JSON, password-protected JSON, or personal CSV. Choose a file or paste the data (16 MiB maximum). For an encrypted file, enter its export password. An optional existing folder receives only unfiled items. The app validates all input before it writes. Import adds copies with new IDs in one local batch; it does not merge or replace records.
+- **Import:** Select Bitwarden JSON, password-protected JSON, or personal CSV. Choose a file or paste the data (16 MiB maximum). For an encrypted file, enter its export password. An optional existing folder receives only unfiled items. The app validates all input before it writes. Import adds copies with new IDs in one local batch; it does not merge or replace records. The page shows the current step, and the web app also shows how many records it has written. If the import fails, or if you lock the vault or close the page before it finishes, the app adds nothing.
 - **Export:** Select a format and confirm the vault master password. For password-protected JSON, set and confirm a separate export password. All exports omit Trash, attachments, vault settings, and sharing. Restore items from Trash before export if you want to transfer them.
 - **Recover:** Create a new vault and import your password-protected JSON file with its export password.
 
