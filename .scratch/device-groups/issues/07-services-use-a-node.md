@@ -1,6 +1,6 @@
 # 07: Connect services to a Node
 
-Status: needs-triage
+Status: ready-for-agent
 
 Work status: open
 
@@ -45,3 +45,18 @@ Use the private service identity to select a fixed set of stores before dispatch
 Keep the SQL history session on the Node. After a disconnect, use `publication_receipt` for a read-only lookup and `resolve_publication` on the original Node to settle a missing acknowledgement before retrying. Preserve the exact operation identity. Never infer that a timeout means the write did not commit. Use the KV history continuation for interrupted KV rounds. Adapt `offs` ordered frames and file sessions for metadata and revision-bound content, retaining their frame limits and cancellation behavior.
 
 Capture the Logger browser suite's small-file restore and incremental content metrics before changing service dispatch. Run the same cases with both deployments, preserving corpus, browser version, and worker count. Exercise SQL restore with the Password Manager production restart case. Record separate service and Node peak memory for the split deployment. Keep measurements in temporary test artifacts and report any unavailable baseline explicitly.
+
+### Transport decision
+
+Checked against source on 2026-12-31. This settles the open design question.
+
+- **Transport:** the gRPC stack that SQL and KV already use (`db/sql-server`, `db/kv-server`), with mutual TLS. The client certificate is the service identity. The Node maps each configured certificate to one service and its fixed stores. Iroh stays for Nodes only.
+- **SQL and KV queries:** reuse `QueryService` and `KvService`. Each call names a store, and the Node checks it against the service before opening it.
+- **Sync:** browser SQL and File System exchanges are already ordered binary frames on Storage's WebSocket. Add one bidirectional frame stream to the Node that carries those frames. Its first message holds the resource ID, the exchange kind, and the allowed read and write operations.
+- **Storage's part:** authenticate the User, resolve the grant, open the stream, relay frames both ways, and close it when access is withdrawn or expires. It does not decode history or hold staging files.
+- **Node's part:** run the existing `HistorySession` and `OrderedFrames` exchanges at the other end of that stream, and check the operations in the first message before each apply or read. A Node trusts Storage for the User decision and nothing else.
+- **In one process:** `unified-server` implements the same stream interface over channels, with the same store and operation checks.
+
+`services/db/src/remote.rs` accepts plaintext loopback today. Remove that for connections to a Node.
+
+The browser baseline was stopped during its first build because other builds were using the host. No measurement exists yet. Take it from commit `cb12a103` on an idle host before comparing.
