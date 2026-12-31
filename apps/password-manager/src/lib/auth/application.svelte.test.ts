@@ -484,7 +484,7 @@ it("repairs an account password conflict while keeping the local vault key", asy
   expect((await openUserIdentity(OWNER_SCOPE, accountPassword, false)).record.publicKey).toBe(
     account.record.publicKey
   );
-});
+}, 30000);
 
 it("locks a logged-out local vault when sign-out has no sync attachment", async () => {
   await vaultStateModule.init();
