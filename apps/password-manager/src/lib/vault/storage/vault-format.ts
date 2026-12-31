@@ -13,7 +13,7 @@ import { fromBase64, toBase64 } from "./crypto";
 /** The owner's first vault keeps this database name, which is also its Storage creation key. */
 export const PRIMARY_VAULT_DATABASE_NAME = app.name("vault");
 const UNSUPPORTED_MESSAGE =
-  "Unsupported Password Manager vault format. Keep your vault data. To start over, reset Password Manager site data or use a new browser profile.";
+  "Unsupported Password Manager data format. Keep your data. To start over, reset Password Manager site data or use a new browser profile.";
 
 export function vaultDatabaseName(vaultId: string): string {
   return app.name("vault", vaultId);
@@ -45,7 +45,9 @@ export async function retryRead<T>(read: () => Promise<T>): Promise<T> {
 
 /** Execute rejects tables that no migration recorded, such as a retired format. */
 function isUnsupportedHistory({ kind, phase }: MigrationError): boolean {
-  return kind === "validation" || (kind === "rejected" && phase === "Execute");
+  return (
+    (phase === "History" && kind === "validation") || (phase === "Execute" && kind === "rejected")
+  );
 }
 
 /** An unused database stays empty, because only an empty database can receive a restore. */

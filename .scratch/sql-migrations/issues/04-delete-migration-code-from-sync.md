@@ -26,3 +26,8 @@ Sync handles `_ofdb_migrations` like every other table. Only the runner knows wh
 On commit `786c0f14`, the runner change made this code unnecessary. The sync branch adds code that upgrades an older database during a merge. Do not delete that behavior without a replacement: a new application version must still be able to upgrade an old remote copy. Prefer to run the migration files on the private copy with the normal runner. If that is not possible, record the reason here and ask the maintainer.
 
 ## Comments
+
+The review of tickets 01 to 03 found two facts for this ticket:
+
+- The history session rejects a stage that its validator changes (`browser_history_session.rs`, "Validation changed the staged SQL candidate"). A validator that calls `migrate` thus rejects an old copy with a pending version. An upgrade of the private copy must run before the session pins the stage revision.
+- Without the equal-row rule, a raw history exchange can leave two live, equal rows. `migrate` then fails in `History`. No application flow on that branch reaches this state, but the rule must merge before a new sync flow uses the table.

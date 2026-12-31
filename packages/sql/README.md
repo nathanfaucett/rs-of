@@ -109,7 +109,8 @@ are still accepted. Use a fresh database if it has legacy UUIDv5 row history.
 `syncReplica` and `syncDirectReplica` use the SQL history session for restore, first
 upload, guarded publication, and recovery. Callers provide the authorized connection
 and a validator. A validator can read the private stage but must not change its
-history. If a receipt is lost, the next session resolves the original operation
+history. It can call `migrate` to check the migration history of the stage. If a
+version is pending, that call changes the stage, and the session rejects it. If a receipt is lost, the next session resolves the original operation
 before staging again. It does not resend the old candidate.
 
 `restoreHistory(transport, signal, tag)` uses the read-only SQL v9 initiator, stages remote history in memory, then publishes it with a local-only tag in one IndexedDB transaction. The destination must have no retained catalog history. A concurrent write invalidates the publish snapshot. An aborted signal or a required `canApply` callback that does not return `true` stops publication before commit. `initialRestoreIsEligible()` is a preflight only. `initialRestoreTag()` reads the saved tag after reopen. `replaceInitialRestoreTag(expected, tag, canApply)` atomically sets or updates the same tag if the previous bytes match. On IndexedDB revision conflicts it retries a bounded number of times, always comparing the original expected tag. `canApply` is required and must return `true` before each commit. A commit already issued to IndexedDB can finish. The tag does not enter SQL history. The engine reserves `ofdb:local:initial-restore` for this metadata.
@@ -309,7 +310,20 @@ UTF-8 text. Set `*.sql text eol=lf` in `.gitattributes` to keep the text equal o
 all platforms. The runner owns `_ofdb_migrations` (`id UUID PRIMARY KEY`,
 `version INTEGER`, `description TEXT`, `fingerprint BLOB`, `execution_time INTEGER`).
 Do not change its schema or records. Existing application
-tables do not imply applied history. An empty map creates no metadata in an
+tables do not imply applied history. If the database synchronizes, list this table in
+its history records, as with each other table:
+
+```ts
+import type { HistoryRecord } from "@ofsdk/sql";
+
+const migrationHistory: HistoryRecord = {
+  table: "_ofdb_migrations",
+  identity: "id",
+  envelope: ["version", "description", "fingerprint", "execution_time"],
+};
+```
+
+An empty map creates no metadata in an
 unmigrated database and cannot accept unknown applied versions.
 
 To commit the schema together with other writes, call `migrate` on a transaction:

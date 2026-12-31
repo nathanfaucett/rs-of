@@ -169,7 +169,11 @@ export async function validateIdentityStage(stage: Database): Promise<void> {
   if (await stage.initialRestoreIsEligible()) {
     throw new Error("This database is not a Password Manager User identity.");
   }
-  await validateMigratedDatabase(stage, userIdentityMigrations, userIdentityHistoryRecords);
+  await validateMigratedDatabase(stage, userIdentityMigrations, [
+    // A concurrent password change leaves a conflict that must not block a restore.
+    { table: "user_identity", identity: "subject", envelope: ["ciphertext"] },
+    migrationHistoryRecord,
+  ]);
 }
 
 /** The first record commits together with the schema. */

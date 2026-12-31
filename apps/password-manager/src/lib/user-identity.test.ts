@@ -1,4 +1,4 @@
-import { Database } from "@ofsdk/sql";
+import { Database, type SyncTransport } from "@ofsdk/sql";
 import { expect, it } from "vitest";
 import { changedMigrations } from "../test/utils";
 import {
@@ -6,7 +6,9 @@ import {
   openUserIdentity,
   readUserIdentity,
   userIdentityDatabaseName,
+  userIdentityHistoryRecords,
   userIdentityMigrations,
+  validateIdentityStage,
 } from "./user-identity";
 
 const password = "identity test password";
@@ -112,11 +114,65 @@ it("refuses an identity created from different SQL without modifying it", async 
     await client.migrate(changedMigrations(userIdentityMigrations));
     const before = await database.historyRevision();
     await expect(openUserIdentity(subject, password)).rejects.toThrow(
-      "Unsupported Password Manager vault format. Keep your vault data."
+      "Unsupported Password Manager data format. Keep your data."
     );
     expect(await database.historyRevision()).toEqual(before);
   } finally {
     client.close();
     database.close();
+  }
+});
+
+function transportPair(): [SyncTransport, SyncTransport] {
+  const streams = [new TransformStream<Uint8Array>(), new TransformStream<Uint8Array>()] as const;
+  const endpoint = (
+    input: ReadableStream<Uint8Array>,
+    output: WritableStream<Uint8Array>
+  ): SyncTransport => {
+    const reader = input.getReader();
+    const writer = output.getWriter();
+    return {
+      canApply: () => true,
+      async send(bytes) {
+        void writer.write(bytes.slice());
+      },
+      async receive() {
+        const { value } = await reader.read();
+        if (!value) throw new Error("The test transport closed.");
+        return value;
+      },
+    };
+  };
+  return [
+    endpoint(streams[0].readable, streams[1].writable),
+    endpoint(streams[1].readable, streams[0].writable),
+  ];
+}
+
+it("accepts a replica that keeps both sides of a concurrent password change", async () => {
+  const subject = crypto.randomUUID();
+  await openUserIdentity(subject, password);
+  const local = await Database.open(await userIdentityDatabaseName(subject));
+  const remote = await local.stageHistory(local, userIdentityHistoryRecords);
+  try {
+    await changeUserIdentityPassword(subject, password, "local password");
+    const client = remote.client();
+    try {
+      await client.executeRaw("UPDATE user_identity SET ciphertext = 'remote', nonce = 'remote'");
+    } finally {
+      client.close();
+    }
+    const [first, second] = transportPair();
+    await Promise.all([
+      local.synchronizeHistory(first, "initiator"),
+      remote.synchronizeHistory(second, "responder"),
+    ]);
+    await expect(local.stageHistory(local, userIdentityHistoryRecords)).rejects.toThrow(
+      "column conflict"
+    );
+    await expect(validateIdentityStage(remote)).resolves.toBeUndefined();
+  } finally {
+    remote.close();
+    local.close();
   }
 });

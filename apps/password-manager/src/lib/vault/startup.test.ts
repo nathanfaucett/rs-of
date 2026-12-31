@@ -1,9 +1,13 @@
 // @vitest-environment playwright
-import { Database } from "@ofsdk/sql";
+import { Database, MigrationError } from "@ofsdk/sql";
 import { afterEach, expect, it } from "vitest";
 import { changedMigrations, clearStorage } from "../../test/utils";
 import { openVaultDatabase } from "./storage/shared-database";
-import { PRIMARY_VAULT_DATABASE_NAME, vaultMigrations } from "./storage/vault-format";
+import {
+  openMigratedDatabase,
+  PRIMARY_VAULT_DATABASE_NAME,
+  vaultMigrations,
+} from "./storage/vault-format";
 import { createVault, listVaults, unlockVault } from "./vault";
 
 afterEach(async () => {
@@ -68,9 +72,23 @@ it("refuses a vault created from different SQL without modifying it", async () =
     await client.migrate(changedMigrations(vaultMigrations));
     const before = await database.historyRevision();
     await expect(listVaults()).rejects.toThrow(
-      /^Unsupported Password Manager vault format\. Keep your vault data\. To start over, reset Password Manager site data or use a new browser profile\.$/
+      /^Unsupported Password Manager data format\. Keep your data\. To start over, reset Password Manager site data or use a new browser profile\.$/
     );
     expect(await database.historyRevision()).toEqual(before);
+  } finally {
+    client.close();
+    database.close();
+  }
+});
+
+it("does not blame the stored data for an invalid migration file", async () => {
+  const database = await Database.open(PRIMARY_VAULT_DATABASE_NAME);
+  const client = database.client();
+  try {
+    await client.migrate(vaultMigrations);
+    await expect(
+      openMigratedDatabase(PRIMARY_VAULT_DATABASE_NAME, { "invalid.sql": "SELECT 1" })
+    ).rejects.toThrow(MigrationError);
   } finally {
     client.close();
     database.close();
@@ -127,7 +145,7 @@ it("refuses the retired account-key vault format without modifying it", async ()
 
   const before = await snapshot();
   await expect(listVaults()).rejects.toThrow(
-    "Unsupported Password Manager vault format. Keep your vault data."
+    "Unsupported Password Manager data format. Keep your data."
   );
   expect(await snapshot()).toEqual(before);
 });

@@ -51,3 +51,11 @@ Other results:
 - Opening a local database no longer compares its tables with the schema. A local table that changed outside a migration is found only by stage validation. The test for an extra column now checks a stage.
 
 The CRAP check did not run.
+
+Changes after the merge with `main` and the review:
+
+- `openMigratedDatabase` uses `retryRead` from `main`, so a commit in another handle does not stop an open.
+- The User identity stage check permits a conflict between two concurrent password changes. The first version rejected it, which blocked a restore.
+- The extension reports a refused database and continues with the others.
+- The unsupported-format message appears only for stored history that does not match, not for an invalid migration file.
+- Not changed: an approved peer that drops every table makes the next open create an empty schema. Before this work, the open failed. Such a peer can already delete all rows, and a check would be a schema state check, which the spec excludes.
