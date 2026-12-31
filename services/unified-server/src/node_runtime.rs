@@ -121,6 +121,7 @@ impl NodeRuntime {
         })
         .collect::<Vec<_>>();
         let mut config = idp_server::AppConfig {
+            data_dir: self.root.to_string_lossy().into_owned(),
             server: ServerConfig {
                 prefix: Some("/idp".into()),
                 ..Default::default()

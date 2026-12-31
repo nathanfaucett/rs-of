@@ -51,7 +51,7 @@ test:
     cargo test --workspace --all-targets
     cargo test -p of-db --features native,remote,server
     cargo test -p device-service --features ofdb
-    cargo test -p idp-service --features ofdb,local-private-keys
+    cargo test -p idp-service --features ofdb
     cargo test -p storage-server --features sync
 
 clippy:

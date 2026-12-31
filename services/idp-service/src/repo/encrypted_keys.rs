@@ -1,0 +1,168 @@
+use core::fmt;
+use std::{fmt::Display, thread};
+
+use aes_gcm::{
+    Aes256Gcm, KeyInit,
+    aead::{Aead, Payload},
+};
+use bip32::DerivationPath;
+use key::derived_key::DerivedKey;
+use of_model::id::Id;
+use ofdb_kv::{Client, Database, SharedHost, Value};
+use tokio::runtime::Builder;
+
+use super::{PrivateKeyRepo, RepoError, RepoResult};
+
+#[derive(Clone)]
+pub struct EncryptedKeys {
+    client: Client,
+    secret: [u8; 32],
+}
+
+impl fmt::Debug for EncryptedKeys {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("EncryptedKeys").finish_non_exhaustive()
+    }
+}
+
+impl EncryptedKeys {
+    /// # Errors
+    /// Returns an error if the signing database cannot be opened or authenticated.
+    pub fn open(storage: &SharedHost, secret: [u8; 32]) -> RepoResult<Self> {
+        let client = Database::open_shared(storage, "idp-private-keys")
+            .map_err(error)?
+            .client();
+        let repo = Self { client, secret };
+        run(async {
+            for (id, value) in repo.client.scan_all().await.map_err(error)? {
+                repo.decrypt(&id, value)?;
+            }
+            Ok(())
+        })?;
+        Ok(repo)
+    }
+
+    #[must_use]
+    pub fn in_memory(secret: [u8; 32]) -> Self {
+        Self {
+            client: Database::in_memory().client(),
+            secret,
+        }
+    }
+
+    fn decrypt(&self, id: &str, value: Value) -> RepoResult<Vec<u8>> {
+        let Value::Blob(bytes) = value else {
+            return Err(authentication_error());
+        };
+        let (nonce, msg) = bytes
+            .split_first_chunk::<12>()
+            .ok_or_else(authentication_error)?;
+        Aes256Gcm::new((&self.secret).into())
+            .decrypt(
+                nonce.into(),
+                Payload {
+                    msg,
+                    aad: id.as_bytes(),
+                },
+            )
+            .map_err(|_| authentication_error())
+    }
+
+    fn encrypt(secret: &[u8; 32], id: &str, msg: &[u8]) -> RepoResult<Value> {
+        let mut nonce = [0; 12];
+        getrandom::fill(&mut nonce).map_err(error)?;
+        let ciphertext = Aes256Gcm::new(secret.into())
+            .encrypt(
+                (&nonce).into(),
+                Payload {
+                    msg,
+                    aad: id.as_bytes(),
+                },
+            )
+            .map_err(|_| error("IdP key encryption failed"))?;
+        let mut bytes = nonce.to_vec();
+        bytes.extend(ciphertext);
+        Ok(Value::Blob(bytes))
+    }
+
+    /// Rewraps the complete database while the issuer is offline.
+    /// # Errors
+    /// Authentication or transaction failure leaves the original database intact.
+    pub fn rewrap(&mut self, replacement: [u8; 32]) -> RepoResult<()> {
+        run(async {
+            let mut tx = self.client.transaction().await.map_err(error)?;
+            for (id, value) in tx.scan_all().await.map_err(error)? {
+                let plaintext = self.decrypt(&id, value)?;
+                tx.set(&id, Self::encrypt(&replacement, &id, &plaintext)?, None)
+                    .await
+                    .map_err(error)?;
+            }
+            tx.commit().await.map_err(error)
+        })?;
+        self.secret = replacement;
+        Ok(())
+    }
+}
+
+fn authentication_error() -> RepoError {
+    error("IdP signing key authentication failed: wrong deployment secret or damaged key")
+}
+
+impl PrivateKeyRepo for EncryptedKeys {
+    fn load(
+        &self,
+        namespace: &str,
+        derivation_path: &DerivationPath,
+    ) -> RepoResult<Option<DerivedKey>> {
+        let id = key_id(namespace, derivation_path);
+        run(async {
+            let Some(value) = self.client.get(&id).await.map_err(error)? else {
+                return Ok(None);
+            };
+            let secret =
+                String::from_utf8(self.decrypt(&id, value)?).map_err(|_| authentication_error())?;
+            Ok(Some(DerivedKey::from_xprv(
+                secret,
+                derivation_path.clone(),
+            )?))
+        })
+    }
+
+    fn store(&self, namespace: &str, derived_key: &DerivedKey) -> RepoResult<()> {
+        let id = key_id(namespace, derived_key.derivation_path());
+        let value = Self::encrypt(&self.secret, &id, derived_key.to_xprv_string().as_bytes())?;
+        run(async { self.client.set(&id, value, None).await.map_err(error) })
+    }
+
+    fn delete(&self, namespace: &str, derivation_path: &DerivationPath) -> RepoResult<()> {
+        run(async {
+            self.client
+                .delete(&key_id(namespace, derivation_path))
+                .await
+                .map_err(error)
+        })
+    }
+}
+
+fn key_id(namespace: &str, derivation: &DerivationPath) -> String {
+    let namespace = Id::new_v5(&Id::NAMESPACE_URL, namespace.as_bytes());
+    Id::new_v5(&namespace, derivation.to_string().as_bytes()).to_string()
+}
+
+fn run<T: Send>(future: impl Future<Output = RepoResult<T>> + Send) -> RepoResult<T> {
+    thread::scope(|scope| {
+        scope
+            .spawn(|| {
+                Builder::new_current_thread()
+                    .build()
+                    .map_err(error)?
+                    .block_on(future)
+            })
+            .join()
+            .map_err(|_panic| RepoError::InvalidInput("local private key worker panicked".into()))?
+    })
+}
+
+fn error(error: impl Display) -> RepoError {
+    RepoError::InvalidInput(error.to_string())
+}

@@ -123,14 +123,8 @@ impl JoinedReplication {
         let application = {
             let (router, retained) =
                 application::router(&self, database.clone(), Arc::clone(&databases))?;
-            let local_storage = application::storage_routes(
-                &self,
-                retained.clone(),
-                databases,
-                filesystems,
-                readiness,
-                authorizer,
-            );
+            let local_storage =
+                application::storage_routes(&self, databases, filesystems, readiness, authorizer);
             publish_application(router.merge(local_storage));
             retained
         };

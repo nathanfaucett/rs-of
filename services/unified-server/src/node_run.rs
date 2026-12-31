@@ -210,6 +210,7 @@ fn validate_root(root: &Path) -> io::Result<()> {
         let name = entry?.file_name();
         if ![
             ADMISSION,
+            idp_server::SIGNING_SECRET,
             DATABASE,
             "replicas",
             "device.yaml",

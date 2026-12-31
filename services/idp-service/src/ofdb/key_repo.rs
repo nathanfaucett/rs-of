@@ -134,10 +134,21 @@ impl KeyRepo for DbKeyRepo {
         issuer: &str,
         key: &JwkPublic,
         previous: &str,
-        expires: i64,
     ) -> RepoResult<()> {
         super::issuer_key_repo::DbIssuerKeyRepo::new(self.engine.clone())
-            .rotate(issuer, key, previous, expires)
+            .rotate(issuer, key, previous)
+            .await
+    }
+
+    async fn retired_issuer_key(&self, issuer: &str) -> RepoResult<Option<Id>> {
+        super::issuer_key_repo::DbIssuerKeyRepo::new(self.engine.clone())
+            .retired_key(issuer)
+            .await
+    }
+
+    async fn finish_rotation(&self, issuer: &str, retired: Id) -> RepoResult<()> {
+        super::issuer_key_repo::DbIssuerKeyRepo::new(self.engine.clone())
+            .finish_rotation(issuer, retired)
             .await
     }
 

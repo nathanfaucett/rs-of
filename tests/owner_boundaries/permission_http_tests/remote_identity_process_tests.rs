@@ -368,7 +368,6 @@ fn remote_identity_child() {
                     .await
                     .expect("configured remote IdP startup");
                 seed_permissions_on(client.clone(), &mut fixture).await;
-                config.oauth2.local_signer = Some(fixture.local_signer.clone());
                 let runtime = idp_server::build_oauth_runtime(&config, client)
                     .await
                     .expect("remote OAuth runtime with IdP-local private signer");

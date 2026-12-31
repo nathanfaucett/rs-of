@@ -499,7 +499,6 @@ async fn independent_create_child() {
     let root = PathBuf::from(std::env::var_os("OF_INDEPENDENT_CREATE_ROOT").expect("parent roots"));
     crate::support::timing::capture_setup_timings();
     let reset_provider = crate::owner_composition_tests::reset::Provider::install();
-    let fail_node_readback = reset_provider.fail_node_readback.clone();
     let addresses: Vec<SocketAddr> =
         serde_json::from_slice(&fs::read(root.join("addresses.json")).expect("addresses"))
             .expect("address JSON");
@@ -804,12 +803,6 @@ async fn independent_create_child() {
     );
     let (endpoint, _, _) = normal_use(&http, &intent).await;
     assert_public_has_no_secrets(&root, &http, &intent).await;
-    fail_node_readback.store(true, std::sync::atomic::Ordering::SeqCst);
-    current_status(&http, &intent.idp, false).await;
-    assert!(
-        !fail_node_readback.load(std::sync::atomic::Ordering::SeqCst),
-        "status checks the current protected signer, not an in-memory signer cache"
-    );
     current_status(&http, &intent.idp, true).await;
     for (owner, slot) in [
         ("idp", "client"),

@@ -238,9 +238,7 @@ where
         binding: &NodeSignerBinding,
         record_attempt: impl FnOnce(Option<&JwkPublic>) -> io::Result<()>,
     ) -> io::Result<()> {
-        let namespace = self
-            .key_service
-            .node_namespace(binding.member_id, binding.key_id);
+        let namespace = self.key_service.issuer_namespace(binding.key_id);
         let store = self.key_service.private_key_repo();
         if store
             .load(&namespace, &DerivationPath::default())
@@ -270,7 +268,7 @@ where
         binding: &NodeSignerBinding,
         expected: &JwkPublic,
     ) -> io::Result<()> {
-        let private = self.key_service.private_key_repo().load(&self.key_service.node_namespace(binding.member_id, binding.key_id), &DerivationPath::default())
+        let private = self.key_service.private_key_repo().load(&self.key_service.issuer_namespace(binding.key_id), &DerivationPath::default())
             .map_err(io::Error::other)?.ok_or_else(|| invalid("attempted Node private signer is missing; explicit recovery required, no signer was recreated"))?;
         let public = public_jwk(binding, &private).map_err(io::Error::other)?;
         if public != *expected {
@@ -285,13 +283,9 @@ where
     ///
     /// # Errors
     /// Returns an error if the issuer key is unavailable or does not match the local signer.
-    pub async fn verify_issuer_signer(
-        &self,
-        binding: &NodeSignerBinding,
-        now: i64,
-    ) -> io::Result<JwkPublic> {
+    pub async fn verify_issuer_signer(&self, now: i64) -> io::Result<JwkPublic> {
         self.key_service
-            .load_node_signer(binding, self.issuer(), now)
+            .load_issuer_key(self.issuer(), now)
             .await
             .map(JwkPublic::from)
             .map_err(io::Error::other)
@@ -301,11 +295,11 @@ where
     ///
     /// # Errors
     /// Returns an error if custody read fails or retained private material contradicts fresh setup.
-    pub fn check_signer_reset(&self, member: Id, key: Id, never_started: bool) -> io::Result<()> {
+    pub fn check_signer_reset(&self, key: Id, never_started: bool) -> io::Result<()> {
         let store = self.key_service.private_key_repo();
         let exists = store
             .load(
-                &self.key_service.node_namespace(member, key),
+                &self.key_service.issuer_namespace(key),
                 &DerivationPath::default(),
             )
             .map_err(io::Error::other)?
@@ -322,9 +316,9 @@ where
     ///
     /// # Errors
     /// Returns an error if custody read, deletion, or verification fails.
-    pub fn reset_node_signer(&self, member: Id, key: Id) -> io::Result<()> {
+    pub fn reset_node_signer(&self, key: Id) -> io::Result<()> {
         let store = self.key_service.private_key_repo();
-        let namespace = self.key_service.node_namespace(member, key);
+        let namespace = self.key_service.issuer_namespace(key);
         let path = DerivationPath::default();
         if store
             .load(&namespace, &path)

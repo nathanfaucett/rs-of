@@ -8,8 +8,8 @@ pub mod oauth2_authorization_code_repo;
 pub mod oauth2_refresh_token_repo;
 pub mod oauth2_user_consent_repo;
 
-#[cfg(feature = "std")]
-pub mod private_key_keyring_repo;
+#[cfg(feature = "ofdb")]
+mod encrypted_keys;
 pub mod private_key_repo;
 #[cfg(all(test, feature = "std"))]
 pub mod provider_isolation_tests;
@@ -28,8 +28,8 @@ pub use oauth2_authorization_code_repo::OAuth2AuthorizationCodeRepo;
 pub use oauth2_refresh_token_repo::{OAuth2RefreshToken, OAuth2RefreshTokenRepo};
 pub use oauth2_user_consent_repo::OAuth2UserConsentRepo;
 
-#[cfg(feature = "std")]
-pub use private_key_keyring_repo::PrivateKeyKeyringRepo;
+#[cfg(feature = "ofdb")]
+pub use encrypted_keys::EncryptedKeys;
 pub use private_key_repo::PrivateKeyRepo;
 #[cfg(feature = "std")]
 pub use raw_keyring_repo::RawKeyringRepo;

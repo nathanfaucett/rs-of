@@ -51,7 +51,6 @@ device-service = { path = "../device-service", default-features = false, feature
     "std",
 ] }
 idp-service = { path = "../idp-service", default-features = false, features = [
-    "local-private-keys",
     "ofdb",
     "std",
 ] }

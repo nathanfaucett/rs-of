@@ -10,7 +10,7 @@ use std::{collections::HashSet, fmt, io};
 
 use axum::Router;
 
-use idp_service::repo::PrivateKeyKeyringRepo;
+use idp_service::repo::EncryptedKeys;
 use iroh::EndpointId;
 use management_service::LocalPermissions;
 use of_model::id::Id;
@@ -72,22 +72,31 @@ pub async fn build_node_idp(
         spec.device_uri,
         spec.storage_uri,
     );
-    let mut config = config.clone();
+
     let endpoint = spec.endpoint_id.to_string();
     let binding =
         config.retained_node_signer_binding(spec.member_id, spec.key_id, Some(&endpoint))?;
-    // Keep the endpoint and initial key bound even when KeyService loads a rotated key.
-    config.key_namespace = format!(
-        "{}:embedded:{endpoint}:{}",
-        config.key_namespace, spec.key_id
-    );
     let engine = database.client();
     let storage = database.storage();
     let provision = spec.password.is_some();
+    if provision
+        && idp_service::repo::KeyRepo::issuer_keys(
+            &idp_service::ofdb::DbKeyRepo::new(engine.clone()),
+            &config.oauth2.issuer,
+            0,
+        )
+        .await
+        .map_err(io::Error::other)?
+        .is_empty()
+    {
+        idp_server::setup_signing_secret(config)?;
+    }
+    let keys = EncryptedKeys::open(&storage, idp_server::signing_secret(config)?)
+        .map_err(io::Error::other)?;
     if provision {
         ensure_initial_signer(
             engine.clone(),
-            PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?,
+            keys.clone(),
             &config.key_namespace,
             &config.oauth2.issuer,
             &binding,
@@ -95,10 +104,9 @@ pub async fn build_node_idp(
         .await?;
     }
 
-    config.oauth2.local_signer = Some(binding);
     let permissions = LocalPermissions::new(engine.clone());
-    let keys = PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?;
-    let state = build_state_with_keys(&config, engine, None, None, Some(permissions), keys).await?;
+
+    let state = build_state_with_keys(config, engine, None, None, Some(permissions), keys).await?;
     ensure_operator(&state, &spec).await?;
     if !provision
         && let Ok(retained) = state
@@ -327,10 +335,7 @@ mod tests {
     async fn upgrade_retained_storage_introspection_audience() {
         let dir = env::temp_dir().join(format!("idp-embedded-test-{}", Id::now_v7()));
         let mut config = AppConfig {
-            data_dir: dir
-                .join("unused-idp-directory")
-                .to_string_lossy()
-                .into_owned(),
+            data_dir: dir.join("services").to_string_lossy().into_owned(),
             api_public_uri: "https://node.test/idp".into(),
             ..AppConfig::default()
         };
@@ -409,10 +414,7 @@ mod tests {
     async fn check_retained_storage_rejection() {
         let dir = env::temp_dir().join(format!("idp-embedded-test-{}", Id::now_v7()));
         let mut config = AppConfig {
-            data_dir: dir
-                .join("unused-idp-directory")
-                .to_string_lossy()
-                .into_owned(),
+            data_dir: dir.join("services").to_string_lossy().into_owned(),
             api_public_uri: "https://node.test/idp".into(),
             ..AppConfig::default()
         };
@@ -468,7 +470,11 @@ mod tests {
                 .await
                 .expect_err("restart must reject the unchanged retained Client");
         }
-        assert!(!Path::new(&config.data_dir).exists());
+        assert!(
+            Path::new(&config.data_dir)
+                .join(idp_server::SIGNING_SECRET)
+                .is_file()
+        );
         drop(database);
         fs::remove_dir_all(dir).expect("remove test database");
     }

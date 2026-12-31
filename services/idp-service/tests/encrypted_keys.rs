@@ -1,23 +1,24 @@
-#![cfg(feature = "local-private-keys")]
+#![cfg(feature = "ofdb")]
 #![allow(
     clippy::absolute_paths,
     reason = "test code uses fully qualified paths"
 )]
 
 use bip32::DerivationPath;
-use idp_service::repo::{
-    private_key_keyring_repo::PrivateKeyKeyringRepo, private_key_repo::PrivateKeyRepo,
-};
+use idp_service::repo::{EncryptedKeys, private_key_repo::PrivateKeyRepo};
 
 #[test]
-fn local_private_keys_persist_without_an_os_credential_store() {
+fn encrypted_keys_persist_without_revealing_or_losing_key_material() {
     let root = std::env::temp_dir().join(format!("local-private-{}", of_model::id::Id::now_v7()));
     std::fs::create_dir(&root).expect("database directory");
     let database = ofdb_kv::SharedHost::create(root.join("unified.redb")).expect("database");
-    let repo = PrivateKeyKeyringRepo::new_local(&database).expect("database-backed local keys");
+    let repo = EncryptedKeys::open(&database, [1; 32]).expect("database-backed local keys");
     let key = repo.ensure_master_key("local").expect("create local key");
     drop(repo);
     drop(database);
+    let bytes = std::fs::read(root.join("unified.redb")).expect("read database");
+    let secret = key.to_xprv_string();
+    assert!(!bytes.windows(secret.len()).any(|w| w == secret.as_bytes()));
     let restored = root.with_extension("restored");
     std::fs::create_dir(&restored).expect("restore directory");
     std::fs::rename(root.join("unified.redb"), restored.join("unified.redb"))
@@ -25,7 +26,12 @@ fn local_private_keys_persist_without_an_os_credential_store() {
     std::fs::remove_dir(root).expect("remove original path");
     let root = restored;
     let database = ofdb_kv::SharedHost::create(root.join("unified.redb")).expect("reopen database");
-    let reopened = PrivateKeyKeyringRepo::new_local(&database).expect("reopen local keys");
+    EncryptedKeys::open(&database, [2; 32]).unwrap_err();
+    let mut reopened = EncryptedKeys::open(&database, [1; 32]).expect("reopen local keys");
+    reopened.rewrap([2; 32]).expect("change deployment secret");
+    drop(reopened);
+    EncryptedKeys::open(&database, [1; 32]).unwrap_err();
+    let reopened = EncryptedKeys::open(&database, [2; 32]).expect("reopen rewrapped keys");
     assert_eq!(
         reopened
             .load("local", &DerivationPath::default())
@@ -53,7 +59,7 @@ fn local_private_keys_persist_without_an_os_credential_store() {
     drop(database);
     let database =
         ofdb_kv::SharedHost::create(root.join("unified.redb")).expect("reopen after delete");
-    let reopened = PrivateKeyKeyringRepo::new_local(&database).expect("retained key deletion");
+    let reopened = EncryptedKeys::open(&database, [2; 32]).expect("retained key deletion");
     assert!(
         reopened
             .load("local", &DerivationPath::default())
@@ -71,4 +77,32 @@ fn local_private_keys_persist_without_an_os_credential_store() {
     drop(reopened);
     drop(database);
     std::fs::remove_dir_all(root).expect("remove local keys");
+}
+
+#[tokio::test]
+async fn signing_record_authentication_rejects_swaps_and_bit_changes() {
+    use ofdb_kv::{Database, SharedHost, Value};
+
+    let host = SharedHost::in_memory().expect("shared database");
+    let keys = EncryptedKeys::open(&host, [9; 32]).expect("open signing keys");
+    keys.ensure_master_key("first").expect("first");
+    keys.ensure_master_key("second").expect("second");
+    let kv = Database::open_shared(&host, "idp-private-keys")
+        .expect("KV")
+        .client();
+    let rows = kv.scan_all().await.expect("stored envelopes");
+    assert_eq!(rows.len(), 2);
+    let (id, Value::Blob(bytes)) = &rows[0] else {
+        panic!("expected ciphertext")
+    };
+    kv.set(id, rows[1].1.clone(), None)
+        .await
+        .expect("swap ciphertext");
+    EncryptedKeys::open(&host, [9; 32]).unwrap_err();
+    let mut changed = bytes.clone();
+    changed[0] ^= 1;
+    kv.set(id, Value::Blob(changed), None)
+        .await
+        .expect("change nonce");
+    EncryptedKeys::open(&host, [9; 32]).unwrap_err();
 }

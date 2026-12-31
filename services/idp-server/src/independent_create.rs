@@ -128,7 +128,7 @@ async fn run(
                 .intent()
                 .await
                 .ok_or_else(|| io::Error::other("completed IdP has no exact operation"))?;
-            open(&config, &intent, &record, &mut owner).await?;
+            open(&config, &intent, &mut owner).await?;
             owners.send_replace(owner.as_ref().expect("opened owner").database.clone());
             let opened = owner.as_ref().expect("opened IdP");
             if intent.purpose == "create" {
@@ -159,13 +159,7 @@ async fn run(
             }
             let application = management_application(opened, record.login).await?;
             public(&config, &control, &intent, &record, Some(application)).await?;
-            runtime = Some(
-                build(
-                    &runtime_config(&config, &intent, &record)?,
-                    opened.engine.clone(),
-                )
-                .await?,
-            );
+            runtime = Some(build(&runtime_config(&config, &intent), opened)?);
             observe(&control, opened.clone(), &intent, &record)?;
             control
                 .restore(runtime.as_ref().expect("restored runtime").router())
@@ -209,26 +203,20 @@ fn binding(record: &Record) -> io::Result<NodeSignerBinding> {
             .ok_or_else(|| io::Error::other("retained Management endpoint missing"))?,
     })
 }
-fn runtime_config(
-    config: &AppConfig,
-    intent: &IndependentCreateIntent,
-    record: &Record,
-) -> io::Result<AppConfig> {
+fn runtime_config(config: &AppConfig, intent: &IndependentCreateIntent) -> AppConfig {
     let mut config = config.clone();
     config.api_public_uri.clone_from(&intent.idp);
     config.oauth2.issuer.clone_from(&intent.issuer);
-    config.oauth2.local_signer = Some(binding(record)?);
     config.oauth2.trusted_issuer_jwks = None;
     config.service_audience = Some(intent.idp.clone());
     config.management_data_dir = None;
     config.control_plane_uri = Some(intent.device.clone());
     config.management_permissions = None;
-    Ok(config)
+    config
 }
 async fn open(
     config: &AppConfig,
     intent: &IndependentCreateIntent,
-    record: &Record,
     opened: &mut Option<Arc<OwnerProvisioner>>,
 ) -> io::Result<()> {
     if opened.is_none() {
@@ -238,7 +226,7 @@ async fn open(
             return Err(io::Error::other("attempted IdP store is missing"));
         }
         *opened = Some(Arc::new(
-            OwnerProvisioner::open(&runtime_config(config, intent, record)?).await?,
+            OwnerProvisioner::open(&runtime_config(config, intent)).await?,
         ));
     }
     Ok(())
@@ -469,15 +457,16 @@ async fn provision(
     let opened_at = Instant::now();
     if owner.is_none() {
         if record.domain_attempted {
-            open(config, intent, &record, owner).await?;
+            open(config, intent, owner).await?;
         } else {
             if Path::new(&config.data_dir).exists() {
                 return Err(io::Error::other("unattempted IdP store exists"));
             }
             record.domain_attempted = true;
             control.write_record(&record)?;
+            crate::setup_signing_secret(config)?;
             *owner = Some(Arc::new(
-                OwnerProvisioner::open(&runtime_config(config, intent, &record)?).await?,
+                OwnerProvisioner::open(&runtime_config(config, intent)).await?,
             ));
         }
     }
@@ -572,13 +561,7 @@ async fn provision(
         .await;
     let serving_at = Instant::now();
     if runtime.is_none() {
-        *runtime = Some(
-            build(
-                &runtime_config(config, intent, &record)?,
-                owner.engine.clone(),
-            )
-            .await?,
-        );
+        *runtime = Some(build(&runtime_config(config, intent), owner)?);
     }
     control.publish_serving(runtime.as_ref().expect("IdP runtime").router())?;
     log::debug!(
@@ -625,8 +608,15 @@ async fn provision(
         .await
 }
 
-async fn build(config: &AppConfig, engine: ofdb_sql::Client) -> io::Result<IdpRuntime> {
-    let permissions = management_service::LocalPermissions::new(engine.clone());
-    let state = crate::runtime::build_state(config, engine, None, None, Some(permissions)).await?;
+fn build(config: &AppConfig, owner: &OwnerProvisioner) -> io::Result<IdpRuntime> {
+    let permissions = management_service::LocalPermissions::new(owner.engine.clone());
+    let state = crate::runtime::state_with_service(
+        config,
+        owner.engine.clone(),
+        None,
+        None,
+        Some(permissions),
+        Arc::clone(&owner.oauth2),
+    )?;
     Ok(crate::runtime::runtime_from_state(config, state))
 }

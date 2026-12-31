@@ -43,7 +43,11 @@ pub fn prepare_setup(
                 "remote identity consumer cannot also own idp.redb",
             ));
         }
-        if config.oauth2.local_signer.is_some() {
+        if Path::new(&config.data_dir)
+            .join("idp-keys.redb")
+            .try_exists()?
+        {
+            crate::signing_secret(config)?;
             return Ok(None);
         }
     }
@@ -57,7 +61,7 @@ pub fn prepare_setup(
             .as_deref()
             .unwrap_or(&config.ui_public_uri),
         config.server.prefix(),
-        config.oauth2.local_signer.is_some() || config.management_data_dir.is_some(),
+        config.management_data_dir.is_some(),
     )
 }
 

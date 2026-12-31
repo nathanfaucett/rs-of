@@ -171,6 +171,7 @@ CREATE TABLE IF NOT EXISTS issuer_keys (
     id UUID PRIMARY KEY,
     issuer TEXT NOT NULL,
     active_issuer TEXT,
+    retired_key_id UUID,
     key_id UUID NOT NULL,
     public_jwk TEXT NOT NULL,
     expires_at INTEGER

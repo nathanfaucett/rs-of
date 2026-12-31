@@ -27,7 +27,7 @@ Management and Device need `SERVER_IDP_OAUTH_CLIENT_ID`, `SERVER_IDP_OAUTH_CLIEN
 
 See [container deployment](../docs/deployment.md#separate-services) for startup and the Compose variable names. These samples use the domain SQL owners for `identity.redb` and `devices.redb`. Device and Storage share the Replica root.
 
-Supply `oauth2.local_signer` in the deployed IdP configuration using the retained binding from owner setup. The sample in [separate/idp.yaml](separate/idp.yaml) shows the field names. Keep the matching private key store in the IdP data volume. The sample sets `local_private_keys: true` and stores the keys in `/app/data/idp-keys.redb`. Keep the deployed configuration and data private.
+Mount the Installation’s encrypted signing database at `/app/data/idp-keys.redb` and its owner-only deployment secret at `/app/data/idp-signing.secret`. See [signing key operations](../services/idp-service/docs/design.md#identity-and-issuer-keys).
 
 ## Local composition
 

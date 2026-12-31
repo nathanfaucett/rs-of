@@ -41,7 +41,7 @@ For a disposable project, add `--volumes` to `down` after the probe to remove it
 
 ## Separate services
 
-Use the [separate composition](../docker-compose.separate.yml) to serve an already provisioned Installation. Supply the matching identity and Device databases, IdP signer key store and binding, and service state together. The Compose file does not provision an Installation. See [configuration samples](../config/README.md#separate-service-state) and [independent setup process tests](../tests/system/README.md#ignored-independent-process-scenarios). The process tests use their own fixtures.
+Use the [separate composition](../docker-compose.separate.yml) to serve an already provisioned Installation. Supply the matching identity and Device databases, encrypted IdP signing database, its deployment secret, and service state together. The Compose file does not provision an Installation. See [configuration samples](../config/README.md#separate-service-state) and [independent setup process tests](../tests/system/README.md#ignored-independent-process-scenarios). The process tests use their own fixtures.
 
 Inject the retained credentials into the Compose invocation through your private environment. Compose requires these values:
 

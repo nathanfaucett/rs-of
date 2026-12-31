@@ -100,11 +100,20 @@ async fn run_separate_permission_acceptance(scenario: Scenario) {
     )
     .await
     .expect("bind test endpoint");
-    let mut config = idp_server::AppConfig::default();
+    let mut config = idp_server::AppConfig {
+        data_dir: root.join("idp").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
     config.oauth2.issuer = issuer.clone();
-    config.oauth2.local_signer = Some(fixture.local_signer.clone());
     config.service_audience = Some("idp-services".into());
     config.server.prefix = Some("/idp".into());
+    // Each runtime exclusively owns its signing database.
+    let unconfigured_dir = root.join("idp-unconfigured");
+    std::fs::create_dir(&unconfigured_dir).expect("second signing directory");
+    for file in ["idp-keys.redb", idp_server::SIGNING_SECRET] {
+        std::fs::copy(root.join("idp").join(file), unconfigured_dir.join(file))
+            .expect("copy signing data");
+    }
     let idp_engine =
         Arc::new(Database::open(root.join("idp/idp.redb")).expect("open IdP owner engine"));
     let device_engine = Arc::new(
@@ -186,6 +195,7 @@ async fn run_separate_permission_acceptance(scenario: Scenario) {
     if matches!(scenario, Scenario::Lifecycle) {
         run_lifecycle_http_checks(&client, &idp_base, &management_base, &fixture).await;
         let actor = user_token(&client, &idp_base, "administrator", "idp-services").await;
+        config.data_dir = unconfigured_dir.to_string_lossy().into_owned();
         let unconfigured = idp_server::build_runtime(
             &config,
             idp_engine.client(),

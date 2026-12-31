@@ -17,7 +17,7 @@ COPY . .
 FROM build-base AS builder
 RUN cargo build --locked --release \
     -p unified-server --bin unified-server \
-    -p idp-server --bin idp-server \
+    -p idp-server --bin idp-server --bin rewrap-signing-keys \
     -p management-server --bin management-server \
     -p device-server --bin device-server \
     -p signaling-server --bin signaling-server \
@@ -50,11 +50,13 @@ ENTRYPOINT ["/app/run"]
 FROM runtime-base AS unified-server
 LABEL org.opencontainers.image.title="unified-server"
 COPY --from=builder /workspace/of/target/release/unified-server /app/run
+COPY --from=builder /workspace/of/target/release/rewrap-signing-keys /app/rewrap-signing-keys
 CMD ["serve"]
 
 FROM runtime-base AS idp-server
 LABEL org.opencontainers.image.title="idp-server"
 COPY --from=builder /workspace/of/target/release/idp-server /app/run
+COPY --from=builder /workspace/of/target/release/rewrap-signing-keys /app/rewrap-signing-keys
 CMD ["serve"]
 
 FROM runtime-base AS management-server

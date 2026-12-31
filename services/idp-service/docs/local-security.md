@@ -14,13 +14,13 @@ Client registration and Application creation require their exact Installation pe
 
 ## Signers and tokens
 
-Only the issuing authority installs or rotates issuer keys. The private key must match the active public key. Missing private material fails closed. Device approval and endpoint approval are separate. Rotation keeps the previous public key for the longest configured token lifetime.
+Only the issuing authority installs or rotates issuer keys. The private key must match the active public key. Missing private material fails closed. Device approval and endpoint approval are separate. Rotation withdraws the previous key immediately and invalidates its access, ID and refresh tokens.
 
 JWKS contains public issuer keys only. Keep private signers, entity master keys, derived private keys, password verifiers, Client secret verifiers, and raw grant credentials out of public responses and synchronization.
 
 Access, ID, and refresh tokens have different uses. Validate access JWTs against trusted issuer keys. Require the expected algorithm, issuer, audience, purpose, and validity interval. Take the subject, Application, and scopes from signed claims. The API owner still checks current Resource, Device, and Management authorization as applicable.
 
-Issuance and refresh check current User, Client, and grant state. Blocking a User, disabling a Client, or changing its Application does not change an unexpired access JWT. Learning that an issuer key was withdrawn can deny a token before expiry. A verifier with an older JWKS does not know about the withdrawal. ID and refresh tokens are not access tokens.
+Issuance and refresh check current User, Client, and grant state. Blocking a User, disabling a Client, or changing its Application does not change an unexpired access JWT. Learning that an issuer key was withdrawn can deny a token before expiry. Services must check current issuer trust and fail closed when it is unavailable. ID and refresh tokens are not access tokens.
 
 ## Grants and reconnect
 

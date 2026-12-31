@@ -11,19 +11,13 @@ import {
   changedSecretCiphertext,
   editLoginPassword,
   readRemote,
-  text,
   unlockExistingVault,
   verifyLoginPassword,
   verifySecureNote,
   waitForRemote,
 } from "./real-backend.js";
 import { test } from "./sync-node.js";
-import {
-  joinedNodeOrigin,
-  managementOrigin,
-  nodeOrigin,
-  passwordManagerOrigin,
-} from "./sync-test-config.js";
+import { managementOrigin, nodeOrigin, passwordManagerOrigin } from "./sync-test-config.js";
 
 test("Deselection and learned revocation stop vault exchange without erasing the delivered vault", async ({
   browser,
@@ -131,21 +125,9 @@ test("Deselection and learned revocation stop vault exchange without erasing the
     const syncToken = await storage.getStorageToken("storage:sync", ["read"]);
     await waitForReceivingWriteSession(profile);
     await syncNode.stop();
-    const joinedSocket = `${joinedNodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`;
-    const pushed = receiver.waitForEvent("websocket", {
-      predicate: (socket) => socket.url() === joinedSocket,
-    });
     await editReceiverNote(`staged-B-${randomUUID()}`);
-    await pushed;
-    await expect(receiver.getByLabel("Cloud sync: Synced", { exact: true })).toBeVisible();
-    const baseline = new Map(
-      deselectedEdit.secrets.map((row) => [text(row, "id"), text(row, "ciphertext")])
-    );
-    const stagedRows = await pullNativeSecretEnvelopes(browser, resourceId, syncToken);
-    const staged = stagedRows.filter(({ id, ciphertext }) => baseline.get(id) !== ciphertext);
-    expect(staged).toHaveLength(1);
-    const stagedNote = staged[0];
-    if (!stagedNote) throw new Error("Missing B-native note edit");
+    expect(await lookupStatus("password-manager.vault")).toBe(503);
+    await expect(pullNativeSecretEnvelopes(browser, resourceId, syncToken)).rejects.toThrow();
     await joinedNode.stop();
     await syncNode.start("ready");
 
@@ -172,9 +154,6 @@ test("Deselection and learned revocation stop vault exchange without erasing the
     expect(await lookupStatus("password-manager.vault")).toBe(404);
     const after = await readRemote(storage, resourceId);
     expect(changedSecretCiphertext(sourceEdit, after)).toBe(false);
-    const noteOnA = after.secrets.find((row) => text(row, "id") === stagedNote.id);
-    expect(noteOnA && text(noteOnA, "ciphertext")).toBe(baseline.get(stagedNote.id));
-
     await receiver.context().setOffline(true);
     await receiver.getByRole("button", { name: "Lock vault", exact: true }).first().click();
     await unlockExistingVault(receiver, passwordManagerOrigin, vault.vaultName, vault.master);

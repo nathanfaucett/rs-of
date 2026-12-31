@@ -20,6 +20,7 @@ use reqwest::{Client, Url, redirect::Policy};
 const MAX_RESPONSE_SIZE: usize = 64 * 1024;
 const SERVICE_SCOPES: &str = "idp.token.validate";
 const RENEWAL_MARGIN: Duration = Duration::from_secs(15);
+const REJECTION_RENEWAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IdpIntrospectionError {
@@ -66,6 +67,7 @@ struct HttpIdpClient {
 struct CachedToken {
     value: String,
     valid_until: SystemTime,
+    issued_at: Instant,
 }
 
 impl IdpClient {
@@ -252,8 +254,22 @@ impl HttpIdpClient {
             Some(CachedToken {
                 value: value.clone(),
                 valid_until,
+                issued_at: Instant::now(),
             });
         Ok(value)
+    }
+
+    /// Forgets a rejected service token so an issuer key rotation does not outlast it.
+    ///
+    /// Returns `false` for a recent token, so invalid user tokens cannot force constant renewal.
+    fn discard_rejected_token(&self, rejected: &str) -> bool {
+        self.cached_token.lock().is_ok_and(|mut cached| {
+            cached
+                .take_if(|token| {
+                    token.value == rejected && token.issued_at.elapsed() >= REJECTION_RENEWAL
+                })
+                .is_some()
+        })
     }
 
     async fn introspect(
@@ -261,6 +277,19 @@ impl HttpIdpClient {
         token: &str,
         renew: bool,
     ) -> Result<IntrospectionResponse, IdpIntrospectionError> {
+        let caller_token = self.introspection_token(renew).await?;
+        let response = self.send_introspection(token, &caller_token).await;
+        if renew
+            && matches!(response, Err(IdpIntrospectionError::InvalidToken))
+            && self.discard_rejected_token(&caller_token)
+        {
+            let caller_token = self.introspection_token(true).await?;
+            return self.send_introspection(token, &caller_token).await;
+        }
+        response
+    }
+
+    async fn introspection_token(&self, renew: bool) -> Result<String, IdpIntrospectionError> {
         let started = Instant::now();
         let caller_token = self.service_access_token(renew).await.map_err(|e| {
             log::debug!("service_access_token error: {e}");
@@ -270,7 +299,16 @@ impl HttpIdpClient {
             "Storage authentication phase=service-token elapsed_ms={}",
             started.elapsed().as_millis()
         );
-        let configuration = self.configuration(Some(caller_token));
+        Ok(caller_token)
+    }
+
+    async fn send_introspection(
+        &self,
+        token: &str,
+        caller_token: &str,
+    ) -> Result<IntrospectionResponse, IdpIntrospectionError> {
+        let started = Instant::now();
+        let configuration = self.configuration(Some(caller_token.to_owned()));
         let response = introspect(
             &configuration,
             IntrospectParams {
@@ -444,6 +482,106 @@ mod tests {
         ));
         server.abort();
         let _ = server.await;
+    }
+
+    #[tokio::test]
+    async fn issuer_rotation_renews_the_rejected_service_token() {
+        use axum::{
+            Json,
+            http::{HeaderMap, StatusCode},
+            routing::post,
+        };
+        use of_model::contract::{
+            principal_type::PrincipalType, standard_claims::StandardClaims, token_type::TokenType,
+            token_use::TokenUse,
+        };
+        use of_model::idp::contract::introspection_request::IntrospectionRequest;
+        use of_model::idp::contract::introspection_response::IntrospectionResponse;
+        use std::{
+            sync::{
+                Arc,
+                atomic::{AtomicUsize, Ordering},
+            },
+            time::Instant,
+        };
+
+        let issued = Arc::new(AtomicUsize::new(0));
+        let minted = Arc::clone(&issued);
+        let app = axum::Router::new()
+            .route(
+                "/idp/oauth2/token",
+                post(move || async move {
+                    let number = minted.fetch_add(1, Ordering::SeqCst);
+                    Json(serde_json::json!({
+                        "access_token": format!("service-{number}"), "token_type": "Bearer",
+                        "expires_in": 3600, "scope": "idp.token.validate", "iss": ISSUER
+                    }))
+                }),
+            )
+            .route(
+                "/idp/oauth2/introspect",
+                post(
+                    |headers: HeaderMap, Json(request): Json<IntrospectionRequest>| async move {
+                        if headers["authorization"] != "Bearer service-1"
+                            || request.token != "user-token"
+                        {
+                            return Err(StatusCode::UNAUTHORIZED);
+                        }
+                        Ok(Json(IntrospectionResponse {
+                            claims: StandardClaims {
+                                r#type: TokenType::Bearer,
+                                r#use: TokenUse::Access,
+                                exp: 2,
+                                iat: 1,
+                                nbf: 1,
+                                iss: ISSUER.into(),
+                                aud: "storage".into(),
+                                client_id: "client".into(),
+                                sub: "user".into(),
+                                principal_type: PrincipalType::User,
+                                resource: None,
+                                authorization_details: None,
+                                scope: vec!["storage".into()],
+                            },
+                            application_id: "application".into(),
+                        }))
+                    },
+                ),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind IdP API");
+        let base = format!(
+            "http://{}/idp",
+            listener.local_addr().expect("IdP API address")
+        );
+        let server =
+            tokio::spawn(async move { axum::serve(listener, app).await.expect("serve IdP API") });
+        let client =
+            IdpClient::new(&base, CLIENT_ID, CLIENT_SECRET, ISSUER, AUDIENCE).expect("IdP client");
+        let invalid = Some(crate::idp_client::IdpIntrospectionError::InvalidToken);
+        assert_eq!(client.introspect("user-token").await.err(), invalid);
+        assert_eq!(client.introspect("user-token").await.err(), invalid);
+        assert_eq!(
+            issued.load(Ordering::SeqCst),
+            1,
+            "a rejected recent token is not renewed"
+        );
+        http(&client)
+            .cached_token
+            .lock()
+            .expect("token cache")
+            .as_mut()
+            .expect("cached token")
+            .issued_at = Instant::now()
+            .checked_sub(super::REJECTION_RENEWAL)
+            .expect("earlier instant");
+        client
+            .introspect("user-token")
+            .await
+            .expect("renewed service token");
+        assert_eq!(issued.load(Ordering::SeqCst), 2);
+        server.abort();
     }
 
     #[test]

@@ -11,7 +11,7 @@ use idp_service::{
         DbApplicationRepo, DbClientRepo, DbKeyRepo, DbOAuth2AuthorizationCodeRepo,
         DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo, up,
     },
-    repo::{KeyRepo, KeyService, PrivateKeyKeyringRepo, PrivateKeyRepo},
+    repo::{EncryptedKeys, KeyRepo, KeyService, PrivateKeyRepo},
 };
 use of_model::id::Id;
 use of_model::idp::contract::client_credentials_grant_request::ClientCredentialsGrantRequest;
@@ -82,8 +82,8 @@ type NativeOAuth2Service<P> = OAuth2Service<
     P,
 >;
 
-pub struct OwnerProvisioner<P: PrivateKeyRepo + Send + Sync = PrivateKeyKeyringRepo> {
-    pub(crate) oauth2: NativeOAuth2Service<P>,
+pub struct OwnerProvisioner<P: PrivateKeyRepo + Send + Sync = EncryptedKeys> {
+    pub(crate) oauth2: Arc<NativeOAuth2Service<P>>,
     pub(crate) engine: ofdb_sql::Client,
     pub(crate) database: Option<Arc<Database>>,
     pub(crate) key_namespace: String,
@@ -150,7 +150,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             config.oauth2.clone(),
         );
         Self {
-            oauth2,
+            oauth2: Arc::new(oauth2),
             engine,
             database,
             key_namespace: config.key_namespace.clone(),

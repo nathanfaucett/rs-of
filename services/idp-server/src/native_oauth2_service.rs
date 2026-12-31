@@ -4,7 +4,7 @@ use idp_service::{
         DbApplicationRepo, DbClientRepo, DbKeyRepo, DbOAuth2AuthorizationCodeRepo,
         DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo,
     },
-    repo::PrivateKeyKeyringRepo,
+    repo::EncryptedKeys,
 };
 use management_service::service::MANAGEMENT_APPLICATION_URI;
 use of_model::contract::principal_type::PrincipalType;
@@ -29,7 +29,7 @@ pub type NativeOAuth2Service = OAuth2Service<
     DbUserRepo,
     DbOAuth2UserConsentRepo,
     DbKeyRepo,
-    PrivateKeyKeyringRepo,
+    EncryptedKeys,
 >;
 
 impl PermissionTokenIssuer for NativeOAuth2Service {

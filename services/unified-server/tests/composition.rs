@@ -143,56 +143,9 @@ async fn smoke() {
     let mut retained_filesystem = None;
     let mut startup_times = Vec::new();
     for restart in 0..2 {
-        let start = Instant::now();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_unified-server"));
-        command
-            .args(["seeded", "--data-dir"])
-            .arg(root.path())
-            .args([
-                "--port",
-                &port.to_string(),
-                "--origin",
-                "http://localhost:5173",
-            ]);
-        command.arg("--seed").arg(seed.path());
-        let mut server = Server(
-            command
-                .stdout(Stdio::null())
-                .spawn()
-                .expect("start local server"),
-        );
-        let client = loop {
-            assert!(
-                server.0.try_wait().expect("child status").is_none(),
-                "server exited"
-            );
-            assert!(
-                start.elapsed() < Duration::from_secs(3),
-                "startup exceeded three seconds"
-            );
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(Policy::none())
-                .timeout(Duration::from_secs(10))
-                .build()
-                .expect("HTTP client");
-            if client
-                .get(format!("{base}/idp/health"))
-                .timeout(Duration::from_millis(200))
-                .send()
-                .await
-                .is_ok_and(|r| r.status().is_success())
-            {
-                let elapsed = start.elapsed();
-                assert!(
-                    elapsed < Duration::from_secs(3),
-                    "startup exceeded three seconds: {elapsed:?}"
-                );
-                startup_times.push(elapsed);
-                break client;
-            }
-            sleep(Duration::from_millis(20)).await;
-        };
+        let (server, client, elapsed) =
+            start_seeded(root.path(), port, &base, Some(seed.path())).await;
+        startup_times.push(elapsed);
         assert_local_surface(&client, &base, root.path(), &mut retained_jwks).await;
         authenticate(&client, &base, restart == 0).await;
         exercise_retained_resources(
@@ -235,7 +188,7 @@ async fn assert_local_surface(
     entries.sort();
     assert_eq!(
         entries,
-        vec!["replicas", "unified.redb"],
+        vec!["idp-signing.secret", "replicas", "unified.redb"],
         "local restart must retain separate control and Replica stores"
     );
     #[cfg(unix)]
@@ -367,7 +320,7 @@ async fn exercise_retained_resources(
         fs::read_dir(root)
             .expect("layout after resource use")
             .count(),
-        2,
+        3,
         "resource use must not create files outside the configured stores"
     );
 }
@@ -769,7 +722,7 @@ async fn assert_saved_resource(client: &reqwest::Client, url: &str, read: &str) 
         .post(url)
         .bearer_auth(read)
         .json(&json!({"statements":[
-            {"sql":"SELECT secret FROM local_private_keys","params":[]}
+            {"sql":"SELECT value FROM \"idp-private-keys\"","params":[]}
         ]}))
         .send()
         .await
@@ -1200,4 +1153,181 @@ async fn grant(
         .add_role_to_user(scope, user, role.id)
         .await
         .expect("fixture role assignment");
+}
+
+#[tokio::test]
+async fn rotation_rejects_existing_idp_and_device_sessions_immediately() {
+    let fixture = OwnerFixture::start().await;
+    let base = &fixture.base;
+    let client = &fixture.client;
+    let login = fixture.sign_in("admin@local.test", "password").await;
+    let user = fixture.subject(&login).await;
+    grant(
+        &fixture.management,
+        INSTALLATION_POLICY_ID,
+        user,
+        "rotate signing key",
+        &[IdentityAction::KeysRotate.permission()],
+    )
+    .await;
+    let idp = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &login,
+        &format!("{base}/idp"),
+        None,
+    )
+    .await;
+    let device = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &login,
+        &format!("{base}/device"),
+        None,
+    )
+    .await;
+    let devices = || {
+        client
+            .get(format!("{base}/device/devices"))
+            .bearer_auth(&device)
+    };
+    assert_status(devices(), StatusCode::OK).await;
+    let jwks = || client.get(format!("{base}/idp/.well-known/jwks.json"));
+    let old = response_json(jwks()).await;
+    let new = response_json(
+        client
+            .post(format!("{base}/idp/issuer-keys/rotate"))
+            .bearer_auth(idp),
+    )
+    .await;
+    assert_ne!(old["keys"][0]["kid"], new["kid"]);
+    assert_eq!(response_json(jwks()).await["keys"], json!([new]));
+    assert_status(devices(), StatusCode::UNAUTHORIZED).await;
+    assert_status(
+        client
+            .get(format!("{base}/idp/userinfo"))
+            .bearer_auth(login),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let next = fixture.sign_in("admin@local.test", "password").await;
+    assert_eq!(fixture.subject(&next).await, user);
+}
+
+async fn start_seeded(
+    root: &Path,
+    port: u16,
+    base: &str,
+    seed: Option<&Path>,
+) -> (Server, Client, Duration) {
+    let start = Instant::now();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_unified-server"));
+    command.args(["seeded", "--data-dir"]).arg(root).args([
+        "--port",
+        &port.to_string(),
+        "--origin",
+        "http://localhost:5173",
+    ]);
+    if let Some(seed) = seed {
+        command.arg("--seed").arg(seed);
+    }
+    let mut server = Server(
+        command
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start local server"),
+    );
+    let client = loop {
+        assert!(
+            server.0.try_wait().expect("child status").is_none(),
+            "server exited"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "startup exceeded three seconds"
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("HTTP client");
+        if client
+            .get(format!("{base}/idp/health"))
+            .timeout(Duration::from_millis(200))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+        {
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed < Duration::from_secs(3),
+                "startup exceeded three seconds: {elapsed:?}"
+            );
+
+            break client;
+        }
+        sleep(Duration::from_millis(20)).await;
+    };
+    (server, client, start.elapsed())
+}
+
+#[tokio::test]
+async fn copied_installation_processes_accept_each_others_tokens() {
+    let first = tempfile::tempdir().expect("first deployment");
+    let second = tempfile::tempdir().expect("second deployment");
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("available port")
+        .local_addr()
+        .expect("address")
+        .port();
+    let base = format!("http://127.0.0.1:{port}");
+    let mut previous: Option<String> = None;
+    let mut keys = None;
+    for (index, root) in [first.path(), second.path(), first.path()]
+        .into_iter()
+        .enumerate()
+    {
+        let (server, client, _) = start_seeded(root, port, &base, None).await;
+        let current = response_json(client.get(format!("{base}/idp/.well-known/jwks.json"))).await;
+        if let Some(expected) = keys.as_ref() {
+            assert_eq!(&current, expected);
+        }
+        keys = Some(current);
+        if let Some(token) = previous {
+            assert_status(
+                client
+                    .get(format!("{base}/idp/userinfo"))
+                    .bearer_auth(token),
+                StatusCode::OK,
+            )
+            .await;
+        }
+        let login = response_json(client.post(format!("{base}/idp/oauth2/token")).form(&[
+            ("grant_type", "password"),
+            ("client_id", "01a22309-c40d-7a69-be00-aafa0eda997c"),
+            ("username", "admin@local.test"),
+            ("password", "password"),
+            ("scope", "openid"),
+        ]))
+        .await;
+        previous = Some(
+            login["access_token"]
+                .as_str()
+                .expect("access token")
+                .to_owned(),
+        );
+        drop(server);
+        if index == 0 {
+            let copied = Command::new("cp")
+                .arg("-a")
+                .arg(first.path().join("."))
+                .arg(second.path())
+                .status()
+                .expect("copy stopped Installation data");
+            assert!(copied.success());
+        }
+    }
 }

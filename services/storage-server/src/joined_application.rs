@@ -63,15 +63,12 @@ pub fn router(
     let lookup = OwnerLookup {
         client: config.client.clone(),
         storage: config.storage.clone(),
-        idp: issuer_verifier(config, "storage:databases", retained.clone()),
+        idp: issuer_verifier(config, "storage:databases"),
         databases: Arc::clone(&databases),
         retained: retained.clone(),
     };
-    let sync = RouterState::new("", local.to_string()).with_idp_client(issuer_verifier(
-        config,
-        "storage:sync",
-        retained.clone(),
-    ));
+    let sync = RouterState::new("", local.to_string())
+        .with_idp_client(issuer_verifier(config, "storage:sync"));
     let router = Router::new()
         .route("/storage/databases/by-creation-key", get(owner_lookup))
         .with_state(lookup)
@@ -90,7 +87,6 @@ struct JoinedSelections {
 
 pub fn storage_routes(
     config: &JoinedReplication,
-    retained: RetainedAuthorization,
     databases: Arc<DatabaseRuntime>,
     file_systems: Arc<
         storage_service::scoped_file_system::ScopedFileSystemRuntime<iroh::EndpointId>,
@@ -102,11 +98,8 @@ pub fn storage_routes(
 
     let local = config.key.public();
     let mut resources = ResourceState::new(
-        RouterState::new("", local.to_string()).with_idp_client(issuer_verifier(
-            config,
-            "storage:filesystems",
-            retained,
-        )),
+        RouterState::new("", local.to_string())
+            .with_idp_client(issuer_verifier(config, "storage:filesystems")),
         Some(databases),
         Some(file_systems),
         readiness,
@@ -181,32 +174,17 @@ async fn joined_selections(
     Ok(Json(response))
 }
 
-fn issuer_verifier(
-    config: &JoinedReplication,
-    audience: &'static str,
-    retained: RetainedAuthorization,
-) -> IdpClient {
+fn issuer_verifier(config: &JoinedReplication, audience: &'static str) -> IdpClient {
     let issuer = config.issuer.clone();
     let client = config.client.clone();
     IdpClient::local(move |token| {
         let client = client.clone();
         let issuer = issuer.clone();
-        let retained = retained.clone();
         async move {
             let url = format!("{issuer}/.well-known/jwks.json");
-            let keys = match retry_interrupted(|| json::<Jwks>(client.get(&url))).await {
-                Ok(keys) => {
-                    retained.update(|state| state.keys = Some(keys.clone()));
-                    keys
-                }
-                Err(error) if authority_unreachable(&error) => retained
-                    .read(|state| state.keys.clone())
-                    .ok_or(IdpIntrospectionError::ServiceUnavailable)?,
-                Err(_) => {
-                    retained.update(|state| state.keys = None);
-                    return Err(IdpIntrospectionError::ServiceUnavailable);
-                }
-            };
+            let keys = retry_interrupted(|| json::<Jwks>(client.get(&url)))
+                .await
+                .map_err(|_| IdpIntrospectionError::ServiceUnavailable)?;
             let now = SystemTime::now()
                 .duration_since(UNIX_EPOCH)
                 .ok()
@@ -361,7 +339,6 @@ struct Lookup {
 struct Snapshot {
     issuer: String,
     device_id: Id,
-    keys: Option<Jwks>,
     selected: BTreeSet<(ResourceOwner, Id)>,
     lookups: Vec<Lookup>,
 }
@@ -425,7 +402,6 @@ impl RetainedAuthorization {
             .unwrap_or_else(|| Snapshot {
                 issuer: config.issuer.clone(),
                 device_id: config.device_id,
-                keys: None,
                 selected: BTreeSet::new(),
                 lookups: Vec::new(),
             });
@@ -515,7 +491,6 @@ mod tests {
         let state = Snapshot {
             issuer: "https://example.test/idp".into(),
             device_id: Id::now_v7(),
-            keys: None,
             selected: BTreeSet::from([(
                 storage_service::ResourceOwner {
                     user_sub: "owner".into(),
