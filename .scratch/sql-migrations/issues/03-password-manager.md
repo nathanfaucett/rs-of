@@ -59,3 +59,9 @@ Changes after the merge with `main` and the review:
 - The extension reports a refused database and continues with the others.
 - The unsupported-format message appears only for stored history that does not match, not for an invalid migration file.
 - Not changed: an approved peer that drops every table makes the next open create an empty schema. Before this work, the open failed. Such a peer can already delete all rows, and a check would be a schema state check, which the spec excludes.
+
+On the branch merged with `main` at `d6d6c08a`:
+
+- 306 unit tests, `test:extension` (30 passed, 1 skipped), `test:devices` (15), `test:sync` (3), and `test:share` (1) pass.
+- `test:offline`: "transfers Bitwarden JSON" is intermittent here and on `main`. "scrolls vault items" failed once and then passed four repeats.
+- `test:extension-sync` stops at `real-backend.ts:346` and `test:native-vault` stops at `native-vault-setup.ts:276`, here and on `main`. This change has no evidence from these two suites.

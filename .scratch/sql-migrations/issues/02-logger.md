@@ -33,3 +33,9 @@ Commands, on Linux x86-64:
 The migration table adds units to each exchange. On a quiet machine, the slowest sync unit test takes 23 s instead of 20 s, so the three sync unit tests now have a 60 s limit.
 
 The CRAP check did not run.
+
+On the branch merged with `main` at `d6d6c08a`:
+
+- 108 unit tests and all 38 `test:offline` tests pass.
+- `test:devices`: 12 of 13 pass. "direct Logger sync delivers image content to an approved device" fails at `devices.spec.ts:552`, also on `main`.
+- `test:sync`: each scenario ran alone and eight of ten pass. The other two give the values in the known-failures ticket. The photo restore scenario failed once in the full suite and passed alone.
