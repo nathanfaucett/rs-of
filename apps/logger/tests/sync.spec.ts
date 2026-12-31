@@ -166,10 +166,10 @@ async function readRemote(client: StorageClient): Promise<RemoteSnapshot | undef
   };
 }
 
-function text(row: SqlRow, column: string): string {
+function text(row: SqlRow, column: string, type: "text" | "uuid" = "text"): string {
   const cell = row[column];
-  if (cell?.type !== "text" || typeof cell.value !== "string") {
-    throw new Error(`Expected remote SQL text column ${column}`);
+  if (cell?.type !== type || typeof cell.value !== "string") {
+    throw new Error(`Expected remote SQL ${type} column ${column}`);
   }
   return cell.value;
 }
@@ -351,9 +351,11 @@ async function signInFromLogger(page: Page, usernameValue: string, passwordValue
 }
 
 function changedEntryValues(before: RemoteSnapshot, after: RemoteSnapshot): boolean {
-  const previous = new Map(before.entries.map((row) => [text(row, "id"), text(row, "values")]));
+  const previous = new Map(
+    before.entries.map((row) => [text(row, "id", "uuid"), text(row, "values")])
+  );
   return after.entries.some((row) => {
-    const prior = previous.get(text(row, "id"));
+    const prior = previous.get(text(row, "id", "uuid"));
     return prior !== undefined && prior !== text(row, "values");
   });
 }

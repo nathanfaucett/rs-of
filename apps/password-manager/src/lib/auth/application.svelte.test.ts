@@ -134,8 +134,8 @@ function createFakeStorage() {
           dbParams(id, name, createdAt)
         );
         await tx.executeRaw(
-          "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
-          dbParams(crypto.randomUUID(), id, grant.wrappedKey)
+          "INSERT INTO protected_vault_keys (vault_id, ciphertext) VALUES (?, ?)",
+          dbParams(id, grant.wrappedKey)
         );
         await tx.commit();
       } finally {

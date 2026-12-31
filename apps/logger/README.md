@@ -66,3 +66,18 @@ Approved devices in the same Room exchange records and image files while Logger 
 - Sign in to a configured Node to synchronize SQL records and image files through Storage. Each account syncs against its canonical `logger.records` SQL Resource and `logger.images` File System Resource in its own Storage namespace. Local changes wake their own Storage exchange. While Logger is visible, one app timer checks for remote record and image changes each minute. Logger also checks when it returns to the foreground or reconnects. An unchanged check does not exchange records or images. Logger reports **Synced** when record and image exchanges have both succeeded for the current sign-in and neither has newer work or an error. The Sync Server panel shows which data needs sync after an error. Direct device sync is independent from signed-in Storage, but one browser profile keeps one data scope: choosing a Room stops Storage exchange for that profile, and the Sync Server panel shows how to reset the Room binding before signing in. If the peer store fails, unbound profiles can still synchronize records through Storage; image sync needs the peer identity. If a record arrives before its image, Logger shows that the image is waiting for sync and checks again after image sync. If the image store is busy or a read fails, the placeholder gives recovery steps. Images with local bytes open offline. Use `pnpm --filter @ofsdk/logger test:sync` to exercise the signed-in workflows in Chromium.
 - Logger does not encrypt application data. OIDC controls access; the Storage operator can read synchronized records and images.
 - Reminder schedules do not restrict logging. Enable browser notifications explicitly in each browser. Delivery is best effort while Logger is open. There are no closed-browser alerts, exact alarms, or push notifications.
+
+## Record keys
+
+The SQL engine generates UUIDv7 primary keys for logs, fields, entries, and
+summaries. Logger reads each new ID with `RETURNING` and uses UUID columns for
+references to those records. An Entry save with an unconfirmed commit checks the
+returned ID; it does not insert another Entry.
+
+Attachments keep app-assigned text keys. Logger uses the key to name and write
+immutable image content before it commits the SQL reference. Deletion intents
+use the same key to match attachments and deduplicate removals across replicas.
+
+The initial migration changed in place. Reset Logger development data created
+with the old schema, including synced Logger record data, before testing this
+build. It does not migrate old databases or accept their history.

@@ -15,6 +15,7 @@ export const loggerMigrations = import.meta.glob<string>("./migrations/*.sql", {
 // No resolveBy: Logger rows are updated partially (e.g. only `archived`), and
 // the engine requires every resolve_by column to be co-written in one change.
 // Disjoint-row merges need no selector; same-row conflicts surface as errors.
+// Generated UUIDs still use the `id` column as their replicated row identity.
 export const loggerHistoryRecords: HistoryRecord[] = [
   {
     table: "logs",
@@ -77,7 +78,7 @@ function cellOf(row: Row, key: string): SqlValue | undefined {
 export function decodeLog(row: Row): Log {
   const scheduleCell = cellOf(row, "schedule");
   return {
-    id: expectText(row, "id", "logs.id"),
+    id: expectText(row, "id", "logs.id", "uuid"),
     name: expectText(row, "name", "logs.name"),
     timeZone: expectText(row, "time_zone", "logs.time_zone"),
     history: {
@@ -95,8 +96,8 @@ export function decodeLog(row: Row): Log {
 
 export function decodeField(row: Row): Field {
   return {
-    id: expectText(row, "id", "fields.id"),
-    logId: expectText(row, "log_id", "fields.log_id"),
+    id: expectText(row, "id", "fields.id", "uuid"),
+    logId: expectText(row, "log_id", "fields.log_id", "uuid"),
     kind: expectText(row, "kind", "fields.kind") as Field["kind"],
     label: expectText(row, "label", "fields.label"),
     helpText: expectText(row, "help_text", "fields.help_text"),
@@ -114,8 +115,8 @@ export function decodeField(row: Row): Field {
 
 export function decodeEntry(row: Row): Entry {
   return {
-    id: expectText(row, "id", "entries.id"),
-    logId: expectText(row, "log_id", "entries.log_id"),
+    id: expectText(row, "id", "entries.id", "uuid"),
+    logId: expectText(row, "log_id", "entries.log_id", "uuid"),
     occurredAt: expectText(row, "occurred_at", "entries.occurred_at"),
     values: parseJson(
       expectText(row, "values", "entries.values"),
@@ -135,8 +136,8 @@ export function decodeSummary(row: Row): {
   updatedAt: string;
 } {
   return {
-    id: expectText(row, "id", "summaries.id"),
-    logId: expectText(row, "log_id", "summaries.log_id"),
+    id: expectText(row, "id", "summaries.id", "uuid"),
+    logId: expectText(row, "log_id", "summaries.log_id", "uuid"),
     occurredAt: expectText(row, "occurred_at", "summaries.occurred_at"),
     text: expectText(row, "text", "summaries.text"),
     createdAt: expectText(row, "created_at", "summaries.created_at"),
@@ -151,12 +152,12 @@ export function decodeAttachment(row: Row): Attachment {
   const caption = cellOf(row, "caption");
   return {
     id: expectText(row, "id", "attachments.id"),
-    logId: expectText(row, "log_id", "attachments.log_id"),
+    logId: expectText(row, "log_id", "attachments.log_id", "uuid"),
     entryId:
       entryId && entryId.type !== "null"
-        ? expectText(row, "entry_id", "attachments.entry_id")
+        ? expectText(row, "entry_id", "attachments.entry_id", "uuid")
         : null,
-    fieldId: expectText(row, "field_id", "attachments.field_id"),
+    fieldId: expectText(row, "field_id", "attachments.field_id", "uuid"),
     path: expectText(row, "path", "attachments.path"),
     mediaType: expectText(row, "media_type", "attachments.media_type"),
     sizeBytes: expectInteger(row, "size_bytes", "attachments.size_bytes"),
@@ -190,14 +191,15 @@ function cellType(cell: SqlValue | undefined): string {
   return cell === undefined ? "missing" : cell.type;
 }
 
-function expectText(row: Row, column: string, what: string): string {
+function expectText(
+  row: Row,
+  column: string,
+  what: string,
+  type: "text" | "uuid" = "text"
+): string {
   const cell = cellOf(row, column);
-  if (
-    cell === undefined ||
-    (cell.type !== "text" && cell.type !== "uuid") ||
-    typeof cell.value !== "string"
-  ) {
-    throw new Error(`Invalid Logger row: ${what} must be text, got ${cellType(cell)}.`);
+  if (cell?.type !== type || typeof cell.value !== "string") {
+    throw new Error(`Invalid Logger row: ${what} must be ${type}, got ${cellType(cell)}.`);
   }
   return cell.value;
 }

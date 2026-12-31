@@ -55,6 +55,37 @@ async function fixture(store: LoggerStore) {
   return { log, entry, id, path };
 }
 
+it("generates UUIDv7 record IDs and keeps field and image references in history", async () => {
+  const store = await LoggerStore.open();
+  try {
+    const { log, entry, id, path } = await fixture(store);
+    const [field, ...others] = await store.getFields(log.id);
+    if (!field) throw new Error("Missing Logger field.");
+    const summary = await store.createSummary(log.id, { occurredAt, text: "Summary" });
+    const fields = await store.saveFields(log.id, [
+      ...others,
+      { ...field, id: "draft-field", label: "New field" },
+    ]);
+    const newField = fields.find((item) => item.label === "New field");
+    for (const recordId of [log.id, entry.id, field.id, summary.id, newField?.id]) {
+      expect(recordId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      );
+    }
+    expect(fields.find((item) => item.id === field.id)?.archived).toBe(true);
+    expect(await store.logStats()).toEqual(
+      new Map([[log.id, { entries: 1, summaries: 1, lastEntryAt: occurredAt }]])
+    );
+    expect(await store.readHistory(log.id)).toMatchObject({
+      entries: [entry],
+      summaries: [summary],
+      attachments: [{ id, path, logId: log.id, entryId: entry.id }],
+    });
+  } finally {
+    store.close();
+  }
+});
+
 it("fills an image caption from the Entry notes when the image has none", async () => {
   const store = await LoggerStore.open();
   try {
@@ -401,7 +432,7 @@ it("keeps an unrelated Entry edit when another replica removes an image", async 
           type: "text",
           value: JSON.stringify({ [text.id]: { kind: "multilineText", text: "offline edit" } }),
         },
-        { type: "text", value: entry.id },
+        { type: "uuid", value: entry.id },
       ]);
     } finally {
       other.close();

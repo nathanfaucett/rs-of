@@ -17,7 +17,9 @@ import { Database } from "@ofsdk/sql";
 const database = await Database.inMemory();
 const client = database.client();
 try {
-  await client.executeRaw("CREATE TABLE entries (id INTEGER PRIMARY KEY, text TEXT)");
+  await client.executeRaw(
+    "CREATE TABLE entries (id INTEGER PRIMARY KEY, text TEXT)",
+  );
   await client.executeRaw("INSERT INTO entries VALUES ($1, $2)", [
     { type: "integer", value: "9223372036854775807" },
     { type: "text", value: "YWJj" },
@@ -98,10 +100,16 @@ second. No default deadline is applied. Only a conflict causes an automatic retr
 the generated WASM declarations directly, including `with_deadline(bigint)` and
 `clone_client()`. There is no hand-maintained binding signature interface.
 
-For a table whose primary key is a single UUID column, omit that column or use
-`DEFAULT` on insert. Use `RETURNING` to get the generated UUIDv7. Explicit UUID
-primary keys are rejected. UUID values in other columns and in composite keys
-are still accepted. Use a fresh database if it has legacy UUIDv5 row history.
+Prefer `id UUID PRIMARY KEY` when the database can assign the ID. In the
+Automerge SQL engine, a single-column `UUID` primary key is also the internal
+row identity, so primary-key lookups do not need a separate unique index. Omit
+that column or use `DEFAULT` on insert, and use `RETURNING id` to get the
+UUIDv7. The engine rejects explicit values for this key, even UUIDv7 values.
+
+Use `TEXT PRIMARY KEY` if the app must supply a text ID, even if that ID is a
+UUID string. The engine uses a separate internal UUIDv7 and a unique index for
+that key. UUID values in ordinary columns and composite keys can still be
+supplied by the app. Use a fresh database if it has legacy UUIDv5 row history.
 
 ## Synchronization
 
@@ -126,7 +134,9 @@ start again by themselves. For several statements, use `withTransaction`:
 ```ts
 await client.withTransaction(async (transaction) => {
   await transaction.executeRaw("DELETE FROM drafts WHERE id = 1");
-  await transaction.executeRaw("INSERT INTO notes (id, text) VALUES (1, 'Ready')");
+  await transaction.executeRaw(
+    "INSERT INTO notes (id, text) VALUES (1, 'Ready')",
+  );
 });
 ```
 

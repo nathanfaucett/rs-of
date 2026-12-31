@@ -5,7 +5,7 @@ CREATE TABLE vaults (
   status TEXT NOT NULL DEFAULT 'ready'
 );
 CREATE TABLE protected_vault_keys (
-  id TEXT PRIMARY KEY,
+  id UUID PRIMARY KEY,
   vault_id TEXT NOT NULL,
   ciphertext TEXT NOT NULL
 );

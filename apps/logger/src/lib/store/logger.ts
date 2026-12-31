@@ -47,8 +47,14 @@ import {
 } from "./schema";
 
 const text = (value: string): SqlValue => ({ type: "text", value });
+const uuid = (value: string): SqlValue => ({ type: "uuid", value });
 const int = (value: number): SqlValue => ({ type: "integer", value: String(value) });
 const nil = (): SqlValue => ({ type: "null" });
+
+function generatedId(cell: SqlValue | undefined): string {
+  if (cell?.type !== "uuid") throw new Error("Logger insert did not return a UUID.");
+  return cell.value;
+}
 
 /**
  * Image membership lives in `attachments` rows, never in the Entry row. Only
@@ -141,7 +147,7 @@ function decodeGroupCount(row: Row): { logId: string; count: number } {
   const logId = row["log_id"];
   const count = row[COUNT_COLUMN];
   return {
-    logId: logId?.type === "text" ? logId.value : "",
+    logId: logId?.type === "uuid" ? logId.value : "",
     count: count?.type === "integer" ? Number(count.value) : 0,
   };
 }
@@ -246,11 +252,11 @@ export class LoggerStore {
     }));
     const issues = validateLog(fullLog, fullFields);
     if (issues.length > 0) throw new Error(`Invalid Log: ${issues.join(" ")}`);
-    await this.client.withTransaction(async (tx) => {
-      await tx.executeRaw(
-        "INSERT INTO logs (id, name, time_zone, grouping, first_weekday, schedule, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+    return this.client.withTransaction(async (tx) => {
+      const [id] = await tx.execute(
+        "INSERT INTO logs (name, time_zone, grouping, first_weekday, schedule, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?) RETURNING id",
+        (row) => generatedId(row["id"]),
         [
-          text(fullLog.id),
           text(fullLog.name),
           text(fullLog.timeZone),
           text(fullLog.history.grouping),
@@ -260,11 +266,13 @@ export class LoggerStore {
           text(fullLog.updatedAt),
         ]
       );
+      if (!id) throw new Error("Logger insert did not return a Log.");
+      const savedFields = [];
       for (const field of fullFields) {
-        await insertField(tx, field);
+        savedFields.push(await insertField(tx, { ...field, logId: id }));
       }
+      return { log: { ...fullLog, id }, fields: savedFields };
     });
-    return { log: fullLog, fields: fullFields };
   }
 
   async listLogs(): Promise<Log[]> {
@@ -291,13 +299,13 @@ export class LoggerStore {
     }
     const logs = await this.client.execute("SELECT id FROM logs", (row) => {
       const id = row["id"];
-      return id?.type === "text" ? id.value : "";
+      return id?.type === "uuid" ? id.value : "";
     });
     for (const logId of logs) {
       const rows = await this.client.execute(
         "SELECT occurred_at FROM entries WHERE log_id = ? ORDER BY occurred_at DESC LIMIT 1",
         decodeOccurredAt,
-        [text(logId)]
+        [uuid(logId)]
       );
       const existing = stats.get(logId) ?? { entries: 0, summaries: 0, lastEntryAt: null };
       stats.set(logId, { ...existing, lastEntryAt: rows[0] ?? null });
@@ -311,20 +319,20 @@ export class LoggerStore {
       const attachments = await tx.execute(
         "SELECT * FROM attachments WHERE log_id = ?",
         decodeAttachment,
-        [text(logId)]
+        [uuid(logId)]
       );
       for (const attachment of attachments) await retainAttachmentDeletion(tx, attachment);
-      await tx.executeRaw("DELETE FROM attachments WHERE log_id = ?", [text(logId)]);
-      await tx.executeRaw("DELETE FROM entries WHERE log_id = ?", [text(logId)]);
-      await tx.executeRaw("DELETE FROM summaries WHERE log_id = ?", [text(logId)]);
-      await tx.executeRaw("DELETE FROM fields WHERE log_id = ?", [text(logId)]);
-      await tx.executeRaw("DELETE FROM logs WHERE id = ?", [text(logId)]);
+      await tx.executeRaw("DELETE FROM attachments WHERE log_id = ?", [uuid(logId)]);
+      await tx.executeRaw("DELETE FROM entries WHERE log_id = ?", [uuid(logId)]);
+      await tx.executeRaw("DELETE FROM summaries WHERE log_id = ?", [uuid(logId)]);
+      await tx.executeRaw("DELETE FROM fields WHERE log_id = ?", [uuid(logId)]);
+      await tx.executeRaw("DELETE FROM logs WHERE id = ?", [uuid(logId)]);
     });
   }
 
   async getLog(logId: string): Promise<Log | undefined> {
     const rows = await this.client.execute("SELECT * FROM logs WHERE id = ?", decodeLog, [
-      text(logId),
+      uuid(logId),
     ]);
     return rows[0];
   }
@@ -333,7 +341,7 @@ export class LoggerStore {
     return this.client.execute(
       "SELECT * FROM fields WHERE log_id = ? ORDER BY ord ASC, created_at ASC, id ASC",
       decodeField,
-      [text(logId)]
+      [uuid(logId)]
     );
   }
 
@@ -366,7 +374,7 @@ export class LoggerStore {
         int(log.history.firstWeekday),
         log.schedule ? text(JSON.stringify(log.schedule)) : nil(),
         text(log.updatedAt),
-        text(logId),
+        uuid(logId),
       ]
     );
     return log;
@@ -407,13 +415,14 @@ export class LoggerStore {
     const keepIds = new Set(fullFields.map((field) => field.id));
     await this.client.withTransaction(async (tx) => {
       for (const field of fullFields) {
-        await upsertField(tx, field);
+        if (existingById.has(field.id)) await updateField(tx, field);
+        else await insertField(tx, field);
       }
       for (const previous of existing) {
         if (!keepIds.has(previous.id) && !previous.archived) {
           await tx.executeRaw("UPDATE fields SET archived = 1, updated_at = ? WHERE id = ?", [
-            int(1),
-            text(previous.id),
+            text(now),
+            uuid(previous.id),
           ]);
         }
       }
@@ -436,13 +445,13 @@ export class LoggerStore {
     return this.client.execute(
       "SELECT * FROM entries WHERE log_id = ? ORDER BY occurred_at DESC, created_at DESC, id DESC",
       decodeEntry,
-      [text(logId)]
+      [uuid(logId)]
     );
   }
 
   async getEntry(entryId: string): Promise<Entry | undefined> {
     const rows = await this.client.execute("SELECT * FROM entries WHERE id = ?", decodeEntry, [
-      text(entryId),
+      uuid(entryId),
     ]);
     const [entry] = rows;
     if (!entry) return undefined;
@@ -477,7 +486,7 @@ export class LoggerStore {
       const entryId = row["entry_id"];
       const fieldId = row["field_id"];
       const id = row["id"];
-      if (entryId?.type !== "text" || fieldId?.type !== "text" || id?.type !== "text") continue;
+      if (entryId?.type !== "uuid" || fieldId?.type !== "uuid" || id?.type !== "text") continue;
       addAttachmentId(byEntry, entryId.value, fieldId.value, id.value);
     }
     return byEntry;
@@ -489,7 +498,7 @@ export class LoggerStore {
        AND id NOT IN (SELECT id FROM attachment_deletion_intents)
        ORDER BY created_at ASC, id ASC`,
       decodeAttachment,
-      [text(entryId)]
+      [uuid(entryId)]
     );
   }
 
@@ -625,7 +634,6 @@ export class LoggerStore {
     if (this.closed || (save.store && save.store !== this))
       throw new Error("The Logger workspace changed.");
     save.store = this;
-    save.id ??= newId();
   }
 
   /**
@@ -693,7 +701,7 @@ export class LoggerStore {
     // Notes are the caption of the Entry's images when the image has none yet.
     const noteCaption = this.captionText(fields, draft.values);
     const entry: Entry = {
-      id: existing?.id ?? draft.save?.id ?? newId(),
+      id: existing?.id ?? "",
       logId,
       occurredAt: draft.occurredAt,
       values: draft.values,
@@ -736,12 +744,12 @@ export class LoggerStore {
             `SELECT * FROM attachments WHERE entry_id = ?
              AND id NOT IN (SELECT id FROM attachment_deletion_intents)`,
             decodeAttachment,
-            [text(entry.id)]
+            [uuid(entry.id)]
           )
         : [];
       if (existing) {
         const [current] = await tx.execute("SELECT * FROM entries WHERE id = ?", decodeEntry, [
-          text(entry.id),
+          uuid(entry.id),
         ]);
         const images = new Map<string, string[]>();
         for (const { id, fieldId } of existingAttachments) {
@@ -763,6 +771,31 @@ export class LoggerStore {
           throw new Error(`Entry references unknown attachment "${id}".`);
         }
       }
+      // Image-only edits do not rewrite the Entry row.
+      if (!existing) {
+        const [result] = await tx.executeRaw(
+          "INSERT INTO entries (log_id, occurred_at, values, created_at, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
+          [
+            uuid(entry.logId),
+            text(entry.occurredAt),
+            text(JSON.stringify(nextScalars)),
+            text(entry.createdAt),
+            text(entry.updatedAt),
+          ]
+        );
+        // A conflict retries the insert. Recovery must use the ID from the last attempt.
+        entry.id = generatedId(result?.rows[0]?.[0]);
+      } else if (entryChanged) {
+        await tx.executeRaw(
+          "UPDATE entries SET occurred_at = ?, values = ?, updated_at = ? WHERE id = ?",
+          [
+            text(entry.occurredAt),
+            text(JSON.stringify(nextScalars)),
+            text(entry.updatedAt),
+            uuid(entry.id),
+          ]
+        );
+      }
       for (const { attachment } of draft.newAttachments) {
         if (await this.attachmentIdIsUsed(tx, attachment.id))
           throw new Error("Attachment identity cannot be reused.");
@@ -771,32 +804,6 @@ export class LoggerStore {
           entryId: entry.id,
           caption: attachment.caption?.trim() || noteCaption || null,
         });
-      }
-      // Removing an image writes no Entry row: its reference is the Attachment
-      // row. A Concurrent edit to a different field therefore survives, and the
-      // removed image cannot come back through a stale whole-Entry write.
-      if (!existing) {
-        await tx.executeRaw(
-          "INSERT INTO entries (id, log_id, occurred_at, values, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
-          [
-            text(entry.id),
-            text(entry.logId),
-            text(entry.occurredAt),
-            text(JSON.stringify(nextScalars)),
-            text(entry.createdAt),
-            text(entry.updatedAt),
-          ]
-        );
-      } else if (entryChanged) {
-        await tx.executeRaw(
-          "UPDATE entries SET occurred_at = ?, values = ?, updated_at = ? WHERE id = ?",
-          [
-            text(entry.occurredAt),
-            text(JSON.stringify(nextScalars)),
-            text(entry.updatedAt),
-            text(entry.id),
-          ]
-        );
       }
       // Records saved before notes became captions still read their image caption.
       if (noteCaption) {
@@ -817,8 +824,10 @@ export class LoggerStore {
     };
     try {
       await this.client.withTransaction(publish);
+      if (draft.save) draft.save.id = entry.id;
     } catch (error) {
       if (!(error instanceof CommitError) || !draft.save) throw error;
+      draft.save.id = entry.id;
       const expectedContent = draftContent(entry.occurredAt, entry.values);
       const expectedUpdatedAt = entryChanged ? entry.updatedAt : existing?.updatedAt;
       draft.save.recover = async (retry) => {
@@ -870,11 +879,11 @@ export class LoggerStore {
       const attachments = await tx.execute(
         "SELECT * FROM attachments WHERE entry_id = ?",
         decodeAttachment,
-        [text(entryId)]
+        [uuid(entryId)]
       );
       for (const attachment of attachments) await retainAttachmentDeletion(tx, attachment);
-      await tx.executeRaw("DELETE FROM attachments WHERE entry_id = ?", [text(entryId)]);
-      await tx.executeRaw("DELETE FROM entries WHERE id = ?", [text(entryId)]);
+      await tx.executeRaw("DELETE FROM attachments WHERE entry_id = ?", [uuid(entryId)]);
+      await tx.executeRaw("DELETE FROM entries WHERE id = ?", [uuid(entryId)]);
     });
   }
 
@@ -884,7 +893,7 @@ export class LoggerStore {
     return this.client.execute(
       "SELECT * FROM summaries WHERE log_id = ? ORDER BY occurred_at DESC, created_at DESC, id DESC",
       decodeSummary,
-      [text(logId)]
+      [uuid(logId)]
     );
   }
 
@@ -901,7 +910,7 @@ export class LoggerStore {
     patch: { occurredAt?: string; text?: string }
   ): Promise<Summary> {
     const rows = await this.client.execute("SELECT * FROM summaries WHERE id = ?", decodeSummary, [
-      text(summaryId),
+      uuid(summaryId),
     ]);
     const existing = rows[0];
     if (!existing) throw new Error(`Unknown Summary "${summaryId}".`);
@@ -922,7 +931,7 @@ export class LoggerStore {
     if (!draft.text.trim()) throw new Error("Summary text is required.");
     const now = new Date().toISOString();
     const summary: Summary = {
-      id: existing?.id ?? newId(),
+      id: existing?.id ?? "",
       logId,
       occurredAt: draft.occurredAt,
       text: draft.text,
@@ -932,26 +941,28 @@ export class LoggerStore {
     if (existing) {
       await this.client.executeRaw(
         "UPDATE summaries SET occurred_at = ?, text = ?, updated_at = ? WHERE id = ?",
-        [text(summary.occurredAt), text(summary.text), text(summary.updatedAt), text(summary.id)]
+        [text(summary.occurredAt), text(summary.text), text(summary.updatedAt), uuid(summary.id)]
       );
     } else {
-      await this.client.executeRaw(
-        "INSERT INTO summaries (id, log_id, occurred_at, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+      const [id] = await this.client.execute(
+        "INSERT INTO summaries (log_id, occurred_at, text, created_at, updated_at) VALUES (?, ?, ?, ?, ?) RETURNING id",
+        (row) => generatedId(row["id"]),
         [
-          text(summary.id),
-          text(summary.logId),
+          uuid(summary.logId),
           text(summary.occurredAt),
           text(summary.text),
           text(summary.createdAt),
           text(summary.updatedAt),
         ]
       );
+      if (!id) throw new Error("Logger insert did not return a Summary.");
+      summary.id = id;
     }
     return summary;
   }
 
   async deleteSummary(summaryId: string): Promise<void> {
-    await this.client.executeRaw("DELETE FROM summaries WHERE id = ?", [text(summaryId)]);
+    await this.client.executeRaw("DELETE FROM summaries WHERE id = ?", [uuid(summaryId)]);
   }
 
   // --- Read models ---------------------------------------------------------------
@@ -968,7 +979,7 @@ export class LoggerStore {
          AND id NOT IN (SELECT id FROM attachment_deletion_intents)
          ORDER BY created_at ASC, id ASC`,
         decodeAttachment,
-        [text(logId)]
+        [uuid(logId)]
       ),
     ]);
     const byEntry = new Map<string, Map<string, string[]>>();
@@ -988,51 +999,32 @@ export class LoggerStore {
   }
 }
 
-async function insertField(
-  tx: { executeRaw(sql: string, params?: SqlValue[]): Promise<unknown> },
-  field: Field
-): Promise<void> {
-  await tx.executeRaw(
-    "INSERT INTO fields (id, log_id, kind, label, help_text, required, ord, archived, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-    [
-      text(field.id),
-      text(field.logId),
-      text(field.kind),
-      text(field.label),
-      text(field.helpText),
-      int(field.required ? 1 : 0),
-      int(field.order),
-      int(field.archived ? 1 : 0),
-      text(JSON.stringify(field.config)),
-      text(field.createdAt),
-      text(field.updatedAt),
-    ]
-  );
+function fieldValues(field: Field): SqlValue[] {
+  return [
+    text(field.kind),
+    text(field.label),
+    text(field.helpText),
+    int(field.required ? 1 : 0),
+    int(field.order),
+    int(field.archived ? 1 : 0),
+    text(JSON.stringify(field.config)),
+  ];
 }
 
-async function upsertField(
-  tx: { executeRaw(sql: string, params?: SqlValue[]): Promise<unknown> },
-  field: Field
-): Promise<void> {
+async function insertField(tx: Transaction, field: Field): Promise<Field> {
+  const [id] = await tx.execute(
+    "INSERT INTO fields (log_id, kind, label, help_text, required, ord, archived, config, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?) RETURNING id",
+    (row) => generatedId(row["id"]),
+    [uuid(field.logId), ...fieldValues(field), text(field.createdAt), text(field.updatedAt)]
+  );
+  if (!id) throw new Error("Logger insert did not return a Field.");
+  return { ...field, id };
+}
+
+async function updateField(tx: Transaction, field: Field): Promise<void> {
   await tx.executeRaw(
-    `INSERT INTO fields (id, log_id, kind, label, help_text, required, ord, archived, config, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-     ON CONFLICT(id) DO UPDATE SET kind = excluded.kind, label = excluded.label, help_text = excluded.help_text,
-       required = excluded.required, ord = excluded.ord, archived = excluded.archived, config = excluded.config,
-       updated_at = excluded.updated_at`,
-    [
-      text(field.id),
-      text(field.logId),
-      text(field.kind),
-      text(field.label),
-      text(field.helpText),
-      int(field.required ? 1 : 0),
-      int(field.order),
-      int(field.archived ? 1 : 0),
-      text(JSON.stringify(field.config)),
-      text(field.createdAt),
-      text(field.updatedAt),
-    ]
+    "UPDATE fields SET kind = ?, label = ?, help_text = ?, required = ?, ord = ?, archived = ?, config = ?, updated_at = ? WHERE id = ?",
+    [...fieldValues(field), text(field.updatedAt), uuid(field.id)]
   );
 }
 
@@ -1051,9 +1043,9 @@ async function insertAttachment(
     "INSERT INTO attachments (id, log_id, entry_id, field_id, path, media_type, size_bytes, width, height, caption, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
     [
       text(attachment.id),
-      text(attachment.logId),
-      attachment.entryId ? text(attachment.entryId) : nil(),
-      text(attachment.fieldId),
+      uuid(attachment.logId),
+      attachment.entryId ? uuid(attachment.entryId) : nil(),
+      uuid(attachment.fieldId),
       text(attachment.path),
       text(attachment.mediaType),
       int(attachment.sizeBytes),

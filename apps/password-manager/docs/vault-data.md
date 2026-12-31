@@ -6,6 +6,14 @@ Every vault lives in its own local SQL database. The first unlinked local vault 
 
 The User identity record lives in a separate database, `password-manager.identity.<hash>`. Vault bindings, lock settings, and the extension sign-in are in the `password-manager.local` KV database. The device identity, approvals, and Room are in `password-manager.peer`. It stores the RSA-OAEP public key and a private key encrypted with AES-256-GCM. The master password and the identity record's salt and iteration count derive that wrapping key with PBKDF2-SHA-512.
 
+## SQL primary keys
+
+Protected vault key rows use a database-generated `UUID PRIMARY KEY` and the [SQL UUID primary-key optimization](../../../packages/sql/README.md#public-interface). Their row IDs are not needed before insert.
+
+Vault, secret, and folder IDs remain app-assigned UUID strings stored as `TEXT PRIMARY KEY`. The app needs the vault ID before opening a named vault database. It also needs secret and folder IDs before encrypting and upserting those records. `user_identity.subject` holds an account subject or a local marker, not necessarily a UUID. Each text primary key uses a unique index and a separate internal UUIDv7. Changing only the column type would break inserts because the engine rejects supplied IDs for single-column UUID primary keys.
+
+## Vault encryption and schema setup
+
 Each vault has one random 256-bit vault key. Secrets and folders use AES-256-GCM with a fresh nonce per record. Lock settings are local to each unlock identity on this device and are not part of vault history. Each protected vault key row holds the vault key and its vault context encrypted to one User's public key. The row does not store the User subject. Unlock derives the wrapping key from the password, decrypts the identity private key, then uses that private key to recover the vault key from a protected row.
 
 Numbered SQL files create both databases: `src/lib/vault/storage/migrations` for a vault and `src/lib/user-identity-migrations` for a User identity. The app runs them with the [SQL migration runner](../../../packages/sql/README.md#explicit-application-migrations). An unused database stays empty until the first write or restore, because only an empty database can receive a restore. The first write commits the schema and the first record in one transaction. When the app opens any other database, it runs the pending files.
