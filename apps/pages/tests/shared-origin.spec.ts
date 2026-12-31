@@ -78,6 +78,9 @@ test("apps on one origin keep separate Rooms, identities, approvals, and names",
   await page.getByRole("button", { name: "Start a new sync chain" }).click();
   await page.getByRole("button", { name: "Start the new sync chain" }).click();
   await expect(page.getByLabel("Sync code")).not.toHaveValue(first.code ?? "");
+  // Approvals do not move to the new Room.
+  await expect(page.getByText("No devices added yet")).toBeVisible();
+  await approve(page);
   await openOptions(page, "Device options");
   await page.getByRole("button", { name: "Remove device", exact: true }).click();
   await page
