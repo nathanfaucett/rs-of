@@ -468,6 +468,7 @@ test("one offline unlock opens two local vaults until the session locks", async 
   await createNamedVault(page, "Work vault");
   await addNote("Work note");
   await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await page.getByRole("link", { name: "Security", exact: true }).click();
   await page.getByLabel("Lock after inactivity").selectOption("1");
   await button("Save lock settings").click();
   await expect(page.getByText("Lock settings saved.")).toBeVisible();
@@ -532,6 +533,59 @@ test("failed callback allows one retry and a return to local work", async ({ pag
   await expect(page.getByRole("heading", { name: "Create master password" })).toBeVisible();
   await page.goto("/settings");
   await expect(page.getByText(/Signing in does not upload your local vault/)).toBeVisible();
+});
+
+test("each Settings section has its own address", async ({ page, context }) => {
+  const sections = page.getByRole("navigation", { name: "Settings sections" });
+  const section = (name: string) => sections.getByRole("link", { name, exact: true });
+  await page.goto("/settings/security");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await expect(section("Security")).toHaveAttribute("aria-current", "page");
+  await expect(page.getByText("Unlock and open a vault to change these settings.")).toBeVisible();
+  await expect(page.getByLabel("Lock after inactivity")).toHaveCount(0);
+
+  await page.goto("/settings/sharing");
+  await expect(section("Sharing")).toHaveAttribute("aria-current", "page");
+  await expect(page.getByText("Unlock and open the vault you want to share.")).toBeVisible();
+
+  await page.goto("/");
+  await setUpMasterPassword(page, "synthetic-settings-master");
+  await createNamedVault(page, "Settings vault");
+  await context.setOffline(true);
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page).toHaveURL("/settings");
+  await expect(section("Sync and devices")).toHaveAttribute("aria-current", "page");
+  await expect(page.getByRole("button", { name: "Add a device" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
+  await expect(page.getByLabel("Current master password")).toHaveCount(0);
+
+  await section("Security").click();
+  await expect(page).toHaveURL("/settings/security");
+  await expect(page).toHaveTitle("Security settings | Password Manager");
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+  await expect(page.getByLabel("Lock after inactivity")).toBeVisible();
+  await expect(page.getByLabel("Current master password")).toBeVisible();
+  const color = (name: string) =>
+    page
+      .getByRole("main")
+      .getByRole("button", { name, exact: true })
+      .evaluate((element) => getComputedStyle(element).backgroundColor);
+  expect(await color("Lock vault")).toBe(await color("Save lock settings"));
+
+  await section("Sharing").click();
+  await expect(page).toHaveURL("/settings/sharing");
+  await expect(page.getByText(/^Sign in to your server before you share this vault/)).toBeVisible();
+  await expect(page.getByRole("button", { name: "Invite member" })).toHaveCount(0);
+  await page.goBack();
+  await expect(page).toHaveURL("/settings/security");
+  await expect(section("Security")).toHaveAttribute("aria-current", "page");
+  await page.goBack();
+  await expect(page).toHaveURL("/settings");
+  await expect(section("Sync and devices")).toHaveAttribute("aria-current", "page");
+
+  await section("Security").click();
+  await page.getByRole("main").getByRole("button", { name: "Lock vault", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
 });
 
 test("master password mismatch focuses the confirmation field", async ({ page }) => {

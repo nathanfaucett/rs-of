@@ -670,6 +670,7 @@ test("owned vaults require explicit linking and restore under one account unlock
     assertEncryptedSnapshot(before, [master, secret, note, loginName]);
 
     await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByRole("link", { name: "Security", exact: true }).click();
     await page.getByLabel("Current master password", { exact: true }).fill(master);
     await page.getByLabel("New master password", { exact: true }).fill(newMaster);
     await page.getByLabel("Confirm new master password", { exact: true }).fill(newMaster);

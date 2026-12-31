@@ -368,6 +368,7 @@ test("two Users share one vault and sync it directly and through Storage", async
 
     await ownerProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
     await expect(ownerProfile.page).toHaveURL(`${passwordManagerOrigin}/settings`);
+    await ownerProfile.page.getByRole("link", { name: "Security", exact: true }).click();
     await ownerProfile.page.getByLabel("Lock after inactivity").selectOption("30");
     await ownerProfile.page.getByRole("button", { name: "Save lock settings" }).click();
     await expect(ownerProfile.page.getByText("Lock settings saved.")).toBeVisible();
@@ -379,6 +380,7 @@ test("two Users share one vault and sync it directly and through Storage", async
     await expect.poll(async () => (await ownerClient.listDatabases()).length).toBe(3);
     await openSelectedVault(ownerProfile.page, vaultName);
     await ownerProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
+    await ownerProfile.page.getByRole("link", { name: "Sharing", exact: true }).click();
 
     await setUpMasterPassword(memberProfile.page, memberMasterPassword);
     await createNamedVault(memberProfile.page, memberVault, "account");
