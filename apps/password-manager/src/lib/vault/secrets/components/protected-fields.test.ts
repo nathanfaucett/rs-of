@@ -58,20 +58,20 @@ function feedback(label: string) {
 it("gives each protected control an exact label, unique descriptions, and independent reveal", () => {
   document.body.append(target);
   field("first", "Password");
-  field("second", "Confirm password");
+  field("second", "Card number");
   flushSync();
   const inputs = [...target.querySelectorAll("input")];
   expect(inputs.map((input) => input.labels?.[0]?.textContent?.trim())).toEqual([
     "Password",
-    "Confirm password",
+    "Card number",
   ]);
   const ids = inputs.flatMap((input) => input.getAttribute("aria-describedby")?.split(" ") ?? []);
   expect(new Set(ids).size).toBe(4);
   expect(ids.map((id) => document.getElementById(id)?.textContent?.trim())).toEqual([
     "Help for Password",
     "Issue for Password",
-    "Help for Confirm password",
-    "Issue for Confirm password",
+    "Help for Card number",
+    "Issue for Card number",
   ]);
   expect(inputs.map((input) => input.type)).toEqual(["password", "password"]);
   expect(button("Show Password").getAttribute("aria-pressed")).toBe("false");
