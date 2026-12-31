@@ -345,7 +345,12 @@ export async function unlockExistingVault(
   const unlock = page.getByRole("heading", { name: "Unlock Password Manager" });
   await expect(unlock.or(vault)).toBeVisible({ timeout: 60_000 });
   if (await unlock.isVisible()) await unlockProfile(page, masterPassword);
-  await vault.click({ timeout: 60_000 });
+  // The only vault opens by itself. Its button can disappear before the click.
+  const opened = page.getByRole("button", { name: "Switch vault", exact: true });
+  await expect(async () => {
+    if (!(await opened.isVisible())) await vault.click({ timeout: 1_000 });
+    await expect(opened).toBeVisible({ timeout: 5_000 });
+  }).toPass({ timeout: 60_000 });
   await expect(page).toHaveURL(new URL("/vault", origin).href);
 }
 
