@@ -318,9 +318,14 @@ test("SQL and file failures are separate, and local edits continue", async ({
   await a.page.evaluate(() => window.files.write("a.txt", new TextEncoder().encode("a")));
   await expect.poll(() => file(b.page, "a.txt"), { timeout: 40_000 }).toBe("a");
   await expect
-    .poll(async () => (await status(b.page)).stores, { timeout: 40_000 })
-    .toEqual({ records: "error", files: "synced" });
-  expect((await status(b.page)).state).toBe("error");
+    .poll(
+      async () => {
+        const { state, stores } = await status(b.page);
+        return { state, stores };
+      },
+      { timeout: 40_000 }
+    )
+    .toEqual({ state: "error", stores: { records: "error", files: "synced" } });
   await write(b.page, "two");
   expect(await rows(b.page)).toEqual(["two"]);
   await b.page.evaluate(() => {

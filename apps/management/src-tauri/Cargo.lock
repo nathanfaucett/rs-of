@@ -4515,6 +4515,7 @@ dependencies = [
  "iroh",
  "ofdb-sql",
  "serde",
+ "serde_json",
  "thiserror 2.0.27",
  "tokio",
  "url",
@@ -4602,7 +4603,6 @@ dependencies = [
  "ofdb-platform",
  "serde",
  "sha2 0.10.9",
- "uuid",
 ]
 
 [[package]]
@@ -4694,6 +4694,9 @@ dependencies = [
  "ofdb-sql-translator",
  "ofdb-sync",
  "ofdb-value",
+ "postcard",
+ "serde",
+ "serde_json",
  "sha2 0.10.9",
  "tokio",
  "uuid",
