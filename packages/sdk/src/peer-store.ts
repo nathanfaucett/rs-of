@@ -1,6 +1,5 @@
 import { parseSignalingUrl } from "@ofsdk/signaling-client";
 import { appName } from "./app-names.js";
-import { PeerApprovals } from "./peer-approvals.js";
 import { hex, isPeerKey, type PeerIdentity } from "./peer-identity.js";
 
 export type AppJson = string | number | boolean | null | AppJson[] | { [key: string]: AppJson };
@@ -9,6 +8,8 @@ export type AppJson = string | number | boolean | null | AppJson[] | { [key: str
 export type PeerRoom = Readonly<{
   id: string;
   phrase: string;
+  /** Invitation key used only until the first group restore. */
+  inviter?: string;
   /** Fixed when the Room is bound, so a later default change cannot separate its devices. */
   signalingUrl: string;
   /** Changes with every binding, so a stale tab cannot replace a newer one. */
@@ -87,6 +88,7 @@ function parseSettings(value: unknown): PeerStoreSettings {
     if (room === undefined) return Object.freeze({ signalingUrl });
     if (
       !isPeerKey(room.id) ||
+      (room.inviter !== undefined && !isPeerKey(room.inviter)) ||
       ![room.phrase, room.revision].every((text) => typeof text === "string" && text !== "")
     )
       throw new Error("Invalid Room");
@@ -97,70 +99,25 @@ function parseSettings(value: unknown): PeerStoreSettings {
   }
 }
 
-/**
- * One app's browser peer store: one nonextractable device identity, a persistent approvals
- * ACL, and device settings. Other apps on the origin use their own store.
- */
+/** Device identity and local Room settings. Membership lives in the Room's SQL database. */
 export class BrowserPeerStore {
   readonly identity: PeerIdentity;
-  readonly approvals: PeerApprovals;
   readonly #db: IDBDatabase;
-  readonly #revocations: BroadcastChannel;
   #settings: PeerStoreSettings;
-  #closed: boolean = false;
 
-  private constructor(
-    db: IDBDatabase,
-    identity: PeerIdentity,
-    keys: readonly string[],
-    settings: PeerStoreSettings,
-    revocations: BroadcastChannel
-  ) {
+  private constructor(db: IDBDatabase, identity: PeerIdentity, settings: PeerStoreSettings) {
     this.#db = db;
-    this.#revocations = revocations;
     this.identity = identity;
     this.#settings = settings;
-    this.approvals = new PeerApprovals(identity.publicKey, keys, async (_, { key, approved }) => {
-      const tx = db.transaction(objectStore, "readwrite");
-      const done = committed(tx);
-      const store = tx.objectStore(objectStore);
-      const request = store.get("approvals");
-      request.onsuccess = () => {
-        const saved = new Set((request.result as string[] | undefined) ?? []);
-        if (approved) saved.add(key);
-        else saved.delete(key);
-        store.put([...saved], "approvals");
-      };
-      await done;
-    });
   }
 
   static async open(appId: string): Promise<BrowserPeerStore> {
-    const name = appName(appId, "peer");
-    const db = await openDatabase(name);
-    const revocations = new BroadcastChannel(name);
-    const pending = new Set<string>();
-    let store: BrowserPeerStore | undefined;
-    revocations.onmessage = ({ data }) => {
-      if (typeof data !== "string" || !isPeerKey(data)) return;
-      if (!store) pending.add(data);
-      else if (data !== store.identity.publicKey) store.approvals.invalidate(data);
-    };
+    const db = await openDatabase(appName(appId, "peer"));
     try {
       const identity = await loadIdentity(db);
       const saved = db.transaction(objectStore).objectStore(objectStore);
-      const [keys, settings] = await Promise.all([
-        read<string[]>(saved, "approvals"),
-        read<unknown>(saved, "settings"),
-      ]);
-      store = new BrowserPeerStore(db, identity, keys ?? [], parseSettings(settings), revocations);
-      for (const key of pending) {
-        if (key !== identity.publicKey) store.approvals.invalidate(key);
-      }
-      pending.clear();
-      return store;
+      return new BrowserPeerStore(db, identity, parseSettings(await read(saved, "settings")));
     } catch (error) {
-      revocations.close();
       db.close();
       throw error;
     }
@@ -168,14 +125,6 @@ export class BrowserPeerStore {
 
   get settings(): PeerStoreSettings {
     return this.#settings;
-  }
-
-  /** Removes a key and fans the revocation out to live tabs, even if the write fails. */
-  async removeApproval(key: string): Promise<void> {
-    if (!isPeerKey(key) || key === this.identity.publicKey) throw new Error("Invalid Peer key");
-    const removed = this.approvals.remove(key);
-    if (!this.#closed) this.#revocations.postMessage(key);
-    await removed;
   }
 
   async reloadSettings(): Promise<PeerStoreSettings> {
@@ -213,8 +162,6 @@ export class BrowserPeerStore {
   }
 
   close(): void {
-    this.#closed = true;
-    this.#revocations.close();
     this.#db.close();
   }
 }

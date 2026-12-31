@@ -25,3 +25,15 @@ IdP, Management, Device, and Storage run without local data. An operator configu
 Needs a design first. IdP, Management, and Device can use remote SQL today. Storage opens files in its own process. SQL and KV remote interfaces do not carry history exchange, and the File System has no remote interface. Extend the owners in `db/` and `fs/`; do not add a second protocol in Storage. Measure browser sync before and after.
 
 ## Comments
+
+### Proposed service boundary
+
+Give each service a configured Node endpoint and a pinned service identity. Node membership authorizes replication only. An authenticated service stream must also match a configured service key and its allowed database or resource namespace. Reject a wrong service, namespace or operation before opening a store. Keep the same dispatch and authorization checks for an in-process connection.
+
+- IdP, Management and Device use the existing SQL client. IdP also uses a private KV client for encrypted key material. Only the deployment supplies the encryption secret.
+- Storage resolves the signed-in actor, catalog entry and grant on each attach. Forward the resolved resource ID and allowed operation over the authenticated service connection. Never forward an arbitrary filesystem path or use a browser-supplied owner as authorization.
+- Extend the SQL and KV owners with a remote history session. The Node holds the actual session, staged database, revision checks and durable publication receipt. Forward the existing bounded frames in order with backpressure. A disconnect cancels outstanding work. Resolve a lost receipt by operation ID before another publication.
+- Extend the File System owner with remote metadata exchange and bounded content streams. Keep residency, content verification and cursors at the Node. Run the same grant checks for each content request as for metadata.
+- Close affected streams on withdrawal of a grant or service key. Recheck before applying a staged write. A new service connection starts with no open handles. Never reconnect an outstanding write to another Node automatically.
+
+Measure the existing browser tests first with a fixed data set. Repeat on the same host with a separate Node and with in-process dispatch. Record first restore and incremental sync time, bytes, peak memory, and the result of disconnecting before and after publication. Include a denied service key, revoked grant during transfer, missing content, and a restart against a second fully synchronized Node.

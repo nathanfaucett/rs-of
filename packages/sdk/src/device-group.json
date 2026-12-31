@@ -1,0 +1,18 @@
+{
+  "schema": "CREATE TABLE devices (id TEXT PRIMARY KEY, public_key TEXT NOT NULL, name TEXT NOT NULL, applications TEXT NOT NULL, users TEXT NOT NULL); CREATE TABLE removals (id TEXT PRIMARY KEY, removed TEXT NOT NULL);",
+  "records": [
+    {
+      "table": "devices",
+      "identity": "id",
+      "stable": ["public_key"],
+      "envelope": ["name", "applications", "users"]
+    },
+    { "table": "removals", "identity": "id", "stable": [], "envelope": ["removed"] }
+  ],
+  "devices": "SELECT id, public_key, name, applications, users FROM devices",
+  "removals": "SELECT id, removed FROM removals",
+  "add": "INSERT INTO devices (id, public_key, name, applications, users) VALUES ($1,$2,$3,$4,$5)",
+  "rename": "UPDATE devices SET name = $2 WHERE id = $1",
+  "rule": "UPDATE devices SET applications = $2, users = $3 WHERE id = $1",
+  "remove": "INSERT INTO removals (id, removed) VALUES ($1,'yes')"
+}

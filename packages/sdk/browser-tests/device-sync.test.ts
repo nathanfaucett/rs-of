@@ -10,6 +10,8 @@ const projectServer = "wss://of.nathanfaucett.com/signaling";
 declare global {
   interface Window {
     app: OfflineApp;
+    invitationSession: import("@ofsdk/sdk").PeerPairing;
+    invitationState: string;
     sync: DeviceSync;
     sql: import("@ofsdk/sql").Database;
     files: import("@ofsdk/file-system").FileSystem;
@@ -473,4 +475,56 @@ test("local settings give one winner per claim and keep the last commit", async 
       return [await local.get("owner"), await local.get("count")];
     })
   ).toEqual([owner, 10]);
+});
+
+test("two pairings let three profiles sync and propagate a removal", async ({
+  browser,
+  signaling,
+}) => {
+  test.setTimeout(240000);
+  const options = { url: signaling.url, stun: [] };
+  const { a, b, contexts } = await twoDevices(browser, options);
+  const c = await openApp(await browser.newContext(), options);
+  async function pair(inviter: Page, joining: Page) {
+    const invitation = await inviter.evaluate(async () => {
+      window.invitationSession = await window.sync.invite();
+      window.invitationSession.watch(({ status }) => {
+        window.invitationState = status;
+      });
+      return window.invitationSession.invitation;
+    });
+    if (!invitation) throw new Error("Missing invitation");
+    await joining.evaluate(async (link) => {
+      window.invitationSession = await window.sync.accept(link);
+      window.invitationSession.watch(({ status }) => {
+        window.invitationState = status;
+      });
+    }, invitation);
+    await inviter.waitForFunction(() => window.invitationState === "review");
+    await inviter.evaluate(() => window.invitationSession.confirm());
+    for (const page of [inviter, joining])
+      await page.waitForFunction(() => window.invitationState === "complete");
+  }
+  await a.page.evaluate(() => window.sync.createRoom());
+  await pair(a.page, b.page);
+  await write(a.page, "first");
+  await expect.poll(() => rows(b.page), { timeout: 45000 }).toEqual(["first"]);
+  await pair(b.page, c.page);
+  const members = (page: Page) =>
+    page.evaluate(() => window.sync.status.devices.map((d) => d.publicKey).sort());
+  await expect.poll(() => members(a.page), { timeout: 45000 }).toEqual([b.key, c.key].sort());
+  await expect.poll(() => members(c.page), { timeout: 45000 }).toEqual([a.key, b.key].sort());
+  await b.page.close();
+  await write(c.page, "second");
+  await expect.poll(() => rows(a.page), { timeout: 45000 }).toEqual(["first", "second"]);
+  const back = await openApp(contexts[1], options);
+  expect(back.key).toBe(b.key);
+  await expect.poll(() => rows(back.page), { timeout: 45000 }).toEqual(["first", "second"]);
+  await a.page.evaluate((key) => window.sync.removeDevice(key), b.key);
+  await expect.poll(() => members(a.page), { timeout: 45000 }).toEqual([c.key]);
+  await expect.poll(() => members(c.page), { timeout: 45000 }).toEqual([a.key]);
+  await write(back.page, "removed");
+  await write(a.page, "third");
+  await expect.poll(() => rows(c.page), { timeout: 45000 }).toEqual(["first", "second", "third"]);
+  expect(await rows(back.page)).toEqual(["first", "removed", "second"]);
 });

@@ -18,10 +18,12 @@ ofdb = ["dep:ofdb-sql", "ofdb-sql/in-memory", "dep:thiserror"]
 native = ["ofdb", "ofdb-sql/redb"]
 postgres = ["ofdb", "ofdb-sql/postgres"]
 remote = ["ofdb", "ofdb-sql/remote", "dep:serde", "dep:tokio", "dep:url"]
-network = ["native", "ofdb-sql/validated-history", "dep:iroh"]
+device-group = ["ofdb", "ofdb-sql/validated-history", "dep:serde_json", "dep:serde"]
+network = ["native", "device-group", "dep:iroh"]
 server = ["native", "ofdb-sql/server"]
 
 [dependencies]
+serde_json = { version = "1.0", default-features = false, features = ["std"], optional = true }
 # Configuration
 serde = { version = "1.0", default-features = false, features = [
     "derive",

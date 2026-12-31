@@ -4,7 +4,6 @@ import {
   type RoomMessage,
   SignalingRoom,
 } from "@ofsdk/signaling-client";
-import type { PeerApprovals } from "./peer-approvals.js";
 import { hex, isPeerKey, type PeerIdentity, verifyPeerSignature } from "./peer-identity.js";
 import { normalizeRoomPhrase } from "./peer-room-id.js";
 
@@ -35,7 +34,7 @@ type Options = {
   phrase?: string;
   adopt?: (phrase: string) => Promise<boolean>;
   identity: PeerIdentity;
-  approvals: PeerApprovals;
+  admit: (key: string) => Promise<void>;
   deviceName?: string;
   signal?: AbortSignal;
 };
@@ -363,7 +362,7 @@ export class PeerPairing {
       )
         return;
       if (kind === "finish") {
-        await this.#options.approvals.add(peer.publicKey);
+        await this.#options.admit(peer.publicKey);
         this.#end("complete");
       } else if (kind === "reject") this.#end("rejected");
       else {
@@ -410,7 +409,7 @@ export class PeerPairing {
           return;
         }
         if (!this.#active()) return;
-        await this.#options.approvals.add(peer.publicKey);
+        await this.#options.admit(peer.publicKey);
         if (!this.#active()) return;
         await this.#send("finish", peer);
         this.#end("complete");
