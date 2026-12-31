@@ -469,9 +469,8 @@ async fn rejects_malformed_metadata_frame() {
     let target = FileSystem::open(&root, CLEAN.to_owned())
         .await
         .expect("target opens");
-    let (legacy, current) = MemoryFrames::pair();
-    legacy
-        .send(vec![0xff, 1, 0])
+    let (peer, current) = MemoryFrames::pair();
+    peer.send(vec![0xff, 1, 0])
         .await
         .expect("send malformed frame");
     let result = Box::pin(exchange_ordered_metadata_selected(
