@@ -743,6 +743,7 @@ test("owned vaults require explicit linking and restore under one account unlock
     await verifyLoginPassword(cleanPage, loginName, secret);
     await cleanContext.unroute(nodeRequests);
     await cleanPage.getByRole("button", { name: "Close details", exact: true }).click();
+    await page.getByRole("link", { name: "Sync and devices", exact: true }).click();
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(page.getByRole("link", { name: "Back to vault selector" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeEnabled();

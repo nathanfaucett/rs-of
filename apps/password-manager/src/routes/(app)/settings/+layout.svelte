@@ -21,8 +21,8 @@
 	<PageHeader title="Settings" />
 	<nav aria-label="Settings sections" class="flex flex-wrap gap-2">
 		{#each sections as { route, href, label } (route)}
-			{@const current = page.route.id === route}
-			<a {href} class={buttonVariants({ variant: current ? "secondary" : "ghost", size: "md" })} aria-current={current ? "page" : undefined}>{label}</a>
+			<a {href} aria-current={page.route.id === route ? "page" : undefined}
+				class="flex min-h-10 items-center rounded-lg px-3 text-sm font-medium text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring aria-[current=page]:bg-primary/10 aria-[current=page]:text-primary">{label}</a>
 		{/each}
 	</nav>
 	{@render children()}
