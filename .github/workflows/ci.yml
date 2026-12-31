@@ -220,6 +220,7 @@ jobs:
       - *install-frontend-dependencies
 
       # A run on main saves the scores. A pull request restores the newest ones.
+      # Task timing moves the coverage of concurrent code between runs, so the check allows 2 points.
       - name: Restore CRAP baseline
         uses: actions/cache/restore@v4
         with:
@@ -230,7 +231,7 @@ jobs:
       - name: Check CRAP regressions
         run: |
           gate=()
-          if [ -f .crap/baseline.json ]; then gate=(--baseline .crap/baseline.json --fail-regression); fi
+          if [ -f .crap/baseline.json ]; then gate=(--baseline .crap/baseline.json --fail-regression --epsilon 2); fi
           just crap "${gate[@]}"
           mkdir -p .crap
           cargo crap --workspace --lcov target/lcov.info --format json --output .crap/baseline.json

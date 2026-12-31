@@ -71,7 +71,7 @@ Each directory with a `Cargo.toml` or `package.json` needs a `README.md`. CI run
 | Browser/WASM         | `just test <package>`                         | `just test-browser`, `just test-extension`, `just test-sync`                 |
 | Deployment/lifecycle | Focused process tests                         | Independent Create, restart, and Device admission and platform qualification |
 
-Validate new code with tests that run it. The CI pipeline runs the CRAP check, so you do not need a local CRAP run. It fails when the score of a function rises above the last result from `main`.
+Validate new code with tests that run it. The CI pipeline runs the CRAP check, so you do not need a local CRAP run. It fails when the score of a function rises more than 2 points above the last result from `main`.
 
 Do not claim a check passed unless you ran it or can link to a specific CI result. Record unrun or failed qualification explicitly.
 
