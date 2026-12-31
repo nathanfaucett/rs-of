@@ -223,7 +223,7 @@ it("discards rendered items and drafts and routes to the selector on lock", asyn
     expect(workflow.canEdit).toBe(false);
     expect(vaultStateModule.vaultData).toBeNull();
     expect(vaultStateModule.state.status).toBe("locked");
-    expect(goto).toHaveBeenLastCalledWith("/");
+    expect(goto).toHaveBeenLastCalledWith("/", { replaceState: true });
   } finally {
     workflow.dispose();
   }
