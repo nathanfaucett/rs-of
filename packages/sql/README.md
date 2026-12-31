@@ -17,9 +17,7 @@ import { Database } from "@ofsdk/sql";
 const database = await Database.inMemory();
 const client = database.client();
 try {
-  await client.executeRaw(
-    "CREATE TABLE entries (id INTEGER PRIMARY KEY, text TEXT)",
-  );
+  await client.executeRaw("CREATE TABLE entries (id INTEGER PRIMARY KEY, text TEXT)");
   await client.executeRaw("INSERT INTO entries VALUES ($1, $2)", [
     { type: "integer", value: "9223372036854775807" },
     { type: "text", value: "YWJj" },
@@ -134,9 +132,7 @@ start again by themselves. For several statements, use `withTransaction`:
 ```ts
 await client.withTransaction(async (transaction) => {
   await transaction.executeRaw("DELETE FROM drafts WHERE id = 1");
-  await transaction.executeRaw(
-    "INSERT INTO notes (id, text) VALUES (1, 'Ready')",
-  );
+  await transaction.executeRaw("INSERT INTO notes (id, text) VALUES (1, 'Ready')");
 });
 ```
 
