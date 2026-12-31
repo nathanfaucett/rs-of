@@ -6,7 +6,7 @@ The reference workflow is an encrypted password vault that works on one device w
 
 ## Start here
 
-- To build an application, read the [SDK](packages/sdk/README.md) and choose a [synchronization level](docs/persistence-sync.md).
+- To build an application, follow [Build an offline-first app](packages/sdk/offline-app.md). For other ways to sync, see [synchronization levels](docs/persistence-sync.md).
 - To try the applications with a server, follow [Local backend](#local-backend).
 
 ## Local backend

@@ -95,7 +95,7 @@ Nodes of one Installation sync their data over `ofnet`. Applications do not take
 - Local commit notifications are not durable remote replay.
 - Mesh forwarding does not provide transparent multihop SQL, KV, or File System sync.
 
-See [persistence synchronization levels](persistence-sync.md) for the current interfaces.
+For the current interfaces, see [Build an offline-first app](../packages/sdk/offline-app.md) and [persistence synchronization levels](persistence-sync.md).
 
 ## Installation services: `services/`
 

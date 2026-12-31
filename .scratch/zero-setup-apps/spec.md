@@ -4,7 +4,7 @@ Status: ready-for-agent
 
 Work status: in progress
 
-Milestones: [M3](../../docs/goal.md#m3--two-device-offline-use-and-administration) and [M4](../../docs/goal.md#m4--additional-resource-and-client-support)
+Milestones: [M2](../../docs/goal.md#m2--offline-applications-and-direct-sync) and [M4](../../docs/goal.md#m4--additional-resource-and-client-support)
 
 ## Goal
 

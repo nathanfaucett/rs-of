@@ -4,7 +4,7 @@ Status: ready-for-agent
 
 Work status: open
 
-Blocked by: 01, and the SDK device sync that is on local `main`
+Blocked by: 01
 
 Spec: [One way to handle devices](../spec.md)
 
