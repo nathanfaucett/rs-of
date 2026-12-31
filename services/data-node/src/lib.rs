@@ -88,6 +88,7 @@ mod peer_checkpoint;
 mod replica_readiness;
 mod replication_admission;
 mod replication_runtime;
+mod services;
 mod storage_protocol;
 pub mod sync_limits;
 
@@ -99,3 +100,4 @@ pub use local_replication_authorizer::{
 pub use node::run;
 pub use replica_readiness::ExchangeTracker;
 pub use replication_runtime::StorageReplicationRuntime;
+pub use services::{NodeStores, resources};

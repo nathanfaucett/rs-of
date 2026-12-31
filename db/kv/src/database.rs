@@ -563,6 +563,32 @@ impl Database {
         }
     }
 
+    /// Returns the KV service for a listener that hosts several stores.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsupported backend or a retired database.
+    #[cfg(feature = "server")]
+    pub async fn service_routes(&self) -> io::Result<crate::Routes> {
+        match &self.storage {
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            Storage::IndexedDb(_) => Err(io::ErrorKind::Unsupported.into()),
+            #[cfg(feature = "in-memory")]
+            Storage::Memory(store) => {
+                Ok(kv_server::KvService::new(store.clone()).into_routes())
+            }
+            #[cfg(feature = "redb")]
+            Storage::Redb(store) => {
+                store
+                    .hosting(async {
+                        let store = store.hosting_backend().await?.clone();
+                        Ok(kv_server::KvService::new(store).into_routes())
+                    })
+                    .await?
+            }
+        }
+    }
+
     #[cfg(feature = "server")]
     /// Serves KV requests over TCP until shutdown.
     ///

@@ -1,0 +1,39 @@
+syntax = "proto3";
+package node;
+
+import "google/protobuf/empty.proto";
+
+// The Storage service's access to Resources on its Node.
+service Resources {
+  // One catalog, grant or file operation. The bodies are JSON.
+  rpc Call(Body) returns (Body);
+  // One synchronization or query session of one Resource.
+  rpc Exchange(stream ToNode) returns (stream FromNode);
+}
+
+message Body { bytes json = 1; }
+
+message ToNode {
+  oneof kind {
+    // First message only: the Resource, the session kind and the allowed operations. JSON.
+    bytes open = 1;
+    // One frame of the existing SQL or File System exchange, unchanged.
+    bytes frame = 2;
+    // Answers the `check` with this number. Storage closes the stream instead if access is withdrawn.
+    uint64 allowed = 3;
+  }
+}
+
+message FromNode {
+  oneof kind {
+    google.protobuf.Empty ready = 1;
+    bytes frame = 2;
+    // Storage may send one more frame.
+    google.protobuf.Empty next = 3;
+    // Asks Storage to check the User's access again before the Node continues.
+    uint64 check = 4;
+    // Last message: the result or the failure of the session. JSON.
+    bytes done = 5;
+    bytes failed = 6;
+  }
+}

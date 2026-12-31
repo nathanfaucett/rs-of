@@ -13,6 +13,7 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tonic::{
     Code, Status,
+    codegen::http::Uri,
     transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity},
 };
 use value::{Row, Value};
@@ -22,9 +23,15 @@ use crate::Transaction;
 #[derive(Clone, Debug)]
 pub struct Client {
     channel: Channel,
+    /// A path in the endpoint selects one store of a listener that hosts several.
+    origin: Uri,
 }
 
 impl Client {
+    fn service(&self) -> QueryServiceClient<Channel> {
+        QueryServiceClient::with_origin(self.channel.clone(), self.origin.clone())
+    }
+
     /// Connects to a SQL service over TCP.
     ///
     /// # Errors
@@ -94,7 +101,10 @@ impl Client {
             .connect()
             .await
             .map_err(|error| QueryError::new(QueryErrorKind::Transport, format!("{error:?}")))?;
-        Ok(Self { channel })
+        Ok(Self {
+            channel,
+            origin: endpoint.uri().clone(),
+        })
     }
 
     /// Connects to a SQL service over a Unix socket.
@@ -116,7 +126,10 @@ impl Client {
             }))
             .await
             .map_err(|error| QueryError::new(QueryErrorKind::Transport, error.to_string()))?;
-        Ok(Self { channel })
+        Ok(Self {
+            channel,
+            origin: Uri::default(),
+        })
     }
 
     /// Reads exact table and index definitions from the current database.
@@ -129,7 +142,7 @@ impl Client {
         tables: &[&str],
         indices: Option<&[&str]>,
     ) -> Result<schema::SchemaSnapshot, QueryError> {
-        let response = QueryServiceClient::new(self.channel.clone())
+        let response = self.service()
             .schema(proto::SchemaRequest {
                 tables: tables.iter().map(|name| (*name).into()).collect(),
                 indices: indices
@@ -164,7 +177,7 @@ impl Client {
         table: &str,
         keys: &[Row],
     ) -> Result<Vec<Vec<String>>, QueryError> {
-        let response = QueryServiceClient::new(self.channel.clone())
+        let response = self.service()
             .row_conflicts(conflict_request(table, keys))
             .await
             .map_err(status_error)?
@@ -200,7 +213,7 @@ impl Client {
         table: &str,
         key: &Row,
     ) -> Result<Vec<(String, Vec<Value>)>, QueryError> {
-        let response = QueryServiceClient::new(self.channel.clone())
+        let response = self.service()
             .row_conflict_values(conflict_request(table, from_ref(key)))
             .await
             .map_err(status_error)?
@@ -219,7 +232,7 @@ impl Client {
         key: &Row,
         values: Vec<(String, Value)>,
     ) -> Result<(), QueryError> {
-        QueryServiceClient::new(self.channel.clone())
+        self.service()
             .resolve_row(proto::ResolveRowRequest {
                 table: table.into(),
                 key: Some(row_to_proto(key.clone())),
@@ -242,7 +255,7 @@ impl Client {
     ///
     /// Returns an error for transport failure or an invalid ready response.
     pub async fn transaction(&self) -> Result<Transaction, QueryError> {
-        let mut client = QueryServiceClient::new(self.channel.clone());
+        let mut client = self.service();
         let (sender, receiver) = mpsc::channel(1);
         let response = client
             .transaction(ReceiverStream::new(receiver))
@@ -260,7 +273,7 @@ impl Client {
         &self,
         statements: Vec<Statement>,
     ) -> Result<Vec<QueryResult>, QueryError> {
-        let mut client = QueryServiceClient::new(self.channel.clone());
+        let mut client = self.service();
         let request = ExecuteRequest {
             statements: statements.into_iter().map(statement_to_proto).collect(),
         };

@@ -1,4 +1,8 @@
 #[cfg(feature = "remote")]
+pub mod node;
+#[cfg(feature = "remote")]
+pub use node::{NodeConnection, NodeTls, Service, Store};
+#[cfg(feature = "remote")]
 pub mod remote;
 #[cfg(feature = "remote")]
 pub use remote::RemoteDatabaseConfig;

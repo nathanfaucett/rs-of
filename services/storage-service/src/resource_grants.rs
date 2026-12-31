@@ -2,12 +2,13 @@ use std::io;
 
 use of_model::{id::Id, storage::resource_catalog::ResourceKind};
 use ofdb_sql::{Client, QueryParams, Row, Value, decode};
+use serde::{Deserialize, Serialize};
 
 use crate::persistence::{error, run};
 
 pub const MAX_WRAPPED_KEY_BYTES: usize = 64 * 1024;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum MemberRole {
     ReadOnly,
     ReadWrite,
@@ -18,7 +19,7 @@ pub enum MemberRole {
 /// `Pending` carries no key material, `Keyed` carries the member public key,
 /// `Ready` carries the wrapped vault key, and `Claimed` is the accepted state.
 /// Revocation deletes the grant from every state.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum GrantState {
     Pending,
     Keyed,
@@ -37,7 +38,7 @@ impl GrantState {
     }
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct ResourceGrant {
     pub member_subject: String,
     pub role: MemberRole,

@@ -30,12 +30,14 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ExchangeTracker,
+    ExchangeTracker, NodeStores,
     local_replication_authorizer::{
         Access, LocalReplicationAuthorizer, ReplicaResource, valid_resource,
     },
     replication_admission::ReplicationAdmission,
     replication_runtime::StorageReplicationRuntime,
+    resources::ResourceStore,
+    services,
 };
 
 const GROUP_STREAM: u8 = 3;
@@ -335,6 +337,8 @@ pub async fn run(root: &Path, key: SecretKey, shutdown: CancellationToken) -> io
         local,
     )?);
     group.refresh(&db, &files).await?;
+    let resources = Arc::new(ResourceStore::new(Some(db.clone()), Some(files.clone())));
+    services::serve(root, || NodeStores::open(root, resources), shutdown.clone()).await?;
     let mut runtime = StorageReplicationRuntime::start(
         server,
         LocalReplicationAuthorizer::from_group(group.clone()),

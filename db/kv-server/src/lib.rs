@@ -7,4 +7,5 @@ mod server;
 mod transaction;
 
 pub use redis::serve_redis;
-pub use server::Server;
+pub use server::{KvService, Server};
+pub use tonic::service::Routes;

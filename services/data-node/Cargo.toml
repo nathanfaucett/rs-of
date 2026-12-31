@@ -13,6 +13,8 @@ description = "Installation data Node and native replication"
 db = { package = "of-db", path = "../db", default-features = false, features = [
     "native",
     "network",
+    "remote",
+    "server",
 ] }
 of-device-client = { path = "../device-client", default-features = false }
 of-idp-client = { path = "../idp-client", default-features = false }
@@ -25,6 +27,7 @@ of-model = { path = "../model", default-features = false, features = [
 ] }
 ofdb-kv = { path = "../../db/kv", default-features = false, features = [
     "redb",
+    "server",
     "sync",
 ] }
 ofdb-sql = { package = "ofdb-sql", path = "../../db/sql", default-features = false, features = [
@@ -75,9 +78,32 @@ ofdb-sync = { package = "ofdb-sync", path = "../../db/sync", default-features = 
 iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
 iroh-chain = { path = "../../net/iroh-chain", default-features = false }
 
+# Service listener
+axum = { version = "0.8", default-features = false, features = ["tokio"] }
+prost = { version = "0.14", default-features = false, features = ["derive"] }
+rustls-pki-types = { version = "1.13", default-features = false, features = ["std"] }
+tokio-stream = { version = "0.1", default-features = false }
+tonic-prost = { version = "0.14", default-features = false }
+tonic = { version = "0.14", default-features = false, features = [
+    "channel",
+    "codegen",
+    "router",
+    "server",
+    "tls-ring",
+    "transport",
+] }
+
+[build-dependencies]
+tonic-prost-build = { version = "0.14", default-features = false }
+
 [dev-dependencies]
 tempfile = { version = "3.24", default-features = false }
 axum = { version = "0.8", default-features = false, features = ["http1","json","tokio"] }
+rcgen = { version = "0.14", default-features = false, features = [
+    "crypto",
+    "pem",
+    "ring",
+] }
 tokio = { version = "1.52", default-features = false, features = ["test-util"] }
 
 [lints]

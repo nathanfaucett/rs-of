@@ -1012,6 +1012,36 @@ impl Database {
         }
     }
 
+    /// Returns the SQL service for a listener that hosts several stores.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database is retired.
+    #[cfg(feature = "server")]
+    pub async fn service_routes(&self) -> io::Result<crate::Routes> {
+        Ok(match &self.backend {
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(engine) => {
+                engine
+                    .hosting(async {
+                        let engine = engine.hosting_backend().await?.clone();
+                        Ok::<_, io::Error>(
+                            sql_server::QueryService::new(EngineExecutor::new(engine)).into_routes(),
+                        )
+                    })
+                    .await??
+            }
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => {
+                sql_server::QueryService::new(EngineExecutor::new(engine.clone())).into_routes()
+            }
+            #[cfg(feature = "in-memory")]
+            DatabaseBackend::InMemory(engine) => {
+                sql_server::QueryService::new(EngineExecutor::new(engine.clone())).into_routes()
+            }
+        })
+    }
+
     /// Serves SQL requests over a Unix socket until shutdown.
     ///
     /// # Errors

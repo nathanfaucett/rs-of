@@ -23,6 +23,7 @@ use tokio_stream::wrappers::UnixListenerStream;
 use tonic::{
     Code, Request, Response, Status, Streaming, async_trait,
     codegen::Bytes,
+    service::Routes,
     transport::{Certificate, Identity, Server as TonicServer, ServerTlsConfig},
 };
 
@@ -59,6 +60,14 @@ where
     pub const fn max_decoding_message_size(mut self, size: usize) -> Self {
         self.max_decoding_message_size = Some(size);
         self
+    }
+
+    /// Mounts this database in a listener that serves several stores.
+    pub fn into_routes(self) -> Routes
+    where
+        S: Send + Sync + 'static,
+    {
+        Routes::new(self.into_tonic_service())
     }
 
     pub fn into_tonic_service(self) -> KvServiceServer<Self> {
