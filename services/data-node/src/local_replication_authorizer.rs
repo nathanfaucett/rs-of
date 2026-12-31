@@ -32,7 +32,7 @@ pub enum Access {
 }
 
 impl Access {
-    pub(crate) fn require(self, resource: &str) -> io::Result<()> {
+    pub fn require(self, resource: &str) -> io::Result<()> {
         let (kind, reason) = match self {
             Self::Granted => return Ok(()),
             Self::Denied => (io::ErrorKind::PermissionDenied, "is not authorized"),
@@ -48,7 +48,7 @@ impl Access {
 pub struct SessionAccess(Arc<AtomicBool>);
 
 impl SessionAccess {
-    pub(crate) fn record(&self, access: Access) -> Access {
+    pub fn record(&self, access: Access) -> Access {
         if access == Access::Unavailable {
             self.0.store(true, Ordering::Release);
         }
@@ -59,7 +59,7 @@ impl SessionAccess {
         }
     }
 
-    pub(crate) fn classify<T>(&self, result: io::Result<T>) -> io::Result<T> {
+    pub fn classify<T>(&self, result: io::Result<T>) -> io::Result<T> {
         result.map_err(|error| {
             if self.0.load(Ordering::Acquire) {
                 io::Error::new(io::ErrorKind::Interrupted, error)
@@ -87,21 +87,21 @@ impl fmt::Display for PolicyError {
 
 impl std::error::Error for PolicyError {}
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq, Ord, PartialOrd, serde::Serialize, serde::Deserialize)]
 pub struct ReplicaResource {
-    pub(crate) owner_subject: String,
-    pub(crate) application_id: String,
-    pub(crate) kind: String,
-    pub(crate) resource_id: String,
+    pub owner_subject: String,
+    pub application_id: String,
+    pub kind: String,
+    pub resource_id: String,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DeviceReplicationPolicy {
-    pub(crate) device_id: Id,
-    pub(crate) endpoint_id: EndpointId,
-    pub(crate) state: DeviceState,
-    pub(crate) admin_allowed: bool,
-    pub(crate) resources: Vec<ReplicaResource>,
+    pub device_id: Id,
+    pub endpoint_id: EndpointId,
+    pub state: DeviceState,
+    pub admin_allowed: bool,
+    pub resources: Vec<ReplicaResource>,
 }
 
 type ResolvePolicy = Arc<
@@ -115,15 +115,34 @@ type ResolvePolicy = Arc<
 
 #[derive(Clone)]
 pub struct LocalReplicationAuthorizer {
-    resolve: ResolvePolicy,
+    source: Source,
+}
+
+#[derive(Clone)]
+enum Source {
+    Selection(ResolvePolicy),
+    Group(Arc<crate::node::NodeGroup>),
 }
 
 impl LocalReplicationAuthorizer {
+    pub const fn from_group(group: Arc<crate::node::NodeGroup>) -> Self {
+        Self {
+            source: Source::Group(group),
+        }
+    }
+
+    pub const fn group(&self) -> Option<&Arc<crate::node::NodeGroup>> {
+        match &self.source {
+            Source::Group(group) => Some(group),
+            Source::Selection(_) => None,
+        }
+    }
+
     #[allow(
         clippy::needless_pass_by_value,
         reason = "Downgraded to Weak immediately"
     )]
-    pub(crate) fn from_storage(
+    pub fn from_storage(
         device_client: DeviceClient,
         databases: Arc<DatabaseRuntime>,
         file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
@@ -194,20 +213,23 @@ impl LocalReplicationAuthorizer {
         })
     }
 
-    pub(crate) fn new<F, U>(resolve: F) -> Self
+    pub fn new<F, U>(resolve: F) -> Self
     where
         F: Fn(EndpointId) -> U + Send + Sync + 'static,
         U: Future<Output = Result<DeviceReplicationPolicy, PolicyError>> + Send + 'static,
     {
         Self {
-            resolve: Arc::new(move |endpoint| Box::pin(resolve(endpoint))),
+            source: Source::Selection(Arc::new(move |endpoint| Box::pin(resolve(endpoint)))),
         }
     }
 
-    pub(crate) async fn replica_resources(
+    pub async fn replica_resources(
         &self,
         endpoint: EndpointId,
     ) -> Result<Vec<ReplicaResource>, PolicyError> {
+        if let Some(group) = self.group() {
+            return Ok(group.resources().await);
+        }
         Ok(self
             .policy(endpoint)
             .await?
@@ -217,7 +239,7 @@ impl LocalReplicationAuthorizer {
             .collect())
     }
 
-    pub(crate) async fn authorize(
+    pub async fn authorize(
         &self,
         local: EndpointId,
         remote: EndpointId,
@@ -225,6 +247,9 @@ impl LocalReplicationAuthorizer {
     ) -> Access {
         if local == remote || !valid_resource(resource) {
             return Access::Denied;
+        }
+        if let Some(group) = self.group() {
+            return group.access(local, remote, resource).await;
         }
         let (local_policy, remote_policy) =
             match (self.policy(local).await, self.policy(remote).await) {
@@ -251,7 +276,10 @@ impl LocalReplicationAuthorizer {
     }
 
     async fn policy(&self, endpoint: EndpointId) -> Result<DeviceReplicationPolicy, PolicyError> {
-        let policy = (self.resolve)(endpoint).await?;
+        let Source::Selection(resolve) = &self.source else {
+            return Err(PolicyError::Denied);
+        };
+        let policy = resolve(endpoint).await?;
         if policy.endpoint_id != endpoint
             || policy.device_id.is_nil()
             || policy.state != DeviceState::Approved
@@ -315,7 +343,7 @@ impl StorageNamespace for ResourceNamespace {
     }
 }
 
-fn valid_resource(resource: &ReplicaResource) -> bool {
+pub fn valid_resource(resource: &ReplicaResource) -> bool {
     matches!(resource.kind.as_str(), "sql" | "kv" | "filesystem")
         && [
             &resource.owner_subject,

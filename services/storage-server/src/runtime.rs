@@ -1,6 +1,7 @@
 use std::{fmt, io, path::Path, sync::Arc, thread};
 
 use axum::Router;
+use data_node::{LocalReplicationAuthorizer, StorageReplicationRuntime};
 use db::adapters::EmbeddedDatabase;
 use iroh::{EndpointId, SecretKey};
 use iroh_chain::Server;
@@ -18,12 +19,9 @@ use tokio_util::sync::CancellationToken;
 #[cfg(feature = "sync")]
 use crate::sync::sync_router;
 use crate::{
-    data_protocol::DataProtocolHandler,
-    device_client::DeviceClient,
+    DataProtocolHandler, DeviceClient,
     idp_client::IdpClient,
-    local_replication_authorizer::LocalReplicationAuthorizer,
     replica_readiness::ExchangeTracker,
-    replication_runtime::StorageReplicationRuntime,
     router::{
         openapi_router::openapi_router, resources::resource_router_with_readiness,
         state::RouterState,

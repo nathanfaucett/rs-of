@@ -1,7 +1,5 @@
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
-use crate::database_protocol::PeerSync;
-use crate::local_replication_authorizer::{Access, ReplicaResource};
 use iroh::EndpointId;
 use iroh::protocol::Router as ProtocolRouter;
 use iroh_chain::Server;
@@ -16,9 +14,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     data_protocol::{DataProtocolHandler, PeerConnections},
-    database_protocol::DatabaseProtocolHandler,
+    database_protocol::{DatabaseProtocolHandler, PeerSync},
     device_client::DeviceClient,
-    local_replication_authorizer::LocalReplicationAuthorizer,
+    local_replication_authorizer::{Access, LocalReplicationAuthorizer, ReplicaResource},
     replica_readiness::ExchangeTracker,
     storage_protocol::StorageProtocolHandler,
 };
@@ -32,8 +30,6 @@ pub struct StorageReplicationRuntime {
     peer_refresh_task: Option<JoinHandle<()>>,
     sync_task: Option<JoinHandle<()>>,
     lifetime: CancellationToken,
-    #[cfg(test)]
-    catalog_wake: Option<crate::execution_test_support::Gate>,
 }
 
 #[derive(Clone)]
@@ -45,8 +41,6 @@ struct ReplicationHost {
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
     database: DatabaseProtocolHandler,
     file_system: StorageProtocolHandler,
-    #[cfg(test)]
-    job_stopped: Arc<tokio::sync::Notify>,
 }
 
 type JobKey = (EndpointId, String, String, String, String, bool);
@@ -119,7 +113,7 @@ impl Drop for Jobs {
 
 impl StorageReplicationRuntime {
     #[allow(clippy::needless_pass_by_value, reason = "Only child_token() is used")]
-    pub(crate) fn start(
+    pub fn start(
         server: Server,
         authorizer: LocalReplicationAuthorizer,
         device_client: Option<DeviceClient>,
@@ -156,11 +150,17 @@ impl StorageReplicationRuntime {
         file_system
             .install_content_materializer()
             .expect("new filesystem content-materializer lock is unpoisoned");
-        let data_handler = Arc::new(DataProtocolHandler::new(
-            database.clone(),
-            file_system.clone(),
-            lifetime.clone(),
-        ));
+        let mut handler =
+            DataProtocolHandler::new(database.clone(), file_system.clone(), lifetime.clone());
+        if let Some(group) = authorizer.group() {
+            let group = Arc::clone(group);
+            group.set_admission(database.admission.clone());
+            handler = handler.with_additional_stream(move |kind, connection, send, recv| {
+                let group = Arc::clone(&group);
+                async move { group.accept(kind, &connection, send, recv).await }
+            });
+        }
+        let data_handler = Arc::new(handler);
         peer_connections.set_handler(&data_handler);
         let network_router = server.router(data_handler.as_ref().clone());
         Self {
@@ -174,21 +174,33 @@ impl StorageReplicationRuntime {
                 file_systems,
                 database,
                 file_system,
-                #[cfg(test)]
-                job_stopped: Arc::default(),
             },
             changes: watch::channel(true).0,
             policy_task: None,
             peer_refresh_task: None,
             sync_task: None,
             lifetime,
-            #[cfg(test)]
-            catalog_wake: None,
         }
     }
 
     pub fn data_handler(&self) -> DataProtocolHandler {
         self.data_handler.as_ref().clone()
+    }
+
+    pub async fn exchange_group(&self, peer: EndpointId) -> io::Result<()> {
+        let group = self
+            .host
+            .authorizer
+            .group()
+            .ok_or_else(|| io::Error::other("missing group"))?;
+        let connection = self
+            .host
+            .file_system
+            .peer_connections
+            .connect(&self.host.server, peer, iroh_chain::DATA_ALPN)
+            .await?;
+        let (send, recv) = connection.open_bi().await.map_err(io::Error::other)?;
+        group.initiate(&connection, send, recv).await
     }
 
     pub async fn connect_peer(&self, peer: EndpointId) -> io::Result<()> {
@@ -276,8 +288,6 @@ impl StorageReplicationRuntime {
         let mut filesystems = host.file_systems.catalog_changes();
         let mut selections = host.databases.selections().changes();
         let mut peers = host.server.peers().subscribe_changes();
-        #[cfg(test)]
-        let mut catalog_wake = self.catalog_wake.clone();
         self.sync_task = Some(tokio::spawn(async move {
             let admission = host.database.admission.clone();
             let mut jobs = Jobs::default();
@@ -375,10 +385,7 @@ impl StorageReplicationRuntime {
                         authorization_cache.clear();
                         jobs.retain_peers(&host.server).await;
                     }
-                    _ = databases.changed() => {
-                        #[cfg(test)]
-                        if let Some(gate) = catalog_wake.take() { gate.pause().await; }
-                    }
+                    _ = databases.changed() => {}
                     _ = selections.changed() => {
                         admission.fence();
                         authorization_cache.clear();
@@ -474,39 +481,41 @@ impl ReplicationHost {
             .replica_resources(local)
             .await
             .map_err(io::Error::other)?;
-        for kind in ["sql", "kv"] {
-            let copies = selected
+        if self.authorizer.group().is_none() {
+            for kind in ["sql", "kv"] {
+                let copies = selected
+                    .iter()
+                    .filter(|resource| resource.kind == kind)
+                    .filter_map(|resource| {
+                        Some((
+                            resource.owner_subject.clone(),
+                            resource.application_id.parse().ok()?,
+                            resource.resource_id.parse().ok()?,
+                        ))
+                    })
+                    .collect::<Vec<_>>();
+                if kind == "sql" {
+                    self.databases.reconcile_selected_copies(&copies).await?;
+                } else {
+                    self.databases.reconcile_kv_selected_copies(&copies).await?;
+                }
+            }
+            let filesystems = selected
                 .iter()
-                .filter(|resource| resource.kind == kind)
+                .filter(|resource| resource.kind == "filesystem")
                 .filter_map(|resource| {
                     Some((
                         resource.owner_subject.clone(),
                         resource.application_id.parse().ok()?,
-                        resource.resource_id.parse().ok()?,
+                        file_system::FileSystemId::parse(&resource.resource_id).ok()?,
                     ))
                 })
                 .collect::<Vec<_>>();
-            if kind == "sql" {
-                self.databases.reconcile_selected_copies(&copies).await?;
-            } else {
-                self.databases.reconcile_kv_selected_copies(&copies).await?;
-            }
+            self.file_systems
+                .remove_unselected_projected_resources(&filesystems)
+                .await
+                .map_err(io::Error::other)?;
         }
-        let filesystems = selected
-            .iter()
-            .filter(|resource| resource.kind == "filesystem")
-            .filter_map(|resource| {
-                Some((
-                    resource.owner_subject.clone(),
-                    resource.application_id.parse().ok()?,
-                    file_system::FileSystemId::parse(&resource.resource_id).ok()?,
-                ))
-            })
-            .collect::<Vec<_>>();
-        self.file_systems
-            .remove_unselected_projected_resources(&filesystems)
-            .await
-            .map_err(io::Error::other)?;
         let mut desired = BTreeMap::new();
         let mut unavailable = false;
         let mut authorization_keys = std::collections::BTreeSet::new();
@@ -618,17 +627,14 @@ impl ReplicationHost {
             let deleted = key.5;
             let task = tokio::spawn(async move {
                 let admission = host.database.admission.clone();
-                let delivered = admission
+                admission
                     .run(
                         &host.server,
                         peer,
                         Box::pin(host.run_resource(peer, resource, deleted)),
                     )
                     .await
-                    .unwrap_or(false);
-                #[cfg(test)]
-                host.job_stopped.notify_one();
-                delivered
+                    .unwrap_or(false)
             });
             jobs.0.insert(key, Job::Running(task));
         }

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{device_client::DeviceClient, idp_client::IdpClient};
+use crate::{DeviceClient, idp_client::IdpClient};
 use management_service::{
     ManagementService,
     ofdb::{DbPermissionRepo, DbRoleRepo},

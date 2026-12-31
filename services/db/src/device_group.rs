@@ -40,6 +40,11 @@ impl Protocol<'_> {
     }
 }
 
+/// Returns the shared Device Group protocol definition.
+///
+/// # Panics
+///
+/// Panics if the embedded definition is invalid.
 #[must_use]
 pub fn protocol() -> Protocol<'static> {
     serde_json::from_str(include_str!("../../../packages/sdk/src/device-group.json"))
@@ -61,7 +66,7 @@ impl Device {
             && (self.users.is_empty() || self.users.iter().any(|id| id == owner))
     }
     #[must_use]
-    pub fn full(&self) -> bool {
+    pub const fn full(&self) -> bool {
         self.applications.is_empty() && self.users.is_empty()
     }
 }
@@ -102,7 +107,7 @@ pub enum Change {
     Remove,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Copy, Debug)]
 pub enum Data<'a> {
     Group,
     Resource {
@@ -231,8 +236,7 @@ impl Group {
     pub async fn read(db: &Database) -> Result<Self, String> {
         let mut tx = db.client().transaction().await.map_err(|e| e.to_string())?;
         let result = Self::snapshot(&mut tx).await;
-        tx.rollback().await.map_err(|e| e.to_string())?;
-        result
+        tx.rollback().await.map_err(|e| e.to_string()).and(result)
     }
 
     async fn snapshot(client: &mut Transaction) -> Result<Self, String> {
@@ -303,7 +307,10 @@ impl Group {
 
 #[cfg(test)]
 mod tests {
+    use std::ptr;
+
     use super::{Change, Data, Group, protocol};
+    use crate::ofdb::initialize;
     use ofdb_sql::{Database, QueryParams, Value};
     use serde::Deserialize;
 
@@ -325,9 +332,7 @@ mod tests {
         let db = Database::in_memory();
         let client = db.client();
         let p = protocol();
-        crate::ofdb::initialize(&client, p.schema)
-            .await
-            .expect("group schema");
+        initialize(&client, p.schema).await.expect("group schema");
         for row in rows {
             let params = QueryParams::Positional(row.into_iter().map(Value::Text).collect());
             client
@@ -418,7 +423,9 @@ mod tests {
             .execute_sql("DELETE FROM removals WHERE id = 'a'", None)
             .await
             .expect("simulate deleted removal");
-        assert!(Group::stage(&local, &other).await.is_err());
+        Group::stage(&local, &other)
+            .await
+            .expect_err("invalid history is rejected");
         assert!(
             Group::read(&local)
                 .await
@@ -448,7 +455,7 @@ mod tests {
                     .values()
                     .filter(|d| {
                         next.trusted(&d.key)
-                            .is_some_and(|member| std::ptr::eq(member, *d))
+                            .is_some_and(|member| ptr::eq(member, *d))
                     })
                     .map(|d| d.key.clone())
                     .collect::<Vec<_>>();

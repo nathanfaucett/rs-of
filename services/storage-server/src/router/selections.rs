@@ -17,7 +17,7 @@ use of_model::{
     storage::resource_catalog::ResourceKind,
 };
 
-use crate::device_client::DeviceIdentityFailure;
+use data_node::DeviceIdentityFailure;
 use file_system::resource::FileSystemId;
 
 use super::resources::ResourceState;

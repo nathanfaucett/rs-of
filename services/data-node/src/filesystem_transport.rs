@@ -180,7 +180,7 @@ impl IrohFileTransport {
         self.run_sync_with_verified(fs, control, None).await
     }
 
-    pub(crate) async fn run_sync_with_verified(
+    pub async fn run_sync_with_verified(
         self,
         fs: &file_system::FileSystem<EndpointId>,
         control: file_system::OperationControl<EndpointId>,
@@ -318,11 +318,11 @@ impl IrohFileTransport {
         }
     }
 
-    pub(crate) fn catalog_updates(&self) -> watch::Receiver<Option<CatalogEntry>> {
+    pub fn catalog_updates(&self) -> watch::Receiver<Option<CatalogEntry>> {
         self.inner.catalog.subscribe()
     }
 
-    pub(crate) async fn send_catalog(&self, entry: CatalogEntry) -> Result<(), Error> {
+    pub async fn send_catalog(&self, entry: CatalogEntry) -> Result<(), Error> {
         self.enqueue(WireMessage::<EndpointId>::Catalog(entry))
             .await
     }

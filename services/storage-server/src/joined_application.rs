@@ -16,6 +16,7 @@ use axum::{
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     routing::get,
 };
+use data_node::DeviceReplicationPolicy;
 use db::adapters::EmbeddedDatabase;
 use idp_service::oauth2::verify_access_jwt;
 use of_model::{
@@ -29,7 +30,6 @@ use storage_service::{ResourceOwner, database_runtime::DatabaseRuntime};
 
 use crate::{
     idp_client::{IdpClient, IdpIntrospectionError},
-    local_replication_authorizer::DeviceReplicationPolicy,
     router::{
         health_routes,
         state::RouterState,
@@ -38,7 +38,39 @@ use crate::{
     sync::{SelectedSqlOwner, sql_sync_router},
 };
 
-use super::{JoinedReplication, authority_unreachable, json, retry_interrupted};
+pub use data_node::joined_replication::JoinedReplication;
+use data_node::joined_replication::{
+    JoinedApplication, authority_unreachable, json, retry_interrupted,
+};
+
+pub async fn run(
+    config: JoinedReplication,
+    database: &EmbeddedDatabase,
+    replica_root: &Path,
+    shutdown: tokio_util::sync::CancellationToken,
+    publish: impl FnOnce(Router) + Send,
+) -> io::Result<()> {
+    config
+        .run(
+            database,
+            replica_root,
+            shutdown,
+            |config, databases, filesystems, readiness, authorizer| {
+                let (router, retained) = router(config, database.clone(), Arc::clone(&databases))?;
+                let storage = storage_routes(
+                    config,
+                    retained.clone(),
+                    databases,
+                    filesystems,
+                    readiness,
+                    authorizer,
+                );
+                publish(router.merge(storage));
+                Ok(Box::new(retained))
+            },
+        )
+        .await
+}
 
 #[derive(Clone)]
 struct OwnerLookup {
@@ -96,7 +128,7 @@ pub fn storage_routes(
         storage_service::scoped_file_system::ScopedFileSystemRuntime<iroh::EndpointId>,
     >,
     readiness: crate::replica_readiness::ExchangeTracker,
-    authorizer: crate::local_replication_authorizer::LocalReplicationAuthorizer,
+    authorizer: data_node::LocalReplicationAuthorizer,
 ) -> Router {
     use crate::router::{residency, resources::ResourceState};
 
@@ -437,11 +469,6 @@ impl RetainedAuthorization {
         })))
     }
 
-    pub fn checkpoint_on_drop(&self) {
-        // Wait for the last router/request reference before saving the final state.
-        self.0.clean_shutdown.store(true, Ordering::Relaxed);
-    }
-
     fn read<T>(&self, read: impl FnOnce(&Snapshot) -> T) -> T {
         read(
             &self
@@ -465,8 +492,14 @@ impl RetainedAuthorization {
                 .expect("retained authorization lock is unpoisoned"),
         );
     }
+}
+impl JoinedApplication for RetainedAuthorization {
+    fn checkpoint_on_drop(&self) {
+        // Wait for the last router/request reference before saving the final state.
+        self.0.clean_shutdown.store(true, Ordering::Relaxed);
+    }
 
-    pub fn update_policy(
+    fn update_policy(
         &self,
         local: Option<&DeviceReplicationPolicy>,
         source: Option<&DeviceReplicationPolicy>,

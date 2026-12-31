@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: open
+Work status: in progress
 
 Blocked by: 01
 
@@ -25,3 +25,5 @@ An operator starts a Node process that stores SQL, KV, and File System data and 
 Reuse the native replication runtime and Iroh transport. Until 05, a Node receives everything. Until 07, services can run in the same process as the Node.
 
 ## Comments
+
+The standalone process opens an already provisioned group database. Device enrollment belongs to 04. Address hints in network.json identify dial targets only. The Node uses the native replication runtime, with a SQL group exchange before catalog discovery. Existing Unified deployments still use their service policy adapter until the Device and Selection changes.

@@ -59,6 +59,7 @@ members = [
     "services/model",
     "services/idp-server",
     "services/idp-service",
+    "services/data-node",
     "services/storage-server",
     "services/storage-service",
     "services/unified-server",

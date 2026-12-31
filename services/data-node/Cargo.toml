@@ -1,0 +1,84 @@
+[package]
+name = "data-node"
+version = "0.1.0"
+publish = false
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Installation data Node and native replication"
+
+[dependencies]
+db = { package = "of-db", path = "../db", default-features = false, features = [
+    "native",
+    "network",
+] }
+of-device-client = { path = "../device-client", default-features = false }
+of-idp-client = { path = "../idp-client", default-features = false }
+file-system = { path = "../../fs/file-system", default-features = false, features = [
+] }
+of-model = { path = "../model", default-features = false, features = [
+    "axum",
+    "std",
+    "utoipa",
+] }
+ofdb-kv = { path = "../../db/kv", default-features = false, features = [
+    "redb",
+    "sync",
+] }
+ofdb-sql = { package = "ofdb-sql", path = "../../db/sql", default-features = false, features = [
+    "redb",
+    "native-stage",
+] }
+reqwest = { version = "0.12", default-features = false, features = [
+    "json",
+    "rustls-tls-native-roots",
+] }
+
+storage-service = { path = "../storage-service", default-features = false, features = [
+] }
+
+base64 = { version = "0.22", default-features = false, features = ["std"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+serde = { version = "1.0", default-features = false, features = [
+    "derive",
+    "std",
+] }
+serde_json = { version = "1.0", default-features = false, features = ["std"] }
+
+bytes = { version = "1.11", default-features = false, features = ["std"] }
+uuid = { version = "1.29", default-features = false, features = [
+    "std",
+    "v4",
+    "v7",
+    "serde",
+] }
+tokio = { version = "1.52", default-features = false, features = [
+    "macros",
+    "rt-multi-thread",
+    "signal",
+    "sync",
+    "time",
+] }
+tokio-util = { version = "0.7", default-features = false, features = [
+] }
+futures = { version = "0.3", default-features = false, features = [
+    "std",
+] }
+env_logger = { version = "0.10", default-features = false }
+log = { version = "0.4", default-features = false, features = ["std"] }
+ofdb-sync = { package = "ofdb-sync", path = "../../db/sync", default-features = false, features = [
+    "std",
+] }
+
+iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
+iroh-chain = { path = "../../net/iroh-chain", default-features = false }
+
+[dev-dependencies]
+tempfile = { version = "3.24", default-features = false }
+axum = { version = "0.8", default-features = false, features = ["http1","json","tokio"] }
+tokio = { version = "1.52", default-features = false, features = ["test-util"] }
+
+[lints]
+workspace = true

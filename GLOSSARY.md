@@ -23,7 +23,7 @@ The meeting place in which the Devices of an application's Device Group find eac
 The top-level identity and policy boundary containing Users, Applications, Devices, permissions, and Resources.
 
 **Node**:
-A process that holds Installation data and syncs it with other Nodes. In the target, it runs no services. Current Nodes also host the services.
+A process that holds Installation data and syncs it with other Nodes. In the target, it runs no services. Unified can host services and a Node together. The standalone data Node runs without them.
 
 **Sync Server**:
 The public services of an Installation, as an application sees them.

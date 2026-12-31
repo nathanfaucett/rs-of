@@ -84,46 +84,23 @@ pub use ofdb_sql as db_sql;
 pub mod cli;
 mod config;
 
-#[cfg(feature = "network")]
-mod data_protocol;
-#[cfg(feature = "network")]
-mod database_protocol;
-#[cfg(feature = "network")]
-mod database_sessions;
-mod device_client;
 #[cfg(all(test, feature = "network"))]
 mod execution_test_support;
-#[cfg(feature = "network")]
-mod filesystem_residency;
-#[cfg(feature = "network")]
-mod filesystem_transport;
 mod idp_client;
 #[cfg(all(unix, feature = "independent"))]
 mod independent_create;
 #[cfg(all(unix, feature = "independent"))]
 mod independent_reset;
-#[cfg(feature = "network")]
-pub mod joined_replication;
-#[cfg(all(test, feature = "network"))]
-mod load_log_test_support;
-#[cfg(feature = "network")]
-mod local_replication_authorizer;
-#[cfg(feature = "network")]
-mod peer_checkpoint;
+#[cfg(feature = "sync")]
+pub mod joined_application;
 #[cfg(feature = "network")]
 mod provisioning;
 mod replica_readiness;
-#[cfg(feature = "network")]
-mod replication_admission;
-#[cfg(feature = "network")]
-mod replication_runtime;
 pub mod router;
 #[cfg(feature = "network")]
 pub mod runtime;
 #[cfg(all(unix, feature = "independent"))]
 mod startup;
-#[cfg(feature = "network")]
-mod storage_protocol;
 #[cfg(feature = "sync")]
 mod sync;
 
@@ -132,10 +109,10 @@ pub use cli::run;
 pub use config::AppConfig;
 
 #[cfg(feature = "network")]
-pub use data_protocol::DataProtocolHandler;
+pub use data_node::DataProtocolHandler;
+pub use data_node::DeviceClient;
 #[cfg(feature = "network")]
 pub use db::DatabaseTransport;
-pub use device_client::DeviceClient;
 pub use idp_client::{IdpClient, IdpIntrospectionError};
 #[cfg(all(unix, feature = "independent"))]
 pub use independent_create::{run_owner_setup, serve_independent_create};
@@ -160,5 +137,3 @@ pub use runtime::{
 pub use startup::prepare_setup;
 #[cfg(feature = "sync")]
 pub use sync::{SyncState, sync_router};
-
-mod sync_limits;

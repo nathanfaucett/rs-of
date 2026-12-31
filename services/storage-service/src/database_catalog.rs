@@ -113,6 +113,38 @@ impl DatabaseCatalog {
         ResourceGrants::new(self.client.clone())
     }
 
+    /// Enumerates replica identities, including deletions that must still propagate.
+    ///
+    /// # Errors
+    /// Returns an error for unreadable or malformed catalog records.
+    pub async fn identities(&self) -> io::Result<Vec<(ResourceOwner, DatabaseId)>> {
+        let rows = self
+            .client
+            .execute_sql(
+                &format!(
+                    "SELECT owner_subject, application_id, resource_id FROM {}",
+                    self.table.name()
+                ),
+                None,
+            )
+            .await
+            .map_err(error)?;
+        rows[0]
+            .rows
+            .iter()
+            .map(|row| {
+                use ofdb_sql::decode;
+                Ok((
+                    ResourceOwner {
+                        user_sub: decode(&row.values[0], "owner_subject").map_err(error)?,
+                        application_id: decode(&row.values[1], "application_id").map_err(error)?,
+                    },
+                    decode(&row.values[2], "resource_id").map_err(error)?,
+                ))
+            })
+            .collect()
+    }
+
     /// Finds the owner of a SQL or KV identity, including tombstones.
     /// Unknown or conflicting identities return `None`. Filesystem identities
     /// are indexed by `ScopedFileSystemRuntime`.
