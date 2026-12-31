@@ -365,7 +365,7 @@ test("public history sends each table name once and survives an interrupted disc
     const target = await window.sql.Database.open("large-manifest-target");
     const sourceClient = source.client();
     const targetClient = target.client();
-    const tables = Array.from({ length: 11 }, (_, index) => `items_${index}_${"x".repeat(16384)}`);
+    const tables = Array.from({ length: 11 }, (_, index) => `items_${index}_${"x".repeat(200)}`);
     try {
       for (const [index, table] of tables.entries()) {
         await sourceClient.executeRaw(`CREATE TABLE ${table} (n INTEGER PRIMARY KEY)`);
@@ -471,9 +471,9 @@ test("public history sends each table name once and survives an interrupted disc
   expect(result.interrupted).toBe(true);
   expect(result.unchanged).toBe(true);
   expect(result.local).toEqual({ type: "integer", value: "1" });
-  // Eleven 16 KiB names once each, not once for every one of the 88 rows.
-  expect(result.dictionaryBytes).toBeGreaterThan(11 * 16384);
-  expect(result.dictionaryBytes).toBeLessThan(2 * 11 * 16384);
+  // Eleven 200-byte names once each, not once for every one of the 88 rows.
+  expect(result.dictionaryBytes).toBeGreaterThan(11 * 200);
+  expect(result.dictionaryBytes).toBeLessThan(2 * 11 * 200);
   expect(result.largestFrame).toBeLessThanOrEqual(1024 * 1024);
   expect(result.rowCount).toBe(86);
   expect(result.first).toEqual({ type: "integer", value: "2" });

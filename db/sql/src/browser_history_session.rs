@@ -683,8 +683,7 @@ where
         {
             Ok(()) => return Ok(()),
             Err(
-                SyncError::DestinationChanged
-                | SyncError::Engine(engine::EngineError::TransactionConflict),
+                SyncError::DestinationChanged | SyncError::Engine(EngineError::TransactionConflict),
             ) => {}
             Err(error) => return Err(ReplicaError::Publication(error)),
         }

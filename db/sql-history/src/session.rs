@@ -4941,7 +4941,8 @@ where
     K: Kernel,
     R: SyncRowCodec,
 {
-    validate_state_batch_nonempty(&snapshots)?;
+    // Every write below shares `snapshots`, so digest them once, before the first commit.
+    validate_state_batch(engine.reconciler(), &snapshots)?;
     validate_change_batch(&changes)?;
     validate_row_addresses(&snapshots, &changes)?;
     let has_catalog = snapshots.iter().any(|unit| {
@@ -4983,7 +4984,6 @@ where
                     let snapshots = batch_snapshots;
                     let changes = batch_changes;
                     Box::pin(async move {
-                        validate_state_batch(codec, &snapshots)?;
                         let mut mutations = MutationSummary::default();
                         for order in 0..4 {
                             for unit in snapshots.iter() {
@@ -5104,7 +5104,6 @@ where
             tables.as_slice(),
             move |codec, transaction| {
                 Box::pin(async move {
-                    validate_state_batch(codec, &snapshots)?;
                     let mut mutations = MutationSummary::default();
                     let mut candidates = Vec::new();
                     for (table, snapshot_indices, change_indices) in rows {
