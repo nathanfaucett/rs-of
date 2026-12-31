@@ -13,7 +13,6 @@
         "$TURBO_ROOT$/db/sql-engine-automerge/**",
         "$TURBO_ROOT$/db/sql-engine-indexeddb/**",
         "$TURBO_ROOT$/db/sql-history/**",
-        "$TURBO_ROOT$/db/sql-sync/**",
         "$TURBO_ROOT$/db/sql-translator/**",
         "$TURBO_ROOT$/db/btree/**",
         "$TURBO_ROOT$/db/btree-automerge/**",
@@ -25,6 +24,12 @@
         "$TURBO_ROOT$/Cargo.toml",
         "$TURBO_ROOT$/rust-toolchain.toml"
       ]
+    },
+    "check": {
+      "dependsOn": ["$TURBO_EXTENDS$", "build"]
+    },
+    "test": {
+      "dependsOn": ["$TURBO_EXTENDS$", "build"]
     }
   }
 }

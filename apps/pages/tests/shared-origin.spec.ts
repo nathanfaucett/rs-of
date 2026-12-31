@@ -32,16 +32,16 @@ async function approve(page: Page) {
   await expect(page.getByText("Device options", { exact: true })).toHaveCount(1);
 }
 
-/** The Room code, device key, and approvals that an app shows after a fresh load. */
-async function deviceState(page: Page, app: string) {
+/** The Room code and device key that an app shows after a fresh load, once it lists its devices. */
+async function deviceState(page: Page, app: string, devices: number) {
   await page.goto(`${app}/settings`);
   await expect(page.getByRole("button", { name: "Add a device", exact: true })).toBeEnabled();
-  const devices = await page.getByText("Device options", { exact: true }).count();
-  if (!(await page.getByText("Device sync is on.").count())) return { devices };
+  // The app reads its device group after it shows the Room.
+  await expect(page.getByText("Device options", { exact: true })).toHaveCount(devices);
+  if (!(await page.getByText("Device sync is on.").count())) return {};
   return {
     code: await page.getByLabel("Sync code", { exact: true }).inputValue(),
     key: await page.getByLabel("This device’s public key").inputValue(),
-    devices,
   };
 }
 
@@ -59,25 +59,26 @@ test("apps on one origin keep separate Rooms, identities, approvals, and names",
 
   await startSync(page, passwordManager);
   await approve(page);
-  const vault = await deviceState(page, passwordManager);
-  expect(vault).toMatchObject({ devices: 1 });
+  const vault = await deviceState(page, passwordManager, 1);
   expect(vault.code?.split(" ")).toHaveLength(12);
-  expect(await deviceState(page, logger)).toEqual({ devices: 0 });
+  expect(await deviceState(page, logger, 0)).toEqual({});
 
   // Join, approve, replace, and leave in Logger. Password Manager stays as it was.
   await startSync(page, logger);
   await approve(page);
-  const first = await deviceState(page, logger);
-  expect(first).toMatchObject({ devices: 1 });
+  const first = await deviceState(page, logger, 1);
   expect(first.code).not.toBe(vault.code);
   expect(first.key).not.toBe(vault.key);
-  expect(await deviceState(page, passwordManager)).toEqual(vault);
+  expect(await deviceState(page, passwordManager, 1)).toEqual(vault);
 
   await page.goto(`${logger}/settings`);
   await openOptions(page, "Sync code and reset options");
   await page.getByRole("button", { name: "Start a new sync chain" }).click();
   await page.getByRole("button", { name: "Start the new sync chain" }).click();
   await expect(page.getByLabel("Sync code")).not.toHaveValue(first.code ?? "");
+  // Approvals do not move to the new Room.
+  await expect(page.getByText("No devices added yet")).toBeVisible();
+  await approve(page);
   await openOptions(page, "Device options");
   await page.getByRole("button", { name: "Remove device", exact: true }).click();
   await page
@@ -85,7 +86,7 @@ test("apps on one origin keep separate Rooms, identities, approvals, and names",
     .getByRole("button", { name: "Remove device", exact: true })
     .click();
   await expect(page.getByText("No devices added yet")).toBeVisible();
-  expect(await deviceState(page, passwordManager)).toEqual(vault);
+  expect(await deviceState(page, passwordManager, 1)).toEqual(vault);
 
   const names = await page.evaluate(async () => {
     const { held = [], pending = [] } = await navigator.locks.query();

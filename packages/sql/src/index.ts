@@ -11,7 +11,7 @@ export type { DirectReplicaConnection, DirectReplicaOptions } from "./direct-rep
 export type { DbErrorKind } from "./error.js";
 export { CommitError, DbError, SqlError } from "./error.js";
 export type {
-  Migration,
+  MigrationFiles,
   MigrationPhase,
   MigrationResult,
 } from "./migration.js";

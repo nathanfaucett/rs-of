@@ -381,6 +381,7 @@ async fn build_storage_runtime_with_database(
             .database
             .sync_changes()
             .expect("subscribe to current Management policy"),
+        |_| true,
     );
     if start_replication {
         runtime

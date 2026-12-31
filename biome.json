@@ -84,6 +84,7 @@
     "includes": [
       "**",
       "!**/node_modules",
+      "!**/.claude",
       "!**/dist",
       "!**/.pages",
       "!**/dist-js",

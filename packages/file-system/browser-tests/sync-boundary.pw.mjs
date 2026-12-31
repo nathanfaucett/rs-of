@@ -1,4 +1,3 @@
-// biome-ignore lint/correctness/noUndeclaredDependencies: Playwright is declared at the workspace root.
 import { expect, test } from "@playwright/test";
 
 test("browser sync exposes only ordered methods and requires canApply", async ({ page }) => {

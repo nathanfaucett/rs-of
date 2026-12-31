@@ -76,6 +76,13 @@ jobs:
           restore-keys: |
             ${{ runner.os }}-trixie-pnpm-
 
+      - name: Restore package builds
+        uses: actions/cache/restore@v4
+        with:
+          path: .turbo/cache
+          key: turbo-${{ github.sha }}
+          restore-keys: turbo-
+
       - name: Install frontend dependencies
         run: pnpm install --frozen-lockfile
 

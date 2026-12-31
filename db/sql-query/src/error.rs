@@ -15,6 +15,8 @@ pub enum QueryErrorKind {
     Protocol = 7,
     Timeout = 8,
     LimitExceeded = 9,
+    /// Another commit replaced the snapshot. Nothing was applied, so run the work again.
+    Conflict = 10,
 }
 
 impl QueryErrorKind {
@@ -30,6 +32,7 @@ impl QueryErrorKind {
             7 => Some(Self::Protocol),
             8 => Some(Self::Timeout),
             9 => Some(Self::LimitExceeded),
+            10 => Some(Self::Conflict),
             _ => None,
         }
     }

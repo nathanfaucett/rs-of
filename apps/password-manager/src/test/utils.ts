@@ -1,10 +1,11 @@
-import { Database } from "@ofsdk/sql";
+import { Database, type MigrationFiles } from "@ofsdk/sql";
 import { app } from "$lib/app";
 import {
   localIdentityDatabaseNames,
   localVaultDatabaseNames,
 } from "$lib/vault/storage/local-databases";
-import { getVaultDatabaseClient } from "$lib/vault/storage/shared-database";
+import { openVaultDatabase } from "$lib/vault/storage/shared-database";
+import { vaultMigrations } from "$lib/vault/storage/vault-format";
 import { listVaults, unlockVault } from "$lib/vault/vault";
 
 /** Starts each test on a clean device, without any vault, identity, or local setting. */
@@ -21,13 +22,23 @@ export async function getStorageClient(databaseName: string): Promise<{
   client: import("@ofsdk/sql").Client;
   close: () => void;
 }> {
-  const client = await getVaultDatabaseClient(databaseName);
+  const database = await openVaultDatabase(databaseName);
+  const client = database.client();
+  database.close();
+  await client.migrate(vaultMigrations);
   return {
     client,
     close() {
       client.close();
     },
   };
+}
+
+/** The same versions with different SQL text. */
+export function changedMigrations(files: MigrationFiles): MigrationFiles {
+  return Object.fromEntries(
+    Object.entries(files).map(([path, sql]) => [path, `${sql}-- changed\n`])
+  );
 }
 
 /** Reopen a local vault the way the vault selector does, from its listed identity. */

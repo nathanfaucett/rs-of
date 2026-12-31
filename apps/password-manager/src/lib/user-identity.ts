@@ -1,8 +1,14 @@
-import { Database, type HistoryRecord, type SqlValue } from "@ofsdk/sql";
+import type { Database, HistoryRecord, SqlValue } from "@ofsdk/sql";
 import { app } from "./app";
 import { deriveKey, fromBase64, PBKDF2_ITERATIONS, toBase64 } from "./vault/storage/crypto";
 import { localIdentityDatabaseNames } from "./vault/storage/local-databases";
-import { dbParams, parseText } from "./vault/storage/vault-format";
+import {
+  dbParams,
+  migrateDatabase,
+  migrationHistoryRecord,
+  openMigratedDatabase,
+  parseText,
+} from "./vault/storage/vault-format";
 
 const ALGORITHM = "PBKDF2-SHA-512";
 const RSA = { name: "RSA-OAEP", hash: "SHA-256" };
@@ -15,17 +21,11 @@ export class IdentityPasswordError extends Error {
 
 type IdentityPassword = string | CryptoKey;
 
-export const USER_IDENTITY_SCHEMA = `
-CREATE TABLE IF NOT EXISTS user_identity (
-  subject TEXT PRIMARY KEY,
-  salt TEXT NOT NULL,
-  algorithm TEXT NOT NULL,
-  iterations INTEGER NOT NULL,
-  public_key TEXT NOT NULL,
-  ciphertext TEXT NOT NULL,
-  nonce TEXT NOT NULL,
-  created_at TEXT NOT NULL
-)`;
+export const userIdentityMigrations = import.meta.glob<string>("./user-identity-migrations/*.sql", {
+  query: "?raw",
+  import: "default",
+  eager: true,
+});
 
 export const userIdentityHistoryRecords: HistoryRecord[] = [
   {
@@ -35,6 +35,7 @@ export const userIdentityHistoryRecords: HistoryRecord[] = [
     envelope: ["ciphertext", "nonce"],
     resolveBy: ["ciphertext", "nonce"],
   },
+  migrationHistoryRecord,
 ];
 
 export interface UserIdentityRecord {
@@ -160,8 +161,47 @@ async function importPrivateKey(pkcs8: Uint8Array<ArrayBuffer>): Promise<CryptoK
   }
 }
 
+export function openIdentityDatabase(name: string): Promise<Database> {
+  return openMigratedDatabase(name, userIdentityMigrations);
+}
+
+export async function validateIdentityStage(stage: Database): Promise<void> {
+  if (await stage.initialRestoreIsEligible()) {
+    throw new Error("This database is not a Password Manager User identity.");
+  }
+  // Rejects history that does not match the files.
+  await migrateDatabase(stage, userIdentityMigrations);
+}
+
+/** The first record commits together with the schema. */
+async function insertRecord(database: Database, record: UserIdentityRecord, guard?: () => void) {
+  const client = database.client();
+  try {
+    const transaction = await client.transaction();
+    try {
+      await transaction.migrate(userIdentityMigrations);
+      await transaction.executeRaw(
+        `INSERT INTO user_identity
+         (subject, salt, algorithm, iterations, public_key, ciphertext, nonce, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+        [
+          ...dbParams(record.subject, record.salt, record.algorithm),
+          { type: "integer", value: String(record.iterations) },
+          ...dbParams(record.publicKey, record.ciphertext, record.nonce, record.createdAt),
+        ]
+      );
+      guard?.();
+      await transaction.commit();
+    } finally {
+      transaction.close();
+    }
+  } finally {
+    client.close();
+  }
+}
+
 async function readRecord(database: Database, subject?: string) {
-  if (!(await database.isSchemaInitialized(USER_IDENTITY_SCHEMA))) return;
+  if (await database.initialRestoreIsEligible()) return;
   const client = database.client();
   try {
     const [row, extra] = await client.execute("SELECT * FROM user_identity LIMIT 2", (row) => row);
@@ -179,7 +219,7 @@ async function withIdentityDatabase<T>(
 ) {
   const name = await userIdentityDatabaseName(subject);
   return navigator.locks.request(name, async () => {
-    const database = await Database.open(name);
+    const database = await openIdentityDatabase(name);
     try {
       return await action(database);
     } finally {
@@ -200,7 +240,7 @@ export async function listUserIdentitySubjects(): Promise<string[]> {
   const subjects: string[] = [];
   for (const name of await localIdentityDatabaseNames()) {
     await navigator.locks.request(name, async () => {
-      const database = await Database.open(name);
+      const database = await openIdentityDatabase(name);
       try {
         const identity = await readRecord(database);
         if (!identity) return;
@@ -255,18 +295,7 @@ export async function writeUserIdentity(record: UserIdentityRecord): Promise<voi
   await validateRecord(record, record.subject);
   await withIdentityDatabase(record.subject, async (database) => {
     if (await readRecord(database, record.subject)) return;
-    await database.withSchemaTransaction(USER_IDENTITY_SCHEMA, async (transaction) => {
-      await transaction.executeRaw(
-        `INSERT INTO user_identity
-         (subject, salt, algorithm, iterations, public_key, ciphertext, nonce, created_at)
-         VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-        [
-          ...dbParams(record.subject, record.salt, record.algorithm),
-          { type: "integer", value: String(record.iterations) },
-          ...dbParams(record.publicKey, record.ciphertext, record.nonce, record.createdAt),
-        ]
-      );
-    });
+    await insertRecord(database, record);
   });
 }
 
@@ -301,19 +330,7 @@ export function openUserIdentity(
     try {
       const record = { ...context, ...(await protectPrivateKey(context, password, pkcs8)) };
       const privateKey = await importPrivateKey(pkcs8);
-      await database.withSchemaTransaction(USER_IDENTITY_SCHEMA, async (transaction) => {
-        await transaction.executeRaw(
-          `INSERT INTO user_identity
-           (subject, salt, algorithm, iterations, public_key, ciphertext, nonce, created_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
-          [
-            ...dbParams(subject, record.salt, record.algorithm),
-            { type: "integer", value: String(record.iterations) },
-            ...dbParams(record.publicKey, record.ciphertext, record.nonce, record.createdAt),
-          ]
-        );
-        guard?.();
-      });
+      await insertRecord(database, record, guard);
       return { record, publicKey: pair.publicKey, privateKey };
     } finally {
       pkcs8.fill(0);

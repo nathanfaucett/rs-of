@@ -20,6 +20,7 @@ pub fn query_kind(kind: ofdb_sql::ErrorKind) -> &'static str {
         ErrorKind::Protocol => "protocol",
         ErrorKind::Timeout => "timeout",
         ErrorKind::LimitExceeded => "limit-exceeded",
+        ErrorKind::Conflict => "conflict",
     }
 }
 

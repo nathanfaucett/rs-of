@@ -94,7 +94,7 @@ the outcome of a publication is unknown, because the deletion would lose that wr
   failure. Reuse rejects as closed. Closing an uncommitted transaction discards its
   pending writes; it does not commit them.
 - Resolved `commit()` means the native IndexedDB transaction completed. A started
-  commit that rejects throws `CommitError` with `outcome: "unknown"` and an
+  commit that rejects, except with a `conflict`, throws `CommitError` with `outcome: "unknown"` and an
   underlying `cause`. Reopen and read before retrying. Timeout, page termination,
   or a lost completion callback is not proof of rollback. Other operations throw
   `SqlError`; raw WASM failures currently use its `internal` category.

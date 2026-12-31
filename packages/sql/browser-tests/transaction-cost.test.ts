@@ -160,7 +160,6 @@ test("read snapshots avoid table-existence probes and multi-row writes batch wit
     };
 
     const db = await window.sql.Database.open("transaction-cost-batching");
-    const empty = await window.sql.Database.open("transaction-cost-empty");
     const client = db.client();
     let commits = 0;
     let notify: (() => void) | undefined;
@@ -177,10 +176,7 @@ test("read snapshots avoid table-existence probes and multi-row writes batch wit
 
       const readStats = await measureTx(async () => {
         const rows = await client.executeRaw("SELECT id, label FROM items");
-        const initialized = await empty.isSchemaInitialized(
-          "CREATE TABLE items (id UUID PRIMARY KEY)"
-        );
-        return { rows: rows[0].rows.length, initialized };
+        return { rows: rows[0].rows.length };
       });
 
       const baseline = waitCommit();
@@ -246,7 +242,6 @@ test("read snapshots avoid table-existence probes and multi-row writes batch wit
     } finally {
       stop?.();
       client.close();
-      empty.close();
       db.close();
     }
   });
@@ -259,7 +254,7 @@ test("read snapshots avoid table-existence probes and multi-row writes batch wit
     })
   );
 
-  expect(result.readStats.value).toEqual({ rows: 1, initialized: false });
+  expect(result.readStats.value).toEqual({ rows: 1 });
   expect(result.readStats.stats.readwrite).toBe(0);
   expect(result.readStats.stats.tablesStoreTouches).toBe(0);
   expect(result.readStats.stats.metaOnlyInspect).toBe(0);

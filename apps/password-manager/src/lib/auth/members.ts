@@ -108,8 +108,8 @@ export async function wrapMemberKeys(
         {
           statements: [
             {
-              sql: "INSERT INTO protected_vault_keys (id, vault_id, ciphertext) VALUES (?, ?, ?)",
-              params: [crypto.randomUUID(), vaultId, ciphertext].map((value) => ({
+              sql: "INSERT INTO protected_vault_keys (vault_id, ciphertext) VALUES (?, ?)",
+              params: [vaultId, ciphertext].map((value) => ({
                 type: "text",
                 value,
               })),

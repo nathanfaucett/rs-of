@@ -8,6 +8,7 @@ pub enum QueryServiceError {
     Rejected(String),
     Unsupported(&'static str),
     Storage(String),
+    Conflict(String),
     Internal(String),
 }
 
@@ -34,6 +35,7 @@ impl fmt::Display for QueryServiceError {
             Self::Rejected(message) => write!(f, "request rejected: {message}"),
             Self::Unsupported(message) => write!(f, "unsupported: {message}"),
             Self::Storage(message) => write!(f, "storage error: {message}"),
+            Self::Conflict(message) => write!(f, "transaction conflict: {message}"),
             Self::Internal(message) => write!(f, "internal error: {message}"),
         }
     }

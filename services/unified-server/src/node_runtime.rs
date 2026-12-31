@@ -260,7 +260,9 @@ impl NodeRuntime {
             server,
             shutdown.child_token(),
         )?;
-        storage.set_policy_changes(self.database.database.sync_changes()?);
+        storage.set_policy_changes(self.database.database.sync_changes()?, |table| {
+            !idp_service::ofdb::is_token_state(table)
+        });
         Ok((
             compose_router(
                 idp.layer(node_cors()),

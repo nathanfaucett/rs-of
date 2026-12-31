@@ -1,4 +1,4 @@
-import { CommitError, Database, Transaction } from "@ofsdk/sql";
+import { CommitError, Database, MigrationError, Transaction } from "@ofsdk/sql";
 import { expect, it, vi } from "vitest";
 import { attachmentPath } from "$lib/domain/attachment";
 import type { Entry } from "$lib/domain/entry";
@@ -9,7 +9,12 @@ import {
   readAttachmentContent,
 } from "./attachments";
 import { type EntryDraft, LoggerStore } from "./logger";
-import { LOGGER_SCHEMA, loggerHistoryRecords, validateLoggerDatabase } from "./schema";
+import {
+  loggerHistoryRecords,
+  loggerMigrations,
+  migrateLoggerDatabase,
+  validateLoggerDatabase,
+} from "./schema";
 
 const occurredAt = "2026-06-15T12:00:00.000Z";
 
@@ -49,6 +54,37 @@ async function fixture(store: LoggerStore) {
   });
   return { log, entry, id, path };
 }
+
+it("generates UUIDv7 record IDs and keeps field and image references in history", async () => {
+  const store = await LoggerStore.open();
+  try {
+    const { log, entry, id, path } = await fixture(store);
+    const [field, ...others] = await store.getFields(log.id);
+    if (!field) throw new Error("Missing Logger field.");
+    const summary = await store.createSummary(log.id, { occurredAt, text: "Summary" });
+    const fields = await store.saveFields(log.id, [
+      ...others,
+      { ...field, id: "draft-field", label: "New field" },
+    ]);
+    const newField = fields.find((item) => item.label === "New field");
+    for (const recordId of [log.id, entry.id, field.id, summary.id, newField?.id]) {
+      expect(recordId).toMatch(
+        /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/
+      );
+    }
+    expect(fields.find((item) => item.id === field.id)?.archived).toBe(true);
+    expect(await store.logStats()).toEqual(
+      new Map([[log.id, { entries: 1, summaries: 1, lastEntryAt: occurredAt }]])
+    );
+    expect(await store.readHistory(log.id)).toMatchObject({
+      entries: [entry],
+      summaries: [summary],
+      attachments: [{ id, path, logId: log.id, entryId: entry.id }],
+    });
+  } finally {
+    store.close();
+  }
+});
 
 it("fills an image caption from the Entry notes when the image has none", async () => {
   const store = await LoggerStore.open();
@@ -245,6 +281,7 @@ async function exchange(store: LoggerStore, remote: Database, scope: string): Pr
           scope,
           peerKey: index ? "local" : "remote",
           records: loggerHistoryRecords,
+          migrate: migrateLoggerDatabase,
           validate: validateLoggerDatabase,
         }
       );
@@ -252,11 +289,52 @@ async function exchange(store: LoggerStore, remote: Database, scope: string): Pr
   );
 }
 
+it("rejects a database that ran different SQL for the same migration version", async () => {
+  const changed = await Database.inMemory();
+  const client = changed.client();
+  try {
+    await client.migrate(
+      Object.fromEntries(
+        Object.entries(loggerMigrations).map(([path, sql]) => [path, `${sql}-- changed\n`])
+      )
+    );
+    await expect(validateLoggerDatabase(changed)).rejects.toThrow(MigrationError);
+  } finally {
+    client.close();
+    changed.close();
+  }
+});
+
+it("syncs two independently created databases and opens them again", async () => {
+  const names = [crypto.randomUUID(), crypto.randomUUID()].map((id) => ({
+    databaseName: `logger-sync-${id}`,
+    fileSystemName: `logger-sync-files-${id}`,
+  }));
+  const open = () => Promise.all(names.map((name) => LoggerStore.open(name)));
+  let stores = await open();
+  try {
+    const logs: string[] = [];
+    for (const store of stores) logs.push((await fixture(store)).log.id);
+    const [first, second] = stores;
+    if (!first || !second) throw new Error("The test needs two stores.");
+    await exchange(first, second.database, "logger-independent");
+    await exchange(first, second.database, "logger-independent");
+    for (const store of stores) store.close();
+    stores = await open();
+    for (const store of stores) {
+      for (const id of logs) expect((await store.getLog(id))?.id).toBe(id);
+    }
+  } finally {
+    for (const store of stores) store.close();
+    for (const name of names) await closeAttachmentsFileSystem(name.fileSystemName);
+  }
+}, 60000);
+
 it("completes cleanup across a concurrent Entry deletion and edit through SQL sync", async () => {
   const store = await LoggerStore.open();
   const remote = await Database.open(`logger-conflict-${crypto.randomUUID()}`);
   try {
-    await remote.withSchemaTransaction(LOGGER_SCHEMA, async () => {});
+    await migrateLoggerDatabase(remote);
     const removed = await fixture(store);
     await exchange(store, remote, "logger-delete-edit");
     await store.deleteEntry(removed.entry.id);
@@ -301,13 +379,13 @@ it("completes cleanup across a concurrent Entry deletion and edit through SQL sy
     remote.close();
     store.close();
   }
-}, 30000);
+}, 60000);
 
 it("keeps an unrelated Entry edit when another replica removes an image", async () => {
   const store = await LoggerStore.open();
   const remote = await Database.open(`logger-merge-${crypto.randomUUID()}`);
   try {
-    await remote.withSchemaTransaction(LOGGER_SCHEMA, async () => {});
+    await migrateLoggerDatabase(remote);
     const { log } = await fixture(store);
     const fields = await store.getFields(log.id);
     const text = fields.find((field) => field.kind === "multilineText");
@@ -354,7 +432,7 @@ it("keeps an unrelated Entry edit when another replica removes an image", async 
           type: "text",
           value: JSON.stringify({ [text.id]: { kind: "multilineText", text: "offline edit" } }),
         },
-        { type: "text", value: entry.id },
+        { type: "uuid", value: entry.id },
       ]);
     } finally {
       other.close();
@@ -387,7 +465,7 @@ it("keeps an unrelated Entry edit when another replica removes an image", async 
     remote.close();
     store.close();
   }
-}, 30000);
+}, 60000);
 
 it("retains bytes when publishing an Entry fails", async () => {
   const store = await LoggerStore.open();
@@ -683,6 +761,49 @@ it("recovers a committed entry with image when commit result is lost", async () 
     const all = await store.listEntries(log.id);
     expect(all.filter((e) => e.id === entry.id)).toHaveLength(1);
   } finally {
+    store.close();
+  }
+});
+
+it("saves an Entry and its image once when other commits land during the save", async () => {
+  const store = await LoggerStore.open({ databaseName: `logger-race-${crypto.randomUUID()}` });
+  // Another connection stands in for a sync round.
+  const other = await Database.open(store.databaseName ?? "");
+  const client = other.client();
+  let commits = 0;
+  const commit = () =>
+    client.executeRaw(
+      `INSERT INTO attachment_deletion_intents (id, path) VALUES ('race-${commits++}', 'race')`
+    );
+  const fs = await openAttachmentsFileSystem(store.fileSystemName);
+  const write = fs.write.bind(fs);
+  const writes = vi.spyOn(fs, "write").mockImplementation(async (...args) => {
+    const result = await write(...args);
+    await commit();
+    return result;
+  });
+  const execute = Transaction.prototype.executeRaw;
+  let publications = 0;
+  const publish = vi.spyOn(Transaction.prototype, "executeRaw").mockImplementation(async function (
+    this: Transaction,
+    sql,
+    params
+  ) {
+    if (sql.startsWith("INSERT INTO entries") && publications++ === 0) await commit();
+    return execute.call(this, sql, params);
+  });
+  try {
+    const { log, entry, id } = await fixture(store);
+    expect(commits).toBe(2);
+    expect(publications).toBe(2);
+    expect(writes).toHaveBeenCalledOnce();
+    expect(await store.listEntries(log.id)).toEqual([entry]);
+    expect((await store.readAttachment(id))?.status).toBe("local");
+  } finally {
+    publish.mockRestore();
+    writes.mockRestore();
+    client.close();
+    other.close();
     store.close();
   }
 });

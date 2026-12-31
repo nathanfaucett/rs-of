@@ -16,42 +16,34 @@ import {
   LOCAL_IDENTITY_SUBJECT,
   recordSharedVault,
 } from "./storage/local-shared-vaults";
-import { openVaultDatabase, retryRead } from "./storage/shared-database";
+import { openVaultDatabase } from "./storage/shared-database";
 import { createVaultRegistry, type VaultIdentity } from "./storage/VaultRegistry";
 import {
   dbParams,
   PRIMARY_VAULT_DATABASE_NAME,
   parseText,
   parseVaultRow,
+  retryRead,
   sharedEncryptedRows,
-  VAULT_SCHEMA,
   vaultDatabaseName,
+  vaultMigrations,
 } from "./storage/vault-format";
 
 export function localDatabase(
   client: Client,
   ownsClient = false,
-  initializeWithDatabase?: Database,
-  commitSource?: Database
+  commitDatabase?: Database,
+  createSchema = false
 ): VaultDatabase {
-  let schemaInitialized = initializeWithDatabase === undefined;
-  const commitDatabase = commitSource ?? initializeWithDatabase;
+  let schemaPending = createSchema;
   async function writeBatch(statements: { sql: string; params: string[] }[], guard?: () => void) {
-    if (!schemaInitialized && initializeWithDatabase) {
-      await initializeWithDatabase.withSchemaTransaction(VAULT_SCHEMA, async (transaction) => {
-        for (const { sql, params } of statements) {
-          await transaction.executeRaw(sql, dbParams(...params));
-        }
-        guard?.();
-      });
-      schemaInitialized = true;
-      return;
-    }
     const tx = await client.transaction();
     try {
+      if (schemaPending) await tx.migrate(vaultMigrations);
       for (const { sql, params } of statements) await tx.executeRaw(sql, dbParams(...params));
       guard?.();
       await tx.commit();
+      schemaPending = false;
     } catch (error) {
       await tx.rollback().catch(() => {});
       throw error;
@@ -83,7 +75,7 @@ export function localDatabase(
 async function primaryVaultTaken(): Promise<boolean> {
   const database = await openVaultDatabase(PRIMARY_VAULT_DATABASE_NAME);
   try {
-    if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) return false;
+    if (await database.initialRestoreIsEligible()) return false;
     const client = database.client();
     try {
       const rows = await client.execute(
@@ -115,7 +107,7 @@ export async function createVault(
       : PRIMARY_VAULT_DATABASE_NAME;
   const database = await openVaultDatabase(databaseName);
   const client = database.client();
-  const vaultDatabase = localDatabase(client, true, database);
+  const vaultDatabase = localDatabase(client, true, database, true);
   try {
     const identity =
       typeof credential === "string"
@@ -188,10 +180,10 @@ async function openExistingVault(
   const database = await openVaultDatabase(identity.databaseName);
   let client: Client | undefined;
   try {
-    if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) throw new Error("Vault not found");
+    if (await database.initialRestoreIsEligible()) throw new Error("Vault not found");
     client = database.client();
     const vault = await open(
-      localDatabase(client, true, undefined, database),
+      localDatabase(client, true, database),
       identity.subject ?? LOCAL_IDENTITY_SUBJECT
     );
     if (!vault) throw new Error("Vault not found");
@@ -218,7 +210,7 @@ export async function listVaults(): Promise<VaultIdentity[]> {
 }
 
 async function readVaultIdentities(database: Database, databaseName: string) {
-  if (!(await database.isSchemaInitialized(VAULT_SCHEMA))) return [];
+  if (await database.initialRestoreIsEligible()) return [];
   const client = database.client();
   try {
     return await createVaultRegistry(client).listVaultIdentities(databaseName);

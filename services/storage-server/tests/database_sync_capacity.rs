@@ -259,6 +259,7 @@ async fn build_runtime(
             .database
             .sync_changes()
             .expect("subscribe policy changes"),
+        |_| true,
     );
     if start_replication {
         runtime

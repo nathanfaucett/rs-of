@@ -3275,6 +3275,7 @@ dependencies = [
  "of-model",
  "ofdb-kv",
  "ofdb-sql",
+ "ofdb-sync",
  "rust-argon2",
  "serde",
  "serde_json",
