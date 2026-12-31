@@ -1,4 +1,3 @@
-// biome-ignore lint/correctness/noUndeclaredDependencies: Playwright is declared at the workspace root.
 import { defineConfig } from "@playwright/test";
 
 export default defineConfig({

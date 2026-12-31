@@ -30,7 +30,7 @@ function run(command, args, cwd = root) {
   const result = spawnSync(command, args, {
     cwd,
     stdio: "inherit",
-    timeout: 180000,
+    timeout: 1_800_000,
   });
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(`${command} failed (${result.status})`);

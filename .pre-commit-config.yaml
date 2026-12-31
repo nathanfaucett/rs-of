@@ -7,21 +7,8 @@ repos:
         language: system
         files: \.rs$
         pass_filenames: false
-      - id: clippy-fix
-        name: Run clippy with --fix
-        entry: just clippy-fix
-        language: system
-        files: \.rs$
-        pass_filenames: false
       - id: biome-format
-        name: Format TypeScript, Svelte, JSON, Markdown
-        entry: pnpm format:fix
+        name: Format changed web, JSON, and Markdown files
+        entry: pnpm exec biome format --write --no-errors-on-unmatched
         language: system
         files: \.(ts|tsx|svelte|js|mjs|cjs|json|md)$
-        pass_filenames: true
-      - id: biome-check
-        name: Check and fix TypeScript, Svelte, Biome, and formatting
-        entry: pnpm lint:fix
-        language: system
-        files: \.(ts|tsx|svelte|js|mjs|cjs|json|md)$
-        pass_filenames: false

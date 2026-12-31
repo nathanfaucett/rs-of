@@ -3,7 +3,21 @@
   "tasks": {
     "build": {
       "dependsOn": ["$TURBO_EXTENDS$", "@ofsdk/kv#build"],
-      "inputs": ["$TURBO_EXTENDS$", "$TURBO_ROOT$/net/iroh-chain-wasm/**"]
+      "inputs": [
+        "$TURBO_EXTENDS$",
+        "$TURBO_ROOT$/net/iroh-chain-wasm/**",
+        "$TURBO_ROOT$/net/iroh-chain/**",
+        "$TURBO_ROOT$/.cargo/config.toml",
+        "$TURBO_ROOT$/Cargo.toml",
+        "$TURBO_ROOT$/Cargo.lock",
+        "$TURBO_ROOT$/rust-toolchain.toml"
+      ]
+    },
+    "check": {
+      "dependsOn": ["$TURBO_EXTENDS$", "build"]
+    },
+    "test": {
+      "dependsOn": ["$TURBO_EXTENDS$", "build"]
     }
   }
 }
