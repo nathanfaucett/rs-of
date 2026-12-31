@@ -2,13 +2,14 @@ import { type ApplicationSdk, createBrowserApplicationSdk } from "@ofsdk/sdk";
 import { afterEach, expect, test, vi } from "vitest";
 import { syncState, wakeSync } from "./sync";
 
-const { session, databaseNames, attach, detach, sync } = vi.hoisted(() => ({
+const { session, databaseNames, openDatabase, attach, detach, sync } = vi.hoisted(() => ({
   session: {
     status: "authenticated",
     generation: 1,
     identity: { issuer: "https://node.localhost", application: "extension", subject: "first" },
   },
   databaseNames: vi.fn(),
+  openDatabase: vi.fn(async (_name: string) => ({ database: { close: () => {} } })),
   attach: vi.fn(),
   detach: vi.fn(),
   sync: vi.fn(),
@@ -21,10 +22,10 @@ vi.mock("./sync-session-store", async (importOriginal) => ({
 }));
 vi.mock("$lib/auth/sync-databases", () => ({
   syncDatabaseNames: databaseNames,
-  openSyncDatabase: async () => ({ database: { close: () => {} } }),
+  openSyncDatabase: openDatabase,
 }));
 
-test("a later wake reuses the attachment, but a different account cannot attach the profile", async () => {
+test("a later wake reuses the attachment and skips a refused database, but a different account cannot attach the profile", async () => {
   vi.mocked(createBrowserApplicationSdk).mockResolvedValue({
     session,
     restore: async () => {},
@@ -61,11 +62,24 @@ test("a later wake reuses the attachment, but a different account cannot attach 
   expect(detach).not.toHaveBeenCalled();
   expect(sync).toHaveBeenCalledTimes(1);
 
+  databaseNames.mockResolvedValue(["refused", "vault", "other"]);
+  openDatabase.mockImplementationOnce(async () => {
+    throw new Error("Unsupported data");
+  });
+  await wakeSync();
+  expect(attach).toHaveBeenCalledTimes(2);
+  expect(syncState()).toMatchObject({
+    statuses: { refused: "error" },
+    errors: { refused: "Unsupported data" },
+  });
+  expect(syncState().errors["sync"]).toBeUndefined();
+  databaseNames.mockResolvedValue(["vault"]);
+
   session.identity.subject = "second";
   session.generation++;
   await wakeSync();
-  expect(detach).toHaveBeenCalledTimes(1);
-  expect(attach).toHaveBeenCalledTimes(1);
+  expect(detach).toHaveBeenCalledTimes(2);
+  expect(attach).toHaveBeenCalledTimes(2);
   expect(syncState().errors["sync"]).toContain("another account");
 });
 

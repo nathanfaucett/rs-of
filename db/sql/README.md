@@ -19,7 +19,7 @@ The example creates a table through the public client and exits without writing 
 | `default`           | Empty. Typed statements, schema and value types, the `FromRow` trait, and errors are available without a backend.                                                                                                      |
 | `std`               | Uses the Rust standard library and enables standard-library support in values, UUIDs, and the engine if enabled. Does not select a backend.                                                                            |
 | `macros`            | Adds `#[derive(FromRow)]` alongside the always-available trait.                                                                                                                                                        |
-| `sql`               | Adds `SqlTranslator` and, with a query backend, `execute_sql` and `Client::migrate`. Typed statements do not require it.                                                                                               |
+| `sql`               | Adds `SqlTranslator` and, with a query backend, `execute_sql` and `migrate`. Typed statements do not require it.                                                                                                       |
 | `in-memory`         | Adds `Database::in_memory` and an embedded query client on native and browser targets. Enables `std`.                                                                                                                  |
 | `redb`              | Adds native file, shared-host, and replica opens, retirement, and native transaction read limits. Enables `std` and shared Redb staging when `validated-history` is also enabled.                                      |
 | `indexeddb`         | Adds async `Database::open_indexeddb` and commit subscriptions on `wasm32-unknown-unknown`. Enables `std`. Pair with `validated-history` for browser history sessions.                                                 |
@@ -160,7 +160,7 @@ OF_TEST_LIBSQL_URL=http://127.0.0.1:25880 \
 
 ## Explicit application migrations
 
-Call `Client::migrate` with the full ordered list before you use the schema. Open does not run it. See [application migrations](docs/migrations.md) for an example, history rules and commit outcomes.
+Call `Client::migrate` with all migrations before you use the schema. Open does not run it. See [application migrations](docs/migrations.md) for an example, history rules and commit outcomes.
 
 ## History synchronization and commit subscriptions
 

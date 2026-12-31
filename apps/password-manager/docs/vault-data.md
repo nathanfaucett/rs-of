@@ -8,7 +8,11 @@ The User identity record lives in a separate database, `password-manager.identit
 
 Each vault has one random 256-bit vault key. Secrets and folders use AES-256-GCM with a fresh nonce per record. Lock settings are local to each unlock identity on this device and are not part of vault history. Each protected vault key row holds the vault key and its vault context encrypted to one User's public key. The row does not store the User subject. Unlock derives the wrapping key from the password, decrypts the identity private key, then uses that private key to recover the vault key from a protected row.
 
-The app accepts only the current vault database schema. It does not migrate retired formats. The app refuses unsupported vault data without changes. Keep the original vault and use the app version that created it.
+Numbered SQL files create both databases: `src/lib/vault/storage/migrations` for a vault and `src/lib/user-identity-migrations` for a User identity. The app runs them with the [SQL migration runner](../../../packages/sql/README.md#explicit-application-migrations). An unused database stays empty until the first write or restore, because only an empty database can receive a restore. The first write commits the schema and the first record in one transaction. When the app opens any other database, it runs the pending files.
+
+The app refuses a database whose migration history does not match its files, and a database with app tables but no migration history. It does not change the refused data. Keep the original data and use the app version that created it. Sync runs the same check on each private replica copy. A merge also requires the same tables and columns in both copies.
+
+Until the first release, each schema has one file, which changes in place. After such a change, reset the local development data and its Storage copies.
 
 On a disposable browser profile, to reset the development fixture, sign out, lock the vault, and close every other Password Manager tab for this origin. Then run this in the current app tab's browser console. The reset lists and removes every local vault database, its SQL sync journal, and its merge-candidate databases. It stops without deleting anything if pending sync recovery exists. Resolve that recovery before you retry. Type the confirmation phrase to continue. Reload the app after the reset.
 
@@ -95,4 +99,4 @@ for (const name of resetNames) {
 console.log(`Removed ${vaultNames.length} vault database(s):`, vaultNames.join(", "));
 ```
 
-This reset leaves the local User identity databases, local settings, and Room intact. It does not delete remote Storage Resources. Use a fresh browser profile to test setup from scratch.
+This reset leaves the local User identity databases, local settings, and Room intact. If the app refuses a User identity database, reset the site data or use a fresh browser profile instead. It does not delete remote Storage Resources. Use a fresh browser profile to test setup from scratch.

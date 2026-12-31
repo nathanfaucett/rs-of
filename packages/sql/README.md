@@ -54,8 +54,6 @@ a build: retain its checksum. No database format migration is provided.
 Database.open(name: string): Promise<Database>
 Database.inMemory(): Promise<Database>
 database.client(): Client
-database.isSchemaInitialized(sql: string): Promise<boolean>
-database.withSchemaTransaction<T>(sql: string, action: (transaction: Transaction) => Promise<T>): Promise<T>
 database.close(): void
 
 database.synchronizeHistory(transport: SyncTransport, role?: SyncRole): Promise<SqlHistoryResult>
@@ -64,17 +62,19 @@ client.execute<T>(sql: string, parser: RowParser<T>, params?: QueryParams): Prom
 client.executeRaw(sql: string, params?: QueryParams): Promise<Result[]>
 client.transaction(): Promise<Transaction>
 client.withTransaction<T>(action: (transaction: Transaction) => Promise<T>): Promise<T>
-client.migrate(migrations: readonly Migration[]): Promise<MigrationResult>
+client.migrate(files: MigrationFiles): Promise<MigrationResult>
 client.clone(): Client
 client.withDeadline(milliseconds: bigint): Client
 client.close(): void
 
 transaction.execute<T>(sql: string, parser: RowParser<T>, params?: QueryParams): Promise<T[]>
 transaction.executeRaw(sql: string, params?: QueryParams): Promise<Result[]>
+transaction.migrate(files: MigrationFiles): Promise<MigrationResult>
 transaction.commit(): Promise<void>
 transaction.rollback(): Promise<void>
 transaction.close(): void
 
+type MigrationFiles = Readonly<Record<string, string>>
 type QueryParams = SqlValue[] | { [name: string]: SqlValue }
 interface Result { columns: string[]; rows: SqlValue[][] }
 type Row = Readonly<Record<string, SqlValue>>
@@ -86,13 +86,6 @@ and `password-manager-v2`. Names contain only letters, digits, `.`, `_`, `~`, or
 `-`, and start and end with a letter or digit. Whitespace, escapes, separators,
 and path-like names are rejected before WASM loads or IndexedDB opens. Names are
 not rewritten.
-
-`database.isSchemaInitialized(sql)` returns false only when the store has no
-retained catalog history. It rejects retained history that does not match the
-supplied schema. `database.withSchemaTransaction(sql, action)` runs the action
-in one transaction, applying the schema first only for a pristine store. Use it
-for a first local write so schema and data commit together; a failed or stale
-transaction does not overwrite a restore or another local commit.
 
 `database.stageHistory(other, records)` returns a disposable in-memory database
 for checking a candidate against application rules. It does not write either
@@ -120,7 +113,7 @@ Your application owns the transport, authorization and wakeups. See [SQL synchro
 
 ## Explicit application migrations
 
-Call `client.migrate(migrations)` with the full ordered list before you use the schema. Open does not run it. See [application migrations](docs/migrations.md) for an example, history rules and commit outcomes.
+Call `client.migrate(migrations)` with all migration files before you use the schema. Open does not run it. See [application migrations](docs/migrations.md) for an example, history rules and commit outcomes.
 
 ## Local transaction support
 

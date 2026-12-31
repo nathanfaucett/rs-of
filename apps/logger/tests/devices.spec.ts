@@ -502,7 +502,8 @@ devices(
     await expect(tab.getByLabel("Sync code")).toHaveValue(code);
     await expect(tab.getByText("Signaling URL saved")).toBeVisible();
     await tab.close();
-    await expect(first.getByText("Device options", { exact: true })).toHaveCount(1);
+    // Members belong to the old Room and do not move to the new one.
+    await expect(first.getByText("Device options", { exact: true })).toHaveCount(0);
 
     const context = await browser.newContext({ baseURL });
     try {

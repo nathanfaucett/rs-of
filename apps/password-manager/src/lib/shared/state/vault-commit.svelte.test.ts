@@ -249,7 +249,7 @@ it("refreshes the unlocked view after incoming history is applied in the current
     const replicaClient = replicaDb.client();
     releaseReplicaClient = () => replicaClient.close();
     const replicaVault = await unlockEncryptedVault(
-      localDatabase(replicaClient, true, undefined, replicaDb),
+      localDatabase(replicaClient, true, replicaDb),
       password,
       current.vault.id
     );

@@ -1,10 +1,12 @@
-import { Database } from "@ofsdk/sql";
+import { Database, type Transaction } from "@ofsdk/sql";
 import { appName } from "./app-names.js";
 import {
+  checkGroupHistory,
+  groupMigrations,
   groupRecords,
-  groupSchema,
   groupValidator,
   groupWriter,
+  migrateGroup,
   readGroup,
 } from "./device-group.js";
 import { PeerApprovals } from "./peer-approvals.js";
@@ -25,7 +27,11 @@ export async function editGroup(
   const db = await database(app, room);
   try {
     if (action !== "create" && (await db.initialRestoreIsEligible())) return false;
-    await db.withSchemaTransaction(groupSchema, async (tx) => {
+    const client = db.client();
+    let tx: Transaction | undefined;
+    try {
+      tx = await client.transaction();
+      await tx.migrate(groupMigrations);
       const group = await readGroup(tx, "application");
       const writer = groupWriter(tx, "application");
       if (action !== "create" && !group.trusted.has(self))
@@ -42,7 +48,11 @@ export async function editGroup(
           users: [],
         });
       }
-    });
+      await tx.commit();
+    } finally {
+      tx?.close();
+      client.close();
+    }
     return true;
   } finally {
     db.close();
@@ -76,7 +86,10 @@ export async function openGroup(app: string, room: PeerRoom, self: string) {
   try {
     if (await db.initialRestoreIsEligible()) {
       if (room.inviter) await peers.add(room.inviter);
-    } else await refresh();
+    } else {
+      await migrateGroup(db);
+      await refresh();
+    }
   } catch (error) {
     db.close();
     throw error;
@@ -95,7 +108,11 @@ export async function openGroup(app: string, room: PeerRoom, self: string) {
   }
 
   async function beforeData(connection: PeerConnection, key: string) {
-    const active = AbortSignal.any([connection.closed, peers.signal(key), AbortSignal.timeout(30000)]);
+    const active = AbortSignal.any([
+      connection.closed,
+      peers.signal(key),
+      AbortSignal.timeout(30000),
+    ]);
     active.throwIfAborted();
     await new Promise<void>((resolve, reject) => {
       const listeners = waiting.get(key) ?? new Set<() => void>();
@@ -106,7 +123,7 @@ export async function openGroup(app: string, room: PeerRoom, self: string) {
         if (active.aborted) reject(active.reason);
         else resolve();
       }
-      active.addEventListener("abort", done, {once:true});
+      active.addEventListener("abort", done, { once: true });
       listeners.add(done);
       waiting.set(key, listeners);
       if (listeners.size === 1) wakeGroup?.();
@@ -123,7 +140,7 @@ export async function openGroup(app: string, room: PeerRoom, self: string) {
     try {
       const validate = first
         ? async (stage: Database) => {
-            if (!(await stage.isSchemaInitialized(groupSchema))) throw new Error("No device group");
+            await checkGroupHistory(stage);
             const client = stage.client();
             try {
               const { trusted } = await readGroup(client, "application");
@@ -136,32 +153,30 @@ export async function openGroup(app: string, room: PeerRoom, self: string) {
       // The initiator checks a remote snapshot before it checks the merged candidate.
       // An older snapshot can legitimately lack local additions and removals.
       let snapshot = !first && connection.role === "initiator";
-      await db.syncDirectReplica(
-        connection,
-        {
-          scope: `of/group/${room.id}`,
-          peerKey: key,
-          records: groupRecords,
-          async validate(stage) {
-            if (!snapshot) return validate(stage);
-            snapshot = false;
-            if (!(await stage.isSchemaInitialized(groupSchema))) throw new Error("No device group");
-            const remote = stage.client();
+      await db.syncDirectReplica(connection, {
+        scope: `of/group/${room.id}`,
+        peerKey: key,
+        records: groupRecords,
+        migrate: migrateGroup,
+        async validate(stage) {
+          if (!snapshot) return validate(stage);
+          snapshot = false;
+          await checkGroupHistory(stage);
+          const remote = stage.client();
+          try {
+            const checkRemote = await groupValidator(remote, "application");
+            const merged = await db.stageHistory(stage, groupRecords);
             try {
-              const checkRemote = await groupValidator(remote, "application");
-              const merged = await db.stageHistory(stage, groupRecords);
-              try {
-                await checkRemote(merged);
-                return await validate(merged);
-              } finally {
-                merged.close();
-              }
+              await checkRemote(merged);
+              return await validate(merged);
             } finally {
-              remote.close();
+              merged.close();
             }
-          },
-        }
-      );
+          } finally {
+            remote.close();
+          }
+        },
+      });
       await refresh();
       signal.throwIfAborted();
       for (const done of waiting.get(key) ?? []) done();

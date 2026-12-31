@@ -5,7 +5,9 @@ use serde::Deserialize;
 
 #[derive(Debug, Deserialize)]
 pub struct Protocol<'a> {
-    pub schema: &'a str,
+    /// SQL text of each migration file, by file name.
+    #[serde(borrow)]
+    pub migrations: BTreeMap<&'a str, &'a str>,
     pub devices: &'a str,
     pub removals: &'a str,
     pub add: &'a str,
@@ -306,11 +308,10 @@ impl Group {
 mod tests {
     use std::ptr;
 
-    use ofdb_sql::{Database, QueryParams, Value};
+    use ofdb_sql::{Database, Migration, QueryParams, Value};
     use serde::Deserialize;
 
     use super::{Change, Data, Group, protocol};
-    use crate::ofdb::initialize;
 
     #[derive(Deserialize)]
     struct Fixtures {
@@ -330,7 +331,8 @@ mod tests {
         let db = Database::in_memory();
         let client = db.client();
         let p = protocol();
-        initialize(&client, p.schema).await.expect("group schema");
+        let migrations = Migration::from_files(p.migrations).expect("group migrations");
+        client.migrate(&migrations).await.expect("group schema");
         for row in rows {
             let params = QueryParams::Positional(row.into_iter().map(Value::Text).collect());
             client

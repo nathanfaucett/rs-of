@@ -1,6 +1,6 @@
 import { DbError, SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
-import { type Migration, MigrationError, type MigrationResult } from "./migration.js";
+import { type MigrationFiles, type MigrationResult, runMigrations } from "./migration.js";
 import type { QueryParams, Result } from "./result.js";
 import { decodeResults, encodeParams } from "./result.js";
 import { parseRows, type RowParser } from "./select.js";
@@ -55,21 +55,9 @@ export class Client {
     }
   }
 
-  /** Apply the complete migration list. Each pending version commits with its history record. */
-  async migrate(migrations: readonly Migration[]): Promise<MigrationResult> {
-    try {
-      const raw = await this.handle.run((wasm) => wasm.migrate(JSON.stringify(migrations)));
-      return JSON.parse(raw) as MigrationResult;
-    } catch (error) {
-      if (
-        error instanceof globalThis.Error &&
-        "migration" in error &&
-        typeof error.migration === "string"
-      ) {
-        throw new MigrationError(error as globalThis.Error & { migration: string });
-      }
-      throw wrapError(error, SqlError);
-    }
+  /** Apply the complete set of SQL files. Each pending version commits with its history record. */
+  async migrate(files: MigrationFiles): Promise<MigrationResult> {
+    return runMigrations(files, (json) => this.handle.run((wasm) => wasm.migrate(json)));
   }
 
   /** Start a transaction that holds statements until commit or rollback. */

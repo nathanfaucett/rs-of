@@ -35,6 +35,10 @@ async fn network_round_trip() {
     network_commit_response_can_be_lost(&url, &client).await;
 }
 
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "commit and rollback consume the transaction"
+)]
 async fn contract(client: &Client, constraint_error: ErrorKind) {
     let migrations = [Migration::new(
         1,
@@ -42,6 +46,11 @@ async fn contract(client: &Client, constraint_error: ErrorKind) {
         "CREATE TABLE adapter_items (id INTEGER PRIMARY KEY, label TEXT DEFAULT 'initial');
          CREATE UNIQUE INDEX adapter_items_label ON adapter_items (label)",
     )];
+    let mut tx = client.transaction().await.expect("open transaction");
+    tx.migrate(&migrations)
+        .await
+        .expect("migrate in transaction");
+    tx.rollback().await.expect("discard migration");
     client.migrate(&migrations).await.expect("apply migration");
     client
         .migrate(&migrations)

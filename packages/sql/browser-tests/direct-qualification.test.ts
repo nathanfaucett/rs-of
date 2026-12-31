@@ -90,36 +90,34 @@ test("an upgraded replica migrates a private copy of older peer history", async 
       },
     ];
     const first = {
-      version: 1,
-      description: "items",
-      sql: "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)",
+      "0001_items.sql": "CREATE TABLE items (id TEXT PRIMARY KEY, body TEXT)",
     };
-    const second = {
-      version: 2,
-      description: "notes",
-      sql: "ALTER TABLE items ADD COLUMN note TEXT; UPDATE items SET note = 'backfilled'",
+    const both = {
+      ...first,
+      "0002_notes.sql":
+        "ALTER TABLE items ADD COLUMN note TEXT; UPDATE items SET note = 'backfilled'",
     };
     const older = await Database.open("rolling-older");
     const upgraded = await Database.open("rolling-upgraded");
-    const migrate = async (database: Replica, plan: (typeof first)[]) => {
+    const migrate = async (database: Replica, files: Record<string, string>) => {
       const client = database.client();
       try {
-        return (await client.migrate(plan)).appliedVersions;
+        return (await client.migrate(files)).appliedVersions;
       } finally {
         client.close();
       }
     };
     try {
-      await migrate(older, [first]);
+      await migrate(older, first);
       await window.run(older, "INSERT INTO items VALUES ('shared', 'base')");
       await window.directSync(upgraded, older, records);
-      await migrate(upgraded, [first, second]);
+      await migrate(upgraded, both);
       await window.run(older, "INSERT INTO items VALUES ('late', 'kept')");
       const migrated: number[][] = [];
       const peer = {
         exchange: () =>
           window.directSync(upgraded, older, records, async (remote) => {
-            migrated.push(await migrate(remote, [first, second]));
+            migrated.push(await migrate(remote, both));
           }),
       };
       // The peer's application still has the old schema, so it refuses the result.
@@ -128,9 +126,9 @@ test("an upgraded replica migrates a private copy of older peer history", async 
         () => true
       );
       const untouched = await window.run(older, "SELECT * FROM items ORDER BY id");
-      await migrate(older, [first, second]);
+      await migrate(older, both);
       await peer.exchange();
-      const again = await migrate(upgraded, [first, second]);
+      const again = await migrate(upgraded, both);
       const query = "SELECT id, body, note FROM items ORDER BY id";
       return {
         migrated,

@@ -2,7 +2,7 @@ import type { Client, Database, SqlValue, Transaction } from "@ofsdk/sql";
 import protocol from "./device-group.json" with { type: "json" };
 import { isPeerKey } from "./peer-identity.js";
 
-export const groupSchema = protocol.schema;
+export const groupMigrations = protocol.migrations;
 export const groupRecords = protocol.records;
 
 export interface GroupDevice {
@@ -71,10 +71,25 @@ export async function readGroup(db: Reader, kind: "application" | "node") {
   return { devices, removals, trusted };
 }
 
+export async function migrateGroup(db: Database) {
+  const client = db.client();
+  try {
+    await client.migrate(groupMigrations);
+  } finally {
+    client.close();
+  }
+}
+
+/** Rejects an empty stage and history that does not match the migrations. */
+export async function checkGroupHistory(stage: Database) {
+  if (await stage.initialRestoreIsEligible()) throw new Error("No device group");
+  await migrateGroup(stage);
+}
+
 export async function groupValidator(local: Reader, kind: "application" | "node") {
   const before = await readGroup(local, kind);
   return async (stage: Database) => {
-    if (!(await stage.isSchemaInitialized(groupSchema))) throw new Error("Missing group schema");
+    await checkGroupHistory(stage);
     const client = stage.client();
     try {
       const after = await readGroup(client, kind);
