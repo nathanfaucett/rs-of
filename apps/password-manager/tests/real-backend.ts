@@ -346,7 +346,10 @@ export async function unlockExistingVault(
   await expect(unlock.or(vault)).toBeVisible({ timeout: 60_000 });
   if (await unlock.isVisible()) await unlockProfile(page, masterPassword);
   await vault.click({ timeout: 60_000 });
-  await expect(page).toHaveURL(new URL("/vault", origin).href);
+  // Unlock returns to the item that was open.
+  await expect(page).toHaveURL(
+    (url) => url.origin === new URL(origin).origin && url.pathname === "/vault"
+  );
 }
 
 export async function editLoginPassword(
@@ -361,7 +364,12 @@ export async function editLoginPassword(
   await page.getByLabel("Password", { exact: true }).fill(newPassword);
   await page.getByLabel("Confirm password", { exact: true }).fill(newPassword);
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(page).toHaveURL(new URL("/vault", origin).href);
+  await expect(page).toHaveURL(
+    (url) =>
+      url.origin === new URL(origin).origin &&
+      url.pathname === "/vault" &&
+      url.searchParams.has("item")
+  );
   await expect(page.getByRole("button", { name: loginName, exact: true })).toBeVisible();
 }
 

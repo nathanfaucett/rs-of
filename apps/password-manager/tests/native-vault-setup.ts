@@ -335,7 +335,7 @@ export async function editReceiverNote(receiver: Page, noteName: string, note: s
   await receiver.getByRole("button", { name: "Show Notes", exact: true }).click();
   await receiver.getByLabel("Notes", { exact: true }).fill(note);
   await receiver.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(receiver).toHaveURL(`${passwordManagerOrigin}/vault`);
+  await expect(receiver).toHaveURL(/\/vault\?item=/);
 }
 
 /**

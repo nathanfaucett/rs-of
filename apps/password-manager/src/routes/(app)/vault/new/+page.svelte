@@ -2,11 +2,12 @@
 import { ArrowLeft } from "@lucide/svelte";
 import { Button, PageHeader } from "@ofsdk/ui";;
 
-import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
+import { leavePage } from "$lib/shared/state/leave-page";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SecretEditor from "$lib/vault/secrets/components/SecretEditor.svelte";
+import { itemPage } from "$lib/vault/secrets/item-page";
 import { secretKinds } from "$lib/vault/secrets/secret";
 
 let vaultData = $derived(vaultStateModule.vaultData);
@@ -14,7 +15,7 @@ let vaultData = $derived(vaultStateModule.vaultData);
 let kind = $derived(secretKinds.find((kind) => kind === page.url.searchParams.get("kind")) ?? "login");
 
 function returnToVault() {
-    void goto(resolve("/vault"));
+    leavePage(resolve("/vault"));
 }
 </script>
 
@@ -31,7 +32,7 @@ function returnToVault() {
                 {/snippet}
             </PageHeader>
             {#key kind}
-                <SecretEditor vault={vaultData.vault} {kind} onExit={returnToVault} />
+                <SecretEditor vault={vaultData.vault} {kind} onSaved={(id) => leavePage(itemPage(id))} onCancel={returnToVault} />
             {/key}
         </div>
     {:else}

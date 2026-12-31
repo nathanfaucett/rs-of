@@ -5,11 +5,9 @@ import { application } from "$lib/auth/application.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 
 import LocalSecretEditor from "$lib/vault/secrets/components/LocalSecretEditor.svelte";
-import { createFilterState } from "$lib/vault/secrets/filter-state.svelte";
+import { vaultFilters } from "$lib/vault/secrets/filter-state.svelte";
 
 let vaultData = $derived(vaultStateModule.vaultData);
-
-const filters = createFilterState();
 </script>
 
 <svelte:head><title>Items | Password Manager</title></svelte:head>
@@ -25,15 +23,7 @@ const filters = createFilterState();
 				{#key vaultData.vault}
 					<LocalSecretEditor
 						vault={vaultData.vault}
-						searchText={filters.searchText}
-						itemType={filters.itemType}
-						favoritesOnly={filters.favoritesOnly}
-						sort={filters.sort}
-						onSearchTextChange={(v) => filters.searchText = v}
-						onItemTypeChange={(v) => filters.itemType = v}
-						onFavoritesOnlyChange={(v) => filters.favoritesOnly = v}
-						onSortChange={(v) => filters.sort = v}
-						onClearFilters={filters.clearFilters}
+						filters={vaultFilters(vaultData.vault)}
 					/>
 				{/key}
 		</div>

@@ -645,3 +645,138 @@ test("master password mismatch focuses the confirmation field", async ({ page })
   await page.getByRole("link", { name: /Skip to/ }).press("Enter");
   await expect(page.getByRole("main")).toBeFocused();
 });
+
+test("the vault keeps its place while the User opens and edits items", async ({ page }) => {
+  test.setTimeout(120_000);
+  const password = "synthetic-place-master";
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const heading = (name: string) => page.getByRole("heading", { name, exact: true });
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  const list = page.getByRole("list", { name: "Items", exact: true });
+  const search = page.getByRole("searchbox", { name: "Search items" });
+  const folder = page
+    .getByRole("region", { name: "Folders" })
+    .getByRole("button", { name: "Work", exact: true });
+  const type = page.locator('input[name="item-type"][value="secureNote"]');
+  const sort = page.getByLabel("Order by");
+  const itemUrl = /\/vault\?item=[0-9a-f-]+$/;
+
+  async function expectPlace() {
+    await expect(search).toHaveValue("shared");
+    await expect(folder).toHaveAttribute("aria-pressed", "true");
+    await expect(type).toBeChecked();
+    await expect(sort).toHaveValue("nameAsc");
+    await expect(list.getByRole("listitem")).toHaveCount(2);
+  }
+
+  await page.goto("/");
+  await setUpMasterPassword(page, password);
+  await createNamedVault(page, "Place vault");
+  await button("New folder").click();
+  await page.getByLabel("Folder name").fill("Work");
+  await button("Save folder").click();
+  for (const value of ["Shared one", "Shared two", "Private"]) {
+    await button("New item").click();
+    await page.getByRole("menuitem", { name: "New secure note" }).click();
+    await name.fill(value);
+    await button("Create item").click();
+    await expect(heading(value)).toBeFocused();
+    await expect(page).toHaveURL(itemUrl);
+    await page.getByLabel("Move to folder").selectOption({ label: "Work" });
+    await button("Move item").click();
+    await expect(page.getByText("Item moved.")).toBeVisible();
+  }
+  // One Back closes the details, also after more than one item was open.
+  await button("Shared one").click();
+  await expect(heading("Shared one")).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL("/vault");
+  await expect(button("Shared one")).toBeFocused();
+
+  await search.fill("shared");
+  await folder.click();
+  await type.check();
+  await sort.selectOption("nameAsc");
+  await expectPlace();
+
+  await button("Shared one").click();
+  await button("Edit").click();
+  await button("Cancel").click();
+  await expect(heading("Shared one")).toBeFocused();
+  await expectPlace();
+  await button("Edit").click();
+  await name.fill("Shared first");
+  await button("Save changes").click();
+  await expect(heading("Shared first")).toBeFocused();
+  await expect(page.getByRole("status").filter({ hasText: "Item saved" }).last()).toBeVisible();
+  await expect(page).toHaveURL(itemUrl);
+  await expectPlace();
+  await button("Close details").click();
+  await expect(page).toHaveURL("/vault");
+  await expect(button("Shared first")).toBeFocused();
+  await expectPlace();
+
+  // The Edit action of the list opens the details after save and the list after cancel.
+  await button("Edit: Shared two").click();
+  await button("Cancel").click();
+  await expect(page).toHaveURL("/vault");
+  await expectPlace();
+  await button("Edit: Shared two").click();
+  await button("Save changes").click();
+  await expect(heading("Shared two")).toBeFocused();
+  await expectPlace();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(list).toBeHidden();
+  await page.goBack();
+  await expect(page).toHaveURL("/vault");
+  await expect(button("Shared two")).toBeFocused();
+  await button("Shared two").click();
+  await expect(list).toBeHidden();
+  const openUrl = page.url();
+
+  // Lock ends the filters. The open item stays in the URL, and Back still returns to the list.
+  await page.reload();
+  await expect(search).toHaveCount(0);
+  await unlockProfile(page, password);
+  await button("Place vault").click();
+  await expect(page).toHaveURL(openUrl);
+  await expect(heading("Shared two")).toBeFocused();
+  await button("Close details").click();
+  await expect(page).toHaveURL("/vault");
+  await expect(button("Shared two")).toBeFocused();
+  await search.fill("shared");
+  await button("Shared two").click();
+  await button("Lock vault").click();
+  await unlockProfile(page, password);
+  await button("Place vault").click();
+  await expect(page).toHaveURL(openUrl);
+  await expect(search).toHaveValue("");
+
+  // An editor that reloads adds no second entry for the same item.
+  await button("Edit").click();
+  await expect(name).toHaveValue("Shared two");
+  await page.reload();
+  await unlockProfile(page, password);
+  await button("Place vault").click();
+  await button("Save changes").click();
+  await expect(heading("Shared two")).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL("/vault");
+  await expect(list.getByRole("listitem")).toHaveCount(3);
+
+  // The open item goes to Trash, and its old address explains why it does not open.
+  await page.setViewportSize({ width: 1280, height: 740 });
+  await button("Private").click();
+  await button("Move to Trash: Private").click();
+  await button("Confirm delete").click();
+  await expect(page.getByText("Moved to Trash.")).toBeVisible();
+  await expect(page).toHaveURL("/vault");
+  await expect(search).toBeFocused();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.goto("/vault?item=unknown");
+  await unlockProfile(page, password);
+  await button("Place vault").click();
+  await expect(page).toHaveURL("/vault", { timeout: 30_000 });
+  await expect(page.getByRole("alert")).toContainText("Item not found");
+});

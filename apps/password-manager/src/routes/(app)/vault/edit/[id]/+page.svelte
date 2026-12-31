@@ -2,22 +2,22 @@
 import { ArrowLeft } from "@lucide/svelte";
 import { Button, PageHeader } from "@ofsdk/ui";;
 
-import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
-import { notifications } from "$lib/shared/state/notifications.svelte";
+import { leavePage } from "$lib/shared/state/leave-page";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SecretEditor from "$lib/vault/secrets/components/SecretEditor.svelte";
+import { itemPage, reportMissingItem } from "$lib/vault/secrets/item-page";
 
 let { params } = $props();
 let vaultData = $derived(vaultStateModule.vaultData);
 
 function returnToVault() {
-    void goto(resolve("/vault"));
+    leavePage(resolve("/vault"), itemPage(params.id));
 }
 
 function reportMissing() {
-    notifications.add("Item not found", "It is not in this vault, or it is in Trash.", "error");
-    void goto(resolve("/vault"), { replaceState: true });
+    reportMissingItem();
+    leavePage(resolve("/vault"));
 }
 </script>
 
@@ -34,7 +34,7 @@ function reportMissing() {
                 {/snippet}
             </PageHeader>
             {#key params.id}
-                <SecretEditor vault={vaultData.vault} recordId={params.id} onExit={returnToVault} onMissing={reportMissing} />
+                <SecretEditor vault={vaultData.vault} recordId={params.id} onSaved={(id) => leavePage(itemPage(id))} onCancel={returnToVault} onMissing={reportMissing} />
             {/key}
         </div>
     {:else}
