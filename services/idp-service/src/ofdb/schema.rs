@@ -10,6 +10,13 @@ pub async fn up(client: &ofdb_sql::Client) -> Result<(), ofdb_sql::QueryError> {
     initialize(client, SCHEMA_SQL).await
 }
 
+/// Whether a table or an index holds only authorization codes, consents and refresh tokens.
+/// These change on each sign-in and token request, but no other access policy reads them.
+#[must_use]
+pub fn is_token_state(name: &str) -> bool {
+    name.starts_with("oauth2_")
+}
+
 /// Identity-owned SQL checks for public repository reads and server connections.
 pub mod validators {
     use ofdb_sql::{Client, QueryError, Row, Uuid, Value};
