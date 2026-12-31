@@ -13,7 +13,7 @@ type Props = Pick<
     disabled?: boolean;
     autocomplete?: HTMLInputAttributes["autocomplete"];
     rows?: number | undefined;
-    /** Fills the field with a new password and returns what it wrote. */
+    /** Returns a new password for the field. */
     onGenerate?: () => string;
 };
 
