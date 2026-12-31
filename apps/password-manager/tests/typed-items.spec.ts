@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, test } from "@playwright/test";
 import { createNamedVault, setUpMasterPassword } from "./vault-flow.js";
 
 test("creates, edits, reveals and filters typed vault items", async ({ page }) => {
@@ -77,6 +77,7 @@ test("creates, edits, reveals and filters typed vault items", async ({ page }) =
     await expect(list.getByRole("listitem")).toContainText(name);
   }
 
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
   await page.setViewportSize({ width: 390, height: 844 });
   const filters = page.getByRole("button", { name: "Filters and sort" });
   for (const { kind, name } of cases) {
@@ -86,4 +87,119 @@ test("creates, edits, reveals and filters typed vault items", async ({ page }) =
     await expect(list.getByRole("listitem")).toHaveCount(1);
     await expect(list.getByRole("listitem")).toContainText(name);
   }
+});
+
+test("shows login fields first and copies them in place", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/");
+  await setUpMasterPassword(page, "synthetic-master-password");
+  await createNamedVault(page, "Login details vault");
+  await page.getByRole("button", { name: "New item", exact: true }).click();
+  await page.getByRole("menuitem", { name: "New login", exact: true }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Test login");
+  await page.getByLabel("Username", { exact: true }).fill("synthetic-user");
+  await page.getByLabel("Password", { exact: true }).fill("synthetic-secret");
+  await page.getByRole("button", { name: "Add website" }).click();
+  await page.getByLabel("Website 1", { exact: true }).fill("example.test/login");
+  await page.getByRole("button", { name: "Add website" }).click();
+  await page.getByLabel("Website 2", { exact: true }).fill("https://exact.example.test/");
+  await page.getByLabel("Match rule 2", { exact: true }).selectOption("exact");
+  await page.getByRole("button", { name: "Create item" }).click();
+  await page.getByRole("button", { name: "Test login", exact: true }).click();
+
+  await expect(page.getByRole("heading", { level: 1 })).toHaveCount(1);
+  const details = page.getByRole("region", { name: "Test login", exact: true });
+  const field = (name: string) => details.getByRole("group", { name, exact: true });
+  const fields = ["Username", "Password", "Website 1", "Website 2"].map(field);
+  const top = async (locator: Locator) => {
+    const box = await locator.boundingBox();
+    if (!box) throw new Error("Expected a visible field");
+    return box.y;
+  };
+
+  for (const text of ["Notes", "Custom fields", "Password history", "Not a favorite", "Not set"]) {
+    await expect(details.getByText(text)).toHaveCount(0);
+  }
+  await expect(details.getByText("Match rule")).toHaveText(["Match rule: Exact"]);
+  await expect(details.getByRole("link", { name: "Launch example.test/login" })).toHaveAttribute(
+    "href",
+    "https://example.test/login"
+  );
+
+  for (const width of [1280, 1024, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const positions = await Promise.all(
+      [...fields, details.getByLabel("Move to folder"), details.getByText("Created:")].map(top)
+    );
+    expect(positions).toEqual(positions.toSorted((a, b) => a - b));
+
+    for (const [name, value] of [
+      ["Username", "synthetic-user"],
+      ["Password", "synthetic-secret"],
+      ["Website 2", "https://exact.example.test/"],
+    ] as const) {
+      const copy = field(name).getByRole("button", { name: `Copy ${name}`, exact: true });
+      const target = await copy.boundingBox();
+      expect(target?.width).toBeGreaterThanOrEqual(44);
+      expect(target?.height).toBeGreaterThanOrEqual(44);
+      await copy.focus();
+      const before = await Promise.all(fields.map((item) => item.boundingBox()));
+      await page.keyboard.press("Enter");
+      const message = field(name).getByText(/^Copied\./);
+      await expect(message).toBeInViewport({ ratio: 1 });
+      const [inner, outer] = await Promise.all([message.boundingBox(), field(name).boundingBox()]);
+      if (!inner || !outer) throw new Error("Expected a visible message");
+      expect(inner.y).toBeGreaterThanOrEqual(outer.y);
+      expect(inner.y + inner.height).toBeLessThanOrEqual(outer.y + outer.height);
+      expect(await Promise.all(fields.map((item) => item.boundingBox()))).toEqual(before);
+      expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(value);
+      await expect(copy).toBeFocused();
+    }
+  }
+  await expect(details.getByText(/^Copied\./)).toHaveCount(0, { timeout: 10_000 });
+
+  const reveal = field("Password").getByRole("button", { name: "Show Password", exact: true });
+  await expect(field("Password")).not.toContainText("synthetic-secret");
+  await reveal.press("Enter");
+  await expect(field("Password")).toContainText("synthetic-secret");
+  await expect(field("Password").getByRole("button", { name: "Hide Password" })).toBeFocused();
+});
+
+test("enters an item password once and keeps the old one in the history", async ({ page }) => {
+  await page.goto("/");
+  await setUpMasterPassword(page, "synthetic-master-password");
+  await createNamedVault(page, "Single password vault");
+  await page.getByRole("button", { name: "New item", exact: true }).click();
+  await page.getByRole("menuitem", { name: "New login", exact: true }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Test login");
+  const password = page.getByLabel("Password", { exact: true });
+  await password.fill("first-secret");
+  await expect(page.getByLabel(/confirm/i)).toHaveCount(0);
+  await expect(password).toHaveAttribute("type", "password");
+  await page.getByRole("button", { name: "Show Password", exact: true }).press("Enter");
+  await expect(password).toHaveAttribute("type", "text");
+  await expect(password).toHaveValue("first-secret");
+  await page.getByRole("button", { name: "Create item" }).click();
+
+  const item = page.getByRole("button", { name: "Test login", exact: true });
+  await item.click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(password).toHaveValue("first-secret");
+  await expect(password).toHaveAttribute("type", "password");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Generate Password", exact: true }).press("Enter");
+  await expect(password).toHaveAttribute("type", "text");
+  await expect(password).not.toHaveValue("first-secret");
+  await expect(password).not.toHaveValue("");
+  await expect(page.getByLabel(/confirm/i)).toHaveCount(0);
+  const generated = await password.inputValue();
+  await page.getByRole("button", { name: "Save changes" }).click();
+
+  await item.click();
+  const details = page.getByRole("region", { name: "Test login", exact: true });
+  await details.getByRole("button", { name: "Show Password", exact: true }).click();
+  await expect(details.getByText(generated, { exact: true })).toBeVisible();
+  await expect(details.getByRole("heading", { name: "Password history (1)" })).toBeVisible();
+  await details.getByRole("button", { name: /^Show .*history/i }).click();
+  await expect(details.getByText("first-secret", { exact: true })).toBeVisible();
 });

@@ -6,6 +6,7 @@ import { beforeNavigate } from "$app/navigation";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { generatePassword } from "../generate-password";
+import { uriMatchLabels } from "../secret";
 import type { EditableKind } from "../secret-draft";
 import { typedFields } from "../typed-fields";
 import { createLocalSecretWorkflow } from "../workflow.svelte";
@@ -20,16 +21,6 @@ interface Props {
 }
 
 let { vault, kind = "login", recordId, onExit, onMissing }: Props = $props();
-
-/** Writes a new password into the draft and mirrors it into the confirmation field. */
-function generateForLogin() {
-    const editor = workflow.editor;
-    if (editor?.draft.kind !== "login") return "";
-    const generated = generatePassword();
-    editor.draft.secret = generated;
-    editor.confirmPassword = generated;
-    return generated;
-}
 
 const sessionVault = untrack(() => vault);
 const workflow = createLocalSecretWorkflow({ vault: sessionVault });
@@ -102,16 +93,9 @@ async function handleSave() {
                     </FormField>
                     <FormField id="secret" label="Password">
                         {#snippet children(control)}
-                            <PasswordInput {...control} label="Password" bind:value={loginDraft.secret} autocomplete="new-password" disabled={!workflow.canEdit} onGenerate={generateForLogin} />
+                            <PasswordInput {...control} label="Password" bind:value={loginDraft.secret} autocomplete="new-password" disabled={!workflow.canEdit} onGenerate={generatePassword} />
                         {/snippet}
                     </FormField>
-                    {#if loginDraft.secret}
-                        <FormField id="confirm-secret" label="Confirm password" required>
-                            {#snippet children(control)}
-                                <PasswordInput {...control} label="Confirm password" bind:value={editor.confirmPassword} autocomplete="new-password" disabled={!workflow.canEdit} onGenerate={generateForLogin} />
-                            {/snippet}
-                        </FormField>
-                    {/if}
                     <fieldset class="flex min-w-0 flex-col gap-3" disabled={!workflow.canEdit}>
                         <legend class="text-sm font-medium">Websites</legend>
                         {#each draft.uris as uri, i (uri)}
@@ -125,12 +109,9 @@ async function handleSave() {
                                     {#snippet children(control)}
                                         <Select {...control} bind:value={uri.match}>
                                             <option value={null}>No rule</option>
-                                            <option value="domain">Domain</option>
-                                            <option value="host">Host</option>
-                                            <option value="startsWith">Starts with</option>
-                                            <option value="exact">Exact</option>
-                                            <option value="regex">Regex</option>
-                                            <option value="never">Never</option>
+                                            {#each Object.entries(uriMatchLabels) as [match, label] (match)}
+                                                <option value={match}>{label}</option>
+                                            {/each}
                                         </Select>
                                     {/snippet}
                                 </FormField>
