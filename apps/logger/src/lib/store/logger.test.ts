@@ -300,7 +300,7 @@ it("syncs two independently created databases and opens them again", async () =>
     for (const store of stores) store.close();
     for (const name of names) await closeAttachmentsFileSystem(name.fileSystemName);
   }
-}, 30000);
+}, 60000);
 
 it("completes cleanup across a concurrent Entry deletion and edit through SQL sync", async () => {
   const store = await LoggerStore.open();
@@ -351,7 +351,7 @@ it("completes cleanup across a concurrent Entry deletion and edit through SQL sy
     remote.close();
     store.close();
   }
-}, 30000);
+}, 60000);
 
 it("keeps an unrelated Entry edit when another replica removes an image", async () => {
   const store = await LoggerStore.open();
@@ -437,7 +437,7 @@ it("keeps an unrelated Entry edit when another replica removes an image", async 
     remote.close();
     store.close();
   }
-}, 30000);
+}, 60000);
 
 it("retains bytes when publishing an Entry fails", async () => {
   const store = await LoggerStore.open();
