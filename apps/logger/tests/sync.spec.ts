@@ -2278,6 +2278,9 @@ test("Logger resumes signed-in File System sync after a lost metadata socket", a
     await page.goto(loggerOrigin);
     await page.getByRole("button", { name: "New Log" }).click();
     await page.getByRole("button", { name: /^Meals/ }).click();
+    await expect(page.getByRole("heading", { name: "Meals", exact: true })).toBeVisible();
+    const logPath = new URL(page.url()).pathname;
+    const logId = logPath.split("/").at(-1);
     const first = `before-loss-${randomUUID()}`;
     await addOfflineMealPhoto(page, "red", first);
     await expect
@@ -2293,9 +2296,16 @@ test("Logger resumes signed-in File System sync after a lost metadata socket", a
       })
       .toBeGreaterThan(1);
 
+    await waitForRemote(
+      source.client,
+      (snapshot) => snapshot.entries.filter((row) => text(row, "log_id") === logId).length === 2,
+      "Storage did not receive both Entries"
+    );
+
     const restored = await createSignedInProfile(browser, adminName, adminPassword, [], contexts);
     await restored.page.goto(loggerOrigin);
-    await restored.page.getByRole("main").getByRole("link", { name: /Meals/ }).first().click();
+    // Earlier tests in this serial suite also create a Meals Log.
+    await restored.page.getByRole("main").locator(`a[href="${logPath}"]`).click();
     for (const caption of [first, second]) {
       await expect(restored.page.getByRole("img", { name: caption, exact: true })).toBeVisible({
         timeout: 90_000,

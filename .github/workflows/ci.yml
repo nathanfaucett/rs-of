@@ -361,6 +361,17 @@ jobs:
             target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
+      - &upload-failure-context
+        name: Upload browser failure context
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ github.job }}-error-context
+          path: .tmp/**/error-context.md
+          include-hidden-files: true
+          retention-days: 7
+          if-no-files-found: ignore
+
   extension-acceptance:
     name: E2E integration tests (browser extension)
     runs-on: ubuntu-latest
@@ -408,6 +419,8 @@ jobs:
             ~/.cache/of-ci/git
             target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+
+      - *upload-failure-context
 
   browser-vault-sync:
     name: E2E integration tests (vault sync and native replication)
@@ -476,14 +489,7 @@ jobs:
             target
           key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
 
-      - name: Upload vault test failure context
-        if: failure()
-        uses: actions/upload-artifact@v4
-        with:
-          name: vault-e2e-error-context
-          path: .tmp/password-manager-real-sync-results/**/error-context.md
-          include-hidden-files: true
-          retention-days: 7
+      - *upload-failure-context
 
   logger-sync:
     name: E2E integration tests (Logger sync and direct devices)
@@ -514,6 +520,8 @@ jobs:
         run: |
           pnpm exec portless proxy start --port 1355
           pnpm --filter @ofsdk/logger test:sync
+
+      - *upload-failure-context
 
   openapi:
     name: OpenAPI contracts and SDKs

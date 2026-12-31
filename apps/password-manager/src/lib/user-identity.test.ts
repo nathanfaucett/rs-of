@@ -1,6 +1,6 @@
 import { Database } from "@ofsdk/sql";
-import { expect, it } from "vitest";
-import { changedMigrations } from "../test/utils";
+import { afterEach, expect, it } from "vitest";
+import { changedMigrations, clearStorage } from "../test/utils";
 import { openSyncDatabase } from "./auth/sync-databases";
 import {
   changeUserIdentityPassword,
@@ -11,6 +11,9 @@ import {
 } from "./user-identity";
 
 const password = "identity test password";
+
+// Test files share browser storage, and some of these tests leave a damaged identity behind.
+afterEach(clearStorage);
 
 it("creates one usable identity per User and reopens it without replacing the key", async () => {
   const subject = crypto.randomUUID();
