@@ -1,0 +1,163 @@
+{
+  "initial": [
+    ["a", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", "phone", "[]", "[]"],
+    [
+      "b",
+      "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "tablet",
+      "[\"app\"]",
+      "[\"owner\"]"
+    ]
+  ],
+  "cases": [
+    {
+      "title": "rename after removal",
+      "rows": [
+        [
+          "a",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "new",
+          "[]",
+          "[]"
+        ],
+        [
+          "b",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "tablet",
+          "[\"app\"]",
+          "[\"owner\"]"
+        ]
+      ],
+      "removed": ["a"],
+      "valid": true,
+      "keys": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+    },
+    {
+      "title": "rule after removal",
+      "rows": [
+        [
+          "b",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "tablet",
+          "[\"app\"]",
+          "[\"owner\"]"
+        ],
+        [
+          "a",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "phone",
+          "[\"app\"]",
+          "[]"
+        ]
+      ],
+      "removed": ["a"],
+      "valid": true,
+      "keys": ["bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"]
+    },
+    {
+      "title": "deleted removal",
+      "rows": [
+        [
+          "a",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "phone",
+          "[]",
+          "[]"
+        ],
+        [
+          "b",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "tablet",
+          "[\"app\"]",
+          "[\"owner\"]"
+        ]
+      ],
+      "removed": [],
+      "valid": false,
+      "keys": []
+    },
+    {
+      "title": "changed key",
+      "rows": [
+        [
+          "a",
+          "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+          "phone",
+          "[]",
+          "[]"
+        ],
+        [
+          "b",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "tablet",
+          "[\"app\"]",
+          "[\"owner\"]"
+        ]
+      ],
+      "removed": ["a"],
+      "valid": false,
+      "keys": []
+    },
+    {
+      "title": "rejoin",
+      "rows": [
+        [
+          "a",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "phone",
+          "[]",
+          "[]"
+        ],
+        [
+          "b",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "tablet",
+          "[\"app\"]",
+          "[\"owner\"]"
+        ],
+        [
+          "new",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "phone",
+          "[]",
+          "[]"
+        ]
+      ],
+      "removed": ["a"],
+      "valid": true,
+      "keys": [
+        "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+        "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+      ]
+    },
+    {
+      "title": "duplicate key",
+      "rows": [
+        [
+          "a",
+          "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+          "phone",
+          "[]",
+          "[]"
+        ],
+        [
+          "b",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "tablet",
+          "[\"app\"]",
+          "[\"owner\"]"
+        ],
+        [
+          "new",
+          "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+          "tablet",
+          "[\"app\"]",
+          "[\"owner\"]"
+        ]
+      ],
+      "removed": ["a"],
+      "valid": false,
+      "keys": []
+    }
+  ]
+}
