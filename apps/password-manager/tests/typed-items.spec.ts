@@ -165,3 +165,92 @@ test("shows login fields first and copies them in place", async ({ page, context
   await expect(field("Password")).toContainText("synthetic-secret");
   await expect(field("Password").getByRole("button", { name: "Hide Password" })).toBeFocused();
 });
+
+test("copies login values from the list and moves an item to Trash from its details", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  await page.goto("/");
+  await setUpMasterPassword(page, "synthetic-master-password");
+  await createNamedVault(page, "List copy vault");
+  const secret = "synthetic-secret";
+  for (const { name, username, password } of [
+    { name: "Full login", username: "synthetic-user", password: secret },
+    { name: "Name only login", username: "", password: "" },
+  ]) {
+    await page.getByRole("button", { name: "New item", exact: true }).click();
+    await page.getByRole("menuitem", { name: "New login", exact: true }).click();
+    await page.getByLabel("Name", { exact: true }).fill(name);
+    await page.getByLabel("Username", { exact: true }).fill(username);
+    if (password) {
+      await page.getByLabel("Password", { exact: true }).fill(password);
+      await page.getByLabel("Confirm password", { exact: true }).fill(password);
+    }
+    await page.getByRole("button", { name: "Create item" }).click();
+  }
+
+  const list = page.getByRole("list", { name: "Items", exact: true });
+  const button = (name: string) => list.getByRole("button", { name, exact: true });
+  const row = list
+    .getByRole("listitem")
+    .filter({ has: page.getByRole("button", { name: "Full login", exact: true }) });
+  await expect(button("Name only login")).toBeVisible();
+  await expect(list.getByRole("button", { name: /^Copy/ })).toHaveCount(2);
+  await expect(list.getByRole("button", { name: /Trash/ })).toHaveCount(0);
+
+  const copyUsername = button("Copy username: Full login");
+  const copyPassword = button("Copy password: Full login");
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 844 });
+    const before = await row.boundingBox();
+    await button("Full login").focus();
+    for (const [copy, value] of [
+      [copyUsername, "synthetic-user"],
+      [copyPassword, secret],
+    ] as const) {
+      await page.keyboard.press("Tab");
+      await expect(copy).toBeFocused();
+      const target = await copy.boundingBox();
+      expect(target?.width).toBeGreaterThanOrEqual(44);
+      expect(target?.height).toBeGreaterThanOrEqual(44);
+      await expect(copy).toBeInViewport({ ratio: 1 });
+      await page.keyboard.press("Enter");
+      await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(value);
+      await expect(copy).toBeFocused();
+    }
+    const messages = row.getByText(/^Copied\./);
+    await expect(messages).toHaveCount(2);
+    for (const message of await messages.all()) {
+      await expect(message).toBeInViewport({ ratio: 1 });
+      const box = await message.boundingBox();
+      for (const control of await row.getByRole("button").all()) {
+        const other = await control.boundingBox();
+        if (!box || !other) throw new Error("Expected a visible message and button");
+        expect(box.y + box.height <= other.y || box.y >= other.y + other.height).toBe(true);
+      }
+    }
+    expect(await row.boundingBox()).toEqual(before);
+    await expect(page.getByText(secret)).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Close details" })).toHaveCount(0);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    ).toBe(true);
+  }
+
+  const details = page.getByRole("region", { name: "Full login", exact: true });
+  const trash = details.getByRole("button", { name: "Move to Trash", exact: true });
+  const dialog = page.getByRole("dialog");
+  await button("Full login").click();
+  await trash.press("Enter");
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+  await expect(trash).toBeFocused();
+  await trash.press("Enter");
+  await dialog.getByRole("button", { name: "Move to Trash", exact: true }).press("Enter");
+  await expect(page.getByText("Moved to Trash.", { exact: true })).toBeVisible();
+  await expect(details).toHaveCount(0);
+  await expect(button("Full login")).toHaveCount(0);
+  await expect(page.getByRole("searchbox", { name: "Search items" })).toBeFocused();
+});

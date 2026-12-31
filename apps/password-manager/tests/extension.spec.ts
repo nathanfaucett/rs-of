@@ -1077,6 +1077,19 @@ test("popup suggests logins for the active site and only fills a matching URL", 
     const items = popup.getByRole("list", { name: "Items", exact: true });
     const fill = items.getByRole("button", { name: "Fill: Quick fixture account" });
     const suggestions = popup.getByRole("region", { name: "Autofill" });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    for (const [name, value] of [
+      ["username", "quick-user"],
+      ["password", "quick-password"],
+    ]) {
+      const copy = items.getByRole("button", { name: `Copy ${name}: Quick fixture account` });
+      await expect(copy).toBeInViewport({ ratio: 1 });
+      await copy.press("Enter");
+      await expect.poll(() => popup.evaluate(() => navigator.clipboard.readText())).toBe(value);
+    }
+    await expect(fill).toBeInViewport({ ratio: 1 });
+    await expect(popup.getByText("quick-password")).toHaveCount(0);
+    await expect(popup.getByRole("button", { name: "Close details" })).toHaveCount(0);
     const { page } = await openFixturePage(context, fixtures.origin, "/csp-login");
     await page.bringToFront();
     // Playwright's extension page stands in for the popup; the fixture tab stays active.
