@@ -12,16 +12,20 @@ use alloc::{string::String, vec::Vec};
 
 use serde::{Deserialize, Serialize};
 
+/// SyncRule : What a Node gets. If both lists have entries, a Resource must match both.
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyncRule {
+    /// Chosen Applications. Empty means every Application.
     #[serde(rename = "applications")]
     pub applications: Vec<String>,
+    /// Chosen Users. Empty means every User.
     #[serde(rename = "users")]
     pub users: Vec<String>,
 }
 
 impl SyncRule {
+    /// What a Node gets. If both lists have entries, a Resource must match both.
     #[must_use]
     pub const fn new(applications: Vec<String>, users: Vec<String>) -> Self {
         Self {

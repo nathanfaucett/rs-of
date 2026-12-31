@@ -70,7 +70,6 @@ of-model = { path = "../model", default-features = false, features = [
     "utoipa",
 ] }
 idp-service = { path = "../idp-service", default-features = false, features = [
-    "local-private-keys",
     "ofdb",
     "std",
 ] }
@@ -138,11 +137,6 @@ tokio-util = { version = "0.7", default-features = false, features = [] }
 # Logging
 log = { version = "0.4", default-features = false, features = ["std"] }
 env_logger = { version = "0.10", default-features = false, features = [] }
-
-[dev-dependencies]
-
-# Keyring
-keyring-core = { version = "1.0", default-features = false, features = [] }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1.1", default-features = false, features = ["process"] }

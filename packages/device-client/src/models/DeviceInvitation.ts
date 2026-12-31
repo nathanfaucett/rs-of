@@ -22,19 +22,19 @@ import {
 } from './DeviceRequest.js';
 
 /**
- * 
+ * An open invitation. Its ID becomes the device ID.
  * @export
  * @interface DeviceInvitation
  */
 export interface DeviceInvitation {
     /**
-     * 
+     * Unix time in seconds.
      */
-    id: string;
+    expiresAt: number;
     /**
      * 
      */
-    expiresAt: number;
+    id: string;
     /**
      * 
      */
@@ -45,8 +45,8 @@ export interface DeviceInvitation {
  * Check if a given object implements the DeviceInvitation interface.
  */
 export function instanceOfDeviceInvitation(value: object): value is DeviceInvitation {
-    if (!('id' in value) || value['id'] === undefined) return false;
     if (!('expiresAt' in value) || value['expiresAt'] === undefined) return false;
+    if (!('id' in value) || value['id'] === undefined) return false;
     return true;
 }
 
@@ -60,8 +60,8 @@ export function DeviceInvitationFromJSONTyped(json: any, ignoreDiscriminator: bo
     }
     return {
         
-        'id': json['id'],
         'expiresAt': json['expiresAt'],
+        'id': json['id'],
         'request': json['request'] == null ? undefined : DeviceRequestFromJSON(json['request']),
     };
 }
@@ -77,8 +77,8 @@ export function DeviceInvitationToJSONTyped(value?: DeviceInvitation | null, ign
 
     return {
         
-        'id': value['id'],
         'expiresAt': value['expiresAt'],
+        'id': value['id'],
         'request': DeviceRequestToJSON(value['request']),
     };
 }

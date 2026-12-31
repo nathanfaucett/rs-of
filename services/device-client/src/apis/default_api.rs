@@ -47,8 +47,11 @@ pub struct SetDeviceRuleParams {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ConfirmDeviceError {
+    Status400(),
     Status401(),
     Status403(),
+    Status404(),
+    Status409(),
     UnknownValue(serde_json::Value),
 }
 
@@ -66,6 +69,7 @@ pub enum HealthError {
 pub enum InviteDeviceError {
     Status401(),
     Status403(),
+    Status409(),
     UnknownValue(serde_json::Value),
 }
 
@@ -91,6 +95,8 @@ pub enum OpenapiJsonError {
 pub enum RemoveDeviceError {
     Status401(),
     Status403(),
+    Status404(),
+    Status409(),
     UnknownValue(serde_json::Value),
 }
 
@@ -98,8 +104,10 @@ pub enum RemoveDeviceError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum RenameDeviceError {
+    Status400(),
     Status401(),
     Status403(),
+    Status404(),
     UnknownValue(serde_json::Value),
 }
 
@@ -107,8 +115,11 @@ pub enum RenameDeviceError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum SetDeviceRuleError {
+    Status400(),
     Status401(),
     Status403(),
+    Status404(),
+    Status409(),
     UnknownValue(serde_json::Value),
 }
 
@@ -119,6 +130,7 @@ pub enum VersionError {
     UnknownValue(serde_json::Value),
 }
 
+/// Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn confirm_device(
@@ -209,7 +221,7 @@ pub async fn health(
     }
 }
 
-/// invite
+/// Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn invite_device(
@@ -263,7 +275,7 @@ pub async fn invite_device(
     }
 }
 
-/// list
+/// Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn list_devices(
@@ -346,6 +358,7 @@ pub async fn openapi_json(
     }
 }
 
+/// Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn remove_device(
@@ -387,6 +400,7 @@ pub async fn remove_device(
     }
 }
 
+/// Renames a Node. Requires the Installation permission management.devices.rename.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn rename_device(
@@ -429,6 +443,7 @@ pub async fn rename_device(
     }
 }
 
+/// Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn set_device_rule(

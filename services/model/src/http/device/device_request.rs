@@ -12,17 +12,20 @@ use alloc::string::String;
 
 use serde::{Deserialize, Serialize};
 
+/// DeviceRequest : The new Node that used an invitation and waits for confirmation.
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceRequest {
-    #[serde(rename = "publicKey")]
-    pub public_key: String,
     #[serde(rename = "name")]
     pub name: String,
+    /// Compare this key with the key that the new Node shows.
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
 }
 
 impl DeviceRequest {
+    /// The new Node that used an invitation and waits for confirmation.
     #[must_use]
-    pub const fn new(public_key: String, name: String) -> Self {
-        Self { public_key, name }
+    pub const fn new(name: String, public_key: String) -> Self {
+        Self { name, public_key }
     }
 }

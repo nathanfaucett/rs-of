@@ -106,7 +106,7 @@ export interface DefaultApiInterface {
     confirmDeviceRequestOpts(requestParameters: ConfirmDeviceOperationRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * 
+     * Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.
      * @param {string} id Invitation ID
      * @param {ConfirmDeviceRequest} confirmDeviceRequest 
      * @param {*} [options] Override http request option.
@@ -116,6 +116,7 @@ export interface DefaultApiInterface {
     confirmDeviceRaw(requestParameters: ConfirmDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
+     * Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.
      */
     confirmDevice(requestParameters: ConfirmDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
@@ -146,7 +147,7 @@ export interface DefaultApiInterface {
     inviteDeviceRequestOpts(): Promise<runtime.RequestOpts>;
 
     /**
-     * invite
+     * Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
@@ -154,7 +155,7 @@ export interface DefaultApiInterface {
     inviteDeviceRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<InviteDeviceResponse>>;
 
     /**
-     * invite
+     * Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.
      */
     inviteDevice(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<InviteDeviceResponse>;
 
@@ -166,7 +167,7 @@ export interface DefaultApiInterface {
     listDevicesRequestOpts(): Promise<runtime.RequestOpts>;
 
     /**
-     * list
+     * Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
@@ -174,7 +175,7 @@ export interface DefaultApiInterface {
     listDevicesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceList>>;
 
     /**
-     * list
+     * Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.
      */
     listDevices(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceList>;
 
@@ -206,7 +207,7 @@ export interface DefaultApiInterface {
     removeDeviceRequestOpts(requestParameters: RemoveDeviceRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * 
+     * Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.
      * @param {string} id Device ID or invitation ID
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
@@ -215,6 +216,7 @@ export interface DefaultApiInterface {
     removeDeviceRaw(requestParameters: RemoveDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
+     * Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.
      */
     removeDevice(requestParameters: RemoveDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
@@ -228,7 +230,7 @@ export interface DefaultApiInterface {
     renameDeviceRequestOpts(requestParameters: RenameDeviceOperationRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * 
+     * Renames a Node. Requires the Installation permission management.devices.rename.
      * @param {string} id Device ID
      * @param {RenameDeviceRequest} renameDeviceRequest 
      * @param {*} [options] Override http request option.
@@ -238,6 +240,7 @@ export interface DefaultApiInterface {
     renameDeviceRaw(requestParameters: RenameDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
+     * Renames a Node. Requires the Installation permission management.devices.rename.
      */
     renameDevice(requestParameters: RenameDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
@@ -251,7 +254,7 @@ export interface DefaultApiInterface {
     setDeviceRuleRequestOpts(requestParameters: SetDeviceRuleRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * 
+     * Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.
      * @param {string} id Device ID
      * @param {SyncRule} syncRule 
      * @param {*} [options] Override http request option.
@@ -261,6 +264,7 @@ export interface DefaultApiInterface {
     setDeviceRuleRaw(requestParameters: SetDeviceRuleRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
+     * Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.
      */
     setDeviceRule(requestParameters: SetDeviceRuleRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
@@ -336,6 +340,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
+     * Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.
      */
     async confirmDeviceRaw(requestParameters: ConfirmDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.confirmDeviceRequestOpts(requestParameters);
@@ -345,6 +350,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
+     * Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.
      */
     async confirmDevice(requestParameters: ConfirmDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.confirmDeviceRaw(requestParameters, initOverrides);
@@ -413,7 +419,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * invite
+     * Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.
      */
     async inviteDeviceRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<InviteDeviceResponse>> {
         const requestOptions = await this.inviteDeviceRequestOpts();
@@ -423,7 +429,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * invite
+     * Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.
      */
     async inviteDevice(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<InviteDeviceResponse> {
         const response = await this.inviteDeviceRaw(initOverrides);
@@ -458,7 +464,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * list
+     * Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.
      */
     async listDevicesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceList>> {
         const requestOptions = await this.listDevicesRequestOpts();
@@ -468,7 +474,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * list
+     * Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.
      */
     async listDevices(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceList> {
         const response = await this.listDevicesRaw(initOverrides);
@@ -545,6 +551,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
+     * Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.
      */
     async removeDeviceRaw(requestParameters: RemoveDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.removeDeviceRequestOpts(requestParameters);
@@ -554,6 +561,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
+     * Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.
      */
     async removeDevice(requestParameters: RemoveDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.removeDeviceRaw(requestParameters, initOverrides);
@@ -605,6 +613,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
+     * Renames a Node. Requires the Installation permission management.devices.rename.
      */
     async renameDeviceRaw(requestParameters: RenameDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.renameDeviceRequestOpts(requestParameters);
@@ -614,6 +623,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
+     * Renames a Node. Requires the Installation permission management.devices.rename.
      */
     async renameDevice(requestParameters: RenameDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.renameDeviceRaw(requestParameters, initOverrides);
@@ -665,6 +675,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
+     * Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.
      */
     async setDeviceRuleRaw(requestParameters: SetDeviceRuleRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const requestOptions = await this.setDeviceRuleRequestOpts(requestParameters);
@@ -674,6 +685,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
+     * Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.
      */
     async setDeviceRule(requestParameters: SetDeviceRuleRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.setDeviceRuleRaw(requestParameters, initOverrides);

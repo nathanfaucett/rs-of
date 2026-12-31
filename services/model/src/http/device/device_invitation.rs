@@ -13,22 +13,25 @@ use alloc::{boxed::Box, string::String};
 use crate::http::device as models;
 use serde::{Deserialize, Serialize};
 
+/// DeviceInvitation : An open invitation. Its ID becomes the device ID.
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceInvitation {
-    #[serde(rename = "id")]
-    pub id: String,
+    /// Unix time in seconds.
     #[serde(rename = "expiresAt")]
     pub expires_at: i64,
+    #[serde(rename = "id")]
+    pub id: String,
     #[serde(rename = "request", skip_serializing_if = "Option::is_none")]
     pub request: Option<Box<models::DeviceRequest>>,
 }
 
 impl DeviceInvitation {
+    /// An open invitation. Its ID becomes the device ID.
     #[must_use]
-    pub const fn new(id: String, expires_at: i64) -> Self {
+    pub const fn new(expires_at: i64, id: String) -> Self {
         Self {
-            id,
             expires_at,
+            id,
             request: None,
         }
     }

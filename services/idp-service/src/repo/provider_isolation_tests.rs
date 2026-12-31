@@ -1,19 +1,8 @@
 use std::{
     any::Any,
     collections::HashMap,
-    sync::{Arc, mpsc},
-    thread,
+    sync::{Arc, Mutex, PoisonError},
 };
-
-use bip32::DerivationPath;
-
-use key::derived_key::DerivedKey;
-
-use bip32::XPrv;
-
-use crate::repo::PrivateKeyKeyringRepo;
-
-use crate::repo::PrivateKeyRepo;
 
 use crate::repo::RawKeyringRepo;
 use keyring_core::api::CredentialStoreApi;
@@ -50,45 +39,21 @@ impl CredentialStoreApi for Store {
     }
 }
 
+// The default store is process-wide, so tests that replace it cannot overlap.
+static DEFAULT_STORE: Mutex<()> = Mutex::new(());
+
 #[test]
 fn repositories_pin_the_startup_default_and_injection_does_not_replace_it() {
+    let _guard = DEFAULT_STORE.lock().unwrap_or_else(PoisonError::into_inner);
     let first_store: Arc<dyn CredentialStoreApi + Send + Sync> =
         Store::new().expect("startup mock store");
     let second_store: Arc<dyn CredentialStoreApi + Send + Sync> =
         Store::new().expect("injected mock store");
     keyring_core::set_default_store(Arc::clone(&first_store));
-    let private = PrivateKeyKeyringRepo::new("startup-service").expect("mock startup provider");
     let raw = RawKeyringRepo::new("startup-service").expect("mock startup raw provider");
-    let signer = DerivedKey::new(
-        XPrv::new([3; 32]).expect("startup signer"),
-        DerivationPath::default(),
-    );
-    private
-        .store("startup-node", &signer)
-        .expect("store startup signer");
     raw.store("user", "client", "secret", b"startup-secret")
         .expect("store startup raw secret");
-    let injected =
-        PrivateKeyKeyringRepo::new_with_store("startup-service", Arc::clone(&second_store));
-    assert!(Arc::ptr_eq(
-        &keyring_core::get_default_store().expect("startup default retained"),
-        &first_store
-    ));
-    assert!(
-        injected
-            .load("startup-node", signer.derivation_path())
-            .expect("separate injected backend")
-            .is_none()
-    );
     keyring_core::set_default_store(second_store);
-    assert_eq!(
-        private
-            .load("startup-node", signer.derivation_path())
-            .expect("pinned startup backend")
-            .expect("startup signer retained")
-            .to_xprv_string(),
-        signer.to_xprv_string()
-    );
     assert_eq!(
         raw.load("user", "client", "secret")
             .expect("pinned startup raw backend"),
@@ -104,97 +69,10 @@ fn repositories_pin_the_startup_default_and_injection_does_not_replace_it() {
 }
 
 #[test]
-fn overlapping_private_repositories_retain_signers_through_reopen() {
-    let first_store: Arc<dyn CredentialStoreApi + Send + Sync> =
-        Store::new().expect("first mock store");
-    let second_store: Arc<dyn CredentialStoreApi + Send + Sync> =
-        Store::new().expect("second mock store");
-    let (stored_tx, stored_rx) = mpsc::channel();
-    let (replaced_tx, replaced_rx) = mpsc::channel();
-    let (checked_tx, checked_rx) = mpsc::channel();
-    thread::scope(|scope| {
-        let first = scope.spawn(move || {
-            let repo =
-                PrivateKeyKeyringRepo::new_with_store("same-service", Arc::clone(&first_store));
-            let signer = DerivedKey::new(
-                XPrv::new([1; 32]).expect("first signer"),
-                DerivationPath::default(),
-            );
-            repo.store("same-node", &signer)
-                .expect("store first signer");
-            stored_tx.send(()).expect("first signer stored");
-            replaced_rx.recv().expect("second fixture is live");
-            let retained = repo
-                .load("same-node", signer.derivation_path())
-                .expect("load first signer")
-                .expect("first signer retained");
-            assert_eq!(
-                retained.to_xprv_string(),
-                signer.to_xprv_string(),
-                "another fixture cannot replace the first signer"
-            );
-            drop(repo);
-            let reopened = PrivateKeyKeyringRepo::new_with_store("same-service", first_store);
-            assert_eq!(
-                reopened
-                    .load("same-node", signer.derivation_path())
-                    .expect("reopen first signer")
-                    .expect("retained first signer")
-                    .to_xprv_string(),
-                signer.to_xprv_string()
-            );
-            reopened
-                .delete("same-node", signer.derivation_path())
-                .expect("delete first signer only");
-            assert!(
-                reopened
-                    .load("same-node", signer.derivation_path())
-                    .expect("deleted first signer")
-                    .is_none()
-            );
-            checked_tx.send(()).expect("first fixture checked");
-        });
-        let second = scope.spawn(move || {
-            stored_rx.recv().expect("first fixture is live");
-            let repo =
-                PrivateKeyKeyringRepo::new_with_store("same-service", Arc::clone(&second_store));
-            let signer = DerivedKey::new(
-                XPrv::new([2; 32]).expect("second signer"),
-                DerivationPath::default(),
-            );
-            repo.store("same-node", &signer)
-                .expect("store second signer");
-            replaced_tx.send(()).expect("second signer stored");
-            checked_rx
-                .recv()
-                .expect("first fixture reopened and deleted");
-            assert_eq!(
-                repo.load("same-node", signer.derivation_path())
-                    .expect("load second signer")
-                    .expect("second signer retained")
-                    .to_xprv_string(),
-                signer.to_xprv_string()
-            );
-            drop(repo);
-            let reopened = PrivateKeyKeyringRepo::new_with_store("same-service", second_store);
-            assert_eq!(
-                reopened
-                    .load("same-node", signer.derivation_path())
-                    .expect("reopen second signer")
-                    .expect("retained second signer")
-                    .to_xprv_string(),
-                signer.to_xprv_string()
-            );
-        });
-        first.join().expect("first fixture thread");
-        second.join().expect("second fixture thread");
-    });
-}
-
-#[test]
 fn independent_device_endpoint_slot_keeps_its_exact_reference_and_fails_closed() {
     use crate::setup_credentials::{create_setup_secret, delete_setup_secrets, load_setup_secret};
 
+    let _guard = DEFAULT_STORE.lock().unwrap_or_else(PoisonError::into_inner);
     let store: Arc<dyn CredentialStoreApi + Send + Sync> =
         Store::new().expect("isolated independent provider");
     keyring_core::set_default_store(Arc::clone(&store));

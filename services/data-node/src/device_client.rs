@@ -15,7 +15,7 @@
 use std::{
     collections::BTreeSet,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime},
+    time::{Duration, Instant, SystemTime},
 };
 
 use iroh::EndpointId;
@@ -27,6 +27,7 @@ use reqwest::{Client, Url, redirect::Policy};
 
 const MAX_RESPONSE_SIZE: usize = 64 * 1024;
 const RENEWAL_MARGIN: Duration = Duration::from_secs(15);
+const REJECTION_RENEWAL: Duration = Duration::from_secs(5);
 const SERVICE_SCOPES: &str = "management.device.list";
 
 #[derive(Clone)]
@@ -44,6 +45,7 @@ pub struct DeviceClient {
 struct CachedToken {
     value: String,
     valid_until: SystemTime,
+    issued_at: Instant,
 }
 
 impl DeviceClient {
@@ -153,15 +155,51 @@ impl DeviceClient {
             Some(CachedToken {
                 value: value.clone(),
                 valid_until,
+                issued_at: Instant::now(),
             });
         Ok(value)
     }
 
+    /// Forgets a rejected service token so an issuer key rotation does not outlast it.
+    ///
+    /// Returns `false` for a recent token, so a misconfigured service does not renew on every call.
+    fn discard_rejected_token(&self, rejected: &str) -> bool {
+        self.cached_token.lock().is_ok_and(|mut cached| {
+            cached
+                .take_if(|token| {
+                    token.value == rejected && token.issued_at.elapsed() >= REJECTION_RENEWAL
+                })
+                .is_some()
+        })
+    }
+
+    /// Runs an authenticated Device request and renews a rejected service token once.
+    async fn authorized<T, E, F>(
+        &self,
+        request: impl Fn(Configuration) -> F,
+    ) -> Result<Result<T, of_device_client::apis::Error<E>>, String>
+    where
+        F: Future<Output = Result<T, of_device_client::apis::Error<E>>>,
+    {
+        let token = self.service_access_token().await?;
+        let response = request(self.configuration(token.clone())).await;
+        if matches!(
+            &response,
+            Err(of_device_client::apis::Error::ResponseError(rejection))
+                if rejection.status == reqwest::StatusCode::UNAUTHORIZED
+        ) && self.discard_rejected_token(&token)
+        {
+            let token = self.service_access_token().await?;
+            return Ok(request(self.configuration(token)).await);
+        }
+        Ok(response)
+    }
+
     /// Reads the trusted Nodes of the Installation.
     pub async fn devices(&self) -> Result<Vec<Device>, String> {
-        let configuration = self.configuration().await?;
-        let response = list_devices(&configuration)
-            .await
+        let response = self
+            .authorized(|configuration| async move { list_devices(&configuration).await })
+            .await?
             .map_err(|_| "Device list is unavailable or denied".to_owned())?;
         let devices = serde_json::to_value(response)
             .and_then(serde_json::from_value::<DeviceList>)
@@ -184,8 +222,8 @@ impl DeviceClient {
         Ok(devices)
     }
 
-    async fn configuration(&self) -> Result<Configuration, String> {
-        Ok(Configuration {
+    fn configuration(&self, token: String) -> Configuration {
+        Configuration {
             base_path: self
                 .device_base_url
                 .as_str()
@@ -193,9 +231,9 @@ impl DeviceClient {
                 .to_owned(),
             client: self.client.clone(),
             response_limit: MAX_RESPONSE_SIZE,
-            bearer_access_token: Some(self.service_access_token().await?),
+            bearer_access_token: Some(token),
             ..Default::default()
-        })
+        }
     }
 }
 
@@ -247,6 +285,81 @@ mod tests {
     const CLIENT_SECRET: &str = "test-secret";
     const ISSUER: &str = "https://idp.example";
     const AUDIENCE: &str = "https://device-api.example";
+
+    #[tokio::test]
+    async fn issuer_rotation_renews_the_rejected_service_token() {
+        use axum::{
+            Json,
+            http::{HeaderMap, StatusCode},
+            routing::{get, post},
+        };
+        use std::{
+            sync::atomic::{AtomicUsize, Ordering},
+            time::Instant,
+        };
+
+        let issued = AtomicUsize::new(0);
+        let issued = std::sync::Arc::new(issued);
+        let app = axum::Router::new()
+            .route(
+                "/idp/oauth2/token",
+                post(move || async move {
+                    let number = issued.fetch_add(1, Ordering::SeqCst);
+                    Json(serde_json::json!({
+                        "access_token": format!("service-{number}"), "token_type": "Bearer",
+                        "expires_in": 3600,
+                        "scope": "management.device.list", "iss": ISSUER
+                    }))
+                }),
+            )
+            .route(
+                "/device/devices",
+                get(|headers: HeaderMap| async move {
+                    if headers["authorization"] == "Bearer service-1" {
+                        Ok(Json(
+                            serde_json::json!({ "devices": [], "invitations": [] }),
+                        ))
+                    } else {
+                        Err(StatusCode::UNAUTHORIZED)
+                    }
+                }),
+            );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind Device API");
+        let base = format!(
+            "http://{}",
+            listener.local_addr().expect("Device API address")
+        );
+        let server =
+            tokio::spawn(
+                async move { axum::serve(listener, app).await.expect("serve Device API") },
+            );
+        let client = DeviceClient::new(
+            &format!("{base}/device"),
+            &format!("{base}/idp"),
+            CLIENT_ID,
+            CLIENT_SECRET,
+            ISSUER,
+            AUDIENCE,
+        )
+        .expect("Device client");
+        client.devices().await.unwrap_err();
+        client
+            .cached_token
+            .lock()
+            .expect("token cache")
+            .as_mut()
+            .expect("cached token")
+            .issued_at = Instant::now()
+            .checked_sub(super::REJECTION_RENEWAL)
+            .expect("earlier instant");
+        assert_eq!(
+            client.devices().await.expect("renewed service token"),
+            Vec::new()
+        );
+        server.abort();
+    }
 
     #[tokio::test]
     async fn device_list_require_device_list_in_service_token() {

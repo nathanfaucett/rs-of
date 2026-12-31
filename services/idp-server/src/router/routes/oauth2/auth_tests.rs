@@ -12,7 +12,7 @@ use idp_service::{
         DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo,
     },
     password_config::PasswordConfig,
-    repo::{key_service::KeyService, private_key_keyring_repo::PrivateKeyKeyringRepo},
+    repo::{EncryptedKeys, key_service::KeyService},
 };
 use of_model::idp::contract::authorization_request::AuthorizationRequest;
 use reqwest::Url;
@@ -23,10 +23,7 @@ fn router() -> Router {
     let engine = database.client();
     let keys = Arc::new(KeyService::new(
         DbKeyRepo::new(engine.clone()),
-        PrivateKeyKeyringRepo::new_with_store(
-            "authorize-ui",
-            keyring_core::mock::Store::new().expect("isolated credentials"),
-        ),
+        EncryptedKeys::in_memory([1; 32]),
         "authorize-ui",
     ));
     let service = OAuth2Service::new(

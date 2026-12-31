@@ -13,33 +13,37 @@ use alloc::{boxed::Box, string::String};
 use crate::http::device as models;
 use serde::{Deserialize, Serialize};
 
+/// Device : A trusted Node of the Installation.
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
     #[serde(rename = "id")]
     pub id: String,
-    #[serde(rename = "publicKey")]
-    pub public_key: String,
     #[serde(rename = "name")]
     pub name: String,
+    /// Public key of the Node.
+    #[serde(rename = "publicKey")]
+    pub public_key: String,
     #[serde(rename = "rule")]
     pub rule: Box<models::SyncRule>,
+    /// Whether the services use this Node. It cannot be limited or removed.
     #[serde(rename = "servicesNode")]
     pub services_node: bool,
 }
 
 impl Device {
+    /// A trusted Node of the Installation.
     #[must_use]
     pub fn new(
         id: String,
-        public_key: String,
         name: String,
+        public_key: String,
         rule: models::SyncRule,
         services_node: bool,
     ) -> Self {
         Self {
             id,
-            public_key,
             name,
+            public_key,
             rule: Box::new(rule),
             services_node,
         }

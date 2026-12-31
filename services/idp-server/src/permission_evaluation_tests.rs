@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use idp_service::oauth2::node_signer::NodeSignerBinding;
+
 use of_model::contract::principal_type::PrincipalType;
 use of_model::id::Id;
 use of_model::idp::contract::application_registration::ApplicationRegistration;
@@ -37,7 +37,7 @@ use crate::{
     config::{app_config::AppConfig, management_permission_config::ManagementPermissionConfig},
     management_permission_client::ManagementPermissionClient,
     native_oauth2_service::NativeOAuth2Service,
-    owner_test_fixture::{TestStore, owner_fixture, user_token},
+    owner_test_fixture::{owner_fixture, user_token},
     router::state::RouterState,
 };
 
@@ -488,8 +488,7 @@ async fn local_permission_http_remains_offline_and_does_not_fallback() {
 async fn permission_runtime_rejects_remote_database_configuration_before_opening_it() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
     let fixture = owner_fixture().await;
-    // The runtime opens the host keyring, so pin a test store to stay host independent.
-    keyring_core::set_default_store(TestStore::new());
+
     let directory = fixture.root.join("must-not-open");
     let mut configuration = AppConfig {
         data_dir: fixture.root.to_string_lossy().into_owned(),
@@ -523,14 +522,12 @@ async fn permission_runtime_rejects_remote_database_configuration_before_opening
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     configuration.management_data_dir = Some(directory.to_string_lossy().into_owned());
     configuration.management_permissions = None;
-    configuration.oauth2.local_signer = Some(NodeSignerBinding {
-        member_id: Id::now_v7(), key_id: Id::now_v7(), endpoint_id: "deliberately-mismatched-local-endpoint".into(),
-    });
+    crate::setup_signing_secret(&configuration).expect("deployment secret");
     let error = crate::runtime::build_runtime(&configuration, fixture.state.engine.clone(), Some(management_service::LocalPermissions::new(fixture.management.client())))
         .await.err().expect("local runtime validates the actual signer without validating unused remote configuration");
     assert_eq!(
         error.to_string(),
-        "invalid input: local issuer key is not active"
+        "invalid input: IdP not ready: issuer key is not active"
     );
     assert!(!directory.exists());
     let root = fixture.root.clone();

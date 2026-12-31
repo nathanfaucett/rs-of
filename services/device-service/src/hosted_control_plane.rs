@@ -4,7 +4,7 @@ use std::{
     net::IpAddr,
     pin::Pin,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use of_idp_client::apis::{
@@ -22,6 +22,8 @@ use of_model::http::idp::introspection_request::IntrospectionRequest;
 use of_model::id::Id;
 use of_model::idp::contract::introspection_response::IntrospectionResponse;
 use reqwest::{Client, Url, redirect::Policy};
+
+const REJECTION_RENEWAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct HostedControlPlane {
@@ -126,14 +128,16 @@ impl HostedControlPlane {
         if let Some(local) = &self.local_idp {
             return (local.active_user)(user).await;
         }
-        let token = self.idp_reader_token().await?;
-        active_user(
-            &self.idp_configuration(Some(token)),
-            ActiveUserParams {
-                user_id: user.to_string(),
-            },
-        )
-        .await
+        self.with_reader_token(|configuration| async move {
+            active_user(
+                &configuration,
+                ActiveUserParams {
+                    user_id: user.to_string(),
+                },
+            )
+            .await
+        })
+        .await?
         .map_err(|_error| "IdP User is not currently active or lookup is unavailable".to_owned())
     }
 
@@ -281,8 +285,43 @@ impl HostedControlPlane {
             Some(CachedServiceToken {
                 value: value.clone(),
                 valid_until,
+                issued_at: Instant::now(),
             });
         Ok(value)
+    }
+
+    /// Forgets a rejected service token so an issuer key rotation does not outlast it.
+    ///
+    /// Returns `false` for a recent token, so invalid actor tokens cannot force constant renewal.
+    fn discard_rejected_token(&self, rejected: &str) -> bool {
+        self.service_token_client.as_ref().is_some_and(|client| {
+            client.cached.lock().is_ok_and(|mut cached| {
+                cached
+                    .take_if(|token| {
+                        token.value == rejected && token.issued_at.elapsed() >= REJECTION_RENEWAL
+                    })
+                    .is_some()
+            })
+        })
+    }
+
+    /// Runs an authenticated `IdP` request and renews a rejected service token once.
+    async fn with_reader_token<T, E, F>(
+        &self,
+        request: impl Fn(Configuration) -> F,
+    ) -> Result<Result<T, Error<E>>, String>
+    where
+        F: Future<Output = Result<T, Error<E>>>,
+    {
+        let token = self.idp_reader_token().await?;
+        let response = request(self.idp_configuration(Some(token.clone()))).await;
+        if matches!(&response, Err(Error::ResponseError(rejection)) if rejection.status.as_u16() == 401)
+            && self.discard_rejected_token(&token)
+        {
+            let token = self.idp_reader_token().await?;
+            return Ok(request(self.idp_configuration(Some(token))).await);
+        }
+        Ok(response)
     }
 
     /// Validates an actor token through the local `IdP` owner or authenticated introspection.
@@ -305,23 +344,26 @@ impl HostedControlPlane {
         &self,
         actor_token: &str,
     ) -> Result<IntrospectionResponse, String> {
-        let service_token = self.idp_reader_token().await?;
-        let response = introspect(
-            &self.idp_configuration(Some(service_token)),
-            IntrospectParams {
-                introspection_request: IntrospectionRequest {
-                    token: actor_token.to_owned(),
-                    token_type_hint: Some(Some("access_token".to_owned())),
-                },
-            },
-        )
-        .await
-        .map_err(|error| match error {
-            Error::ResponseError(response) if response.status.as_u16() == 401 => {
-                "actor token was rejected by IdP".to_owned()
-            }
-            error => format!("IdP token validation is unavailable: {error}"),
-        })?;
+        let response = self
+            .with_reader_token(|configuration| async move {
+                introspect(
+                    &configuration,
+                    IntrospectParams {
+                        introspection_request: IntrospectionRequest {
+                            token: actor_token.to_owned(),
+                            token_type_hint: Some(Some("access_token".to_owned())),
+                        },
+                    },
+                )
+                .await
+            })
+            .await?
+            .map_err(|error| match error {
+                Error::ResponseError(response) if response.status.as_u16() == 401 => {
+                    "actor token was rejected by IdP".to_owned()
+                }
+                error => format!("IdP token validation is unavailable: {error}"),
+            })?;
         serde_json::from_value(
             serde_json::to_value(response)
                 .map_err(|_error| "invalid IdP token validation response".to_owned())?,
@@ -418,6 +460,7 @@ struct ServiceTokenClient {
 struct CachedServiceToken {
     value: String,
     valid_until: SystemTime,
+    issued_at: Instant,
 }
 
 #[cfg(test)]
@@ -730,6 +773,62 @@ mod tests {
                 .to_ascii_lowercase()
                 .contains("x-internal-service")
         );
+    }
+
+    #[tokio::test]
+    async fn issuer_rotation_renews_the_rejected_service_token() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test HTTP server");
+        let address = listener.local_addr().expect("read test HTTP address");
+        let server = thread::spawn(move || {
+            let mut issued = 0;
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().expect("accept request");
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).expect("read request");
+                let request = String::from_utf8_lossy(&request[..length]).to_ascii_lowercase();
+                let (status, body) = if request.starts_with("post /oauth2/token") {
+                    issued += 1;
+                    (
+                        "200 OK",
+                        format!(
+                            r#"{{"access_token":"service-{issued}","token_type":"Bearer","expires_in":3600,"scope":"idp.token.validate idp.user.lookup","iss":"https://issuer.example"}}"#
+                        ),
+                    )
+                } else if request.contains("authorization: bearer service-2") {
+                    ("204 No Content", String::new())
+                } else {
+                    ("401 Unauthorized", String::new())
+                };
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).expect("write response");
+            }
+            issued
+        });
+        let control = HostedControlPlane::new_with_issuer(
+            &format!("http://{address}"),
+            "https://issuer.example",
+        )
+        .expect("control")
+        .with_idp_service_client("management", "secret", "idp-services")
+        .expect("service Client");
+        let user = ID.parse().expect("User ID");
+        control.active_user(user).await.unwrap_err();
+        control
+            .service_token_client
+            .as_ref()
+            .expect("service Client")
+            .cached
+            .lock()
+            .expect("token cache")
+            .as_mut()
+            .expect("cached token")
+            .issued_at = std::time::Instant::now()
+            .checked_sub(super::REJECTION_RENEWAL)
+            .expect("earlier instant");
+        control
+            .active_user(user)
+            .await
+            .expect("renewed service token");
+        assert_eq!(server.join().expect("join test HTTP server"), 2);
     }
 
     #[test]

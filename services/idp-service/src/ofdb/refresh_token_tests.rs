@@ -1,12 +1,12 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use crate::ofdb::{is_token_state, up};
+use crate::ofdb::{DbIssuerKeyRepo, DbKeyRepo, is_token_state, up};
 use of_model::id::Id;
 use ofdb_sql::{Database, QueryParams, SharedHost};
 use ofdb_sync::StorageInvalidation;
 
-use crate::repo::{OAuth2RefreshToken, OAuth2RefreshTokenRepo};
+use crate::repo::{EncryptedKeys, KeyService, OAuth2RefreshToken, OAuth2RefreshTokenRepo};
 
 use super::{DbOAuth2RefreshTokenRepo, equals, select, token_hash};
 use ofdb_sql::Value;
@@ -111,6 +111,31 @@ async fn token_issuance_commits_only_token_state() {
         "{users:?}"
     );
 
+    let issuer_keys = DbIssuerKeyRepo::new(database.client());
+    let keys = KeyService::new(
+        DbKeyRepo::new(database.client()),
+        EncryptedKeys::in_memory([1; 32]),
+        "test",
+    );
+    let [first, second] = [Id::now_v7(), Id::now_v7()]
+        .map(|id| keys.prepare_issuer_key(id).expect("prepare an issuer key"));
+    issuer_keys
+        .install_initial("issuer", &first)
+        .await
+        .expect("install an issuer key");
+    committed();
+    issuer_keys
+        .rotate("issuer", &second, &first.kid)
+        .await
+        .expect("rotate the issuer key");
+    let rotation = committed();
+    assert!(
+        rotation.iter().any(|table| !is_token_state(table)),
+        "issuer rotation must fence replication: {rotation:?}"
+    );
+
+    drop(issuer_keys);
+    drop(keys);
     drop(repo);
     drop(database);
     drop(host);

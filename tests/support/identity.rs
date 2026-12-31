@@ -11,10 +11,7 @@ use db::Database;
 use idp_service::{
     PasswordConfig,
     ofdb::{DbApplicationRepo, DbClientRepo, DbKeyRepo, DbOAuth2UserConsentRepo, DbUserRepo},
-    repo::{
-        ApplicationRepo, ClientRepo, KeyService, OAuth2UserConsentRepo, PrivateKeyKeyringRepo,
-        UserRepo,
-    },
+    repo::{ApplicationRepo, ClientRepo, KeyService, OAuth2UserConsentRepo, UserRepo},
 };
 use of_model::idp::contract::{
     ApplicationRegistration, ClientProfile, ClientRegistration, ClientType, EntityType, GrantType,
@@ -25,7 +22,6 @@ use of_model::idp::contract::{
 use std::{any::Any, collections::HashMap, fs, sync::Arc};
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct PermissionFixture {
-    pub(crate) local_signer: idp_service::oauth2::NodeSignerBinding,
     pub(crate) application_id: of_model::idp::model::Id,
     pub(crate) other_application_id: of_model::idp::model::Id,
     pub(crate) administrator: of_model::idp::model::Id,
@@ -54,12 +50,12 @@ pub async fn seed_idp_with_config(
     endpoint_id: &str,
 ) -> PermissionFixture {
     let issuer = config.oauth2.issuer.as_str();
-    let owner = idp_server::OwnerProvisioner::open_with_private_keys(
-        config,
-        PrivateKeyKeyringRepo::new_with_store(issuer, test_keyring_store()),
-    )
-    .await
-    .expect("fresh native fixture owner");
+    test_keyring_store();
+    idp_server::setup_signing_secret(config).expect("deployment secret");
+    let keys = idp_server::private_key_repo(config).expect("issuer keys");
+    let owner = idp_server::OwnerProvisioner::open_with_private_keys(config, keys.clone())
+        .await
+        .expect("fresh native fixture owner");
     let administrator = of_model::idp::model::Id::now_v7();
     owner
         .prepare_fresh_setup_secret_inventory(administrator, &[])
@@ -81,7 +77,7 @@ pub async fn seed_idp_with_config(
         .expect("create canonical application");
     let key_service = Arc::new(KeyService::new(
         DbKeyRepo::new(engine.clone()),
-        PrivateKeyKeyringRepo::new_with_store(issuer, test_keyring_store()),
+        keys.clone(),
         "lidp".to_owned(),
     ));
     let clients = DbClientRepo::new(engine.clone(), Arc::clone(&key_service));
@@ -248,20 +244,19 @@ pub async fn seed_idp_with_config(
         .await
         .expect("seed owner consent");
     let member_id = of_model::idp::model::Id::now_v7();
-    let local_signer = idp_service::oauth2::NodeSignerBinding {
+    let setup_binding = idp_service::oauth2::NodeSignerBinding {
         member_id,
         key_id: of_model::idp::model::Id::now_v7(),
         endpoint_id: endpoint_id.into(),
     };
     let public_jwk = owner
-        .prepare_node_signer(&local_signer)
+        .prepare_node_signer(&setup_binding)
         .expect("prepare local issuer key");
     idp_service::ofdb::DbIssuerKeyRepo::new(engine.clone())
         .install_initial(issuer, &public_jwk)
         .await
         .expect("publish local issuer key");
     PermissionFixture {
-        local_signer,
         application_id: application.id,
         other_application_id: other_application.id,
         administrator: user_ids[0],

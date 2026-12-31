@@ -11,20 +11,12 @@ use of_model::id::Id;
 use of_model::idp::contract::entity_type::EntityType;
 use of_model::idp::model::key::Key;
 
-#[cfg(feature = "std")]
-use crate::repo::PrivateKeyKeyringRepo;
-#[cfg(not(feature = "std"))]
+#[cfg(feature = "ofdb")]
+use crate::repo::EncryptedKeys as DefaultPrivateKeyRepo;
+#[cfg(not(feature = "ofdb"))]
 type DefaultPrivateKeyRepo = ();
 use super::{error::RepoResult, key_repo::KeyRepo, private_key_repo::PrivateKeyRepo};
 
-#[cfg(feature = "std")]
-pub struct KeyService<R, P = PrivateKeyKeyringRepo> {
-    key_repo: R,
-    private_key_repo: P,
-    namespace: String,
-}
-
-#[cfg(not(feature = "std"))]
 pub struct KeyService<R, P = DefaultPrivateKeyRepo> {
     key_repo: R,
     private_key_repo: P,

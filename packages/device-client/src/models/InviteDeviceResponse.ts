@@ -14,32 +14,32 @@
 
 import { mapValues } from '../runtime.js';
 /**
- * 
+ * A new one-time invitation.
  * @export
  * @interface InviteDeviceResponse
  */
 export interface InviteDeviceResponse {
     /**
+     * Unix time in seconds.
+     */
+    expiresAt: number;
+    /**
      * 
      */
     id: string;
     /**
-     * 
+     * Give this code to the new Node. It is not shown again.
      */
     invitation: string;
-    /**
-     * 
-     */
-    expiresAt: number;
 }
 
 /**
  * Check if a given object implements the InviteDeviceResponse interface.
  */
 export function instanceOfInviteDeviceResponse(value: object): value is InviteDeviceResponse {
+    if (!('expiresAt' in value) || value['expiresAt'] === undefined) return false;
     if (!('id' in value) || value['id'] === undefined) return false;
     if (!('invitation' in value) || value['invitation'] === undefined) return false;
-    if (!('expiresAt' in value) || value['expiresAt'] === undefined) return false;
     return true;
 }
 
@@ -53,9 +53,9 @@ export function InviteDeviceResponseFromJSONTyped(json: any, ignoreDiscriminator
     }
     return {
         
+        'expiresAt': json['expiresAt'],
         'id': json['id'],
         'invitation': json['invitation'],
-        'expiresAt': json['expiresAt'],
     };
 }
 
@@ -70,9 +70,9 @@ export function InviteDeviceResponseToJSONTyped(value?: InviteDeviceResponse | n
 
     return {
         
+        'expiresAt': value['expiresAt'],
         'id': value['id'],
         'invitation': value['invitation'],
-        'expiresAt': value['expiresAt'],
     };
 }
 

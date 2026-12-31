@@ -26,7 +26,7 @@ impl IdentityResourceOneOf6 {
     Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash, Serialize, Deserialize, Default,
 )]
 pub enum Type {
-    #[serde(rename = "devicePairing")]
+    #[serde(rename = "idpSecurity")]
     #[default]
-    DevicePairing,
+    IdpSecurity,
 }

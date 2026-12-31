@@ -14,7 +14,7 @@ The tests start a loopback fixture process and check requests and restart with d
 
 ## Reference
 
-Use the [default Portless workflow](../../README.md#local-backend). Setup requires Unix and runs on the local HTTPS origin. The browser and Rust must trust the Portless CA. Unified setup uses the private embedded key store and does not require an OS credential-store prompt. The Node data root contains private keys and service credentials. Keep any ZIP archive of the server setup private and include the configured Replica root if it is outside the data root.
+Use the [default Portless workflow](../../README.md#local-backend). Setup requires Unix and runs on the local HTTPS origin. The browser and Rust must trust the Portless CA. Unified setup encrypts issuer keys in KV. Back up the owner-only `idp-signing.secret` separately from `unified.redb`. See [signing key operations](../idp-service/docs/design.md#identity-and-issuer-keys). The Node data root contains private keys and service credentials. Keep any ZIP archive of the server setup private and include the configured Replica root if it is outside the data root.
 
 ## Set up and restart
 

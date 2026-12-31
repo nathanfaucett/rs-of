@@ -3226,7 +3226,6 @@ dependencies = [
  "idp-service",
  "iroh",
  "key",
- "keyring-core",
  "log",
  "management-service",
  "of-db",
@@ -3254,6 +3253,7 @@ dependencies = [
 name = "idp-service"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm",
  "base64 0.22.1",
  "bip32",
  "chrono",

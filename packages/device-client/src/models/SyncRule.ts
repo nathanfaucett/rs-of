@@ -14,17 +14,17 @@
 
 import { mapValues } from '../runtime.js';
 /**
- * 
+ * What a Node gets. If both lists have entries, a Resource must match both.
  * @export
  * @interface SyncRule
  */
 export interface SyncRule {
     /**
-     * 
+     * Chosen Applications. Empty means every Application.
      */
     applications: Array<string>;
     /**
-     * 
+     * Chosen Users. Empty means every User.
      */
     users: Array<string>;
 }

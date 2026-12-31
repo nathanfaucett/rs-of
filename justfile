@@ -77,9 +77,9 @@ test-rust:
     cargo run -p ofdb-kv --features in-memory --example in_memory
     cargo run -p file-system --example local
     cargo test --workspace --all-targets
-    # Database facade backends, IdP persistence, local keyring, and WebSocket sync.
+    # Database facade backends, IdP persistence, and WebSocket sync.
     cargo test -p of-db --features native,remote,server
-    cargo test -p idp-service --features ofdb,local-private-keys
+    cargo test -p idp-service --features ofdb
     cargo test -p storage-server --features sync
     cargo test -p ofdb-kv-client-cli --features remote,redb
     cargo test --manifest-path apps/management/src-tauri/Cargo.toml --target-dir target --lib

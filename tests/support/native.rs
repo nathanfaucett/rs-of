@@ -20,7 +20,7 @@ use futures_util::{SinkExt, StreamExt};
 use idp_service::{
     oauth2::NodeSignerBinding,
     ofdb::{DbClientRepo, DbKeyRepo},
-    repo::{ClientRepo, KeyService, PrivateKeyKeyringRepo},
+    repo::{ClientRepo, EncryptedKeys, KeyService},
 };
 use iroh::SecretKey;
 use management_service::LocalPermissions;
@@ -175,7 +175,7 @@ pub type Socket = WebSocketStream<MaybeTlsStream<TcpStream>>;
 pub struct Fixture {
     pub(crate) issuer: String,
     pub(crate) binding: NodeSignerBinding,
-    pub(crate) keys: Arc<KeyService<DbKeyRepo, PrivateKeyKeyringRepo>>,
+    pub(crate) keys: Arc<KeyService<DbKeyRepo, EncryptedKeys>>,
     pub(crate) idp: Arc<Database>,
     pub(crate) clients: DbClientRepo,
     pub(crate) owner: Id,
@@ -215,9 +215,9 @@ impl Fixture {
             key_id: Id::now_v7(),
             endpoint_id: endpoint.to_string(),
         };
-        config.oauth2.local_signer = Some(binding.clone());
-        let store = crate::support::identity::test_keyring_store();
-        let private = PrivateKeyKeyringRepo::new_with_store(&config.oauth2.issuer, store.clone());
+        crate::support::identity::test_keyring_store();
+        idp_server::setup_signing_secret(&config).expect("deployment secret");
+        let private = idp_server::private_key_repo(&config).expect("issuer keys");
         let provisioner = idp_server::OwnerProvisioner::open_with_private_keys(&config, private)
             .await
             .expect("native owner provisioning");
@@ -296,7 +296,7 @@ impl Fixture {
         );
         let keys = Arc::new(KeyService::new(
             DbKeyRepo::new(idp.client()),
-            PrivateKeyKeyringRepo::new(&config.oauth2.issuer).expect("retained local private keys"),
+            EncryptedKeys::in_memory([1; 32]),
             config.key_namespace.clone(),
         ));
 

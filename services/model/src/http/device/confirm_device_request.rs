@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ConfirmDeviceRequest {
+    /// The key that the person compared.
     #[serde(rename = "publicKey")]
     pub public_key: String,
     #[serde(rename = "rule")]

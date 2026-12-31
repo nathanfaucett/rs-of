@@ -10,7 +10,7 @@ use idp_service::{
         DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo, up,
         validators::validate_identity,
     },
-    repo::{KeyService, PrivateKeyKeyringRepo},
+    repo::{EncryptedKeys, KeyService},
 };
 use management_service::LocalPermissions;
 use of_model::{
@@ -139,7 +139,44 @@ pub async fn build_state_with_keys(
     config: &AppConfig,
     engine: ofdb_sql::Client,
     local_permissions: Option<LocalPermissions>,
-    keys: PrivateKeyKeyringRepo,
+    keys: EncryptedKeys,
+) -> io::Result<RouterState> {
+    let key_service = Arc::new(KeyService::new(
+        DbKeyRepo::new(engine.clone()),
+        keys,
+        config.key_namespace.clone(),
+    ));
+    if config.oauth2.trusted_issuer_jwks.is_none() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_secs()
+            .try_into()
+            .map_err(io::Error::other)?;
+        key_service
+            .load_issuer_key(&config.oauth2.issuer, now)
+            .await
+            .map_err(io::Error::other)?;
+    }
+    let oauth2_service = Arc::new(OAuth2Service::new(
+        DbApplicationRepo::new(engine.clone()),
+        DbClientRepo::new(engine.clone(), Arc::clone(&key_service)),
+        DbOAuth2AuthorizationCodeRepo::new(engine.clone()),
+        DbOAuth2RefreshTokenRepo::new(engine.clone()),
+        DbUserRepo::new(engine.clone(), config.password.clone()),
+        DbOAuth2UserConsentRepo::new(engine.clone()),
+        key_service,
+        config.oauth2.clone(),
+    ));
+
+    state_with_service(config, engine, local_permissions, oauth2_service)
+}
+
+pub fn state_with_service(
+    config: &AppConfig,
+    engine: ofdb_sql::Client,
+    local_permissions: Option<LocalPermissions>,
+    oauth2_service: Arc<crate::native_oauth2_service::NativeOAuth2Service>,
 ) -> io::Result<RouterState> {
     let remote_permissions = if local_permissions.is_some() {
         None
@@ -155,40 +192,6 @@ pub async fn build_state_with_keys(
     } else {
         None
     };
-    let key_service = Arc::new(KeyService::new(
-        DbKeyRepo::new(engine.clone()),
-        keys,
-        config.key_namespace.clone(),
-    ));
-    if config.oauth2.local_signer.is_some() && config.oauth2.trusted_issuer_jwks.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "issuer and verifier configurations are mutually exclusive",
-        ));
-    }
-    if let Some(binding) = config.oauth2.local_signer.as_ref() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_secs()
-            .try_into()
-            .map_err(io::Error::other)?;
-        key_service
-            .load_node_signer(binding, &config.oauth2.issuer, now)
-            .await
-            .map_err(io::Error::other)?;
-    }
-    let oauth2_service = Arc::new(OAuth2Service::new(
-        DbApplicationRepo::new(engine.clone()),
-        DbClientRepo::new(engine.clone(), Arc::clone(&key_service)),
-        DbOAuth2AuthorizationCodeRepo::new(engine.clone()),
-        DbOAuth2RefreshTokenRepo::new(engine.clone()),
-        DbUserRepo::new(engine.clone(), config.password.clone()),
-        DbOAuth2UserConsentRepo::new(engine.clone()),
-        key_service,
-        config.oauth2.clone(),
-    ));
-
     let control_plane = config
         .control_plane_uri
         .as_deref()

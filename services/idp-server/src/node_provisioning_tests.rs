@@ -194,10 +194,7 @@ async fn node_preparation_missing_attempted_secret_never_writes_replacement() {
         serde_json::json!({"binding":binding,"public_signer":public})
     );
     drop(owner);
-    let namespace = format!(
-        "{}:node:{}:{}",
-        config.key_namespace, binding.member_id, binding.key_id
-    );
+    let namespace = format!("{}:issuer:{}", config.key_namespace, binding.key_id);
     secrets
         .delete(&namespace, &DerivationPath::default())
         .expect("inject credential loss before enrollment");
@@ -352,10 +349,7 @@ async fn node_preparation_stored_interruption_reopens_exactly_without_enrolled_t
         1,
         "retained retry never stores private material"
     );
-    let namespace = format!(
-        "{}:node:{}:{}",
-        config.key_namespace, binding.member_id, binding.key_id
-    );
+    let namespace = format!("{}:issuer:{}", config.key_namespace, binding.key_id);
     let root_slot = (namespace, DerivationPath::default().to_string());
     let original = secrets.values.lock().expect("fixture secrets")[&root_slot].clone();
     let replacement: DerivedKey = key::master_key::MasterKey::from_entropy(
@@ -512,10 +506,7 @@ async fn node_preparation_unknown_inventory_never_grants_creation() {
         .expect_err("retained slots bar fresh redeclaration");
     assert_eq!(secrets.store_calls.load(Ordering::SeqCst), 0);
     std::fs::write(&path, inventory).expect("restore exact fixture proof");
-    let namespace = format!(
-        "{}:node:{}:{}",
-        config.key_namespace, binding.member_id, binding.key_id
-    );
+    let namespace = format!("{}:issuer:{}", config.key_namespace, binding.key_id);
     let unexpected: DerivedKey = key::master_key::MasterKey::from_entropy(
         key::master_key::MasterKey::entropy().expect("entropy"),
     )
@@ -1796,11 +1787,10 @@ async fn restricted_desktop_client_enables_local_user_signin_and_exact_retry() {
         key_id: Id::now_v7(),
         endpoint_id: iroh::SecretKey::generate().public().to_string(),
     };
-    let mut config = AppConfig {
+    let config = AppConfig {
         data_dir: root.to_string_lossy().into_owned(),
         ..AppConfig::default()
     };
-    config.oauth2.local_signer = Some(binding.clone());
     let secrets = Secrets::default();
     let provisioner = OwnerProvisioner::open_with_private_keys(&config, secrets.clone())
         .await
@@ -2169,9 +2159,8 @@ async fn secure_store_interruption_reuses_retained_signer_and_reset_remains_fail
 }
 
 #[tokio::test]
-#[ignore = "uses isolated real OS private-key credentials and native stores"]
-async fn real_os_initial_node_signer_survives_native_reopen_and_offline_reset() {
-    let root = std::env::temp_dir().join(format!("of04-real-os-signer-{}", Id::now_v7()));
+async fn encrypted_issuer_key_survives_native_reopen_and_offline_reset() {
+    let root = std::env::temp_dir().join(format!("of04-encrypted-signer-{}", Id::now_v7()));
     let mut config = AppConfig {
         data_dir: root.to_string_lossy().into_owned(),
         ..AppConfig::default()
@@ -2183,10 +2172,13 @@ async fn real_os_initial_node_signer_survives_native_reopen_and_offline_reset() 
         key_id: Id::now_v7(),
         endpoint_id: iroh::SecretKey::generate().public().to_string(),
     };
+    assert!(OwnerProvisioner::open(&config).await.is_err());
+    assert!(!root.join("idp-keys.redb").exists());
+    crate::setup_signing_secret(&config).expect("deployment secret");
     let public = {
         let provisioner = OwnerProvisioner::open(&config)
             .await
-            .expect("real OS private-key provider");
+            .expect("encrypted KV private-key provider");
         provisioner
             .prepare_fresh_setup_secret_inventory(owner, &[])
             .await
@@ -2198,48 +2190,53 @@ async fn real_os_initial_node_signer_survives_native_reopen_and_offline_reset() 
         provisioner
             .ensure_initial_user(owner, "isolated-of04-admin", "isolated-of04-test-password")
             .await
-            .expect("real OS initial User credentials");
+            .expect("encrypted KV initial User credentials");
         provisioner
-            .ensure_initial_node(&binding, owner, "Isolated real OS Node")
+            .ensure_initial_node(&binding, owner, "Isolated encrypted KV Node")
             .await
             .expect("readback before initial enrollment");
         provisioner
-            .ensure_initial_node(&binding, owner, "Isolated real OS Node")
+            .ensure_initial_node(&binding, owner, "Isolated encrypted KV Node")
             .await
-            .expect("real OS exact initial-node retry");
+            .expect("encrypted KV exact initial-node retry");
         provisioner
             .verify_node_signer(&binding)
             .await
-            .expect("real OS current signer")
+            .expect("encrypted KV current signer")
     };
+    let path = root.join(crate::SIGNING_SECRET);
+    let secret = std::fs::read(&path).expect("secret backup");
+    std::fs::write(&path, [b'a'; 64]).expect("wrong secret");
+    assert!(OwnerProvisioner::open(&config).await.is_err());
+    std::fs::write(path, secret).expect("restore secret");
     let reopened = OwnerProvisioner::open(&config)
         .await
-        .expect("native owner reopen with real OS keys");
+        .expect("native owner reopen with encrypted KV keys");
     assert_eq!(
         reopened
             .verify_node_signer(&binding)
             .await
-            .expect("offline retained real OS signer"),
+            .expect("offline retained encrypted KV signer"),
         public
     );
     reopened
         .delete_local_secrets(binding.member_id, binding.key_id, owner, &[])
         .await
-        .expect("real OS local reset deletion and readback");
+        .expect("encrypted KV local reset deletion and readback");
     reopened
         .delete_local_secrets(binding.member_id, binding.key_id, owner, &[])
         .await
-        .expect("real OS offline idempotent reset retry");
+        .expect("encrypted KV offline idempotent reset retry");
     reopened.verify_node_signer(&binding).await.unwrap_err();
     assert!(
         reopened
-            .ensure_initial_node(&binding, owner, "Isolated real OS Node")
+            .ensure_initial_node(&binding, owner, "Isolated encrypted KV Node")
             .await
             .is_err(),
         "missing approved signer is not silently regenerated"
     );
     drop(reopened);
-    std::fs::remove_dir_all(root).expect("real OS native fixture cleanup after key deletion");
+    std::fs::remove_dir_all(root).expect("encrypted KV native fixture cleanup after key deletion");
 }
 
 #[tokio::test]
@@ -2362,7 +2359,6 @@ async fn native_initial_node_retries_and_reopens_with_independent_signing_capabi
         key_id: Id::now_v7(),
         endpoint_id: iroh::SecretKey::generate().public().to_string(),
     };
-    config.oauth2.local_signer = Some(binding.clone());
     let client_id = Id::now_v7().to_string();
     let registration = ClientRegistration {
         application: ApplicationRegistration {
@@ -2698,14 +2694,13 @@ async fn retained_signer_checks_both_host_acknowledgement_and_owner_preparation(
 }
 
 #[test]
-fn retained_binding_rejects_configuration_and_endpoint_substitution() {
+fn retained_binding_requires_valid_endpoint_and_member() {
     let binding = NodeSignerBinding {
         member_id: Id::now_v7(),
         key_id: Id::now_v7(),
         endpoint_id: iroh::SecretKey::generate().public().to_string(),
     };
-    let mut config = AppConfig::default();
-    config.oauth2.local_signer = Some(binding.clone());
+    let config = AppConfig::default();
     let exact = config
         .retained_node_signer_binding(
             binding.member_id,
@@ -2720,14 +2715,6 @@ fn retained_binding_rejects_configuration_and_endpoint_substitution() {
     config
         .retained_node_signer_binding(binding.member_id, binding.key_id, None)
         .unwrap_err();
-    config
-        .retained_node_signer_binding(binding.member_id, Id::now_v7(), Some(&binding.endpoint_id))
-        .unwrap_err();
-    let other = iroh::SecretKey::generate().public().to_string();
-    config
-        .retained_node_signer_binding(binding.member_id, binding.key_id, Some(&other))
-        .unwrap_err();
-    config.oauth2.local_signer = None;
     config
         .retained_node_signer_binding(binding.member_id, binding.key_id, Some("invalid-endpoint"))
         .unwrap_err();

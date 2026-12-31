@@ -14,7 +14,7 @@
 
 import { mapValues } from '../runtime.js';
 /**
- * 
+ * The new Node that used an invitation and waits for confirmation.
  * @export
  * @interface DeviceRequest
  */
@@ -22,19 +22,19 @@ export interface DeviceRequest {
     /**
      * 
      */
-    publicKey: string;
-    /**
-     * 
-     */
     name: string;
+    /**
+     * Compare this key with the key that the new Node shows.
+     */
+    publicKey: string;
 }
 
 /**
  * Check if a given object implements the DeviceRequest interface.
  */
 export function instanceOfDeviceRequest(value: object): value is DeviceRequest {
-    if (!('publicKey' in value) || value['publicKey'] === undefined) return false;
     if (!('name' in value) || value['name'] === undefined) return false;
+    if (!('publicKey' in value) || value['publicKey'] === undefined) return false;
     return true;
 }
 
@@ -48,8 +48,8 @@ export function DeviceRequestFromJSONTyped(json: any, ignoreDiscriminator: boole
     }
     return {
         
-        'publicKey': json['publicKey'],
         'name': json['name'],
+        'publicKey': json['publicKey'],
     };
 }
 
@@ -64,8 +64,8 @@ export function DeviceRequestToJSONTyped(value?: DeviceRequest | null, ignoreDis
 
     return {
         
-        'publicKey': value['publicKey'],
         'name': value['name'],
+        'publicKey': value['publicKey'],
     };
 }
 

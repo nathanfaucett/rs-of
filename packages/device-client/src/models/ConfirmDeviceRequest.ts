@@ -28,7 +28,7 @@ import {
  */
 export interface ConfirmDeviceRequest {
     /**
-     * 
+     * The key that the person compared.
      */
     publicKey: string;
     /**

@@ -12,23 +12,27 @@ use alloc::string::String;
 
 use serde::{Deserialize, Serialize};
 
+/// InviteDeviceResponse : A new one-time invitation.
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InviteDeviceResponse {
-    #[serde(rename = "id")]
-    pub id: String,
-    #[serde(rename = "invitation")]
-    pub invitation: String,
+    /// Unix time in seconds.
     #[serde(rename = "expiresAt")]
     pub expires_at: i64,
+    #[serde(rename = "id")]
+    pub id: String,
+    /// Give this code to the new Node. It is not shown again.
+    #[serde(rename = "invitation")]
+    pub invitation: String,
 }
 
 impl InviteDeviceResponse {
+    /// A new one-time invitation.
     #[must_use]
-    pub const fn new(id: String, invitation: String, expires_at: i64) -> Self {
+    pub const fn new(expires_at: i64, id: String, invitation: String) -> Self {
         Self {
+            expires_at,
             id,
             invitation,
-            expires_at,
         }
     }
 }

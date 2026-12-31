@@ -26,10 +26,16 @@ pub struct NodeSignerBinding {
     pub endpoint_id: String,
 }
 
+/// Returns the ID of the key that replaces `current`, so a retry finds the same staged key.
+#[must_use]
+pub fn replacement_issuer_key(current: Id) -> Id {
+    Id::new_v5(&current, b"issuer-rotation")
+}
+
 impl<R: KeyRepo, P: PrivateKeyRepo> KeyService<R, P> {
     #[must_use]
-    pub fn node_namespace(&self, member: Id, key: Id) -> String {
-        format!("{}:node:{member}:{key}", self.namespace())
+    pub fn issuer_namespace(&self, key: Id) -> String {
+        format!("{}:issuer:{key}", self.namespace())
     }
 
     /// # Errors
@@ -43,10 +49,16 @@ impl<R: KeyRepo, P: PrivateKeyRepo> KeyService<R, P> {
                 "node signer binding is incomplete".into(),
             ));
         }
+        self.prepare_issuer_key(binding.key_id)
+    }
+
+    /// # Errors
+    /// Returns an error if the staged key cannot be read or created.
+    pub fn prepare_issuer_key(&self, id: Id) -> RepoResult<JwkPublic> {
         let private = self
             .private_key_repo()
-            .ensure_master_key(&self.node_namespace(binding.member_id, binding.key_id))?;
-        public_jwk(binding, &private)
+            .ensure_master_key(&self.issuer_namespace(id))?;
+        private_jwk(id, &private).map(JwkPublic::from)
     }
 
     /// # Errors
@@ -55,31 +67,26 @@ impl<R: KeyRepo, P: PrivateKeyRepo> KeyService<R, P> {
         clippy::future_not_send,
         reason = "repository futures intentionally support single-threaded no_std executors"
     )]
-    pub async fn load_node_signer(
-        &self,
-        binding: &NodeSignerBinding,
-        issuer: &str,
-        now: i64,
-    ) -> RepoResult<JwkPrivate> {
+    pub async fn load_issuer_key(&self, issuer: &str, now: i64) -> RepoResult<JwkPrivate> {
         let (public, _) = self
             .key_repo()
             .issuer_keys(issuer, now)
             .await?
             .into_iter()
             .find(|(_, active)| *active)
-            .ok_or_else(|| RepoError::InvalidInput("local issuer key is not active".into()))?;
-        let mut binding = binding.clone();
-        binding.key_id = public.kid.parse().map_err(RepoError::other)?;
+            .ok_or_else(|| {
+                RepoError::InvalidInput("IdP not ready: issuer key is not active".into())
+            })?;
+        let id = public.kid.parse().map_err(RepoError::other)?;
         let private = self
             .private_key_repo()
-            .load(
-                &self.node_namespace(binding.member_id, binding.key_id),
-                &DerivationPath::default(),
-            )?
+            .load(&self.issuer_namespace(id), &DerivationPath::default())?
             .ok_or_else(|| {
-                RepoError::InvalidInput("local node private signer is missing".into())
+                RepoError::InvalidInput(
+                    "IdP not ready: active issuer private key is missing".into(),
+                )
             })?;
-        let jwk = private_jwk(&binding, &private)?;
+        let jwk = private_jwk(id, &private)?;
         if JwkPublic::from(jwk.clone()) != public {
             return Err(RepoError::InvalidInput(
                 "local node private signer does not match approved public material".into(),
@@ -92,13 +99,13 @@ impl<R: KeyRepo, P: PrivateKeyRepo> KeyService<R, P> {
 /// # Errors
 /// Returns an error if the signer cannot be converted to a public JWK.
 pub fn public_jwk(binding: &NodeSignerBinding, private: &DerivedKey) -> RepoResult<JwkPublic> {
-    private_jwk(binding, private).map(JwkPublic::from)
+    private_jwk(binding.key_id, private).map(JwkPublic::from)
 }
 
-fn private_jwk(binding: &NodeSignerBinding, private: &DerivedKey) -> RepoResult<JwkPrivate> {
+fn private_jwk(id: Id, private: &DerivedKey) -> RepoResult<JwkPrivate> {
     let (x, y, d) = private.to_xyd()?;
     Ok(JwkPrivate {
-        kid: binding.key_id.to_string(),
+        kid: id.to_string(),
         r#use: KeyUse::Signature,
         alg: JwsAlgorithm::ES256K,
         params: JwkPrivateParameters::Ec {

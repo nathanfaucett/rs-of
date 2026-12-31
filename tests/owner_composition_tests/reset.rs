@@ -158,7 +158,6 @@ pub(super) struct Provider {
     store: Arc<keyring_core::mock::Store>,
     unavailable: AtomicBool,
     fail_endpoint_delete: Arc<AtomicBool>,
-    pub(super) fail_node_readback: Arc<AtomicBool>,
 }
 
 impl Provider {
@@ -167,7 +166,6 @@ impl Provider {
             store: keyring_core::mock::Store::new().expect("isolated protected provider"),
             unavailable: AtomicBool::new(false),
             fail_endpoint_delete: Arc::new(AtomicBool::new(false)),
-            fail_node_readback: Arc::new(AtomicBool::new(false)),
         });
         keyring_core::set_default_store(provider.clone());
         provider
@@ -209,12 +207,6 @@ impl CredentialStoreApi for Provider {
             )));
         }
         let entry = CredentialStoreApi::build(&*self.store, service, user, None)?;
-        if user.contains(":node:")
-            && entry.get_secret().is_ok()
-            && self.fail_node_readback.swap(false, Ordering::SeqCst)
-        {
-            return Err(keyring_core::Error::NoEntry);
-        }
         Ok(Entry::new_with_credential(Arc::new(FaultCredential {
             entry,
             endpoint: user == "endpoint",
@@ -302,7 +294,7 @@ async fn reset(owner: &str, domain: &Path, trust: bool) -> io::Result<()> {
 }
 
 /// Runs inside the existing bounded child after actual HTTPS Create and reopen.
-pub(super) async fn qualify_completed(root: &Path, provider: &Provider, issuer: &str) {
+pub(super) async fn qualify_completed(root: &Path, provider: &Provider, _issuer: &str) {
     let commands = std::env::var_os("PATH").expect("isolated trust PATH");
     assert_eq!(
         fs::read(Path::new(&commands).join("pkexec")).expect("mock native consent command"),
@@ -355,15 +347,6 @@ pub(super) async fn qualify_completed(root: &Path, provider: &Provider, issuer: 
                 .as_str()
                 .expect("IdP consumer")
                 .to_owned(),
-        ),
-        (
-            issuer.to_owned(),
-            format!(
-                "{}:node:{}:{}:m",
-                idp_server::AppConfig::default().key_namespace,
-                idp_worker["member"].as_str().expect("IdP member"),
-                idp_worker["key"].as_str().expect("IdP signer")
-            ),
         ),
     ];
     removed.extend(
@@ -466,7 +449,7 @@ pub(super) async fn qualify_completed(root: &Path, provider: &Provider, issuer: 
     let after = provider.snapshot();
     assert!(
         after.len() < before.len(),
-        "IdP signer/consumer material was actually deleted"
+        "IdP consumer material was actually deleted"
     );
     let blocked = root.join("storage/blocked-reset-cleanup");
     fs::create_dir(&blocked).expect("isolated cleanup-failure fixture");

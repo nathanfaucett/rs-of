@@ -49,7 +49,6 @@ data-node = { path = "../data-node", default-features = false }
 device-server = { path = "../device-server", default-features = false }
 device-service = { path = "../device-service", default-features = false }
 idp-service = { path = "../idp-service", default-features = false, features = [
-    "local-private-keys",
     "ofdb",
     "std",
 ] }

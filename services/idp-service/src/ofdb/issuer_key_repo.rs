@@ -91,14 +91,8 @@ impl DbIssuerKeyRepo {
 
     /// # Errors
     /// Returns [`RepoError`] if the replacement or retained key state is invalid or cannot be persisted.
-    pub async fn rotate(
-        &self,
-        issuer: &str,
-        key: &JwkPublic,
-        previous: &str,
-        expires: i64,
-    ) -> RepoResult<()> {
-        self.publish(issuer, key, Some((previous, expires))).await
+    pub async fn rotate(&self, issuer: &str, key: &JwkPublic, previous: &str) -> RepoResult<()> {
+        self.publish(issuer, key, Some(previous)).await
     }
 
     #[allow(
@@ -109,7 +103,7 @@ impl DbIssuerKeyRepo {
         &self,
         issuer: &str,
         key: &JwkPublic,
-        replacement: Option<(&str, i64)>,
+        replacement: Option<&str>,
     ) -> RepoResult<()> {
         let id: Id = key.kid.parse().map_err(RepoError::other)?;
         if issuer.is_empty()
@@ -122,17 +116,18 @@ impl DbIssuerKeyRepo {
         let mut transaction = self.engine.transaction().await.map_err(RepoError::other)?;
         let result = async {
             let keys = Self::read(&mut transaction, issuer, 0).await?;
-            match replacement {
-                None if keys.is_empty() => (),
+            let retired = match replacement {
+                None if keys.is_empty() => "NULL".to_owned(),
                 None if keys.iter().any(|(current, _)| current == key) => return Ok(()),
-                Some((previous, expires)) if keys.iter().any(|(current, active)| *active && current.kid == previous) => {
-                    transaction.translate_and_execute(&format!("UPDATE issuer_keys SET active_issuer = NULL, expires_at = {expires} WHERE active_issuer = {}", text(issuer)), &SqlTranslator).await.map_err(RepoError::other)?;
+                Some(previous) if keys.iter().any(|(current, active)| *active && current.kid == previous) => {
+                    transaction.translate_and_execute(&format!("DELETE FROM issuer_keys WHERE active_issuer = {} AND retired_key_id IS NULL", text(issuer)), &SqlTranslator).await.map_err(RepoError::other)?;
+                    format!("CAST('{}' AS UUID)", previous.parse::<Id>().map_err(RepoError::other)?)
                 }
                 _ => return Err(invalid()),
-            }
+            };
             let encoded = serde_json::to_string(key).map_err(RepoError::other)?;
             transaction.translate_and_execute(&format!(
-                "INSERT INTO issuer_keys (issuer, active_issuer, key_id, public_jwk, expires_at) VALUES ({0}, {0}, CAST('{id}' AS UUID), {1}, NULL)", text(issuer), text(&encoded)), &SqlTranslator).await.map_err(RepoError::other)?;
+                "INSERT INTO issuer_keys (issuer, active_issuer, retired_key_id, key_id, public_jwk, expires_at) VALUES ({0}, {0}, {retired}, CAST('{id}' AS UUID), {1}, NULL)", text(issuer), text(&encoded)), &SqlTranslator).await.map_err(RepoError::other)?;
             Ok(())
         }.await;
         match result {
@@ -142,6 +137,61 @@ impl DbIssuerKeyRepo {
                 Err(error)
             }
         }
+    }
+
+    /// Returns the issuer that this database signs for.
+    ///
+    /// # Errors
+    /// Returns an error unless exactly one issuer is active.
+    pub async fn active_issuer(&self) -> RepoResult<String> {
+        let mut results = self
+            .engine
+            .translate_and_execute(
+                "SELECT active_issuer FROM issuer_keys WHERE active_issuer IS NOT NULL",
+                &SqlTranslator,
+            )
+            .await
+            .map_err(RepoError::other)?;
+        let rows = results.pop().ok_or_else(invalid)?.rows;
+        let [row] = rows.as_slice() else {
+            return Err(invalid());
+        };
+        match row.values.as_slice() {
+            [Value::Text(issuer)] => Ok(issuer.clone()),
+            _ => Err(invalid()),
+        }
+    }
+
+    /// # Errors
+    /// Returns an error if the active row cannot be read.
+    pub async fn retired_key(&self, issuer: &str) -> RepoResult<Option<Id>> {
+        let mut results = self
+            .engine
+            .translate_and_execute(
+                &format!(
+                    "SELECT retired_key_id FROM issuer_keys WHERE active_issuer = {}",
+                    text(issuer)
+                ),
+                &SqlTranslator,
+            )
+            .await
+            .map_err(RepoError::other)?;
+        let rows = results.pop().ok_or_else(invalid)?.rows;
+        let [row] = rows.as_slice() else {
+            return Err(invalid());
+        };
+        match row.values.as_slice() {
+            [Value::Null] => Ok(None),
+            [Value::Uuid(id)] => Ok(Some(*id)),
+            _ => Err(invalid()),
+        }
+    }
+
+    /// # Errors
+    /// Returns an error if the cleanup record cannot be removed.
+    pub async fn finish_rotation(&self, issuer: &str, retired: Id) -> RepoResult<()> {
+        self.engine.translate_and_execute(&format!("UPDATE issuer_keys SET retired_key_id = NULL WHERE active_issuer = {} AND retired_key_id = CAST('{retired}' AS UUID)",text(issuer)),&SqlTranslator).await.map_err(RepoError::other)?;
+        Ok(())
     }
 
     /// # Errors

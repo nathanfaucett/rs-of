@@ -25,7 +25,6 @@ pub enum IdentityResource {
     IdentityResourceOneOf6(Box<models::IdentityResourceOneOf6>),
     IdentityResourceOneOf7(Box<models::IdentityResourceOneOf7>),
     IdentityResourceOneOf8(Box<models::IdentityResourceOneOf8>),
-    IdentityResourceOneOf9(Box<models::IdentityResourceOneOf9>),
 }
 
 impl Default for IdentityResource {
@@ -50,8 +49,6 @@ pub enum Type {
     ClientKeys,
     #[serde(rename = "device")]
     Device,
-    #[serde(rename = "devicePairing")]
-    DevicePairing,
     #[serde(rename = "idpSecurity")]
     IdpSecurity,
     #[serde(rename = "managementSecurity")]

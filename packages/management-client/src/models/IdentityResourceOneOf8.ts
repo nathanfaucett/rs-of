@@ -30,7 +30,7 @@ export interface IdentityResourceOneOf8 {
  * @export
  */
 export const IdentityResourceOneOf8TypeEnum = {
-    ManagementSecurity: 'managementSecurity',
+    StorageCatalog: 'storageCatalog',
 } as const;
 export type IdentityResourceOneOf8TypeEnum = typeof IdentityResourceOneOf8TypeEnum[keyof typeof IdentityResourceOneOf8TypeEnum];
 
@@ -40,7 +40,7 @@ export type IdentityResourceOneOf8TypeEnum = typeof IdentityResourceOneOf8TypeEn
  */
 export function instanceOfIdentityResourceOneOf8(value: object): value is IdentityResourceOneOf8 {
     if (!('type' in value) || value['type'] === undefined) return false;
-    if (value['type'] !== 'managementSecurity') return false;
+    if (value['type'] !== 'storageCatalog') return false;
     
     return true;
 }
