@@ -30,13 +30,13 @@ use tokio_util::sync::CancellationToken;
 use crate::{database_protocol::DatabaseProtocolHandler, storage_protocol::StorageProtocolHandler};
 
 #[derive(Clone, Default)]
-pub(crate) struct PeerConnections {
+pub struct PeerConnections {
     connections: Arc<Mutex<BTreeMap<EndpointId, Connection>>>,
     handler: Arc<OnceLock<Weak<DataProtocolHandler>>>,
 }
 
 impl PeerConnections {
-    pub(crate) fn set_handler(&self, handler: &Arc<DataProtocolHandler>) {
+    pub fn set_handler(&self, handler: &Arc<DataProtocolHandler>) {
         self.handler
             .set(Arc::downgrade(handler))
             .expect("the peer connection handler is installed once");
@@ -49,7 +49,7 @@ impl PeerConnections {
             .insert(peer, connection);
     }
 
-    pub(crate) fn get(&self, server: &Server, peer: EndpointId) -> Option<Connection> {
+    pub fn get(&self, server: &Server, peer: EndpointId) -> Option<Connection> {
         if !server.peers().contains(peer) {
             self.connections
                 .lock()
@@ -71,7 +71,7 @@ impl PeerConnections {
         }
     }
 
-    pub(crate) fn remove_if_same(&self, peer: EndpointId, connection: &Connection) {
+    pub fn remove_if_same(&self, peer: EndpointId, connection: &Connection) {
         let mut connections = self
             .connections
             .lock()
@@ -84,7 +84,7 @@ impl PeerConnections {
         }
     }
 
-    pub(crate) async fn connect(
+    pub async fn connect(
         &self,
         server: &Server,
         peer: EndpointId,
@@ -117,8 +117,8 @@ impl PeerConnections {
     }
 }
 
-pub(crate) const DATABASE_STREAM_KIND: u8 = 1;
-pub(crate) const FILESYSTEM_STREAM_KIND: u8 = crate::filesystem_transport::FILESYSTEM_STREAM_KIND;
+pub const DATABASE_STREAM_KIND: u8 = 1;
+pub const FILESYSTEM_STREAM_KIND: u8 = crate::filesystem_transport::FILESYSTEM_STREAM_KIND;
 
 type AdditionalStreamHandler = Arc<
     dyn Fn(
@@ -140,7 +140,7 @@ pub struct DataProtocolHandler {
 }
 
 impl DataProtocolHandler {
-    pub(crate) fn new(
+    pub fn new(
         database: DatabaseProtocolHandler,
         file_system: StorageProtocolHandler,
         cancellation_token: CancellationToken,

@@ -37,6 +37,12 @@ pub struct ContentWork<PeerId> {
 }
 
 impl ContentChanges {
+    /// Waits for the next metadata commit, including metadata received from a peer.
+    /// Returns false once the Replica closes. This does not keep the Replica open.
+    pub async fn changed(&mut self) -> bool {
+        self.subscription.changed().await
+    }
+
     /// Captures pending metadata changes before exchange.
     ///
     /// # Errors

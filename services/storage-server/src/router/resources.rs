@@ -59,10 +59,7 @@ pub struct ResourceState {
     pub metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints,
     pub native_policy: super::native_policy::NativePolicyState,
     #[cfg(feature = "network")]
-    pub(crate) joined_policy: Option<(
-        EndpointId,
-        crate::local_replication_authorizer::LocalReplicationAuthorizer,
-    )>,
+    pub(crate) joined_policy: Option<(EndpointId, data_node::LocalReplicationAuthorizer)>,
     pub(crate) readiness: crate::replica_readiness::ExchangeTracker,
 }
 

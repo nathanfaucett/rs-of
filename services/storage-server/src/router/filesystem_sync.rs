@@ -28,7 +28,8 @@ use storage_service::{
     ResourceOwner, database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
 };
 
-use crate::{filesystem_residency, idp_client::IdpClient};
+use crate::idp_client::IdpClient;
+use data_node::filesystem_residency;
 
 use super::{
     resource_access::resolve_resource_access,
@@ -378,7 +379,7 @@ async fn serve(
 ) {
     // This alias identifies the connection to offs, not a Device or an advertised provider.
     let peer = EndpointId::from_bytes(&[0; 32]).expect("valid browser connection alias");
-    let deadline = Instant::now() + crate::sync_limits::SESSION_TIMEOUT;
+    let deadline = Instant::now() + data_node::sync_limits::SESSION_TIMEOUT;
     let frames = SocketFrames {
         socket: Arc::new(Mutex::new(socket)),
         access,
@@ -426,7 +427,7 @@ async fn serve(
                 frames.clone(),
                 control.clone(),
                 ofdb_kv::SyncRole::Responder,
-                crate::sync_limits::kv_sync_config(),
+                data_node::sync_limits::kv_sync_config(),
                 changes.as_mut(),
             )),
             (Mode::Upload, Some(path)) => Box::pin(fetch_ordered_file(

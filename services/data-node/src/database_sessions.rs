@@ -17,10 +17,10 @@ use tokio_util::sync::CancellationToken;
 
 use crate::database_protocol::{DatabaseKind, DatabaseResourceDescriptor};
 
-pub(crate) type Key = (EndpointId, String, String, String, DatabaseKind);
+pub type Key = (EndpointId, String, String, String, DatabaseKind);
 
 #[derive(Default)]
-pub(crate) struct DatabaseSessions {
+pub struct DatabaseSessions {
     sessions: Mutex<BTreeMap<Key, Weak<Session>>>,
     checkpoints: Mutex<BTreeMap<Key, Retained>>,
 }
@@ -32,7 +32,7 @@ struct Retained {
     checkpoint: Arc<dyn Any + Send + Sync>,
 }
 
-pub(crate) struct KvCheckpoint {
+pub struct KvCheckpoint {
     progress: AsyncMutex<KvProgress>,
 }
 
@@ -45,7 +45,7 @@ struct KvProgress {
 impl KvCheckpoint {
     /// Exchanges the work pending at this checkpoint. A failure makes the next
     /// exchange broad, which resumes at the last verified range.
-    pub(crate) async fn exchange<T, Q, U>(
+    pub async fn exchange<T, Q, U>(
         &self,
         database: &ofdb_kv::Database,
         transport: &mut T,
@@ -122,15 +122,15 @@ impl Default for Session {
     }
 }
 
-pub(crate) struct SessionPermit {
+pub struct SessionPermit {
     session: Arc<Session>,
     _guard: OwnedMutexGuard<()>,
-    pub(crate) cancellation: CancellationToken,
+    pub cancellation: CancellationToken,
     outbound: bool,
 }
 
 impl DatabaseSessions {
-    pub(crate) fn key(peer: EndpointId, resource: &DatabaseResourceDescriptor) -> Key {
+    pub fn key(peer: EndpointId, resource: &DatabaseResourceDescriptor) -> Key {
         (
             peer,
             resource.owner_subject.clone(),
@@ -142,7 +142,7 @@ impl DatabaseSessions {
 
     /// Returns the retained checkpoint of this key, or a new one if the admission
     /// generation or the opened Replica changed.
-    pub(crate) fn checkpoint<R, C>(
+    pub fn checkpoint<R, C>(
         &self,
         key: &Key,
         generation: u64,
@@ -186,7 +186,7 @@ impl DatabaseSessions {
         Ok(checkpoint)
     }
 
-    pub(crate) fn kv_checkpoint(
+    pub fn kv_checkpoint(
         &self,
         key: &Key,
         generation: u64,
@@ -203,7 +203,7 @@ impl DatabaseSessions {
         })
     }
 
-    pub(crate) fn discard_checkpoint(&self, key: &Key) {
+    pub fn discard_checkpoint(&self, key: &Key) {
         self.checkpoints
             .lock()
             .expect("sync checkpoints are unpoisoned")
@@ -225,7 +225,7 @@ impl DatabaseSessions {
         session
     }
 
-    pub(crate) async fn outbound(
+    pub async fn outbound(
         &self,
         peer: EndpointId,
         resource: &DatabaseResourceDescriptor,
@@ -242,7 +242,7 @@ impl DatabaseSessions {
         }
     }
 
-    pub(crate) async fn inbound(
+    pub async fn inbound(
         &self,
         local: EndpointId,
         peer: EndpointId,

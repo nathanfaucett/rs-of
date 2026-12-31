@@ -245,7 +245,7 @@ impl DeviceClient {
             })
     }
 
-    pub(crate) async fn device_identity_for_selection(
+    pub async fn device_identity_for_selection(
         &self,
         device_id: Id,
     ) -> Result<DeviceEndpointIdentity, DeviceIdentityFailure> {
@@ -271,7 +271,7 @@ impl DeviceClient {
             .map_err(|_| DeviceIdentityFailure::Unavailable)
     }
 
-    pub(crate) async fn endpoint_identity(
+    pub async fn endpoint_identity(
         &self,
         endpoint_id: EndpointId,
     ) -> Result<DeviceEndpointIdentity, DeviceIdentityFailure> {
@@ -314,7 +314,7 @@ impl DeviceClient {
     reason = "public enum for error classification"
 )]
 #[derive(Clone, Copy)]
-pub(crate) enum DeviceIdentityFailure {
+pub enum DeviceIdentityFailure {
     NotFound,
     Forbidden,
     Unavailable,

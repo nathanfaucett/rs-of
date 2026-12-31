@@ -19,6 +19,7 @@ use axum::{
     response::Response,
     routing::get,
 };
+use data_node::sync_limits::SESSION_TIMEOUT;
 use ofdb_sql::{
     Database, SessionConfig, SyncRole, SyncTransport,
     history::{DEFAULT_MAX_SESSION_BYTES, HistoryPublication, HistoryRevision, SyncError},
@@ -35,7 +36,6 @@ use crate::{
         state::RouterState,
         storage_authorization::{StorageAuthorizationError, inspect_storage_token_read_only},
     },
-    sync_limits::SESSION_TIMEOUT,
 };
 
 pub const MAX_FRAME_PAYLOAD: u32 = 1024 * 1024;

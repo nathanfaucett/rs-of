@@ -23,7 +23,7 @@ use axum::{Router, extract::Request, http::StatusCode, response::IntoResponse, r
 use db::EmbeddedDatabase;
 use server_common::{LocalTls, setup_files};
 use setup::join::JoinHost;
-use storage_server::joined_replication::JoinedReplication;
+use storage_server::joined_application::{self, JoinedReplication};
 use tokio::{
     net::TcpListener,
     sync::watch,
@@ -180,19 +180,24 @@ async fn run_joined(
     let storage = replica_storage(&root)?;
     let replica_root = storage.prepare(true)?;
     let issuer = approved.issuer;
-    JoinedReplication {
-        client,
-        issuer: issuer.clone(),
-        storage: approved.storage,
-        device: approved.device,
-        device_id: approved.device_id,
-        accepting_endpoint: approved.accepting_endpoint,
-        key: approved.key,
-        authorization_path: root.join(JOINED_AUTHORIZATION),
-    }
-    .run(&database, replica_root, shutdown, |router| {
-        publish(issuer, router);
-    })
+    joined_application::run(
+        JoinedReplication {
+            client,
+            issuer: issuer.clone(),
+            storage: approved.storage,
+            device: approved.device,
+            device_id: approved.device_id,
+            accepting_endpoint: approved.accepting_endpoint,
+            key: approved.key,
+            authorization_path: root.join(JOINED_AUTHORIZATION),
+        },
+        &database,
+        replica_root,
+        shutdown,
+        |router| {
+            publish(issuer, router);
+        },
+    )
     .await
 }
 

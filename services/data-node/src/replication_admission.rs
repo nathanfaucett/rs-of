@@ -17,7 +17,7 @@ struct State {
 }
 
 impl ReplicationAdmission {
-    pub(crate) fn new(lifetime: CancellationToken) -> Self {
+    pub fn new(lifetime: CancellationToken) -> Self {
         let child = lifetime.child_token();
         Self {
             lifetime,
@@ -29,7 +29,7 @@ impl ReplicationAdmission {
         }
     }
 
-    pub(crate) fn fence(&self) {
+    pub fn fence(&self) {
         let mut state = self
             .state
             .lock()
@@ -40,14 +40,14 @@ impl ReplicationAdmission {
         state.ready = false;
     }
 
-    pub(crate) fn generation(&self) -> u64 {
+    pub fn generation(&self) -> u64 {
         self.state
             .lock()
             .expect("replication admission is unpoisoned")
             .generation
     }
 
-    pub(crate) fn open(&self, generation: u64) -> bool {
+    pub fn open(&self, generation: u64) -> bool {
         let mut state = self
             .state
             .lock()
@@ -59,7 +59,7 @@ impl ReplicationAdmission {
         true
     }
 
-    pub(crate) fn allows(&self) -> bool {
+    pub fn allows(&self) -> bool {
         let state = self
             .state
             .lock()
@@ -67,7 +67,7 @@ impl ReplicationAdmission {
         state.ready && !state.cancellation.is_cancelled()
     }
 
-    pub(crate) async fn run<F: Future>(
+    pub async fn run<F: Future>(
         &self,
         server: &Server,
         peer: EndpointId,

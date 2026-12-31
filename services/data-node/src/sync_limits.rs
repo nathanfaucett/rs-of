@@ -6,12 +6,10 @@ pub fn kv_sync_config() -> ofdb_kv::SyncConfig {
     ofdb_kv::SyncConfig::default()
 }
 
-#[cfg(feature = "network")]
 pub fn is_terminal(error: &std::io::Error) -> bool {
     is_terminal_kind(error.kind())
 }
 
-#[cfg(feature = "network")]
 pub const fn is_terminal_kind(kind: std::io::ErrorKind) -> bool {
     use std::io::ErrorKind;
     matches!(
@@ -23,7 +21,6 @@ pub const fn is_terminal_kind(kind: std::io::ErrorKind) -> bool {
     )
 }
 
-#[cfg(feature = "network")]
 pub fn filesystem_error_kind(error: &file_system::Error) -> std::io::ErrorKind {
     use file_system::Error;
     use std::io::ErrorKind;
@@ -41,7 +38,6 @@ pub fn filesystem_error_kind(error: &file_system::Error) -> std::io::ErrorKind {
     }
 }
 
-#[cfg(feature = "network")]
 pub fn filesystem_sync_error(error: file_system::Error) -> std::io::Error {
     match error {
         file_system::Error::Io(error) => error,

@@ -177,3 +177,34 @@ async fn check_interruption(interruption: Interruption) {
     );
     fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn content_no_peer_holds_does_not_block_other_files() {
+    let root = env::temp_dir().join(format!("file-system-{}", Uuid::now_v7()));
+    let mut systems = Vec::new();
+    for id in 1_u8..=3 {
+        let system = FileSystem::open(root.join(id.to_string()), id)
+            .await
+            .unwrap();
+        system.set_residency("", Residency::Full).await.unwrap();
+        systems.push(system);
+    }
+    let [source, replica, absent] = &*systems else {
+        unreachable!()
+    };
+    absent.write("a", b"lost").await.unwrap();
+    Box::pin(exchange_metadata(absent, 3, source, 1)).await;
+    source.write("b", b"held").await.unwrap();
+    Box::pin(exchange_metadata(source, 1, replica, 2)).await;
+
+    let network = MemoryNetwork::new(16);
+    let sender = source.file_sessions(network.transport(1), allow_all());
+    let receiver = replica.file_sessions(network.transport(2), allow_all());
+    let result = tokio::select! {
+        result = sender.run() => panic!("provider stopped: {result:?}"),
+        result = timeout(Duration::from_secs(5), receiver.materialize_content("")) => result.unwrap(),
+    };
+    assert!(result.is_err());
+    assert_eq!(replica.read("b").await.unwrap(), b"held");
+    fs::remove_dir_all(root).unwrap();
+}

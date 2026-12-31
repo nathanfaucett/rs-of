@@ -28,12 +28,13 @@ cli = [
     "dep:cli",
     "dep:env_logger",
 ]
-network = ["tokio/rt-multi-thread", "dep:tokio-util", "dep:futures"]
+network = ["tokio/rt-multi-thread", "dep:tokio-util"]
 sync = ["network", "dep:futures-util", "dep:crc32fast"]
 completions = ["cli/completions", "clap_complete"]
 utoipa = ["device-service/utoipa", "of-model/utoipa"]
 
 [dependencies]
+data-node = { path = "../data-node", default-features = false }
 # Shared SQL stream framing
 db = { package = "of-db", path = "../db", default-features = false, features = [
     "native",
@@ -59,7 +60,6 @@ cli = { path = "../cli", default-features = false, features = [
 ], optional = true }
 
 # Internal
-of-device-client = { path = "../device-client", default-features = false }
 of-idp-client = { path = "../idp-client", default-features = false }
 server-common = { path = "../server-common", default-features = false, features = [
 ] }
@@ -107,7 +107,6 @@ serde = { version = "1.0", default-features = false, features = [
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
 
 # Utilities
-bytes = { version = "1.11", default-features = false, features = ["std"] }
 config = { version = "0.15", features = ["yaml"], default-features = false }
 uuid = { version = "1.29", default-features = false, features = [
     "std",
@@ -123,9 +122,6 @@ tokio = { version = "1.52", default-features = false, features = [
 tokio-util = { version = "0.7", default-features = false, features = [
 ], optional = true }
 tokio-stream = { version = "0.1", default-features = false, optional = true }
-futures = { version = "0.3", default-features = false, features = [
-    "std",
-], optional = true }
 futures-util = { version = "0.3", default-features = false, features = [
     "sink",
     "std",
@@ -165,6 +161,10 @@ utoipa = { version = "5.5", default-features = false, features = [
     "chrono",
 ] }
 utoipa-axum = { version = "0.2", default-features = false, features = [] }
+
+[dev-dependencies]
+bytes = { version = "1.11", default-features = false, features = ["std"] }
+futures = { version = "0.3", default-features = false, features = ["std"] }
 
 [dev-dependencies.server-common]
 path = "../server-common"

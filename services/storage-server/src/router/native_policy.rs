@@ -16,7 +16,7 @@ use of_model::{
 };
 use tokio::sync::Mutex;
 
-use crate::local_replication_authorizer::replica_catalog_state;
+use data_node::replica_catalog_state;
 
 use super::resources::{ResourceState, StorageNamespace};
 

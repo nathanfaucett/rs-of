@@ -34,9 +34,15 @@ use crate::{
     replication_runtime::StorageReplicationRuntime,
 };
 
-#[cfg(feature = "sync")]
-#[path = "joined_application.rs"]
-mod application;
+pub trait JoinedApplication: Send {
+    fn update_policy(
+        &self,
+        local: Option<&DeviceReplicationPolicy>,
+        source: Option<&DeviceReplicationPolicy>,
+        live_sql: &BTreeSet<(ResourceOwner, Id)>,
+    );
+    fn checkpoint_on_drop(&self);
+}
 
 /// The retained binding of an approved joined Device to its accepting Node.
 pub struct JoinedReplication {
@@ -57,7 +63,14 @@ impl JoinedReplication {
         database: &EmbeddedDatabase,
         replica_root: &Path,
         shutdown: CancellationToken,
-        publish_application: impl FnOnce(axum::Router) + Send,
+        publish_application: impl FnOnce(
+            &Self,
+            Arc<DatabaseRuntime>,
+            Arc<ScopedFileSystemRuntime<EndpointId>>,
+            crate::ExchangeTracker,
+            LocalReplicationAuthorizer,
+        ) -> io::Result<Box<dyn JoinedApplication>>
+        + Send,
     ) -> io::Result<()> {
         let local = self.key.public();
         let accepting = self.accepting_endpoint;
@@ -119,17 +132,8 @@ impl JoinedReplication {
         let (changes, receiver) = watch::channel(());
         let fence = runtime.set_remote_policy_changes(receiver);
         runtime.start_sync(shutdown.clone())?;
-        #[cfg(feature = "sync")]
-        let application = {
-            let (router, retained) =
-                application::router(&self, database.clone(), Arc::clone(&databases))?;
-            let local_storage =
-                application::storage_routes(&self, databases, filesystems, readiness, authorizer);
-            publish_application(router.merge(local_storage));
-            retained
-        };
-        #[cfg(not(feature = "sync"))]
-        publish_application(axum::Router::new());
+        let application =
+            publish_application(&self, databases, filesystems, readiness, authorizer)?;
         loop {
             let result = tokio::select! {
                 () = shutdown.cancelled() => break,
@@ -137,14 +141,10 @@ impl JoinedReplication {
             };
             let next = match result {
                 Ok((next, live_sql)) => {
-                    #[cfg(feature = "sync")]
                     application.update_policy(next.get(&local), next.get(&accepting), &live_sql);
-                    #[cfg(not(feature = "sync"))]
-                    let _ = live_sql;
                     Some(next)
                 }
                 Err(error) => {
-                    #[cfg(feature = "sync")]
                     if !authority_unreachable(&error) {
                         application.update_policy(None, None, &BTreeSet::new());
                     }
@@ -196,7 +196,6 @@ impl JoinedReplication {
             }
         }
         runtime.shutdown().await?;
-        #[cfg(feature = "sync")]
         application.checkpoint_on_drop();
         Ok(())
     }
@@ -314,7 +313,7 @@ struct DeviceAddress {
     address: String,
 }
 
-async fn retry_interrupted<T, F>(request: impl Fn() -> F) -> io::Result<T>
+pub async fn retry_interrupted<T, F>(request: impl Fn() -> F) -> io::Result<T>
 where
     F: Future<Output = io::Result<T>>,
 {
@@ -336,7 +335,7 @@ where
     result
 }
 
-async fn json<T: DeserializeOwned>(request: RequestBuilder) -> io::Result<T> {
+pub async fn json<T: DeserializeOwned>(request: RequestBuilder) -> io::Result<T> {
     const MAX_BYTES: usize = 1024 * 1024;
     let mut response = request
         .timeout(Duration::from_secs(5))
@@ -356,7 +355,21 @@ async fn json<T: DeserializeOwned>(request: RequestBuilder) -> io::Result<T> {
     serde_json::from_slice(&body).map_err(io::Error::other)
 }
 
-#[cfg(all(test, feature = "sync"))]
+pub fn authority_unreachable(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .and_then(|cause| cause.downcast_ref::<reqwest::Error>())
+        .is_some_and(|cause| {
+            cause.is_connect()
+                || cause.is_timeout()
+                || matches!(
+                    cause.status(),
+                    Some(reqwest::StatusCode::BAD_GATEWAY | reqwest::StatusCode::GATEWAY_TIMEOUT)
+                )
+        })
+}
+
+#[cfg(test)]
 mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -402,19 +415,4 @@ mod tests {
         assert_eq!(attempts.load(Ordering::Relaxed), 3);
         server.await.expect("authority fixture completed");
     }
-}
-
-#[cfg(feature = "sync")]
-fn authority_unreachable(error: &io::Error) -> bool {
-    error
-        .get_ref()
-        .and_then(|cause| cause.downcast_ref::<reqwest::Error>())
-        .is_some_and(|cause| {
-            cause.is_connect()
-                || cause.is_timeout()
-                || matches!(
-                    cause.status(),
-                    Some(reqwest::StatusCode::BAD_GATEWAY | reqwest::StatusCode::GATEWAY_TIMEOUT)
-                )
-        })
 }

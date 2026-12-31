@@ -1,11 +1,13 @@
 #[cfg(feature = "sync")]
 use std::path::PathBuf;
+#[cfg(feature = "sync")]
 use std::sync::Arc;
 
 #[cfg(feature = "sync")]
 use of_model::id::Id;
 #[cfg(feature = "sync")]
 use ofdb_sql::{Database, SqlTranslator};
+#[cfg(feature = "sync")]
 use tokio::sync::Notify;
 
 #[cfg(feature = "sync")]
@@ -27,12 +29,14 @@ impl Drop for TestDirectory {
     }
 }
 
+#[cfg(feature = "sync")]
 #[derive(Clone, Default)]
 pub struct Gate {
     reached: Arc<Notify>,
     resume: Arc<Notify>,
 }
 
+#[cfg(feature = "sync")]
 impl Gate {
     pub async fn pause(&self) {
         self.reached.notify_one();

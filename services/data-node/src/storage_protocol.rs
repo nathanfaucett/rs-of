@@ -33,14 +33,14 @@ pub struct StorageProtocolHandler {
     server: Server,
     authorizer: LocalReplicationAuthorizer,
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
-    pub(crate) peer_connections: PeerConnections,
-    pub(crate) readiness: ExchangeTracker,
-    pub(crate) admission: crate::replication_admission::ReplicationAdmission,
+    pub peer_connections: PeerConnections,
+    pub readiness: ExchangeTracker,
+    pub admission: crate::replication_admission::ReplicationAdmission,
     cancellation_token: CancellationToken,
 }
 
 impl StorageProtocolHandler {
-    pub(crate) fn new(
+    pub fn new(
         server: Server,
         authorizer: LocalReplicationAuthorizer,
         file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
@@ -60,7 +60,7 @@ impl StorageProtocolHandler {
         }
     }
 
-    pub(crate) fn install_passthrough_reader(&self) -> Result<(), String> {
+    pub fn install_passthrough_reader(&self) -> Result<(), String> {
         let files = Arc::downgrade(&self.file_systems);
         let server = self.server.clone();
         let authorizer = self.authorizer.clone();
@@ -84,7 +84,7 @@ impl StorageProtocolHandler {
         })
     }
 
-    pub(crate) fn install_content_materializer(&self) -> Result<(), String> {
+    pub fn install_content_materializer(&self) -> Result<(), String> {
         let files = Arc::downgrade(&self.file_systems);
         let server = self.server.clone();
         let authorizer = self.authorizer.clone();
@@ -184,7 +184,7 @@ impl StorageProtocolHandler {
         Ok(content)
     }
 
-    pub(crate) async fn synchronize_peer(
+    pub async fn synchronize_peer(
         &self,
         peer: EndpointId,
         resource: IrohResourceDescriptor,
@@ -368,12 +368,7 @@ impl StorageProtocolHandler {
         }
     }
 
-    pub(crate) async fn accept_stream(
-        &self,
-        connection: Connection,
-        send: SendStream,
-        recv: RecvStream,
-    ) {
+    pub async fn accept_stream(&self, connection: Connection, send: SendStream, recv: RecvStream) {
         let _ = self.admission.run(&self.server, connection.remote_id(), Box::pin(async {
         let handler = self.clone();
         let connection_for_guard = connection.clone();
@@ -490,11 +485,16 @@ impl StorageProtocolHandler {
         })
     }
 
-    pub(super) async fn authorize(
+    pub async fn authorize(
         &self,
         resource: &IrohResourceDescriptor,
         connection: &Connection,
     ) -> Access {
+        if let Some(group) = self.authorizer.group()
+            && !group.ready(connection).await
+        {
+            return Access::Unavailable;
+        }
         self.authorize_peer(resource, connection.remote_id()).await
     }
 

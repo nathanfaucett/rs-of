@@ -1457,6 +1457,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-node"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "env_logger 0.10.2",
+ "file-system",
+ "futures",
+ "iroh",
+ "iroh-chain",
+ "log",
+ "of-db",
+ "of-device-client",
+ "of-idp-client",
+ "of-model",
+ "ofdb-kv",
+ "ofdb-sql",
+ "ofdb-sync",
+ "postcard",
+ "reqwest 0.12.28",
+ "serde",
+ "serde_json",
+ "storage-service",
+ "tempfile",
+ "tokio",
+ "tokio-util",
+ "uuid",
+]
+
+[[package]]
 name = "dbus"
 version = "0.9.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7594,6 +7625,7 @@ dependencies = [
  "cli",
  "config",
  "crc32fast",
+ "data-node",
  "device-service",
  "dotenvy",
  "env_logger 0.10.2",
@@ -7610,7 +7642,6 @@ dependencies = [
  "log",
  "management-service",
  "of-db",
- "of-device-client",
  "of-idp-client",
  "of-model",
  "ofdb-kv",

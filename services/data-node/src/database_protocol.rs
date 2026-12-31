@@ -59,7 +59,7 @@ const KV_STREAM_FRAME_BYTES: usize = ofdb_kv::MAX_SYNC_FRAME_BYTES - size_of::<u
 
 /// What one outbound session achieved.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PeerSync {
+pub enum PeerSync {
     Complete,
     /// The pass paused at a later position, so another session continues it.
     Advanced,
@@ -81,11 +81,11 @@ impl PeerSync {
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
-pub(crate) struct DatabaseResourceDescriptor {
-    pub(crate) owner_subject: String,
-    pub(crate) application_id: String,
-    pub(crate) database_id: String,
-    pub(crate) kind: DatabaseKind,
+pub struct DatabaseResourceDescriptor {
+    pub owner_subject: String,
+    pub application_id: String,
+    pub database_id: String,
+    pub kind: DatabaseKind,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Deserialize, Serialize)]
@@ -103,19 +103,19 @@ struct DatabaseSyncHandshake {
 }
 
 #[derive(Clone)]
-pub(crate) struct DatabaseProtocolHandler {
+pub struct DatabaseProtocolHandler {
     server: Server,
     authorizer: LocalReplicationAuthorizer,
     databases: Arc<DatabaseRuntime>,
     sessions: Arc<DatabaseSessions>,
-    pub(crate) peer_connections: PeerConnections,
-    pub(crate) readiness: ExchangeTracker,
-    pub(crate) admission: crate::replication_admission::ReplicationAdmission,
+    pub peer_connections: PeerConnections,
+    pub readiness: ExchangeTracker,
+    pub admission: crate::replication_admission::ReplicationAdmission,
     cancellation_token: CancellationToken,
 }
 
 impl DatabaseProtocolHandler {
-    pub(crate) fn new(
+    pub fn new(
         server: Server,
         authorizer: LocalReplicationAuthorizer,
         databases: Arc<DatabaseRuntime>,
@@ -248,6 +248,11 @@ impl DatabaseProtocolHandler {
         resource: &DatabaseResourceDescriptor,
         connection: &Connection,
     ) -> Access {
+        if let Some(group) = self.authorizer.group()
+            && !group.ready(connection).await
+        {
+            return Access::Unavailable;
+        }
         if self.cancellation_token.is_cancelled() || !self.admission.allows() {
             return Access::Unavailable;
         }
@@ -313,7 +318,7 @@ impl DatabaseProtocolHandler {
             .require("database resource")
     }
 
-    pub(crate) async fn accept_stream(
+    pub async fn accept_stream(
         &self,
         connection: Connection,
         mut send: iroh::endpoint::SendStream,
@@ -536,7 +541,7 @@ impl ProtocolHandler for DatabaseProtocolHandler {
     }
 }
 
-pub(crate) fn descriptor(resource: &ReplicaResource) -> Option<DatabaseResourceDescriptor> {
+pub fn descriptor(resource: &ReplicaResource) -> Option<DatabaseResourceDescriptor> {
     let kind = match resource.kind.as_str() {
         "sql" => DatabaseKind::Sql,
         "kv" => DatabaseKind::Kv,

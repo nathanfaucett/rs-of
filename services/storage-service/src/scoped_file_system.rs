@@ -167,6 +167,21 @@ where
         Ok(runtime)
     }
 
+    /// Enumerates published filesystem identities, including tombstones.
+    ///
+    /// # Errors
+    /// Returns an error if the identity index or a catalog cannot be read.
+    pub async fn identities(&self) -> io::Result<Vec<(ResourceOwner, Id)>> {
+        let mut resources = Vec::new();
+        for (key, _) in self.identity_index.scan_all().await.map_err(error)? {
+            let id = FileSystemId::parse(&key).map_err(error)?;
+            if let Some(owner) = self.owner_scope(id).await? {
+                resources.push((owner, id.as_uuid()));
+            }
+        }
+        Ok(resources)
+    }
+
     /// Finds the owner of a filesystem identity, including tombstones.
     ///
     /// # Errors
