@@ -301,7 +301,6 @@ export async function createVaultAndRecords(
   await page.getByLabel("Name", { exact: true }).fill(loginName);
   await page.getByLabel("Username", { exact: true }).fill(loginUsername);
   await page.getByLabel("Password", { exact: true }).fill(secretMarker);
-  await page.getByLabel("Confirm password", { exact: true }).fill(secretMarker);
   await page.getByRole("button", { name: "Create item", exact: true }).click();
   await expect(page.getByRole("button", { name: loginName, exact: true })).toBeVisible();
 
@@ -359,7 +358,6 @@ export async function editLoginPassword(
   await page.getByRole("button", { name: "Edit", exact: true }).last().click();
   await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
   await page.getByLabel("Password", { exact: true }).fill(newPassword);
-  await page.getByLabel("Confirm password", { exact: true }).fill(newPassword);
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
   await expect(page).toHaveURL(new URL("/vault", origin).href);
   await expect(page.getByRole("button", { name: loginName, exact: true })).toBeVisible();
