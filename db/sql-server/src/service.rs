@@ -385,6 +385,9 @@ fn status_from_error(error: QueryServiceError) -> Status {
         QueryServiceError::Storage(message) => {
             (QueryErrorKind::Storage, tonic::Code::Internal, message)
         }
+        QueryServiceError::Conflict(message) => {
+            (QueryErrorKind::Conflict, tonic::Code::Aborted, message)
+        }
         QueryServiceError::Internal(message) => {
             (QueryErrorKind::Internal, tonic::Code::Internal, message)
         }
@@ -421,6 +424,10 @@ mod tests {
             (
                 QueryServiceError::Storage("disk".into()),
                 QueryErrorKind::Storage,
+            ),
+            (
+                QueryServiceError::Conflict("stale".into()),
+                QueryErrorKind::Conflict,
             ),
             (
                 QueryServiceError::Internal("bug".into()),

@@ -55,8 +55,8 @@ async fn shared_transactions_allow_control_reads_and_reject_stale_writes() {
         .commit()
         .await
         .expect_err("stale mutation must fail");
-    assert_eq!(error.kind, ofdb_sql::ErrorKind::Storage);
-    assert!(error.commit_outcome_unknown());
+    assert_eq!(error.kind, ofdb_sql::ErrorKind::Conflict);
+    assert!(!error.commit_outcome_unknown());
     let rows = resource
         .client()
         .execute_sql("SELECT value FROM notes", None)

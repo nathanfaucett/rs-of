@@ -4,7 +4,7 @@ use std::{
     ops::Bound,
 };
 
-use btree::{BTreeError, ChangeSignal, ChangeSubscription, CommitOrigin};
+use btree::{ChangeSignal, ChangeSubscription, CommitOrigin};
 use btree_indexeddb::{
     Database, ReadTransaction as RawReadTransaction, WriteTransaction as RawWrite,
 };
@@ -24,7 +24,7 @@ impl IndexedDbKernel {
         Database::open(name, "sql")
             .await
             .map(|database| Self { database })
-            .map_err(EngineError::custom)
+            .map_err(EngineError::from)
     }
 
     /// Calls `inspect` under the IndexedDB commit revision read fence.
@@ -37,7 +37,7 @@ impl IndexedDbKernel {
         self.database
             .inspect_revision(inspect)
             .await
-            .map_err(EngineError::custom)
+            .map_err(EngineError::from)
     }
 
     /// Calls `inspect` under the IndexedDB logical commit revision read fence.
@@ -51,7 +51,7 @@ impl IndexedDbKernel {
         self.database
             .inspect_logical_revision(local_only, inspect)
             .await
-            .map_err(EngineError::custom)
+            .map_err(EngineError::from)
     }
 }
 
@@ -99,13 +99,16 @@ impl Kernel for IndexedDbKernel {
                 derived_tables: BTreeSet::new(),
                 key_invalidations: BTreeMap::new(),
             })
-            .map_err(storage_error)
+            .map_err(EngineError::from)
     }
 }
 
 impl ReadTransaction for IndexedDbReadTransaction {
     async fn get_bytes(&self, table: &str, key: &[u8]) -> EngineResult<Option<Vec<u8>>> {
-        self.snapshot.get(table, key).await.map_err(storage_error)
+        self.snapshot
+            .get(table, key)
+            .await
+            .map_err(EngineError::from)
     }
 
     fn scan_bytes<'a>(
@@ -122,13 +125,13 @@ impl ReadTransaction for IndexedDbReadTransaction {
     ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + 'a {
         self.snapshot
             .range(table, range)
-            .map(|row| row.map_err(storage_error))
+            .map(|row| row.map_err(EngineError::from))
     }
 }
 
 impl ReadTransaction for IndexedDbTransaction {
     async fn get_bytes(&self, table: &str, key: &[u8]) -> EngineResult<Option<Vec<u8>>> {
-        self.staged.get(table, key).await.map_err(storage_error)
+        self.staged.get(table, key).await.map_err(EngineError::from)
     }
 
     fn scan_bytes<'a>(
@@ -145,7 +148,7 @@ impl ReadTransaction for IndexedDbTransaction {
     ) -> impl Stream<Item = EngineResult<(Vec<u8>, Vec<u8>)>> + 'a {
         self.staged
             .range(table, range)
-            .map(|row| row.map_err(storage_error))
+            .map(|row| row.map_err(EngineError::from))
     }
 }
 
@@ -156,18 +159,24 @@ impl WriteTransaction for IndexedDbTransaction {
     }
 
     async fn drop_table(&mut self, table: &str) -> EngineResult<()> {
-        self.staged.drop_table(table).await.map_err(storage_error)
+        self.staged
+            .drop_table(table)
+            .await
+            .map_err(EngineError::from)
     }
 
     async fn put_bytes(&mut self, table: &str, key: Vec<u8>, value: Vec<u8>) -> EngineResult<()> {
         self.staged
             .put(table, key, value)
             .await
-            .map_err(storage_error)
+            .map_err(EngineError::from)
     }
 
     async fn remove_bytes(&mut self, table: &str, key: &[u8]) -> EngineResult<Option<Vec<u8>>> {
-        self.staged.remove(table, key).await.map_err(storage_error)
+        self.staged
+            .remove(table, key)
+            .await
+            .map_err(EngineError::from)
     }
 
     fn set_commit_origin(&mut self, origin: CommitOrigin) {
@@ -214,7 +223,7 @@ impl WriteTransaction for IndexedDbTransaction {
                 },
             )
             .await
-            .map_err(storage_error)
+            .map_err(EngineError::from)
     }
 
     async fn commit_checked<Q, U, E>(self, check: Q) -> Result<(), E>
@@ -230,12 +239,5 @@ impl WriteTransaction for IndexedDbTransaction {
 
     async fn rollback(self) -> EngineResult<()> {
         Ok(())
-    }
-}
-
-fn storage_error(error: BTreeError) -> EngineError {
-    match error {
-        BTreeError::Conflict => EngineError::TransactionConflict,
-        other => EngineError::custom(other),
     }
 }

@@ -24,8 +24,10 @@ separate namespace (`ofdb:kv:<name>`). Failed/unsupported opens return errors, n
 
 Explicit transactions pin a revision and see their staged writes across awaits.
 A read that needs storage at an unavailable revision returns a conflict. Mutating
-commits check the revision again before writing. SQL categorizes storage conflicts
-and commit failures as `ErrorKind::Storage`. Rollback and drop discard staging.
+commits check the revision again before writing. SQL reports a conflict as
+`ErrorKind::Conflict`, which proves that nothing was applied, and other storage and
+commit failures as `ErrorKind::Storage`. A statement outside an explicit transaction
+starts again after a conflict, at most 16 times. Rollback and drop discard staging.
 A failed SQL statement aborts its explicit transaction. Commit success means
 native IndexedDB completion. The adapter continues observing an issued commit
 if the caller stops waiting.

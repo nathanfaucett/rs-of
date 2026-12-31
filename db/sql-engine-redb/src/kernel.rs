@@ -137,7 +137,7 @@ impl Kernel for RedbKernel {
                     namespace: self.namespace.clone(),
                     decoded_budget: None,
                 })
-                .map_err(EngineError::custom),
+                .map_err(EngineError::from),
         )
     }
 
@@ -153,7 +153,7 @@ impl Kernel for RedbKernel {
                 derived_tables: BTreeSet::new(),
                 key_invalidations: BTreeMap::new(),
             })
-            .map_err(EngineError::custom)
+            .map_err(EngineError::from)
     }
 }
 
@@ -168,7 +168,7 @@ impl ReadTransaction for RedbKernelReadTransaction {
     fn set_read_limits(&mut self, entries: usize, bytes: usize) -> EngineResult<()> {
         self.database
             .set_read_limits(entries, bytes)
-            .map_err(EngineError::custom)?;
+            .map_err(EngineError::from)?;
         self.decoded_budget = Some(Mutex::new((entries, bytes)));
         Ok(())
     }
@@ -186,7 +186,7 @@ impl ReadTransaction for RedbKernelReadTransaction {
             .get(&Bytes(key.to_vec()))
             .await
             .map(|value| value.map(|value| value.0))
-            .map_err(EngineError::custom)
+            .map_err(EngineError::from)
     }
 
     fn scan_bytes<'a>(
@@ -211,7 +211,7 @@ impl ReadTransaction for RedbKernelReadTransaction {
             };
             let range = (map_bound(range.0), map_bound(range.1));
             for await entry in entries.range(range) {
-                yield entry.map(|(key, value)| (key.0, value.0)).map_err(EngineError::custom);
+                yield entry.map(|(key, value)| (key.0, value.0)).map_err(EngineError::from);
             }
             drop(entries);
         }
@@ -234,7 +234,7 @@ impl ReadTransaction for RedbKernelTransaction {
     fn set_read_limits(&mut self, entries: usize, bytes: usize) -> EngineResult<()> {
         self.database
             .set_read_limits(entries, bytes)
-            .map_err(EngineError::custom)?;
+            .map_err(EngineError::from)?;
         self.decoded_budget = Some(Mutex::new((entries, bytes)));
         Ok(())
     }
@@ -252,7 +252,7 @@ impl ReadTransaction for RedbKernelTransaction {
             .get(&Bytes(key.to_vec()))
             .await
             .map(|value| value.map(|value| value.0))
-            .map_err(EngineError::custom)
+            .map_err(EngineError::from)
     }
 
     fn scan_bytes<'a>(
@@ -277,7 +277,7 @@ impl ReadTransaction for RedbKernelTransaction {
             };
             let range = (map_bound(range.0), map_bound(range.1));
             for await entry in entries.range(range) {
-                yield entry.map(|(key, value)| (key.0, value.0)).map_err(EngineError::custom);
+                yield entry.map(|(key, value)| (key.0, value.0)).map_err(EngineError::from);
             }
             drop(entries);
         }
@@ -289,7 +289,7 @@ impl WriteTransaction for RedbKernelTransaction {
         ready(
             self.database
                 .create_table::<Bytes, Bytes>(&self.table_name(table))
-                .map_err(EngineError::custom),
+                .map_err(EngineError::from),
         )
     }
 
@@ -298,7 +298,7 @@ impl WriteTransaction for RedbKernelTransaction {
             self.database
                 .drop_table::<Bytes, Bytes>(&self.table_name(table))
                 .map(|_| ())
-                .map_err(EngineError::custom),
+                .map_err(EngineError::from),
         )
     }
 
@@ -306,7 +306,7 @@ impl WriteTransaction for RedbKernelTransaction {
         self.entries(table)
             .insert(Bytes(key), Bytes(value))
             .await
-            .map_err(EngineError::custom)
+            .map_err(EngineError::from)
     }
 
     async fn remove_bytes(&mut self, table: &str, key: &[u8]) -> EngineResult<Option<Vec<u8>>> {
@@ -314,7 +314,7 @@ impl WriteTransaction for RedbKernelTransaction {
             .remove(&Bytes(key.to_vec()))
             .await
             .map(|value| value.map(|value| value.0))
-            .map_err(EngineError::custom)
+            .map_err(EngineError::from)
     }
 
     fn set_commit_origin(&mut self, origin: CommitOrigin) {
@@ -370,11 +370,11 @@ impl WriteTransaction for RedbKernelTransaction {
                 check,
             )
             .await
-            .map_err(EngineError::custom)?
+            .map_err(EngineError::from)?
     }
 
     fn rollback(self) -> impl Future<Output = EngineResult<()>> + Send {
-        ready(self.database.rollback().map_err(EngineError::custom))
+        ready(self.database.rollback().map_err(EngineError::from))
     }
 }
 

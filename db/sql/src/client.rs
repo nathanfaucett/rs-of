@@ -497,8 +497,9 @@ impl Transaction {
     ///
     /// # Errors
     ///
-    /// Preserves the error kind and marks the durable outcome as unknown.
-    /// Check committed state before retrying a mutation.
+    /// Preserves the error kind and marks the durable outcome as unknown, except for
+    /// `Conflict`, which proves that nothing was applied. Check committed state before
+    /// retrying a mutation with an unknown outcome.
     pub async fn commit(self) -> Result<(), QueryError> {
         let deadline = self.request_deadline;
         #[cfg(feature = "libsql")]
@@ -525,7 +526,9 @@ impl Transaction {
         })
         .await
         .map_err(|error| {
-            if !is_libsql || error.kind == QueryErrorKind::Timeout {
+            if error.kind != QueryErrorKind::Conflict
+                && (!is_libsql || error.kind == QueryErrorKind::Timeout)
+            {
                 error.with_unknown_commit_outcome()
             } else {
                 error

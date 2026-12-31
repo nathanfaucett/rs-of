@@ -59,8 +59,9 @@ fn is_read_only(statements: &[query::Statement]) -> bool {
         .all(|statement| matches!(statement, query::Statement::Query(Query::Select(_))))
 }
 
-/// A pure read has no effect to repeat, so it restarts when a commit replaces its snapshot.
-const MAX_READ_RETRIES: usize = 16;
+/// An implicit transaction restarts when another commit replaces its snapshot, because a
+/// conflict proves that nothing was applied.
+const MAX_CONFLICT_RETRIES: usize = 16;
 
 async fn read_statements<K, R>(
     engine: &Engine<K, R>,
@@ -102,15 +103,29 @@ where
     K: Kernel,
     R: RowCodec + MaybeSend + MaybeSync,
 {
-    if is_read_only(&statements) {
-        let mut retries = 0;
-        loop {
-            match read_statements(engine, &statements).await {
-                Err(EngineError::TransactionConflict) if retries < MAX_READ_RETRIES => retries += 1,
-                result => return result,
-            }
+    let read_only = is_read_only(&statements);
+    let mut retries = 0;
+    loop {
+        let result = if read_only {
+            read_statements(engine, &statements).await
+        } else {
+            write_statements(engine, statements.clone()).await
+        };
+        match result {
+            Err(EngineError::TransactionConflict) if retries < MAX_CONFLICT_RETRIES => retries += 1,
+            result => return result,
         }
     }
+}
+
+async fn write_statements<K, R>(
+    engine: &Engine<K, R>,
+    statements: Vec<query::Statement>,
+) -> EngineResult<Vec<QueryResult>>
+where
+    K: Kernel,
+    R: RowCodec + MaybeSend + MaybeSync,
+{
     let mut transaction = engine.transaction().await?;
     match transaction.execute(statements).await {
         Ok(results) => {

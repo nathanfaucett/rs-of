@@ -380,7 +380,7 @@ jobs:
           retention-days: 7
 
   logger-sync:
-    name: E2E integration tests (Logger sync)
+    name: E2E integration tests (Logger sync and direct devices)
     runs-on: ubuntu-latest
     timeout-minutes: 60
     needs: [fmt, lint, typescript, openapi]
@@ -394,6 +394,11 @@ jobs:
       - *host-prerequisites
       - *host-frontend
       - *host-chromium
+
+      - name: Run Logger direct device acceptance
+        run: |
+          cargo build --locked -p signaling-server
+          pnpm --filter @ofsdk/logger test:devices
 
       - name: Run Logger sync acceptance
         run: |

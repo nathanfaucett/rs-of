@@ -686,3 +686,46 @@ it("recovers a committed entry with image when commit result is lost", async () 
     store.close();
   }
 });
+
+it("saves an Entry and its image once when other commits land during the save", async () => {
+  const store = await LoggerStore.open({ databaseName: `logger-race-${crypto.randomUUID()}` });
+  // Another connection stands in for a sync round.
+  const other = await Database.open(store.databaseName ?? "");
+  const client = other.client();
+  let commits = 0;
+  const commit = () =>
+    client.executeRaw(
+      `INSERT INTO attachment_deletion_intents (id, path) VALUES ('race-${commits++}', 'race')`
+    );
+  const fs = await openAttachmentsFileSystem(store.fileSystemName);
+  const write = fs.write.bind(fs);
+  const writes = vi.spyOn(fs, "write").mockImplementation(async (...args) => {
+    const result = await write(...args);
+    await commit();
+    return result;
+  });
+  const execute = Transaction.prototype.executeRaw;
+  let publications = 0;
+  const publish = vi.spyOn(Transaction.prototype, "executeRaw").mockImplementation(async function (
+    this: Transaction,
+    sql,
+    params
+  ) {
+    if (sql.startsWith("INSERT INTO entries") && publications++ === 0) await commit();
+    return execute.call(this, sql, params);
+  });
+  try {
+    const { log, entry, id } = await fixture(store);
+    expect(commits).toBe(2);
+    expect(publications).toBe(2);
+    expect(writes).toHaveBeenCalledOnce();
+    expect(await store.listEntries(log.id)).toEqual([entry]);
+    expect((await store.readAttachment(id))?.status).toBe("local");
+  } finally {
+    publish.mockRestore();
+    writes.mockRestore();
+    client.close();
+    other.close();
+    store.close();
+  }
+});

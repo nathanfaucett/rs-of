@@ -244,8 +244,7 @@ export class LoggerStore {
     }));
     const issues = validateLog(fullLog, fullFields);
     if (issues.length > 0) throw new Error(`Invalid Log: ${issues.join(" ")}`);
-    const tx = await this.client.transaction();
-    try {
+    await this.client.withTransaction(async (tx) => {
       await tx.executeRaw(
         "INSERT INTO logs (id, name, time_zone, grouping, first_weekday, schedule, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
         [
@@ -262,13 +261,7 @@ export class LoggerStore {
       for (const field of fullFields) {
         await insertField(tx, field);
       }
-      await tx.commit();
-    } catch (error) {
-      await tx.rollback().catch(() => {});
-      throw error;
-    } finally {
-      tx.close();
-    }
+    });
     return { log: fullLog, fields: fullFields };
   }
 
@@ -312,8 +305,7 @@ export class LoggerStore {
 
   /** Delete a Log and retain intents for its image content. */
   async deleteLog(logId: string): Promise<void> {
-    const tx = await this.client.transaction();
-    try {
+    await this.client.withTransaction(async (tx) => {
       const attachments = await tx.execute(
         "SELECT * FROM attachments WHERE log_id = ?",
         decodeAttachment,
@@ -325,13 +317,7 @@ export class LoggerStore {
       await tx.executeRaw("DELETE FROM summaries WHERE log_id = ?", [text(logId)]);
       await tx.executeRaw("DELETE FROM fields WHERE log_id = ?", [text(logId)]);
       await tx.executeRaw("DELETE FROM logs WHERE id = ?", [text(logId)]);
-      await tx.commit();
-    } catch (error) {
-      await tx.rollback().catch(() => {});
-      throw error;
-    } finally {
-      tx.close();
-    }
+    });
   }
 
   async getLog(logId: string): Promise<Log | undefined> {
@@ -417,8 +403,7 @@ export class LoggerStore {
     const issues = validateLog(log, fullFields);
     if (issues.length > 0) throw new Error(`Invalid Log: ${issues.join(" ")}`);
     const keepIds = new Set(fullFields.map((field) => field.id));
-    const tx = await this.client.transaction();
-    try {
+    await this.client.withTransaction(async (tx) => {
       for (const field of fullFields) {
         await upsertField(tx, field);
       }
@@ -430,13 +415,7 @@ export class LoggerStore {
           ]);
         }
       }
-      await tx.commit();
-    } catch (error) {
-      await tx.rollback().catch(() => {});
-      throw error;
-    } finally {
-      tx.close();
-    }
+    });
     return this.getFields(logId);
   }
 
@@ -562,8 +541,7 @@ export class LoggerStore {
   private async retireAttachment(intent: AttachmentDeletionIntent): Promise<void> {
     await retireAttachmentPath(intent.path, this.attachmentsName);
     if (this.closed) return;
-    const tx = await this.client.transaction();
-    try {
+    await this.client.withTransaction(async (tx) => {
       const kept = await tx.execute("SELECT id FROM attachments WHERE id = ?", (row) => row["id"], [
         text(intent.id),
       ]);
@@ -574,13 +552,7 @@ export class LoggerStore {
       await tx.executeRaw("DELETE FROM attachment_deletion_intents WHERE id = ?", [
         text(intent.id),
       ]);
-      await tx.commit();
-    } catch (error) {
-      await tx.rollback().catch(() => {});
-      throw error;
-    } finally {
-      tx.close();
-    }
+    });
   }
 
   async getAttachment(attachmentId: string): Promise<Attachment | undefined> {
@@ -670,6 +642,19 @@ export class LoggerStore {
     return parts.join("\n").trim();
   }
 
+  private async attachmentIdIsUsed(
+    source: Pick<Transaction, "execute">,
+    id: string
+  ): Promise<boolean> {
+    for (const table of ["attachments", "attachment_deletion_intents"]) {
+      const rows = await source.execute(`SELECT id FROM ${table} WHERE id = ?`, (row) => row, [
+        text(id),
+      ]);
+      if (rows.length > 0) return true;
+    }
+    return false;
+  }
+
   /**
    * Validate a draft, write new image bytes to the File System, then publish
    * Attachment metadata and the Entry through one SQL transaction. Failed
@@ -734,8 +719,16 @@ export class LoggerStore {
       existing === null ||
       existing.occurredAt !== draft.occurredAt ||
       JSON.stringify(scalarValues(existing.values)) !== JSON.stringify(nextScalars);
-    const tx = await this.client.transaction();
-    try {
+    // A sync commit replaces the snapshot of an open transaction, so the slow writes come first.
+    for (const { attachment, bytes } of draft.newAttachments) {
+      if (await this.attachmentIdIsUsed(this.client, attachment.id))
+        throw new Error("Attachment identity cannot be reused.");
+      const revision = await this.trackAttachment(() =>
+        writeAttachmentContent(attachment, bytes, this.attachmentsName)
+      );
+      revisions.set(attachment.id, { attachment, revision });
+    }
+    const publish = async (tx: Transaction) => {
       const existingAttachments = existing
         ? await tx.execute(
             `SELECT * FROM attachments WHERE entry_id = ?
@@ -768,29 +761,14 @@ export class LoggerStore {
           throw new Error(`Entry references unknown attachment "${id}".`);
         }
       }
-      for (const { attachment, bytes } of draft.newAttachments) {
-        const params = [text(attachment.id)];
-        const live = await tx.execute(
-          "SELECT id FROM attachments WHERE id = ?",
-          (row) => row,
-          params
-        );
-        const intents = await tx.execute(
-          "SELECT id FROM attachment_deletion_intents WHERE id = ?",
-          (row) => row,
-          params
-        );
-        if (live.length || intents.length) throw new Error("Attachment identity cannot be reused.");
-        const expected = {
+      for (const { attachment } of draft.newAttachments) {
+        if (await this.attachmentIdIsUsed(tx, attachment.id))
+          throw new Error("Attachment identity cannot be reused.");
+        await insertAttachment(tx, {
           ...attachment,
           entryId: entry.id,
           caption: attachment.caption?.trim() || noteCaption || null,
-        };
-        await insertAttachment(tx, expected);
-        const revision = await this.trackAttachment(() =>
-          writeAttachmentContent(attachment, bytes, this.attachmentsName)
-        );
-        revisions.set(attachment.id, { attachment: expected, revision });
+        });
       }
       // Removing an image writes no Entry row: its reference is the Attachment
       // row. A Concurrent edit to a different field therefore survives, and the
@@ -834,14 +812,9 @@ export class LoggerStore {
         await retainAttachmentDeletion(tx, attachment);
         await tx.executeRaw("DELETE FROM attachments WHERE id = ?", [text(attachment.id)]);
       }
-    } catch (error) {
-      await tx.rollback().catch(() => {});
-      tx.close();
-
-      throw error;
-    }
+    };
     try {
-      await tx.commit();
+      await this.client.withTransaction(publish);
     } catch (error) {
       if (!(error instanceof CommitError) || !draft.save) throw error;
       const expectedContent = draftContent(entry.occurredAt, entry.values);
@@ -885,16 +858,13 @@ export class LoggerStore {
         throw new Error("Save is unconfirmed. Save again to check the stored Entry and images.");
       };
       return draft.save.recover(draft);
-    } finally {
-      tx.close();
     }
     return entry;
   }
 
   /** Delete an Entry and retain intents for its image content. */
   async deleteEntry(entryId: string): Promise<void> {
-    const tx = await this.client.transaction();
-    try {
+    await this.client.withTransaction(async (tx) => {
       const attachments = await tx.execute(
         "SELECT * FROM attachments WHERE entry_id = ?",
         decodeAttachment,
@@ -903,13 +873,7 @@ export class LoggerStore {
       for (const attachment of attachments) await retainAttachmentDeletion(tx, attachment);
       await tx.executeRaw("DELETE FROM attachments WHERE entry_id = ?", [text(entryId)]);
       await tx.executeRaw("DELETE FROM entries WHERE id = ?", [text(entryId)]);
-      await tx.commit();
-    } catch (error) {
-      await tx.rollback().catch(() => {});
-      throw error;
-    } finally {
-      tx.close();
-    }
+    });
   }
 
   // --- Summaries ---------------------------------------------------------------

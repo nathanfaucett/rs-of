@@ -63,6 +63,7 @@ database.synchronizeHistory(transport: SyncTransport, role?: SyncRole): Promise<
 client.execute<T>(sql: string, parser: RowParser<T>, params?: QueryParams): Promise<T[]>
 client.executeRaw(sql: string, params?: QueryParams): Promise<Result[]>
 client.transaction(): Promise<Transaction>
+client.withTransaction<T>(action: (transaction: Transaction) => Promise<T>): Promise<T>
 client.migrate(migrations: readonly Migration[]): Promise<MigrationResult>
 client.clone(): Client
 client.withDeadline(milliseconds: bigint): Client
@@ -100,7 +101,7 @@ source, bind a Resource, or authorize publication. Close it after inspection.
 Use `executeRaw(sql, params?)` for raw results, SQL batches, and commands that
 do not return rows. Use `$1` positional or `:name` named parameters.
 Deadline milliseconds must be a positive `bigint` within `u64`; `1000n` means one
-second. No default deadline or automatic retry is applied. The wrapper imports
+second. No default deadline is applied. Only a conflict causes an automatic retry. The wrapper imports
 the generated WASM declarations directly, including `with_deadline(bigint)` and
 `clone_client()`. There is no hand-maintained binding signature interface.
 
@@ -124,10 +125,24 @@ Call `client.migrate(migrations)` with the full ordered list before you use the 
 ## Local transaction support
 
 An explicit transaction reads at its starting revision and sees its staged
-changes across awaits. If a concurrent commit changes that revision, later
-storage reads can fail with a storage conflict. Start a fresh transaction to
-read again. Rollback discards staged changes. A stale mutating commit fails.
-A failed explicit commit returns `CommitError` with `outcome: "unknown"`.
+changes across awaits. If a concurrent commit, such as a sync, changes that
+revision, later storage reads and a mutating commit reject with
+`kind: "conflict"`. A conflict proves that nothing was applied. Single statements
+start again by themselves. For several statements, use `withTransaction`:
+
+```ts
+await client.withTransaction(async (transaction) => {
+  await transaction.executeRaw("DELETE FROM drafts WHERE id = 1");
+  await transaction.executeRaw("INSERT INTO notes (id, text) VALUES (1, 'Ready')");
+});
+```
+
+It commits when the action resolves, and runs the action again in a fresh
+transaction after a conflict, at most 16 times. Do slow work, such as a file
+write, before the transaction. With `client.transaction()`, start a fresh
+transaction yourself. Rollback discards staged changes.
+
+Any other failed explicit commit returns `CommitError` with `outcome: "unknown"`.
 Check `kind` for the error category. After a timeout or lost completion,
 reopen and compare the stored record and its revision with the intended save.
 Keep the draft and its original identity while the outcome is unknown. A read

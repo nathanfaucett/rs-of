@@ -32,7 +32,8 @@ read and write through this subset. Use it on a trusted host.
   are text without NUL, signed integers, booleans (`t` or `f`), and SQL NULL.
 - `BEGIN`, `COMMIT`, and `ROLLBACK` use an explicit SQL facade transaction. A
   statement error aborts the block. `COMMIT` on an aborted block rolls it back.
-  SQLSTATE `08007` means the facade could not confirm a commit outcome. A
+  SQLSTATE `40001` means that a concurrent commit caused a conflict and nothing
+  was applied; run the transaction again. SQLSTATE `08007` means the facade could not confirm a commit outcome. A
   disconnect after a mutating request can also leave its outcome unknown.
 
 Extended queries, authentication, TLS, other databases, schema changes,

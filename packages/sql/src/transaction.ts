@@ -1,4 +1,4 @@
-import { CommitError, SqlError, wrapError } from "./error.js";
+import { CommitError, errorKind, SqlError, wrapError } from "./error.js";
 import { Handle } from "./handle.js";
 import type { QueryParams, Result } from "./result.js";
 import { decodeResults, encodeParams } from "./result.js";
@@ -51,12 +51,16 @@ export class Transaction {
     }
   }
 
-  /** Consumes the transaction. Rejection does not prove rollback: reopen and read. */
+  /**
+   * Consumes the transaction. A `conflict` proves that nothing was applied. A `CommitError`
+   * does not prove rollback: reopen and read.
+   */
   async commit(): Promise<void> {
     const wasm = this.handle.take();
     try {
       await wasm.commit();
     } catch (error) {
+      if (errorKind(error) === "conflict") throw wrapError(error, SqlError);
       throw new CommitError(error);
     }
   }
