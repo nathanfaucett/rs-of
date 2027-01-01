@@ -281,8 +281,8 @@ function navigate(action: () => void) {
                             <div class="flex shrink-0 items-center gap-1 @max-md:flex-wrap @max-md:justify-end">
                                     {#if value.kind === "login"}
                                         <!-- Each message has its own row edge, so that one does not cover the other. -->
-                                        {#if value.username}<CopyButton label={`username: ${value.name}`} value={value.username} icon={User} messageClass="-top-2.5 right-2" />{/if}
-                                        {#if value.secret}<CopyButton label={`password: ${value.name}`} value={value.secret} icon={KeyRound} messageClass="-bottom-2.5 right-2" />{/if}
+                                        {#if value.username}<CopyButton label={`username: ${value.name}`} value={value.username} secret={false} icon={User} messageClass="-top-2.5 right-2" />{/if}
+                                        {#if value.secret}<CopyButton label={`password: ${value.name}`} value={value.secret} secret icon={KeyRound} messageClass="-bottom-2.5 right-2" />{/if}
                                     {/if}
                                     {#if isExtension && value.kind === "login"}
                                         <Button variant="secondary" size="sm" type="button" disabled={filling} aria-label={`Fill: ${value.name}`} onclick={() => quickFill(value.id)}>Fill</Button>
