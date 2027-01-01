@@ -403,23 +403,25 @@ function csvCell(value: string): string {
   return /[",\r\n]/.test(value) ? `"${value.replaceAll('"', '""')}"` : value;
 }
 
-export function encodeBitwardenCsv({ folders, items }: ItemSnapshot): string {
-  const rows = [csvHeader.join(",")];
+export function encodeBitwardenCsv(snapshot: ItemSnapshot): string {
+  const { folders } = snapshot;
+  const items = snapshot.items.filter((item) => item.deletedAt === undefined);
   const folderNames = new Map(folders.map(({ id, name }) => [id, name]));
-  const usedFolders = new Set<string>();
+  const usedFolders = new Set(items.map(({ folderId }) => folderId));
   const fail = (reason: string): never => {
     throw new BitwardenFormatError(`${reason} Use Bitwarden JSON instead.`);
   };
-  for (const item of items) {
-    if (item.deletedAt !== undefined) continue;
-    if (item.kind !== "login" && item.kind !== "secureNote")
-      fail("Bitwarden CSV supports only logins and secure notes.");
-    const folder = item.folderId == null ? "" : folderNames.get(item.folderId);
-    if (folder === undefined) fail("An item refers to a missing folder.");
-    if (item.folderId != null) usedFolders.add(item.folderId);
-    if (item.history.length) fail("Bitwarden CSV cannot keep password history.");
-    if (
-      item.fields.some(
+  // Check one rule at a time for all items. The reason must not depend on the item order.
+  if (items.some(({ kind }) => kind !== "login" && kind !== "secureNote"))
+    fail("Bitwarden CSV supports only logins and secure notes.");
+  const logins = items.filter((item) => item.kind === "login");
+  if (items.some(({ folderId }) => folderId != null && !folderNames.has(folderId)))
+    fail("An item refers to a missing folder.");
+  if (items.some(({ history }) => history.length))
+    fail("Bitwarden CSV cannot keep password history.");
+  if (
+    items.some(({ fields }) =>
+      fields.some(
         ({ name, type, value }) =>
           type !== FieldType.Text ||
           /[\r\n]/.test(name) ||
@@ -427,11 +429,13 @@ export function encodeBitwardenCsv({ folders, items }: ItemSnapshot): string {
           (value != null && /\r|\n|: /.test(value))
       )
     )
-      fail("Bitwarden CSV cannot keep these custom fields without changing them.");
-    const login = item.kind === "login" ? item : null;
-    if (login?.fido2Credentials?.length) fail("Bitwarden CSV cannot keep passkeys.");
-    if (
-      login?.uris.some(
+  )
+    fail("Bitwarden CSV cannot keep these custom fields without changing them.");
+  if (logins.some(({ fido2Credentials }) => fido2Credentials?.length))
+    fail("Bitwarden CSV cannot keep passkeys.");
+  if (
+    logins.some(({ uris }) =>
+      uris.some(
         ({ uri, match }) =>
           match != null ||
           uri !== uri.trim() ||
@@ -440,15 +444,19 @@ export function encodeBitwardenCsv({ folders, items }: ItemSnapshot): string {
           (!uri.includes("://") && uri.includes("."))
       )
     )
-      fail("Bitwarden CSV cannot keep these login URIs or match rules without changing them.");
-    if (
-      [item.notes, login?.username, login?.secret, login?.totp].some(
-        (value) => value != null && !value.trim()
-      )
-    )
-      fail("Bitwarden CSV cannot distinguish blank text from missing text.");
-    const row = [
-      folder ?? "",
+  )
+    fail("Bitwarden CSV cannot keep these login URIs or match rules without changing them.");
+  if (
+    [
+      ...items.map(({ notes }) => notes),
+      ...logins.flatMap(({ username, secret, totp }) => [username, secret, totp]),
+    ].some((value) => value != null && !value.trim())
+  )
+    fail("Bitwarden CSV cannot distinguish blank text from missing text.");
+  const rows = items.map((item) => {
+    const login = item.kind === "login" ? item : null;
+    return [
+      item.folderId == null ? "" : (folderNames.get(item.folderId) ?? ""),
       item.favorite ? "1" : "",
       login ? "login" : "note",
       item.name,
@@ -461,13 +469,12 @@ export function encodeBitwardenCsv({ folders, items }: ItemSnapshot): string {
       login?.secret ?? "",
       login?.totp ?? "",
     ];
-    if (row.some((cell) => cell.includes("\r")))
-      fail("Bitwarden CSV import changes carriage returns to line feeds.");
-    // Quoting alone does not stop spreadsheet formulas. Prefixing would change vault data.
-    if (row.some((cell) => /^[=+@\-\t\r]/.test(cell)))
-      fail("Bitwarden CSV would contain a cell that a spreadsheet may treat as a formula.");
-    rows.push(row.map(csvCell).join(","));
-  }
+  });
+  if (rows.some((row) => row.some((cell) => cell.includes("\r"))))
+    fail("Bitwarden CSV import changes carriage returns to line feeds.");
+  // Quoting alone does not stop spreadsheet formulas. Prefixing would change vault data.
+  if (rows.some((row) => row.some((cell) => /^[=+@\-\t\r]/.test(cell))))
+    fail("Bitwarden CSV would contain a cell that a spreadsheet may treat as a formula.");
   if (
     folders.some(
       ({ id, name }) => !usedFolders.has(id) || name.startsWith("/") || name.includes("\\")
@@ -475,5 +482,5 @@ export function encodeBitwardenCsv({ folders, items }: ItemSnapshot): string {
     new Set(folderNames.values()).size !== folders.length
   )
     fail("Bitwarden CSV cannot keep empty folders, duplicate folder names, or these folder paths.");
-  return rows.join("\r\n");
+  return [csvHeader, ...rows].map((row) => row.map(csvCell).join(",")).join("\r\n");
 }
