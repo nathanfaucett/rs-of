@@ -61,33 +61,42 @@ Checked against source on 2026-12-31. This settles the open design question.
 
 The browser baseline was stopped during its first build because other builds were using the host. No measurement exists yet. Take it from commit `cb12a103` on an idle host before comparing.
 
-### Implementation: IdP, Management and Storage
-
-The ticket is not complete. The Device service and `unified-server` need ticket 04, which was not in `integration/device-groups` at `d8b5b271`.
+### Implementation
 
 Done:
 
 - A Node accepts services on one mutual TLS gRPC listener (`services.json`). It pins the exact certificate of each service. The first path segment of a request names the store, and the listener checks the store against the service.
-- IdP, Management and Storage have a `node` setting. With it they write nothing to disk. The signing secret comes from the configured `signing_secret` path.
+- IdP, Management, Device and Storage have a `node` setting. With it they write nothing to disk. The signing secret comes from the configured `signing_secret` path and never reaches the Node.
+- Device uses `NodeGroupClient` for the group on the Node. It asks Management for permission decisions over HTTP, like the IdP.
 - `rewrap-signing-keys --config` replaces a signing secret, or recovers from a lost one, for an IdP that uses a Node.
 - Storage authenticates the User and relays frames. It checks access again for each relayed frame, each step that the Node asks about, and every 5 seconds.
+- `RemoteDatabaseConfig` with its plaintext loopback, and the `identity-database` and `device-database` binaries and images, are deleted. `config/separate` and `docker-compose.separate.yml` use one Node.
+- `data-node` stops cleanly on SIGTERM, which is what `docker stop` sends.
 
 Differences from the transport decision:
 
 - Storage does not use `QueryService` or `KvService`. Creating or deleting a Resource must change the catalog and the Replica files together, and Storage needs no raw SQL on the catalog. It uses one `Resources` client with calls for the catalog, grants and files, and the frame stream for sync and SQL.
 - SQL parsing and limits for the Storage SQL API run on the Node only.
-- The IdP evaluates permissions through Management over HTTP, because each service reaches only its own stores. The evaluator now accepts plain HTTP on loopback, like the other service clients.
+- The IdP and Device evaluate permissions through Management over HTTP, because each service reaches only its own stores. The evaluator accepts plain HTTP on loopback, like the other service clients.
 - A service with `node` does not run the setup ceremony. An Installation is set up without a Node and its files are copied to the Node. Setup over a remote SQL owner is deleted.
 
-Also fixed: an IdP that served an existing data directory without the setup host opened a different namespace in `idp.redb` than setup writes, so it saw no accounts.
+Also fixed:
 
-Open, all blocked by 04:
+- An IdP that served an existing data directory without the setup host opened a different namespace in `idp.redb` than setup writes, so it saw no accounts.
+- An IdP that could not reach its Node answered a valid access token with 401. A browser then ended its session, and Storage stopped the sync. It answers 503 now.
 
-- Device. It reads and changes `NodeGroup` in its own process, so it needs a remote form of that interface. It also reads the policy store directly today. It must evaluate permissions through Management instead.
-- `unified-server` uses the in-process `Resources` client for Storage, with the same checks. IdP, Management and Device still share one SQL client.
-- `RemoteDatabaseConfig` with its plaintext loopback, the `identity-database` and `device-database` binaries and images, `config/separate`, and `docker-compose.separate.yml`. Device still needs them. Until they are replaced, **the separate composition does not work** on this branch: its IdP and Management samples still set the removed `identity_database`.
+### Sync that stopped after an outage
 
-Not measured: browser sync before and after. Run [measure-browser-sync.sh](../measure-browser-sync.sh) on an idle host, once in a checkout of `cb12a103` and once in the change.
+The browser stayed on "Cloud sync: Needs attention" after a server came back. There were three causes:
+
+1. Storage checks the User again during an open sync. It reported an unreachable IdP as "Unauthorized". The browser treats that as the end of its access and stops sync for good. Storage reports an outage as "backend unavailable" now.
+2. After its 8 retries (about 50 seconds) the browser waited for a local edit, a focus event or an online event. The 60 second freshness check got an answer, saw the same remote revision, and did not send the edit that waited. It does now, for SQL and for the File System.
+3. The IdP's 401 during a Node outage, as above.
+
+The sync client also called every token failure an authorization error. It separates an outage from a rejection now.
+
+`apps/password-manager/tests/separate-services.spec.ts` keeps one page open, makes an edit in each outage and expects the edit on the Node and "synced", without a reload or a browser event. It failed with each of the three causes put back: 1 with the recheck fault, 2 with the old `sql-sync.ts`, and 3 before the IdP fix. Real denials still stop sync: a withdrawn grant and a rotated issuer key end an open sync in the cross-process test, and the client tests cover a rejected token.
+
 ### From 04
 
 - The Device service drives `data_node::NodeGroup` in its own process. It is the interface that needs a remote form: list, invite, confirm, rename, set rule, remove and the services' own Node.
