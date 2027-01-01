@@ -111,7 +111,7 @@ test("offline setup failure keeps local data and explains how to retry", async (
   await expect(page.getByText("Offline setup failed", { exact: true })).toBeVisible();
   await expect(page.getByText("Back online", { exact: true })).toHaveCount(0);
   await unlockProfile(page, password);
-  await expect(page.getByRole("button", { name: "Recovered vault" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New item" })).toBeVisible();
 });
 
 test("a logged-out user can unlock a local vault after an offline reload", async ({
@@ -174,7 +174,6 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await expect(page.getByRole("link", { name: "Sync and devices" })).toBeVisible();
   await expect(page.getByText("Offline note", { exact: true })).toBeHidden();
   await unlockProfile(page, password);
-  await page.getByRole("button", { name: "Offline vault", exact: true }).click();
   await page.getByRole("link", { name: "Vault", exact: true }).click();
   await page.getByRole("button", { name: "Offline note", exact: true }).click();
   await page.getByRole("button", { name: "Show Notes", exact: true }).click();
@@ -196,7 +195,6 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await expect(page.getByText("Commit confirmed after lock", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
   await unlockProfile(page, password);
-  await page.getByRole("button", { name: "Offline vault", exact: true }).click();
   await page.getByRole("link", { name: "Vault", exact: true }).click();
   await page.getByRole("button", { name: "Offline note", exact: true }).click();
   await page.getByRole("button", { name: "Show Notes", exact: true }).click();
@@ -311,7 +309,6 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   await page.getByRole("button", { name: "Lock vault" }).last().click();
   await expect(page).toHaveURL(/\/\?return=/);
   await unlockProfile(page, password);
-  await page.getByRole("button", { name: "Transfer vault", exact: true }).click();
   await page.getByRole("link", { name: "Export vault", exact: true }).click();
   const exportPassword = page.getByLabel("Vault master password", { exact: true });
   const downloadButton = page.getByRole("button", { name: "Download unencrypted export" });
@@ -519,7 +516,6 @@ test("leaving an import asks first, and a lock during it adds nothing", async ({
   await page.getByRole("button", { name: "Lock vault" }).last().click();
   await unlockProfile(page, largeImportPassword);
   expect(dialogs).toHaveLength(2);
-  await page.getByRole("button", { name: "Large import vault", exact: true }).click();
   await expect(page).toHaveURL(/\/tools\/import$/);
   await page.getByRole("link", { name: "Back to vault", exact: true }).click();
   await expect(page.getByRole("button", { name: "New item", exact: true })).toBeVisible();
@@ -600,7 +596,6 @@ test("scrolls vault items without moving search or filters", async ({ page }) =>
     "true"
   );
 
-  const items = page.getByRole("list", { name: "Items", exact: true });
   const results = page.getByRole("region", { name: "Vault results" });
   const search = page.getByRole("searchbox", { name: "Search items", exact: true });
   await expect(
@@ -609,7 +604,7 @@ test("scrolls vault items without moving search or filters", async ({ page }) =>
       .getByText("Folders are not nested. Folders can share a name.")
   ).toBeVisible();
   await expect(results.getByText("Folders are not nested.", { exact: false })).toHaveCount(0);
-  await expect(items.getByRole("listitem")).toHaveCount(30);
+  await expect(results.getByText("30 items found.", { exact: true })).toBeVisible();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 740 });
     const filters =
@@ -630,6 +625,174 @@ test("scrolls vault items without moving search or filters", async ({ page }) =>
     expect(await page.getByRole("main").evaluate((region) => region.scrollTop)).toBe(0);
     expect(await search.boundingBox()).toEqual(before);
     await expect(filters).toBeInViewport();
+  }
+});
+
+test("a vault with 1,000 items renders only the rows near the view", async ({ page }) => {
+  test.setTimeout(300_000);
+  const total = 1_000;
+  const longName = `Login 0500 ${"with a long name ".repeat(12)}`.trim();
+  await page.goto("/");
+  await setUpMasterPassword(page, "synthetic-large-vault");
+  await createNamedVault(page, "Large vault");
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByText("Tools", { exact: true })
+    .click();
+  await page.getByRole("link", { name: "Import items", exact: true }).click();
+  await page.getByLabel("Bitwarden file").setInputFiles({
+    name: "logins.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        items: Array.from({ length: total }, (_, index) => {
+          const number = String(index + 1).padStart(4, "0");
+          return {
+            name: number === "0500" ? longName : `Login ${number}`,
+            type: 1,
+            login: { username: `user-${number}`, password: `synthetic-${number}` },
+          };
+        }),
+      })
+    ),
+  });
+  await page.getByRole("button", { name: "Import items", exact: true }).click();
+  await expect(page.getByText("Import complete: 1000 items, 0 folders.")).toBeVisible({
+    timeout: 240_000,
+  });
+  await page.getByRole("link", { name: "Back to vault", exact: true }).click();
+
+  const results = page.getByRole("region", { name: "Vault results" });
+  const rows = page.getByRole("list", { name: "Items", exact: true }).getByRole("listitem");
+  const search = page.getByRole("searchbox", { name: "Search items" });
+  const item = (name: string) => page.getByRole("button", { name, exact: true });
+  const count = results.getByText(/^\d+ items? found\.$/);
+
+  async function expectFewRows() {
+    await expect(rows.first()).toBeVisible();
+    expect(await rows.count()).toBeLessThan(40);
+  }
+
+  async function expectNoOverlap() {
+    await expect
+      .poll(async () => {
+        const boxes = await rows.evaluateAll((elements) =>
+          elements
+            .map((element) => element.getBoundingClientRect())
+            .map(({ top, bottom }) => ({ top, bottom }))
+        );
+        return boxes.every(({ top }, index) => {
+          const previous = boxes[index - 1];
+          return !previous || previous.bottom <= top + 1;
+        });
+      })
+      .toBe(true);
+  }
+
+  await expect(count).toHaveText("1000 items found.");
+  await expect(count).toHaveAttribute("aria-live", "polite");
+  await expectFewRows();
+  await expect(rows.first()).toHaveAttribute("aria-posinset", "1");
+  await expect(rows.first()).toHaveAttribute("aria-setsize", String(total));
+
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 740 });
+    await search.fill("login 0");
+    await expect(count).toHaveText("999 items found.");
+    await expectFewRows();
+    await search.fill("long name");
+    await expect(count).toHaveText("1 item found.");
+    await expect(rows).toHaveCount(1);
+    const name = await item(longName).getByText(longName).boundingBox();
+    const row = await rows.boundingBox();
+    if (!name || !row) throw new Error("Expected a visible row");
+    expect(name.y).toBeGreaterThanOrEqual(row.y);
+    expect(name.y + name.height).toBeLessThanOrEqual(row.y + row.height);
+    expect(name.x + name.width).toBeLessThanOrEqual(width);
+    await search.fill("");
+    await expect(count).toHaveText("1000 items found.");
+    await expectFewRows();
+
+    // The Tab key goes to rows that the list did not render before.
+    await results.evaluate((region) => region.scrollTo(0, 0));
+    await expect(item("Login 0001")).toBeInViewport();
+    await item("Login 0001").focus();
+    for (let index = 0; index < 60; index += 1) await page.keyboard.press("Tab");
+    await expect(item("Login 0016")).toBeFocused();
+    await expect(item("Login 0016")).toBeInViewport({ ratio: 1 });
+    await expectNoOverlap();
+    await page.keyboard.press("Shift+Tab");
+    await expect(item("Edit: Login 0015")).toBeFocused();
+
+    // The end of the list, and then the row with the long name.
+    await results.evaluate((region) => region.scrollTo(0, region.scrollHeight));
+    await expect(async () => {
+      await results.evaluate((region) => region.scrollTo(0, region.scrollHeight));
+      await expect(item("Login 1000")).toBeInViewport({ ratio: 1, timeout: 500 });
+    }).toPass();
+    await expectFewRows();
+    await expectNoOverlap();
+    // A row keeps focus when it scrolls out of the view.
+    await expect(item("Edit: Login 0015")).toBeFocused();
+
+    // Focus returns to an item that scrolled out of the view while its details were open.
+    await item("Login 1000").press("Enter");
+    await expect(page.getByRole("heading", { name: "Login 1000", exact: true })).toBeFocused();
+    if (width === 1280) {
+      await results.evaluate((region) => region.scrollTo(0, 0));
+      await expect(item("Login 0001")).toBeInViewport();
+    }
+    await page.getByRole("button", { name: "Close details", exact: true }).click();
+    await expect(item("Login 1000")).toBeFocused();
+    await expect(item("Login 1000")).toBeInViewport({ ratio: 1 });
+    await expectFewRows();
+
+    // The list does not go back to the closed item when the User does something else immediately.
+    await item("Login 1000").press("Enter");
+    await expect(page.getByRole("heading", { name: "Login 1000", exact: true })).toBeFocused();
+    await page.getByRole("button", { name: "Close details", exact: true }).click();
+    await expect(item("Login 1000")).toBeFocused();
+    await search.fill("login 0");
+    await expect(count).toHaveText("999 items found.");
+    await results.evaluate((region) => region.scrollTo(0, 0));
+    await item("Login 0001").focus();
+    for (let index = 0; index < 60; index += 1) await page.keyboard.press("Tab");
+    await expect(item("Login 0016")).toBeFocused();
+    await expect(item("Login 0016")).toBeInViewport({ ratio: 1 });
+    await search.fill("");
+    await expect(count).toHaveText("1000 items found.");
+
+    // Search while the details are open removes the item. Focus then returns to it after a clear.
+    if (width === 1280) {
+      await item("Login 0016").press("Enter");
+      await search.fill("user-0002");
+      await expect(rows).toHaveCount(1);
+      await search.fill("");
+      await results.evaluate((region) => region.scrollTo(0, region.scrollHeight));
+      await page.getByRole("button", { name: "Close details", exact: true }).click();
+      await expect(item("Login 0016")).toBeFocused();
+      await expect(item("Login 0016")).toBeInViewport({ ratio: 1 });
+    }
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    ).toBe(true);
+  }
+
+  // A reload opens the item again before the list renders its row. Focus still returns to that row.
+  for (const width of [1280, 390]) {
+    await page.setViewportSize({ width, height: 740 });
+    await search.fill("login 0700");
+    await item("Login 0700").click();
+    await expect(page.getByRole("heading", { name: "Login 0700", exact: true })).toBeFocused();
+    await page.reload();
+    await unlockProfile(page, "synthetic-large-vault");
+    await expect(page.getByRole("heading", { name: "Login 0700", exact: true })).toBeFocused();
+    await page.goBack();
+    await expect(count).toHaveText("1000 items found.");
+    await expect(item("Login 0700")).toBeFocused();
+    await expect(item("Login 0700")).toBeInViewport({ ratio: 1 });
+    await expectFewRows();
+    await expectNoOverlap();
   }
 });
 
@@ -720,6 +883,36 @@ test("one offline unlock opens two local vaults until the session locks", async 
   await expect(masterPassword).toBeVisible();
 });
 
+test("unlock opens the only vault and lists two or more vaults", async ({ page, context }) => {
+  const password = "synthetic-only-vault-master";
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+
+  await page.goto("/");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await context.setOffline(true);
+  await setUpMasterPassword(page, password);
+  await createNamedVault(page, "Only vault");
+  await expect(button("New item")).toBeVisible();
+
+  await page.goto("/");
+  await unlockProfile(page, password);
+  await expect(page).toHaveURL("/vault");
+  await expect(button("New item")).toBeVisible();
+
+  await button("Switch vault").click();
+  await expect(page.getByRole("heading", { name: "Switch vault" })).toBeVisible();
+  await expect(button("Only vault")).toBeVisible();
+  await createNamedVault(page, "Second vault");
+  await expect(page).toHaveURL("/vault");
+
+  await page.goto("/");
+  await unlockProfile(page, password);
+  await expect(page.getByRole("heading", { name: "Your vaults" })).toBeVisible();
+  await expect(button("Only vault")).toBeEnabled();
+  await button("Second vault").click();
+  await expect(page).toHaveURL("/vault");
+});
+
 test("a vault that is only on this device says so until the User dismisses it", async ({
   page,
   context,
@@ -787,7 +980,6 @@ test("a vault that is only on this device says so until the User dismisses it", 
   await expect(page.getByRole("searchbox", { name: "Search items" })).toBeFocused();
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await unlockProfile(page, password);
-  await button("First vault").click();
   await expect(button("First note")).toBeVisible();
   await expect(notice).toHaveCount(0);
 
@@ -853,7 +1045,7 @@ test("a page opened while locked returns after unlock", async ({ page, context }
   const editUrl = page.url();
 
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
-  await unlockVault("Return vault");
+  await unlockProfile(page, password);
   await expect(page).toHaveURL(editUrl);
   await expect(name).toHaveValue("Return note");
 
@@ -862,7 +1054,7 @@ test("a page opened while locked returns after unlock", async ({ page, context }
   await button("Lock vault").last().click();
   await expect(page.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
   await page.reload();
-  await unlockVault("Return vault");
+  await unlockProfile(page, password);
   await expect(page).toHaveURL(editUrl);
   await expect(name).toHaveValue("Return note");
 
@@ -1101,7 +1293,6 @@ test("the vault keeps its place while the User opens and edits items", async ({ 
   await page.reload();
   await expect(search).toHaveCount(0);
   await unlockProfile(page, password);
-  await button("Place vault").click();
   await expect(page).toHaveURL(openUrl);
   await expect(heading("Shared two")).toBeFocused();
   await button("Close details").click();
@@ -1111,7 +1302,6 @@ test("the vault keeps its place while the User opens and edits items", async ({ 
   await button("Shared two").click();
   await button("Lock vault").click();
   await unlockProfile(page, password);
-  await button("Place vault").click();
   await expect(page).toHaveURL(openUrl);
   await expect(search).toHaveValue("");
 
@@ -1120,7 +1310,6 @@ test("the vault keeps its place while the User opens and edits items", async ({ 
   await expect(name).toHaveValue("Shared two");
   await page.reload();
   await unlockProfile(page, password);
-  await button("Place vault").click();
   await button("Save changes").click();
   await expect(heading("Shared two")).toBeFocused();
   await page.goBack();
@@ -1149,7 +1338,6 @@ test("the vault keeps its place while the User opens and edits items", async ({ 
   await expect(page.getByRole("alert")).toHaveCount(0);
   await page.goto("/vault?item=unknown");
   await unlockProfile(page, password);
-  await button("Place vault").click();
   await expect(page).toHaveURL("/vault");
   await expect(page.getByRole("alert")).toContainText("Item not found");
 });
@@ -1231,7 +1419,6 @@ for (const answer of ["refused", "error", "unsupported", "pending"] as const) {
 
     await page.reload();
     await unlockProfile(page, password);
-    await button("Local vault").click();
     await expect(button("Kept note")).toBeVisible();
     expect(errors).toEqual([]);
   });
@@ -1337,5 +1524,5 @@ test("setup refuses a weak master password and generates a passphrase offline", 
 
   await page.goto("/");
   await unlockProfile(page, replacement);
-  await expect(page.getByRole("button", { name: "Passphrase vault" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New item" })).toBeVisible();
 });

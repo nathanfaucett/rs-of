@@ -587,11 +587,10 @@ devices(
   }
 );
 
-async function openVault(page: Page, name: string, password: string, home = "/") {
+async function openVault(page: Page, password: string, home = "/") {
   await page.goto(home);
   await unlockProfile(page, password);
-  await page.getByRole("button", { name, exact: true }).click();
-  await expect(page.getByRole("button", { name: "New item" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New item" })).toBeVisible({ timeout: 30_000 });
 }
 
 async function addNote(page: Page, name: string) {
@@ -639,12 +638,12 @@ devices(
     // No sync button: both devices exchange history while they share the Room.
     await expect(second.getByText("Direct sync complete")).toBeVisible({ timeout: 40_000 });
     await expect(first.getByText("Direct sync complete")).toBeVisible();
-    await openVault(second, "Direct vault", password);
+    await openVault(second, password);
     await second.getByRole("button", { name: "Original note", exact: true }).click();
     await second.getByRole("button", { name: "Show Notes" }).click();
     await expect(second.getByText("Private note: Original note", { exact: true })).toBeVisible();
 
-    await openVault(first, "Direct vault", password);
+    await openVault(first, password);
     await expect(first.getByRole("button", { name: "Original note", exact: true })).toBeVisible();
     await expect(localOnly).toHaveCount(0);
     await expect(
@@ -682,7 +681,7 @@ devices(
     await expect(first.getByText("Direct sync complete")).toBeVisible({ timeout: 40_000 });
     await expect(second.getByText("Direct sync complete")).toBeVisible();
     for (const page of [first, second]) {
-      await openVault(page, "Direct vault", password);
+      await openVault(page, password);
       await expect(
         page.getByRole("button", { name: "First offline note", exact: true })
       ).toBeVisible();
@@ -693,7 +692,7 @@ devices(
       await expect(page.getByRole("link", { name: "Sign in to sync" })).toBeHidden();
     }
     await second.routeWebSocket(`${server}/v1/ws`, (socket) => socket.close());
-    await openVault(second, "Direct vault", password);
+    await openVault(second, password);
     await expect(
       second.getByRole("link", { name: "Sync status: Needs attention 1 approved device" })
     ).toBeVisible({ timeout: 20_000 });
@@ -740,7 +739,7 @@ test("extension profiles sync a vault directly through a Room", async ({
       }
 
       await expect(target.getByText("Direct sync complete")).toBeVisible({ timeout: 40_000 });
-      await openVault(target, vault, password, extensionUrl(second.extensionId));
+      await openVault(target, password, extensionUrl(second.extensionId));
       await target.getByRole("button", { name: note, exact: true }).click();
       await target.getByRole("button", { name: "Show Notes" }).click();
       await expect(target.getByText(`Private note: ${note}`, { exact: true })).toBeVisible();
@@ -784,7 +783,7 @@ devices(
     await first.getByRole("button", { name: "Create a new room" }).click();
     await expect(first.getByText(/This vault has unknown sync history/)).toBeVisible();
     await expect(first.getByText("Device sync is on.")).toBeHidden();
-    await openVault(first, "Retained vault", "retained vault password");
+    await openVault(first, "retained vault password");
     // Sync sign-in lives in Settings, not on the vault selector.
     await first.goto("/settings");
     await expect(first.getByRole("button", { name: "Sign in to sync" })).toBeVisible();

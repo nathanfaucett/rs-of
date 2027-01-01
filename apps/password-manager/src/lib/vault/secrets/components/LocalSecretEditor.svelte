@@ -3,6 +3,7 @@ import { KeyRound, Pencil, User } from "@lucide/svelte";
 import { Alert, Button, buttonVariants, Dialog, FormField, Input, Select } from "@ofsdk/ui";
 
 import { onDestroy, onMount, tick, untrack } from "svelte";
+import { Virtualizer } from "virtua/svelte";
 import { afterNavigate, goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
@@ -116,6 +117,13 @@ async function quickFill(itemId: string) {
 }
 const searchId = `${uid}-search`;
 const itemButtonId = (id: string) => `${uid}-item-${id}`;
+let resultsRegion = $state<HTMLElement>();
+let resultsHeaderHeight = $state(0);
+// The list keeps this row and the rows next to it in the page. The row does not lose focus when it is
+// out of the view, and the Tab key finds the next row before the list scrolls.
+let focusedId = $state<string | null>(null);
+const focusedIndex = $derived(results.findIndex(({ id }) => id === focusedId));
+const keptIndexes = $derived(focusedIndex < 0 ? [] : [focusedIndex - 1, focusedIndex, focusedIndex + 1]);
 const openId = $derived(page.url.searchParams.get(ITEM_PARAMETER));
 const detail = $derived(openId === null ? null : workflow.item(openId));
 const missingId = $derived(detail === null ? openId : null);
@@ -136,8 +144,7 @@ $effect(() => {
 afterNavigate(async ({ from, to }) => {
     const closedId = from?.route.id === to?.route.id ? from?.url.searchParams.get(ITEM_PARAMETER) : null;
     if (!closedId || openId !== null) return;
-    await tick();
-    (document.getElementById(itemButtonId(closedId)) ?? document.getElementById(`${searchId}-text`))?.focus();
+    await focusItem(closedId);
 });
 const folderChoices = $derived.by(() => {
     const folders = workflow.folders;
@@ -170,6 +177,23 @@ export function retire() {
     deleteTrigger = null;
     folderControls?.retire();
     workflow.dispose();
+}
+
+async function focusItem(id: string) {
+    focusedId = id;
+    await tick();
+    const button = document.getElementById(itemButtonId(id));
+    if (!button) return document.getElementById(`${searchId}-text`)?.focus();
+    button.focus();
+    // The row moves while the list measures the rows around it. Keep it in the view until its place is
+    // stable, or until the User moves focus. `scrollToIndex` of the list would also undo what the User does next.
+    const row = button.closest<HTMLElement>('[role="listitem"]');
+    for (let stableFrames = 0; row && stableFrames < 3 && document.activeElement === button;) {
+        const place = row.offsetTop;
+        row.scrollIntoView({ block: "nearest" });
+        await new Promise(requestAnimationFrame);
+        stableFrames = row.offsetTop === place ? stableFrames + 1 : 0;
+    }
 }
 
 function openItem(id: string) {
@@ -239,7 +263,8 @@ function navigate(action: () => void) {
     </aside>
 
     <div class={["col-start-1 row-start-2 grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-4 overflow-hidden lg:col-start-2", filtersOpen && "max-lg:hidden", detail && "lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"]}>
-    <section aria-label="Vault results" class={["min-h-0 min-w-0 overflow-y-auto overscroll-contain rounded-xl border bg-card p-3", detail && "max-lg:hidden"]}>
+    <section bind:this={resultsRegion} aria-label="Vault results" class={["min-h-0 min-w-0 overflow-y-auto overscroll-contain rounded-xl border bg-card px-3 pb-3", detail && "max-lg:hidden"]}>
+        <div class="flow-root pt-3" bind:offsetHeight={resultsHeaderHeight}>
             {#if suggestions.length}
                 <section class="mb-4" aria-labelledby={`${uid}-autofill`}>
                     <h2 id={`${uid}-autofill`} class="text-sm font-semibold">Autofill</h2>
@@ -282,9 +307,24 @@ function navigate(action: () => void) {
                 </div>
             {:else}
                 <p aria-live="polite" aria-atomic="true">{results.length} {results.length === 1 ? "item" : "items"} found.</p>
-                <ul aria-label="Items" class="@container m-0 flex list-none flex-col gap-2 p-0">
-                    {#each results as value (value.id)}
-                        <li class="relative flex shrink-0 items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3 shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 @max-md:flex-col @max-md:items-stretch @max-md:gap-1">
+            {/if}
+        {/if}
+        </div>
+        {#if results.length}
+            <!-- biome-ignore lint/a11y/useSemanticElements: The virtual list puts a sizing element between the list and its rows. HTML does not permit that in a `ul`. -->
+            <div role="list" aria-label="Items" class="@container">
+                <Virtualizer data={results} getKey={({ id }) => id} scrollRef={resultsRegion}
+                    startMargin={resultsHeaderHeight} keepMounted={keptIndexes}
+                    itemProps={({ item, index }) => ({
+                        role: "listitem",
+                        "aria-posinset": index + 1,
+                        "aria-setsize": results.length,
+                        onfocusin: () => { focusedId = item.id; },
+                        // The list hides a row until it has a height. A hidden row cannot get focus.
+                        style: keptIndexes.includes(index) ? { visibility: "visible" } : undefined,
+                    })}>
+                    {#snippet children(value)}
+                        <div class="relative mb-2.5 flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3 shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 @max-md:flex-col @max-md:items-stretch @max-md:gap-1">
                             <div class="min-w-0 flex-1">
                                 <Button id={itemButtonId(value.id)} variant="ghost" size="md" class="h-auto min-h-9 w-full justify-start whitespace-normal px-0 text-left font-medium" type="button" disabled={!workflow.canEdit} onclick={() => navigate(() => openItem(value.id))}>
                                     <span class="min-w-0 wrap-anywhere">{#if value.favorite}<span aria-hidden="true">★ </span>{/if}{value.name}</span>
@@ -308,10 +348,10 @@ function navigate(action: () => void) {
                                         <Pencil class="w-4 h-4" />
                                     </Button>
                             </div>
-                        </li>
-                    {/each}
-                </ul>
-            {/if}
+                        </div>
+                    {/snippet}
+                </Virtualizer>
+            </div>
         {/if}
     </section>
 

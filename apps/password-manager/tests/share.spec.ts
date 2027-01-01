@@ -30,7 +30,7 @@ import {
   passwordManagerOrigin,
   shareDataRoot,
 } from "./share-test-config.js";
-import { createNamedVault, setUpMasterPassword } from "./vault-flow.js";
+import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-flow.js";
 
 type StoredClient = { key: string; value: string; clientId: string };
 
@@ -465,6 +465,14 @@ test("two Users share one vault and sync it directly and through Storage", async
     await showMemberState(ownerProfile, `${READ_WRITE} · Invite sent`);
     await expect(subjectInput).toHaveValue("");
     log("invite", "read-only grant preserved; explicit re-invite is full access");
+
+    log("waiting invite", "unlock lists the only vault and tells the member about the invite");
+    await memberProfile.page.goto(passwordManagerOrigin);
+    await unlockProfile(memberProfile.page, memberMasterPassword);
+    await expect(
+      memberProfile.page.getByText("Another person shared a vault with you.", { exact: false })
+    ).toBeVisible({ timeout: 60_000 });
+    await selectVault(memberProfile.page, memberVault);
 
     log("second invite", "the owner also shares another vault, which the member does not accept");
     await expect

@@ -739,8 +739,38 @@ test("owned vaults require explicit linking and restore under one account unlock
       })
     ).toBeVisible();
     await expect(conflictPage.getByRole("button", { name: vaultName, exact: true })).toHaveCount(0);
+    await expect(conflictPage.getByRole("heading", { name: "Your vaults" })).toBeVisible();
     await conflictPage.getByRole("button", { name: "Conflict profile vault", exact: true }).click();
     await expect(conflictPage).toHaveURL(`${passwordManagerOrigin}/vault`);
+
+    // One local vault stays closed while account restore can add more vaults.
+    const restoringContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    contexts.push(restoringContext);
+    const restoringPage = await restoringContext.newPage();
+    await restoringContext.routeWebSocket(socketUrl, (socket) => void socket.close());
+    await restoringPage.goto(passwordManagerOrigin);
+    await setUpMasterPassword(restoringPage, newMaster);
+    await createNamedVault(restoringPage, "Restoring profile vault");
+    await expect(restoringPage).toHaveURL(`${passwordManagerOrigin}/vault`);
+    await signInFromPasswordManager(restoringPage, passwordManagerOrigin, user, login);
+    await unlockProfile(restoringPage, newMaster);
+    const retryRestore = restoringPage.getByRole("button", { name: "Retry account restore" });
+    await expect(retryRestore).toBeVisible({ timeout: 60_000 });
+    const localVault = restoringPage.getByRole("button", {
+      name: "Restoring profile vault",
+      exact: true,
+    });
+    await expect(localVault).toBeEnabled();
+    await restoringContext.unrouteAll();
+    await restoringContext.routeWebSocket(socketUrl, (socket) => socket.connectToServer());
+    await retryRestore.click();
+    await expect(restoringPage.getByRole("button", { name: vaultName, exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(
+      restoringPage.getByRole("button", { name: "Second account vault", exact: true })
+    ).toBeVisible({ timeout: 60_000 });
+    await expect(localVault).toBeEnabled();
     expect(await client.listDatabases()).toHaveLength(3);
 
     const nodeRequests = (url: URL) => url.origin === nodeOrigin;
@@ -771,6 +801,9 @@ test("owned vaults require explicit linking and restore under one account unlock
     await expect(page.getByRole("status", { name: "Account vaults ready" })).toBeVisible();
     expect(await currentSubject()).not.toBe(firstSubject);
     await unlockProfile(page, newMaster);
+    // The vaults of the first account stay hidden, so the local vault is the only one.
+    await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`, { timeout: 60_000 });
+    await page.getByRole("button", { name: "Switch vault" }).click();
     await expect(page.getByRole("heading", { name: "Your vaults" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Local-only vault", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: vaultName, exact: true })).toHaveCount(0);
