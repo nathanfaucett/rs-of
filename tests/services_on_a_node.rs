@@ -29,6 +29,7 @@ use std::{
     process::{self, Command},
 };
 
+use cli::shutdown_signal;
 use device_server::cli::run as device;
 use idp_server::cli::run as idp;
 use iroh::SecretKey;
@@ -95,5 +96,7 @@ async fn run_node() -> io::Result<()> {
         return Ok(());
     }
     let key = SecretKey::try_from(&*fs::read(&key)?).map_err(io::Error::other)?;
-    data_node::run(root, key, CancellationToken::new()).await
+    let shutdown = CancellationToken::new();
+    tokio::spawn(shutdown_signal(shutdown.clone()));
+    data_node::run(root, key, shutdown).await
 }

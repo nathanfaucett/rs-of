@@ -218,6 +218,7 @@ of-storage-api-client = { path = "services/storage-api-client", default-features
 
 # Isolated fixtures
 setup = { workspace = true }
+cli = { path = "services/cli", default-features = false }
 data-node = { path = "services/data-node", default-features = false }
 file-system = { path = "fs/file-system", default-features = false }
 ofdb-kv = { path = "db/kv", default-features = false }
