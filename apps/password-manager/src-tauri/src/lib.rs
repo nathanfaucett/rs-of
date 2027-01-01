@@ -15,7 +15,7 @@ pub fn run() {
                 .build(),
         )
         .invoke_handler(tauri::generate_handler![mobile::update_autofill]);
-    #[cfg(target_os = "android")]
+    #[cfg(any(target_os = "android", target_os = "linux"))]
     let builder = builder.plugin(tauri_plugin_clipboard_manager::init());
     builder
         .run(tauri::generate_context!())
