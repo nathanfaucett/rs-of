@@ -114,6 +114,15 @@ function nonEmptyString(value: unknown): string | undefined {
   return trimmed ? trimmed : undefined;
 }
 
+/** The IdP did not confirm the current sign-in, for example because the device is offline. */
+export class SignInUnconfirmedError extends Error {
+  override name = "SignInUnconfirmedError";
+
+  constructor(cause: unknown) {
+    super("Unable to establish authenticated identity", { cause });
+  }
+}
+
 export class ApplicationSdk {
   readonly #storageFreshness = new StorageFreshness();
   readonly #oidc: OidcClient;
@@ -257,7 +266,7 @@ export class ApplicationSdk {
           else if (this.#terminal(error)) this.#end("ended");
         }
       }
-      throw new Error("Unable to establish authenticated identity", { cause: error });
+      throw new SignInUnconfirmedError(error);
     }
   }
   async restore(): Promise<void> {
@@ -519,7 +528,7 @@ export class ApplicationSdk {
   storage(): ScopedStorage {
     this.#active();
     if (this.#session.status !== "authenticated" || !this.#session.identity)
-      throw new Error("Sign in before using Storage");
+      throw new Error("Sign in to your server first");
     const epoch = this.#epoch;
     const signal = this.#controller.signal;
     const storage = new ScopedStorage(
@@ -537,7 +546,7 @@ export class ApplicationSdk {
   }
   #tokenProvider(): (signal?: AbortSignal) => Promise<string> {
     this.#active();
-    if (this.#session.status !== "authenticated") throw new Error("Sign in before using Storage");
+    if (this.#session.status !== "authenticated") throw new Error("Sign in to your server first");
     const epoch = this.#epoch;
     const contextSignal = this.#controller.signal;
     return async (signal) => {

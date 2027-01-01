@@ -1,6 +1,9 @@
 import * as v from "valibot";
 import { type Secret, SecretSchema } from "./secrets/secret";
 
+export const DAMAGED_VAULT_DATA =
+  "Some vault data is damaged, so no items or folders were opened. Do not clear browser data. Lock and open the vault to try again.";
+
 export const FolderSchema = v.strictObject({
   id: v.pipe(v.string(), v.uuid()),
   name: v.pipe(
@@ -15,7 +18,7 @@ export interface ItemSnapshot {
 }
 export class StaleItemMutationError extends Error {
   constructor() {
-    super("Vault changed. Refresh and verify records before retrying.");
+    super("This vault changed. Check the item, then try again.");
   }
 }
 
@@ -26,6 +29,9 @@ export interface ItemMutation {
   folders?: Folder[];
   deleteFolderIds?: string[];
 }
+
+/** Reports written records. Nothing is stored until the mutation settles. */
+export type MutationProgress = (written: number, total: number) => void;
 
 export function validateItemSnapshot(input: ItemSnapshot): ItemSnapshot {
   try {
@@ -40,8 +46,6 @@ export function validateItemSnapshot(input: ItemSnapshot): ItemSnapshot {
       throw new Error("Invalid identity or membership");
     return { items, folders };
   } catch {
-    throw new Error(
-      "Malformed vault snapshot. No partial records or folders were loaded. Do not clear browser data."
-    );
+    throw new Error(DAMAGED_VAULT_DATA);
   }
 }

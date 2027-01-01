@@ -8,6 +8,7 @@ import {
   type VaultDatabase,
   type VaultHandle,
 } from "./encrypted-vault";
+import type { MutationProgress } from "./folder";
 import { bindAccountVault, forgetAccountVault } from "./storage/account-vaults";
 import { fromBase64 } from "./storage/crypto";
 import { localVaultDatabaseNames } from "./storage/local-databases";
@@ -36,11 +37,20 @@ export function localDatabase(
   createSchema = false
 ): VaultDatabase {
   let schemaPending = createSchema;
-  async function writeBatch(statements: { sql: string; params: string[] }[], guard?: () => void) {
+  async function writeBatch(
+    statements: { sql: string; params: string[] }[],
+    guard?: () => void,
+    onProgress?: MutationProgress
+  ) {
     const tx = await client.transaction();
     try {
       if (schemaPending) await tx.migrate(vaultMigrations);
-      for (const { sql, params } of statements) await tx.executeRaw(sql, dbParams(...params));
+      for (const [index, { sql, params }] of statements.entries()) {
+        // A lock stops a long batch at once.
+        guard?.();
+        await tx.executeRaw(sql, dbParams(...params));
+        onProgress?.(index + 1, statements.length);
+      }
       guard?.();
       await tx.commit();
       schemaPending = false;

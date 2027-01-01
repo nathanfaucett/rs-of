@@ -6,6 +6,8 @@
 		title: string;
 		description?: string;
 		onclose?: () => void;
+		/** Where focus goes after the dialog closes. Without an element, focus returns to the opener. */
+		finalFocus?: () => HTMLElement | null | undefined;
 		class?: string;
 		children: Snippet;
 	}
@@ -29,6 +31,7 @@
 		title,
 		description,
 		onclose,
+		finalFocus,
 		class: className,
 		children,
 	}: DialogProps = $props();
@@ -49,7 +52,7 @@
 	}}
 >
 	<DialogBackdrop class={cn(dialogBackdropVariants())} />
-	<DialogContent class={cn(dialogContentVariants(), className)}>
+	<DialogContent {finalFocus} class={cn(dialogContentVariants(), className)}>
 		<div class={cn(dialogHeaderVariants())}>
 			<DialogTitle class={cn(dialogTitleVariants())}>{title}</DialogTitle>
 			<DialogClose class={cn(dialogCloseVariants())} aria-label="Close">

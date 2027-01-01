@@ -37,7 +37,9 @@ it("unlocks a new account envelope through the vault state coordinator", async (
   };
 
   await vaultStateModule.lockVault();
-  await expect(unlockTestVault("wrong-password", identity)).rejects.toThrow("Wrong password");
+  await expect(unlockTestVault("wrong-password", identity)).rejects.toThrow(
+    "Wrong master password"
+  );
   expect(vaultStateModule.vaultData).toBeNull();
 
   await unlockTestVault(password, identity);

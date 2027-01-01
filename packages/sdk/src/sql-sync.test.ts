@@ -60,6 +60,7 @@ it.each(["transport", "auth", "protocol", "conflict"] as const)(
         ? Object.assign(new Error("destination history revision changed"), { kind: code })
         : new SyncError(code, "SQL round failed");
     const retryable = code === "transport" || code === "conflict";
+    const errors: Error[] = [];
     const run = vi.fn().mockRejectedValue(failure);
     const watch = watchSqlSync(
       { syncReplica: run, onLocalCommit: () => () => {} } as unknown as Database,
@@ -72,14 +73,19 @@ it.each(["transport", "auth", "protocol", "conflict"] as const)(
         records: [],
         validate: async () => {},
         signal: controller.signal,
-        onStatus: () => {},
+        onStatus: (status) => {
+          if (status.status === "error") errors.push(status.error);
+        },
       }
     );
     try {
       await vi.advanceTimersByTimeAsync(100);
       expect(run).toHaveBeenCalledTimes(1);
+      // Another sync won the race. That is not a failure while a retry follows.
+      expect(errors).toEqual(code === "conflict" ? [] : [failure]);
       await vi.advanceTimersByTimeAsync(120_000);
       expect(run).toHaveBeenCalledTimes(retryable ? 9 : 1);
+      expect(errors).toHaveLength(code === "transport" ? 9 : 1);
       if (code === "protocol") return;
       watch.sync();
       await vi.advanceTimersByTimeAsync(0);

@@ -22,8 +22,7 @@ import {
 } from "./real-backend.js";
 import { dataRoot, managementOrigin, nodeOrigin } from "./sync-test-config.js";
 
-const settings = (page: Page) =>
-  page.getByRole("link", { name: /^(Settings|Sync and device settings)$/ });
+const settings = (page: Page) => page.getByRole("link", { name: /^(Settings|Sync and devices)$/ });
 
 test("unpacked Chromium uploads, restores, and merges encrypted vault history with a real Node", async ({
   page,
@@ -97,7 +96,9 @@ test("unpacked Chromium uploads, restores, and merges encrypted vault history wi
     const second = await launch("restored");
     const secondHome = second.popup.url();
     await signin(second);
-    await expect(second.popup.getByText("Storage sync: synced")).toBeVisible({ timeout: 60_000 });
+    await expect(second.popup.getByRole("status", { name: "Server sync: Synced" })).toBeVisible({
+      timeout: 60_000,
+    });
     await second.popup.goto(secondHome);
     await unlockExistingVault(second.popup, secondHome, vaultName, master);
     await verifyLoginPassword(second.popup, loginName, markers[0]);
@@ -128,7 +129,7 @@ test("unpacked Chromium uploads, restores, and merges encrypted vault history wi
       (snapshot) => snapshot.secrets.length === 3 && changedSecretCiphertext(concurrent, snapshot),
       "The offline extension edit did not merge"
     );
-    await expect(second.popup.getByText("Storage sync: synced")).toBeVisible();
+    await expect(second.popup.getByRole("status", { name: "Server sync: Synced" })).toBeVisible();
     await second.popup.getByRole("link", { name: "Vault", exact: true }).click();
     await verifySecureNote(second.popup, concurrentNote, markers[4]);
 

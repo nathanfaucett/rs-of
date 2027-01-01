@@ -7,7 +7,7 @@ use uuid::Uuid;
 use value::Row;
 
 use crate::{
-    EngineError, EngineResult, RowCodec, RowWriteLimits, WriteTransaction,
+    EngineError, EngineResult, MutationMode, RowCodec, RowWriteLimits, WriteTransaction,
     index::update_row,
     schema::{active_user_row, catalog_table_for_storage, columns},
 };
@@ -48,7 +48,7 @@ pub async fn apply_local_mutation<T: WriteTransaction, R: RowCodec>(
     row: Uuid,
     value: &Row,
     changed_columns: &[usize],
-    allow_conflicts: bool,
+    mode: MutationMode,
     write_limits: Option<RowWriteLimits>,
 ) -> EngineResult<()> {
     let catalog = catalog_table_for_storage(table).is_some();
@@ -71,7 +71,7 @@ pub async fn apply_local_mutation<T: WriteTransaction, R: RowCodec>(
             row,
             value,
             changed_columns,
-            allow_conflicts,
+            mode,
             max_history_bytes,
         )
         .await?;

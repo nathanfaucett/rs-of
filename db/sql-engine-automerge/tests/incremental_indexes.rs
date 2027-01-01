@@ -15,8 +15,9 @@ use std::{
 
 use automerge::{AutoCommit, ROOT, ScalarValue, transaction::Transactable};
 use engine::{
-    DocumentChangeId, Engine, EngineError, EngineResult, InMemoryKernel, Kernel, MutationSummary,
-    ReadTransaction, RowCodec, RowMutation, RowReconciler, RowTable, WriteTransaction,
+    DocumentChangeId, Engine, EngineError, EngineResult, InMemoryKernel, Kernel, MutationMode,
+    MutationSummary, ReadTransaction, RowCodec, RowMutation, RowReconciler, RowTable,
+    WriteTransaction,
 };
 use engine_automerge::AutomergeRowCodec;
 use futures::{Stream, StreamExt, executor::block_on, pin_mut};
@@ -481,6 +482,7 @@ fn prefix_seeked_lookup_and_unique_checks_avoid_linear_scans() {
             )
             .await
             .expect("create schema");
+        kernel.reset();
         let values = (0..200)
             .map(|i| format!("('code-{i:04}', 'grp-{}')", i % 10))
             .collect::<Vec<_>>()
@@ -492,6 +494,16 @@ fn prefix_seeked_lookup_and_unique_checks_avoid_linear_scans() {
             )
             .await
             .expect("seed 200 rows");
+        assert_eq!(kernel.scan_range_count("idx_code"), 200);
+        assert_eq!(kernel.scan_range_count("items"), 200);
+        assert!(
+            !kernel
+                .counts
+                .lock()
+                .expect("counts lock")
+                .get_bytes
+                .contains_key("items")
+        );
 
         kernel.reset();
         let found_unique = engine
@@ -818,7 +830,7 @@ fn mutate_transaction_and_mutate_rows_update_indexes_without_rebuild() {
                         Value::from("g1-u"),
                     ]);
                     let (_, new, _) = codec
-                        .mutate_row(tx, "items", id1, &row, &[1, 2], false, None)
+                        .mutate_row(tx, "items", id1, &row, &[1, 2], MutationMode::Write, None)
                         .await?;
                     Ok(((), new))
                 })
@@ -855,7 +867,7 @@ fn mutate_transaction_and_mutate_rows_update_indexes_without_rebuild() {
                         Value::from("g2-u"),
                     ]);
                     let (old, new, _) = codec
-                        .mutate_row(tx, "items", id2, &row, &[1, 2], false, None)
+                        .mutate_row(tx, "items", id2, &row, &[1, 2], MutationMode::Write, None)
                         .await?;
                     Ok((
                         (),

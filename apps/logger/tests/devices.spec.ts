@@ -573,7 +573,9 @@ devices(
       timeout: 60_000,
     });
     await expect(second.getByText("Waiting for image sync")).toHaveCount(0);
-    await expect(second.getByRole("status", { name: "Direct sync: Synced" })).toBeVisible({
+    await expect(
+      second.getByRole("link", { name: "Sync status: Synced", exact: true })
+    ).toBeVisible({
       timeout: 60_000,
     });
 

@@ -13,11 +13,11 @@ pnpm --filter @ofsdk/logger dev
 
 Open the URL that Portless prints in a disposable browser profile. Select **New Log**, then **Diary**. Select **Add Entry**, enter a test note, and select **Save Entry**. Reload the same URL and open Diary. The Entry remains in the history. This task needs no account.
 
-Use the production build for offline reload checks. With Playwright Chromium installed, run `pnpm --filter @ofsdk/logger test:offline` from the repository root. Run `pnpm --filter @ofsdk/logger test:sync` for the Unified backend scenarios, including image sync. Before that command, run `pnpm exec portless proxy start --port 1355`. If ports 18430–18432 are busy, set `OF_SYNC_PORT_BASE` to a free range. Stop the development server with Ctrl+C.
+The offline suite serves the static production build and checks startup with an empty HTTP cache. With Playwright Chromium installed, run `pnpm --filter @ofsdk/logger test:offline` from the repository root. Run `pnpm --filter @ofsdk/logger test:sync` for the Unified backend scenarios, including image sync. Before that command, run `pnpm exec portless proxy start --port 1355`. If ports 18430–18432 are busy, set `OF_SYNC_PORT_BASE` to a free range. Stop the development server with Ctrl+C.
 
 ## Restore an Entry with an image
 
-Use the [local Installation setup](../../README.md#local-backend). Open **Settings** in Logger, set the **Node URL** to your ready Unified Node, and sign in. Create a **Meals** Log for this check. Open **Add Entry**, select **Add image**, choose a disposable image, and save. Wait for **Synced**.
+Use the [local Installation setup](../../README.md#local-backend). Open **Settings** in Logger, set the **Sync Server URL** to your ready Unified Node, and sign in. Create a **Meals** Log for this check. Open **Add Entry**, select **Add image**, choose a disposable image, and save. Wait for **Synced**.
 
 In a clean browser profile, open the same Logger URL and sign in to the same Node and account. Open the Log and check that the Entry and its image appear. Keep the original profile until you confirm both. Logger stores records in SQL and image bytes in a File System Resource.
 
@@ -49,7 +49,7 @@ reads.
 - **Logs** shows your existing logs. Select one to view its history and add entries or summaries.
 - **New Log** opens a dialog to create a log from a template or from scratch. You can change its fields and reminder schedule in **Log Settings**.
 - On a log's history, **Add Entry** or **Add First Entry** opens a form. To change an entry, select it and choose **Edit** in its details.
-- **Settings** controls account synchronization, direct device sync, and notifications for this browser. The **Node URL** there is the Node this browser signs in to; it is checked against the Node health endpoints before it is saved, and the same check runs when the app restores its sign-in on load and reports a notification when the Node does not answer. Log schedules do not enable browser notifications automatically.
+- **Settings** controls account synchronization, direct device sync, and notifications for this browser. The **Sync Server URL** there is the Node this browser signs in to; it is checked against the Node health endpoints before it is saved, and the same check runs when the app restores its sign-in on load and reports a notification when the Node does not answer. Log schedules do not enable browser notifications automatically.
 
 ## Device settings
 
