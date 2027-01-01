@@ -8,10 +8,9 @@
 use std::{io, path::Path, sync::Arc};
 
 use axum::Router;
+use data_node::NodeGroup;
 use db::EmbeddedDatabase;
-use device_service::{
-    DeviceIdentity, DeviceRepo, HostedControlPlane, ReplicaStorage, ofdb::DbDeviceRepo,
-};
+use device_service::{HostedControlPlane, ReplicaStorage};
 use idp_service::setup_credentials::SetupRelationship;
 use of_model::id::Id;
 use serde::{Deserialize, Serialize};
@@ -41,10 +40,6 @@ pub struct CreateRecord {
 }
 
 impl CreateRecord {
-    pub fn endpoint_id(&self) -> iroh::EndpointId {
-        iroh::SecretKey::from_bytes(&self.endpoint).public()
-    }
-
     pub fn new(administrator: String) -> io::Result<Self> {
         let client = || Ok::<_, io::Error>((Id::now_v7(), random_capability()?));
         Ok(Self {
@@ -89,9 +84,6 @@ impl NodeRuntime {
             .await
             .map_err(io::Error::other)?;
         management_service::ofdb::up(&engine)
-            .await
-            .map_err(io::Error::other)?;
-        device_service::ofdb::schema::up(&self.database.database)
             .await
             .map_err(io::Error::other)?;
         let secret = iroh::SecretKey::from_bytes(&record.endpoint);
@@ -160,34 +152,27 @@ impl NodeRuntime {
             )
             .await
             .map_err(io::Error::other)?;
-            record.device = Some(
-                device_server::provision_initial_device(
-                    engine.clone(),
-                    record.device,
-                    &endpoint.to_string(),
-                    "My Node",
-                )
-                .await?,
-            );
         }
-        let device = DbDeviceRepo::new(engine.clone())
-            .find_approved_by_public_key(&endpoint.to_string())
+        let nodes = if password.is_some() {
+            NodeGroup::create(&self.root, secret, "My Node").await?
+        } else {
+            NodeGroup::open(&self.root, secret).await?
+        };
+        let device = nodes
+            .members()
             .await
-            .map_err(io::Error::other)?
-            .filter(|device| Some(device.id) == record.device)
-            .ok_or_else(|| io::Error::other("approved Node Device is missing"))?;
-        if !device.admin_allowed {
-            return Err(io::Error::other("Node Device administration is restricted"));
+            .into_iter()
+            .find(|member| member.local)
+            .ok_or_else(|| io::Error::other("the group does not include this Node"))?
+            .id
+            .parse::<Id>()
+            .map_err(io::Error::other)?;
+        if password.is_some() && record.device.is_none() {
+            record.device = Some(device);
         }
-
-        let server = iroh_chain::Server::bind_with_secret_key(
-            iroh::endpoint::presets::Minimal,
-            secret.clone(),
-            iroh_chain::EndpointIdStore::new(),
-        )
-        .await
-        .map_err(io::Error::other)?;
-        let network = server.endpoint().clone();
+        if record.device != Some(device) {
+            return Err(io::Error::other("this Node has a different group member"));
+        }
         let plane = Arc::new(
             HostedControlPlane::new_with_issuer(&idp_base, &idp_base)
                 .and_then(|plane| {
@@ -201,20 +186,16 @@ impl NodeRuntime {
                     plane.with_permission_evaluator(&record.clients[evaluator].0.to_string())
                 })
                 .map_err(io::Error::other)?
-                .with_http_client(self.client.clone())
-                .with_device_identity(Arc::new(DeviceIdentity::new(network, secret)?))
-                .with_local_devices(Arc::new(DbDeviceRepo::new(engine.clone()))),
+                .with_http_client(self.client.clone()),
         );
         let device = device_server::build_router(
             engine.clone(),
-            engine.clone(),
+            Arc::clone(&nodes),
             &device_base,
             "/device",
             &storage_base,
             plane.clone(),
-        )
-        .await
-        .map_err(io::Error::other)?;
+        );
         let storage_management = management_service::ManagementService::new(
             management_service::ofdb::DbPermissionRepo::new(engine.clone()),
             management_service::ofdb::DbRoleRepo::new(engine.clone()),
@@ -228,6 +209,7 @@ impl NodeRuntime {
         .await
         .map_err(io::Error::other)?;
         let storage = storage_server::RouterState::new(&storage_base, endpoint.to_string())
+            .with_node_group(Arc::clone(&nodes))
             .with_management_policy(storage_management, management_application)
             .with_idp_client(
                 storage_server::IdpClient::new(
@@ -252,18 +234,15 @@ impl NodeRuntime {
                 .map_err(io::Error::other)?
                 .with_http_client(self.client.clone()),
             );
-        let mut storage = storage_server::build_shared_http_runtime_with_server(
+        let storage = storage_server::build_shared_http_runtime_with_server(
             storage,
             Path::new(&self.root),
             replica_root,
             "/storage",
             &self.database,
-            server,
+            nodes.server().clone(),
             shutdown.child_token(),
         )?;
-        storage.set_policy_changes(self.database.database.sync_changes()?, |table| {
-            !idp_service::ofdb::is_token_state(table)
-        });
         Ok((
             compose_router(
                 idp.layer(node_cors()),

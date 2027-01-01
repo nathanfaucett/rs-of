@@ -24,8 +24,8 @@ participates from configuration and has no setup code/worker/operator step.
   only IdP gets the administrator password. Codes/passwords are not persisted,
   logged or sent in URLs. Recovery, retry and cancellation retain exact intent;
   request disconnect is not cancellation, 202 is not completion.
-- An existing Installation admits Devices through Device authority, not owner
-  setup. There is no native proxy for Create, cancellation, or recovery.
+- A Node joins an existing Installation with an invitation from Management Devices,
+  not through owner setup. There is no native proxy for Create, cancellation, or recovery.
 
 ## Startup and one authority
 
@@ -72,10 +72,8 @@ rebuild missing owner history, TLS, keys or domain data. Native reset preserves 
 shared CA and does not remove installed OS anchors. Standalone owner CLI reset
 instead explicitly removes only its owner CA with `--remove-os-trust`.
 
-`pending_reset_revocations` and `revoke_reset_on_peer` retain separate public targets;
-local cleanup does not acknowledge remote erasure/revocation. Authorized IdP signer
-and Device revocation must both succeed before acknowledgement. Remote selection
-cannot invoke local destructive controls or retrieve bundled setup capabilities.
+A remote selection cannot invoke local destructive controls or retrieve bundled setup
+capabilities.
 
 ## Qualification
 

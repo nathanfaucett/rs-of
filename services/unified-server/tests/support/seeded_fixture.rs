@@ -95,14 +95,19 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
             }),
         )
         .await?;
-    let device = device_server::build_local_router(
-        &config.data_dir.join("device"),
-        port,
-        &idp_base,
-        Some(Arc::new(shared_db.database.clone())),
-        Some(http_client.clone()),
+    let node_root = config.data_dir.join("node");
+    let nodes = data_node::NodeGroup::create(
+        &node_root,
+        data_node::device_key(&node_root, true)?,
+        "My Node",
     )
     .await?;
+    let device = device_server::build_local_router(
+        shared_db.client(),
+        nodes,
+        &idp_base,
+        Some(http_client.clone()),
+    )?;
     let management = management_server::build_local_router(
         &config.data_dir.join("management"),
         port,

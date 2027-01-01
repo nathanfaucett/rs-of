@@ -412,19 +412,6 @@ pub(super) async fn normal_use(
         response.json().await.expect("Device audience token");
     let device_token = token.access_token.0.clone();
     let response = http
-        .get(format!("{}/devices/trusted", intent.device))
-        .bearer_auth(&token.access_token.0)
-        .send()
-        .await
-        .expect("normal Device use");
-    assert_eq!(response.status(), StatusCode::OK);
-    let devices: serde_json::Value = response.json().await.expect("trusted Devices");
-    assert_eq!(
-        devices.as_array().expect("Device list").len(),
-        1,
-        "topology creates one actual Management Device, not one per process"
-    );
-    let response = http
         .get(format!("{}/devices", intent.device))
         .bearer_auth(&device_token)
         .send()
@@ -432,13 +419,19 @@ pub(super) async fn normal_use(
         .expect("Management Device listing after Create");
     assert_eq!(response.status(), StatusCode::OK);
     let management_devices: serde_json::Value = response.json().await.expect("Device records");
-    let management_devices = management_devices.as_array().expect("Device list");
-    assert_eq!(management_devices.len(), 1);
+    let management_devices = management_devices["devices"]
+        .as_array()
+        .expect("Device list");
+    assert_eq!(
+        management_devices.len(),
+        1,
+        "setup creates one Node, not one per process"
+    );
     assert_eq!(
         management_devices[0]["publicKey"],
         public["facts"]["endpoint"]
     );
-    assert!(management_devices[0].get("ownerSubject").is_none());
+    assert_eq!(management_devices[0]["servicesNode"], true);
     let response = http
         .post(format!("{}/oauth2/token", intent.idp))
         .form(&[
@@ -686,7 +679,7 @@ async fn independent_create_child() {
     for owner in ["idp", "device", "storage"] {
         let base = intent.base(owner).expect("base");
         assert_eq!(
-            http.get(format!("{base}/devices/trusted"))
+            http.get(format!("{base}/devices"))
                 .send()
                 .await
                 .expect("protected request")
@@ -778,7 +771,7 @@ async fn independent_create_child() {
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        http.get(format!("{}/devices/trusted", intent.device))
+        http.get(format!("{}/devices", intent.device))
             .send()
             .await
             .expect("unauthenticated Management")

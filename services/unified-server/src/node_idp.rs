@@ -105,8 +105,7 @@ pub async fn build_node_idp(
     }
 
     let permissions = LocalPermissions::new(engine.clone());
-
-    let state = build_state_with_keys(config, engine, None, None, Some(permissions), keys).await?;
+    let state = build_state_with_keys(config, engine, Some(permissions), keys).await?;
     ensure_operator(&state, &spec).await?;
     let application = ensure_registration(&state, login, provision).await?;
     for registration in spec.clients {

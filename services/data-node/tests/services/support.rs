@@ -177,7 +177,7 @@ pub async fn provision_with_peer(
     };
     let bind = free();
     let peers = peer
-        .map(|peer| (peer, "127.0.0.1:1"))
+        .map(|peer| (peer, ["127.0.0.1:1"]))
         .into_iter()
         .collect::<BTreeMap<_, _>>();
     let network = serde_json::json!({"bind": bind, "peers": peers});

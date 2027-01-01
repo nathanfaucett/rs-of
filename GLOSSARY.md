@@ -48,7 +48,7 @@ The authenticated actor in a request: a User, OAuth Client, or service identity.
 A secret or public-key method for authenticating a User. Credentials are local to the IdP and are not Resource data.
 
 **Token**:
-A credential issued by the IdP for API identity and action constraints. A Token alone is not Device approval or Selection.
+A credential issued by the IdP for API identity and action constraints. A Token alone does not make a Device a member of the Installation's group.
 
 **Node Signer**:
 The current per-Node token-signing identity. The target replaces it with one issuer key for the Installation.
@@ -67,7 +67,7 @@ A grant of a Role to a Principal for a target.
 A member of a Device Group, identified by its public key. A Device in one group is not a member of another.
 
 **Endpoint**:
-A uniquely identified network participant. Endpoint identity alone does not establish Device approval or Resource access.
+A uniquely identified network participant. Endpoint identity alone does not establish membership or Resource access.
 
 **Resource**:
 A SQL database, KV store, or filesystem with a stable, kind-specific identity in one `(User subject, Application)` namespace.

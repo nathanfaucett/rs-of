@@ -18,6 +18,8 @@ use crate::{
     database_protocol::{DatabaseProtocolHandler, PeerSync},
     device_client::DeviceClient,
     local_replication_authorizer::{Access, LocalReplicationAuthorizer, ReplicaResource},
+    node::sync_group,
+    node_group::NodeGroup,
     replica_readiness::ExchangeTracker,
     storage_protocol::StorageProtocolHandler,
 };
@@ -30,7 +32,26 @@ pub struct StorageReplicationRuntime {
     policy_task: Option<JoinHandle<()>>,
     peer_refresh_task: Option<JoinHandle<()>>,
     sync_task: Option<JoinHandle<()>>,
+    group_task: Option<JoinHandle<()>>,
     lifetime: CancellationToken,
+}
+
+/// Starts group exchanges over the connections that Resources use.
+pub struct GroupExchange {
+    pub group: Arc<NodeGroup>,
+    server: Server,
+    connections: PeerConnections,
+}
+
+impl GroupExchange {
+    pub async fn exchange(&self, peer: EndpointId) -> io::Result<()> {
+        let connection = self
+            .connections
+            .connect(&self.server, peer, iroh_chain::DATA_ALPN)
+            .await?;
+        let (send, recv) = connection.open_bi().await.map_err(io::Error::other)?;
+        self.group.initiate(&connection, send, recv).await
+    }
 }
 
 #[derive(Clone)]
@@ -180,37 +201,53 @@ impl StorageReplicationRuntime {
             policy_task: None,
             peer_refresh_task: None,
             sync_task: None,
+            group_task: None,
             lifetime,
         }
+    }
+
+    #[must_use]
+    pub const fn follows_group(&self) -> bool {
+        self.host.authorizer.group().is_some()
     }
 
     pub fn data_handler(&self) -> DataProtocolHandler {
         self.data_handler.as_ref().clone()
     }
 
-    pub async fn exchange_group(&self, peer: EndpointId) -> io::Result<()> {
+    /// Exchanges the Node group and then the Resources of its members.
+    ///
+    /// # Errors
+    /// Returns an error if this runtime does not follow a Node group.
+    pub fn start_group_sync(
+        &mut self,
+        shutdown: CancellationToken,
+        hold_files: bool,
+    ) -> io::Result<()> {
+        if self.group_task.is_some() {
+            return Ok(());
+        }
         let group = self
             .host
             .authorizer
             .group()
-            .ok_or_else(|| io::Error::other("missing group"))?;
-        let connection = self
-            .host
-            .file_system
-            .peer_connections
-            .connect(&self.host.server, peer, iroh_chain::DATA_ALPN)
-            .await?;
-        let (send, recv) = connection.open_bi().await.map_err(io::Error::other)?;
-        group.initiate(&connection, send, recv).await
-    }
-
-    pub async fn connect_peer(&self, peer: EndpointId) -> io::Result<()> {
-        self.host
-            .file_system
-            .peer_connections
-            .connect(&self.host.server, peer, iroh_chain::DATA_ALPN)
-            .await
-            .map(|_| ())
+            .cloned()
+            .ok_or_else(|| io::Error::other("Node group is missing"))?;
+        self.set_remote_policy_changes(group.subscribe());
+        self.start_sync(shutdown)?;
+        let exchange = GroupExchange {
+            group,
+            server: self.host.server.clone(),
+            connections: self.host.file_system.peer_connections.clone(),
+        };
+        self.group_task = Some(tokio::spawn(sync_group(
+            exchange,
+            Arc::clone(&self.host.databases),
+            Arc::clone(&self.host.file_systems),
+            hold_files,
+            self.lifetime.clone(),
+        )));
+        Ok(())
     }
 
     /// Install the merged IdP/Management committed-change subscription before starting.
@@ -252,14 +289,10 @@ impl StorageReplicationRuntime {
         }));
     }
 
-    pub fn set_remote_policy_changes(
-        &mut self,
-        mut policy: watch::Receiver<()>,
-    ) -> crate::replication_admission::ReplicationAdmission {
+    fn set_remote_policy_changes(&mut self, mut policy: watch::Receiver<()>) {
         let changes = self.changes.clone();
         let admission = self.host.database.admission.clone();
         let lifetime = self.lifetime.clone();
-        let fence = admission.clone();
         self.policy_task = Some(tokio::spawn(async move {
             loop {
                 tokio::select! {
@@ -272,7 +305,6 @@ impl StorageReplicationRuntime {
             admission.fence();
             changes.send_replace(false);
         }));
-        fence
     }
 
     pub fn start_sync(&mut self, cancellation_token: CancellationToken) -> io::Result<()> {
@@ -434,6 +466,9 @@ impl StorageReplicationRuntime {
             task.abort();
             let _ = task.await;
         }
+        if let Some(task) = self.group_task.take() {
+            let _ = task.await;
+        }
         if let Some(task) = self.sync_task.take() {
             match task.await {
                 Ok(()) => {}
@@ -476,12 +511,12 @@ async fn refresh_device_peers(
     let local = server.endpoint().id();
     let mut retry = Duration::from_secs(30);
     loop {
-        match device_client.approved_device_endpoints().await {
-            Ok(endpoints) => {
+        match device_client.devices().await {
+            Ok(devices) => {
                 peers.replace(
-                    endpoints
+                    devices
                         .into_iter()
-                        .filter_map(|endpoint| endpoint.parse::<EndpointId>().ok())
+                        .filter_map(|device| device.public_key.parse::<EndpointId>().ok())
                         .filter(|endpoint| *endpoint != local),
                 );
                 retry = Duration::from_secs(30);
@@ -813,7 +848,7 @@ impl Drop for StorageReplicationRuntime {
         if let Some(task) = &self.peer_refresh_task {
             task.abort();
         }
-        if let Some(task) = &self.sync_task {
+        for task in [&self.sync_task, &self.group_task].into_iter().flatten() {
             task.abort();
         }
     }

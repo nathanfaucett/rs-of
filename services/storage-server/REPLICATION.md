@@ -1,6 +1,6 @@
 # Native Storage replication lifecycle
 
-Storage owns native replication for selected SQL, KV, and filesystem Resources. The runtime checks current policy before exchange and uses owner history to recover pending work after restart.
+Storage owns native replication of SQL, KV, and filesystem Resources. In Unified, the [Node group](../device-service/GLOSSARY.md) decides which peers exchange data: a full member gets every Resource, and a Node with a Sync Rule gets none until Sync Rules filter Resources. Selection does not control this exchange. The low-level runtime also accepts a Selection policy; the text below calls the admitted Resources selected in both cases. The runtime checks current policy before exchange and uses owner history to recover pending work after restart.
 
 ## Low-level runtime mechanisms
 
@@ -26,11 +26,11 @@ A persisted Resource Tombstone schedules a separate delivery to each authorized 
 
 A policy invalidation fences accepted streams and outbound work before a new admission plan is published. Stale plans cannot reopen admission. Removed-peer and canceled jobs are joined; feed closure stops the supervisor.
 
-The host tells which tables can change policy. In a Node, a commit to the Identity tables for authorization codes, consents, and refresh tokens does not fence replication. Every other commit to the control database does.
+In a Node, only a committed change of the Node group fences replication. Commits to the control database do not. A host without a Node group tells which tables of its control database can change policy; tables for authorization codes, consents, and refresh tokens do not.
 
 Handshake admission, endpoint allowlisting, and queued bytes do not authorize later mutation. Transport, frame, send, receive, and apply paths recheck current trusted policy at their execution boundaries. An admitted operation may finish; learned denial blocks later operations.
 
-The Device API does not expose Resource Selection. Storage owns SQL, KV, and filesystem Selection. Management shows readiness for the Node that serves the Selection request. A Joined Node checks the current Selection with the accepting Node before it reports local readiness. It checks its learned Selection before a local Residency change. A remote Device has unknown readiness. An unchanged local state through a successful exchange can report synchronized. A Full filesystem also requires locally readable current file revisions. Passthrough requires a reachable provider. Learned Device revocation stops later authorized work.
+The Device API does not expose Resource Selection. Storage owns SQL, KV, and filesystem Selection. Management shows readiness for the Node that serves the Selection request. A remote Node has unknown readiness. An unchanged local state through a successful exchange can report synchronized. A Full filesystem also requires locally readable current file revisions. Passthrough requires a reachable provider. A learned removal cancels exchanges with the removed Node, including one in progress.
 
 ## Host requirements and limits
 

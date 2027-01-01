@@ -411,7 +411,6 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
             applications(state.clone(), &user).await,
             StatusCode::SERVICE_UNAVAILABLE
         );
-        fixture.server.endpoint().close().await;
         let root = fixture.root.clone();
         drop(state);
         drop(fixture);
@@ -477,7 +476,6 @@ async fn local_permission_http_remains_offline_and_does_not_fallback() {
             StatusCode::SERVICE_UNAVAILABLE,
             "remote failure must not read the fixture's Management database"
         );
-        fixture.server.endpoint().close().await;
         let root = fixture.root.clone();
         drop(policy);
         drop(state);
@@ -502,9 +500,7 @@ async fn permission_runtime_rejects_remote_database_configuration_before_opening
     };
     let error = crate::runtime::build_runtime(
         &configuration,
-        fixture.state.engine.clone(), None,
-        fixture.state.transport_identity().expect("fixture transport").clone(),
-        fixture.server.clone(),
+        fixture.state.engine.clone(),
         None,
     )
     .await
@@ -519,9 +515,7 @@ async fn permission_runtime_rejects_remote_database_configuration_before_opening
     configuration.management_permissions = Some(config("http://management.test"));
     let error = crate::runtime::build_runtime(
         &configuration,
-        fixture.state.engine.clone(), None,
-        fixture.state.transport_identity().expect("fixture transport").clone(),
-        fixture.server.clone(),
+        fixture.state.engine.clone(),
         None,
     )
     .await
@@ -531,14 +525,13 @@ async fn permission_runtime_rejects_remote_database_configuration_before_opening
     configuration.management_data_dir = Some(directory.to_string_lossy().into_owned());
     configuration.management_permissions = None;
     crate::setup_signing_secret(&configuration).expect("deployment secret");
-    let error = crate::runtime::build_runtime(&configuration, fixture.state.engine.clone(), None, fixture.state.transport_identity().expect("fixture transport").clone(), fixture.server.clone(), Some(management_service::LocalPermissions::new(fixture.management.client())))
+    let error = crate::runtime::build_runtime(&configuration, fixture.state.engine.clone(), Some(management_service::LocalPermissions::new(fixture.management.client())))
         .await.err().expect("local runtime validates the actual signer without validating unused remote configuration");
     assert_eq!(
         error.to_string(),
         "invalid input: IdP not ready: issuer key is not active"
     );
     assert!(!directory.exists());
-    fixture.server.endpoint().close().await;
     let root = fixture.root.clone();
     drop(fixture);
     std::fs::remove_dir_all(root).expect("runtime fixture cleanup");

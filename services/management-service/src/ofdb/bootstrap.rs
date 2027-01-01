@@ -72,12 +72,9 @@ async fn provision_administrator(
         }
         names.push(name);
     }
-    if user_id.is_nil()
-        || !names.contains(&IdentityAction::DevicePairingRead.permission())
-        || !names.contains(&IdentityAction::DevicePairingUpdate.permission())
-    {
+    if user_id.is_nil() {
         return Err(ManagementError::InvalidInput(
-            "administrator requires a valid User and both device-pairing permissions".into(),
+            "administrator requires a valid User".into(),
         ));
     }
     names.sort_unstable();

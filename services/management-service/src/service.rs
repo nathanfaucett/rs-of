@@ -30,7 +30,7 @@ pub const APPLICATION_POLICY_ADMINISTRATION: [&str; 4] = [
 ];
 
 /// Every Installation-scoped action granted to the initial administrator.
-pub const INITIAL_ADMINISTRATOR_ACTIONS: [IdentityAction; 31] = [
+pub const INITIAL_ADMINISTRATOR_ACTIONS: [IdentityAction; 28] = [
     IdentityAction::InfrastructureClientsRead,
     IdentityAction::InfrastructureClientsCreate,
     IdentityAction::InfrastructureClientsUpdate,
@@ -55,10 +55,7 @@ pub const INITIAL_ADMINISTRATOR_ACTIONS: [IdentityAction; 31] = [
     IdentityAction::DevicesEnroll,
     IdentityAction::DevicesRename,
     IdentityAction::DevicesRevoke,
-    IdentityAction::DeviceRestrictionsRead,
-    IdentityAction::DeviceRestrictionsUpdate,
-    IdentityAction::DevicePairingRead,
-    IdentityAction::DevicePairingUpdate,
+    IdentityAction::DevicesSetRule,
     IdentityAction::IdpSecuritySync,
     IdentityAction::ManagementSecuritySync,
     IdentityAction::ClientsRegister,

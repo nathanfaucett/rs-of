@@ -6,14 +6,7 @@
 
 use std::{collections::HashMap, env, fs, sync::Arc};
 
-use axum::{
-    Json, Router,
-    body::Body,
-    extract::{Path, State},
-    http::Request,
-    routing::get,
-    routing::post,
-};
+use axum::{Json, Router, body::Body, extract::State, http::Request, routing::get, routing::post};
 use db::adapters::EmbeddedDatabase;
 use management_service::{
     ManagementService,
@@ -80,20 +73,21 @@ async fn issue_device_token() -> Json<Value> {
         "access_token": "device-token",
         "token_type": "Bearer",
         "expires_in": 300,
-        "scope": "management.device.list management.device.lookup",
+        "scope": "management.device.list",
         "iss": "https://idp.example"
     }))
 }
 
-async fn approved_device(
-    State((restricted_device, endpoint)): State<(Id, String)>,
-    Path(device_id): Path<String>,
-) -> Json<Value> {
+async fn list_devices(State((id, public_key)): State<(Id, String)>) -> Json<Value> {
     Json(json!({
-        "deviceId": device_id,
-        // A Device keeps its endpoint key between lookups.
-        "endpointId": endpoint,
-        "adminAllowed": device_id != restricted_device.to_string()
+        "devices": [{
+            "id": id,
+            "publicKey": public_key,
+            "name": "Node",
+            "rule": { "applications": [], "users": [] },
+            "servicesNode": false,
+        }],
+        "invitations": [],
     }))
 }
 
@@ -207,7 +201,7 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     let application = Id::now_v7();
     let other_application = Id::now_v7();
     let device_id = Id::now_v7();
-    let restricted_device_id = Id::now_v7();
+    let unknown_device_id = Id::now_v7();
     let other_user = Id::now_v7();
     let denied_user = Id::now_v7();
     provision_initial_operator(&client, owner, management_application)
@@ -225,14 +219,8 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
     let mock_base = format!("http://{mock_address}");
     let mock_router = Router::new()
         .route("/idp/oauth2/token", post(issue_device_token))
-        .route(
-            "/device/devices/identities/{device_id}",
-            get(approved_device),
-        )
-        .with_state((
-            restricted_device_id,
-            iroh::SecretKey::generate().public().to_string(),
-        ));
+        .route("/device/devices", get(list_devices))
+        .with_state((device_id, iroh::SecretKey::generate().public().to_string()));
     let mock_server = tokio::spawn(async move {
         axum::serve(mock_listener, mock_router)
             .await
@@ -376,17 +364,17 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
         axum::http::StatusCode::FORBIDDEN,
         "Management permission is checked independently"
     );
-    let restricted_selection = json!({
-        "deviceId": restricted_device_id,
+    let unknown_device_selection = json!({
+        "deviceId": unknown_device_id,
         "userId": owner,
         "applicationId": application,
         "resourceKind": "sql",
         "resourceId": resource.id,
     });
     assert_eq!(
-        put_selection(&app, "management", &restricted_selection).await,
-        axum::http::StatusCode::FORBIDDEN,
-        "Device restriction is checked independently"
+        put_selection(&app, "management", &unknown_device_selection).await,
+        axum::http::StatusCode::NOT_FOUND,
+        "A Selection needs a Node of the group"
     );
     let wrong_namespace = json!({
         "deviceId": device_id,
@@ -462,9 +450,9 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
         "Management permission is checked for Selection reads"
     );
     assert_eq!(
-        list_selection_status(&app, "management", restricted_device_id, owner, application).await,
-        axum::http::StatusCode::FORBIDDEN,
-        "Device configuration is checked for Selection reads"
+        list_selection_status(&app, "management", unknown_device_id, owner, application).await,
+        axum::http::StatusCode::NOT_FOUND,
+        "Selection reads need a Node of the group"
     );
     assert_eq!(
         delete_selection(
@@ -484,15 +472,15 @@ async fn storage_selection_crud_is_exact_and_does_not_delete_the_resource() {
         delete_selection(
             &app,
             "management",
-            restricted_device_id,
+            unknown_device_id,
             owner,
             application,
             "sql",
             resource.id,
         )
         .await,
-        axum::http::StatusCode::FORBIDDEN,
-        "Device configuration is checked for Selection deletion"
+        axum::http::StatusCode::NOT_FOUND,
+        "Selection deletion needs a Node of the group"
     );
     assert_eq!(
         delete_selection(

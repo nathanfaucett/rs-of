@@ -88,3 +88,8 @@ Open, all blocked by 04:
 - `RemoteDatabaseConfig` with its plaintext loopback, the `identity-database` and `device-database` binaries and images, `config/separate`, and `docker-compose.separate.yml`. Device still needs them. Until they are replaced, **the separate composition does not work** on this branch: its IdP and Management samples still set the removed `identity_database`.
 
 Not measured: browser sync before and after. Run [measure-browser-sync.sh](../measure-browser-sync.sh) on an idle host, once in a checkout of `cb12a103` and once in the change.
+### From 04
+
+- The Device service drives `data_node::NodeGroup` in its own process. It is the interface that needs a remote form: list, invite, confirm, rename, set rule, remove and the services' own Node.
+- 04 deleted the Password Manager `native-vault` browser tests and `tests/system/unified-join.mjs`, because they set up a second server with Join. Browser qualification through a second Node is open and belongs here.
+- Only `unified-server` and `device-server` create a Node for the services. They keep it in the Node data directory and in `<data_dir>/node`.

@@ -23,13 +23,15 @@
     reason = "match for destructuring with error handling"
 )]
 #![allow(clippy::if_not_else, reason = "explicit if-else for clarity")]
-use std::{io, path::Path, sync::Arc, time::Instant};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    sync::Arc,
+    time::Instant,
+};
 
-use device_service::DeviceIdentity;
-use device_service::DeviceRepo;
+use data_node::NodeGroup;
 use device_service::HostedControlPlane;
-use device_service::ofdb::DbDeviceRepo;
-
 use idp_service::setup_credentials::{SetupRelationship, create_setup_secret, load_setup_secret};
 use of_model::id::Id;
 use serde::{Deserialize, Serialize};
@@ -40,7 +42,7 @@ use setup::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{AppConfig, database_client::DeviceStore};
+use crate::{AppConfig, services_node::ServicesNode};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -148,8 +150,7 @@ pub async fn run_owner_setup(
         tokio::sync::watch::Sender<Option<(ofdb_sql::Client, Arc<HostedControlPlane>)>>,
     >,
 ) -> io::Result<()> {
-    let mut engine = None;
-    let mut identity = None;
+    let mut node = None;
     let mut router = None;
     if let Some(record) = control.read_record::<Record>()? {
         record.validate()?;
@@ -158,22 +159,16 @@ pub async fn run_owner_setup(
                 .intent()
                 .await
                 .ok_or_else(|| io::Error::other("completed Management has no exact operation"))?;
-            identity = Some(open_identity(&control, &record).await?);
-            engine = Some(open_existing(&config).await?);
-            verify_identity(engine.as_ref().expect("owner"), &record).await?;
+            if !group_file(&config).is_file() {
+                return Err(io::Error::other("attempted Node group missing"));
+            }
+            let opened = open_node(&config, &control, &intent, &record).await?;
+            let group = Arc::clone(&opened.group);
+            node = Some(opened);
+            verify(&group, &record).await?;
             public(&control, &intent, &record).await?;
-            router = Some(
-                build(
-                    &config,
-                    &control,
-                    &intent,
-                    &record,
-                    engine.as_ref().expect("owner").clone(),
-                    identity.as_ref().expect("identity").clone(),
-                )
-                .await?,
-            );
-            observe(&control, engine.as_ref().expect("owner").clone(), &record)?;
+            router = Some(build(&config, &control, &intent, &record, Arc::clone(&group)).await?);
+            observe(&control, group, &record)?;
             control
                 .restore(router.as_ref().expect("router").router())
                 .await?;
@@ -184,16 +179,7 @@ pub async fn run_owner_setup(
     }
     loop {
         let command = tokio::select! { biased; () = shutdown.cancelled() => break, command = commands.recv() => match command { Some(command) => command, None => break } };
-        if let Err(error) = provision(
-            &config,
-            &control,
-            &command,
-            &mut engine,
-            &mut identity,
-            &mut router,
-        )
-        .await
-        {
+        if let Err(error) = provision(&config, &control, &command, &mut node, &mut router).await {
             log::warn!(
                 "Independent Create owner=device state=unfinished error_kind={:?}",
                 error.kind()
@@ -205,15 +191,20 @@ pub async fn run_owner_setup(
         }
     }
     drop(router);
-    if let Some(identity) = identity {
-        identity.endpoint().close().await;
+    if let Some(node) = node {
+        node.shutdown().await?;
     }
     Ok(())
 }
-async fn open_identity(
+fn group_file(config: &AppConfig) -> PathBuf {
+    Path::new(&config.data_dir).join("node").join("group.redb")
+}
+async fn open_node(
+    config: &AppConfig,
     control: &IndependentCreateControl,
+    intent: &IndependentCreateIntent,
     record: &Record,
-) -> io::Result<Arc<DeviceIdentity>> {
+) -> io::Result<ServicesNode> {
     let secret: iroh::SecretKey = load_setup_secret(&service(control), "endpoint")?
         .parse()
         .map_err(io::Error::other)?;
@@ -222,55 +213,33 @@ async fn open_identity(
             "Management endpoint private material changed",
         ));
     }
-    let endpoint = iroh::Endpoint::builder(iroh::endpoint::presets::Minimal)
-        .secret_key(secret.clone())
-        .bind()
-        .await
-        .map_err(io::Error::other)?;
-    Ok(Arc::new(DeviceIdentity::new(endpoint, secret)?))
+    ServicesNode::open(Path::new(&config.data_dir), secret, &intent.node).await
 }
-async fn open_existing(config: &AppConfig) -> io::Result<DeviceStore> {
-    if config.device_database.is_none()
-        && !Path::new(&config.data_dir).join("devices.redb").is_file()
+async fn verify(group: &NodeGroup, record: &Record) -> io::Result<()> {
+    let device = record.device.to_string();
+    if record.endpoint.as_deref() == Some(group.endpoint_id().to_string().as_str())
+        && group
+            .members()
+            .await
+            .iter()
+            .any(|member| member.local && member.id == device)
     {
-        return Err(io::Error::other("attempted Management store missing"));
+        Ok(())
+    } else {
+        Err(io::Error::other("Installation endpoint binding changed"))
     }
-    DeviceStore::open(config).await
-}
-async fn verify_identity(engine: &DeviceStore, record: &Record) -> io::Result<bool> {
-    let endpoint = record
-        .endpoint
-        .as_deref()
-        .ok_or_else(|| io::Error::other("endpoint missing"))?;
-    let device = DbDeviceRepo::new(engine.client.clone())
-        .find_approved_by_public_key(endpoint)
-        .await
-        .map_err(io::Error::other)?
-        .ok_or_else(|| io::Error::other("current approved Installation Device missing"))?;
-    if device.id != record.device {
-        return Err(io::Error::other("Installation endpoint binding changed"));
-    }
-    Ok(device.admin_allowed)
-}
-async fn verify(engine: &DeviceStore, record: &Record) -> io::Result<()> {
-    if !verify_identity(engine, record).await? {
-        return Err(io::Error::other(
-            "current Device restriction denies administration",
-        ));
-    }
-    Ok(())
 }
 fn observe(
     control: &IndependentCreateControl,
-    engine: DeviceStore,
+    group: Arc<NodeGroup>,
     record: &Record,
 ) -> io::Result<()> {
     let record = record.clone();
     let expected = serde_json::to_value(&record)?;
     let secret = load_setup_secret(&service(control), &record.client.to_string())?;
     control.set_readiness(move |control| {
-        let (engine, record, expected, secret) = (
-            engine.clone(),
+        let (group, record, expected, secret) = (
+            Arc::clone(&group),
             record.clone(),
             expected.clone(),
             secret.clone(),
@@ -291,7 +260,7 @@ fn observe(
                     "retained Management setup evidence changed",
                 ));
             }
-            verify(&engine, &record).await
+            verify(&group, &record).await
         }
     })
 }
@@ -332,8 +301,7 @@ async fn build(
     control: &IndependentCreateControl,
     intent: &IndependentCreateIntent,
     record: &Record,
-    engine: DeviceStore,
-    identity: Arc<DeviceIdentity>,
+    group: Arc<NodeGroup>,
 ) -> io::Result<IndependentDeviceRuntime> {
     let plane = HostedControlPlane::new_with_issuer(&intent.idp, &intent.issuer)
         .and_then(|p| {
@@ -353,21 +321,17 @@ async fn build(
             )
         })
         .map_err(io::Error::other)?
-        .with_device_identity(identity.clone())
         .with_http_client(control.http_client());
     let identity = identity_client(config, control, intent).await?;
-    let plane =
-        Arc::new(plane.with_local_devices(Arc::new(DbDeviceRepo::new(engine.client.clone()))));
+    let plane = Arc::new(plane);
     let router = crate::runtime::build_router(
         identity.clone(),
-        engine.client,
+        group,
         &intent.device,
         config.server.prefix(),
         &intent.storage,
         plane.clone(),
-    )
-    .await
-    .map_err(io::Error::other)?;
+    );
     Ok(IndependentDeviceRuntime {
         router,
         identity,
@@ -378,8 +342,7 @@ async fn provision(
     config: &AppConfig,
     control: &IndependentCreateControl,
     command: &IndependentCreateCommand,
-    engine: &mut Option<DeviceStore>,
-    identity: &mut Option<Arc<DeviceIdentity>>,
+    node: &mut Option<ServicesNode>,
     router: &mut Option<IndependentDeviceRuntime>,
 ) -> io::Result<()> {
     let mut record = match control.read_record::<Record>()? {
@@ -428,9 +391,6 @@ async fn provision(
     }
     record.endpoint = Some(endpoint);
     control.write_record(&record)?;
-    if identity.is_none() {
-        *identity = Some(open_identity(control, &record).await?);
-    }
     log::debug!(
         "Independent setup owner=device purpose={} phase=consumer-endpoint-keys elapsed_ms={}",
         command.intent.purpose,
@@ -466,17 +426,17 @@ async fn provision(
     record.evaluator = Some(evaluator);
     control.write_record(&record)?;
     let opened_at = Instant::now();
-    if engine.is_none() {
+    if node.is_none() {
         if !record.domain_attempted {
             if Path::new(&config.data_dir).exists() {
                 return Err(io::Error::other("unattempted Management store exists"));
             }
             record.domain_attempted = true;
             control.write_record(&record)?;
-            *engine = Some(DeviceStore::open(config).await?);
-        } else {
-            *engine = Some(open_existing(config).await?);
+        } else if !record.device.is_nil() && !group_file(config).is_file() {
+            return Err(io::Error::other("attempted Node group missing"));
         }
+        *node = Some(open_node(config, control, &command.intent, &record).await?);
     }
     log::debug!(
         "Independent setup owner=device purpose=create phase=schema-open elapsed_ms={}",
@@ -488,7 +448,7 @@ async fn provision(
             "Create cancelled",
         ));
     }
-    let opened = engine.as_ref().expect("opened Management");
+    let node = node.as_ref().expect("opened Node");
     let seeded_at = Instant::now();
     let identity_client = identity_client(config, control, &command.intent).await?;
     management_service::ofdb::up(&identity_client)
@@ -501,15 +461,13 @@ async fn provision(
     )
     .await
     .map_err(io::Error::other)?;
-    record.device = crate::provisioning::provision_initial_device(
-        opened.client.clone(),
-        (!record.device.is_nil()).then_some(record.device),
-        record.endpoint.as_deref().expect("endpoint"),
-        &command.intent.node,
-    )
-    .await?;
+    let device = node.member().await?.id.parse().map_err(io::Error::other)?;
+    if !record.device.is_nil() && record.device != device {
+        return Err(io::Error::other("Installation endpoint binding changed"));
+    }
+    record.device = device;
     control.write_record(&record)?;
-    verify(opened, &record).await?;
+    verify(&node.group, &record).await?;
     log::debug!(
         "Independent setup owner=device purpose=create phase=semantic-seed elapsed_ms={}",
         seeded_at.elapsed().as_millis()
@@ -522,8 +480,7 @@ async fn provision(
                 control,
                 &command.intent,
                 &record,
-                opened.clone(),
-                identity.as_ref().expect("identity").clone(),
+                Arc::clone(&node.group),
             )
             .await?,
         );
@@ -533,7 +490,7 @@ async fn provision(
         serving_at.elapsed().as_millis()
     );
     record.complete = true;
-    observe(control, opened.clone(), &record)?;
+    observe(control, Arc::clone(&node.group), &record)?;
     control
         .finish(
             command,

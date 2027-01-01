@@ -77,9 +77,8 @@ test-rust:
     cargo run -p ofdb-kv --features in-memory --example in_memory
     cargo run -p file-system --example local
     cargo test --workspace --all-targets
-    # Database facade backends, Device/IdP persistence, local keyring, and WebSocket sync.
+    # Database facade backends, IdP persistence, and WebSocket sync.
     cargo test -p of-db --features native,remote,server
-    cargo test -p device-service --features ofdb
     cargo test -p idp-service --features ofdb
     cargo test -p storage-server --features sync
     cargo test -p ofdb-kv-client-cli --features remote,redb
@@ -147,12 +146,10 @@ test-extension:
     pnpm --filter @ofsdk/password-manager run test:extension
     pnpm --filter @ofsdk/password-manager run test:extension-sync
 
-# Run native transfer, vault sync, native vault, and Logger device and sync acceptance tests
+# Run vault sync, and Logger device and sync acceptance tests
 [group('acceptance')]
 test-sync:
-    pnpm test:native-transfer
     pnpm --filter @ofsdk/password-manager run test:sync
-    pnpm --filter @ofsdk/password-manager run test:native-vault
     cargo build --locked -p signaling-server
     pnpm --filter @ofsdk/logger run test:devices
     pnpm exec portless proxy start --port 1355

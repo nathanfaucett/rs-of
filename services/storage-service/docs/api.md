@@ -48,6 +48,6 @@ Authorization and namespace are rechecked around transaction admission and respo
 
 Catalog listings include live Resources shared with the selected subject in the Application. Shared entries identify the owner and member role. Grant revocation removes the entry from later listings.
 
-To place a shared Resource, select it under its owner subject. Storage checks Management permission, approved Device configuration, and the exact Resource tuple. Use the kind-tagged Selection in the [generated Storage contract](../../../openapi/storage.json).
+To place a shared Resource, select it under its owner subject. Storage checks Management permission, membership of the Node, and the exact Resource tuple. Use the kind-tagged Selection in the [generated Storage contract](../../../openapi/storage.json).
 
 The Management app shows desired Selection, local Replica readiness, and filesystem Residency separately. Readiness for a remote Device is unknown. See the [native replication lifecycle](../../storage-server/REPLICATION.md) for runtime behavior.

@@ -11,7 +11,7 @@ use std::{
 
 use iroh::{
     Endpoint, EndpointAddr, EndpointId, SecretKey,
-    endpoint::{BindError, Connection, presets::Preset},
+    endpoint::{BindError, Builder, Connection, presets::Preset},
     protocol::{AcceptError, ProtocolHandler, Router},
 };
 use noq::{RecvStream, SendStream};
@@ -101,10 +101,21 @@ impl Server {
     where
         P: Preset,
     {
+        Self::bind_endpoint(Endpoint::builder(preset).secret_key(secret_key), allowed).await
+    }
+
+    /// Binds a configured endpoint and installs the allowlist.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the endpoint cannot bind.
+    pub async fn bind_endpoint(
+        builder: Builder,
+        allowed: EndpointIdStore,
+    ) -> Result<Self, BindError> {
         let pairing_enabled = Arc::new(AtomicBool::new(false));
         let alpn_allowlist = AlpnAllowlist::default();
-        let endpoint = Endpoint::builder(preset)
-            .secret_key(secret_key)
+        let endpoint = builder
             .hooks(AllowlistHook::new(
                 allowed.clone(),
                 Arc::clone(&pairing_enabled),

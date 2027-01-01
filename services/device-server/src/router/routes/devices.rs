@@ -1,409 +1,240 @@
-#![allow(
-    clippy::map_err_ignore,
-    reason = "error conversion without original error preservation"
-)]
-#![allow(
-    clippy::absolute_paths,
-    reason = "fully qualified paths in device routes"
-)]
-#![allow(clippy::map_unwrap_or, reason = "map_or_default for Result")]
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, header::AUTHORIZATION},
+    http::{HeaderMap, StatusCode},
 };
-use device_service::DeviceEnrollmentService;
-use device_service::DeviceRepo;
-use iroh::EndpointId;
-use of_model::contract::principal_type::PrincipalType;
-use of_model::device::contract::approved_device_endpoints::ApprovedDeviceEndpoints;
-use of_model::device::contract::device_endpoint_identity::DeviceEndpointIdentity;
-use of_model::device::contract::device_enrollment::DeviceEnrollment;
-use of_model::device::contract::device_enrollment_request::DeviceEnrollmentRequest;
-use of_model::device::contract::device_info::DeviceInfo;
-use of_model::device::contract::device_pairing::{
-    DevicePairingApprovalPayload, DevicePairingApprovalRequest, DevicePairingRequest,
+use data_node::{Member, PendingInvite};
+use of_model::{
+    contract::principal_type::PrincipalType,
+    device::contract::{
+        ConfirmDeviceRequest, Device, DeviceInvitation, DeviceList, DeviceRequest,
+        InviteDeviceResponse, RenameDeviceRequest, SyncRule,
+    },
+    id::Id,
+    idp::contract::{
+        error_code::ErrorCode,
+        error_response::ErrorResponse,
+        permission_evaluation::{IdentityAction, IdentityResource, PermissionTarget},
+        service_scopes::MANAGEMENT_DEVICE_LIST_SCOPE,
+    },
 };
-use of_model::device::contract::trusted_device::TrustedDevice;
-use of_model::device::contract::update_device_request::UpdateDeviceRequest;
-use of_model::id::Id;
-use of_model::idp::contract::error_code::ErrorCode;
-use of_model::idp::contract::error_response::ErrorResponse;
-use of_model::idp::contract::permission_evaluation::IdentityAction;
-use of_model::idp::contract::permission_evaluation::IdentityResource;
-use of_model::idp::contract::permission_evaluation::PermissionTarget;
-use of_model::idp::contract::service_scopes::MANAGEMENT_DEVICE_LIST_SCOPE;
-use of_model::idp::contract::service_scopes::MANAGEMENT_DEVICE_LOOKUP_SCOPE;
 
 use crate::router::{
+    api_error::ApiError,
     middleware::{
-        device_authorization::DeviceAuthorization, device_permission::require_identity_permission,
+        device_authorization::{DeviceAuthorization, validate_token},
+        device_permission::require_identity_permission,
     },
     state::RouterState,
 };
 
-const DEVICE_LOOKUP_SCOPE: &str = MANAGEMENT_DEVICE_LOOKUP_SCOPE;
-const DEVICE_LIST_SCOPE: &str = MANAGEMENT_DEVICE_LIST_SCOPE;
+const MAX_NAME_BYTES: usize = 512;
+const MAX_RULE_IDS: usize = 256;
 
 #[utoipa::path(
     get,
-    path = "/devices/endpoints/{endpoint_id}",
-    params(("endpoint_id" = String, Path, description = "Iroh endpoint public key")),
+    path = "/devices",
+    description = "Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.",
     responses(
-        (status = 200, description = "Approved Installation Device endpoint binding", body = DeviceEndpointIdentity),
-        (status = 401, description = "Invalid client access token"),
-        (status = 403, description = "Client lacks device lookup permission"),
-        (status = 404, description = "Endpoint is not an approved device")
+        (status = 200, description = "Trusted Nodes and open invitations", body = DeviceList),
+        (status = 401, description = "Invalid access token"),
+        (status = 403, description = "Permission denied")
     ),
     security(("authorization" = []))
 )]
-pub(crate) async fn lookup_device_endpoint(
+pub async fn list_devices(
     State(state): State<RouterState>,
-    Path(endpoint_id): Path<String>,
     headers: HeaderMap,
-) -> Result<Json<DeviceEndpointIdentity>, ErrorResponse> {
-    let token = headers
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| ErrorResponse::new(ErrorCode::NotAuthorized))?;
-    let (claims, _) = state
-        .control_plane
-        .validate_actor_token(token)
-        .await
-        .map_err(service_auth_error)?;
-    if !can_lookup_device_endpoint(
-        claims.principal_type,
-        &claims.aud,
-        &claims.scope,
-        &state.storage_audience,
-    ) {
-        return Err(ErrorResponse::new(ErrorCode::AccessDenied));
+) -> Result<Json<DeviceList>, ErrorResponse> {
+    let claims = validate_token(&state, &headers).await?;
+    let service = claims.principal_type == PrincipalType::Client
+        && claims.aud == state.storage_audience
+        && claims
+            .scope
+            .iter()
+            .any(|scope| scope == MANAGEMENT_DEVICE_LIST_SCOPE);
+    if !service {
+        let actor = DeviceAuthorization::from_claims(&claims, &state.api_base_uri)?;
+        authorize(&state, &actor, IdentityAction::DevicesRead, None).await?;
     }
-    let parsed_endpoint = endpoint_id
-        .parse::<EndpointId>()
-        .map_err(|_| ErrorResponse::new(ErrorCode::InvalidRequest))?;
-    if parsed_endpoint.to_string() != endpoint_id {
-        return Err(ErrorResponse::new(ErrorCode::InvalidRequest));
-    }
-    let device = state
-        .control_plane
-        .device_repo()
-        .map_err(unavailable)?
-        .find_approved_by_public_key(&endpoint_id)
+    let devices = state
+        .nodes
+        .members()
         .await
-        .map_err(|_| ErrorResponse::new(ErrorCode::ServerError))?
-        .ok_or_else(|| ErrorResponse::new(ErrorCode::NotFound))?;
-    trusted_device_identity(&state, device.id).await.map(Json)
-}
-
-#[utoipa::path(
-    get,
-    path = "/devices/identities/{device_id}",
-    params(("device_id" = String, Path, description = "Device record ID")),
-    responses((status = 200, description = "Approved Installation Device endpoint binding", body = DeviceEndpointIdentity)),
-    security(("authorization" = []))
-)]
-pub(crate) async fn lookup_device_identity(
-    State(state): State<RouterState>,
-    Path(device_id): Path<Id>,
-    headers: HeaderMap,
-) -> Result<Json<DeviceEndpointIdentity>, ErrorResponse> {
-    let token = headers
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| ErrorResponse::new(ErrorCode::NotAuthorized))?;
-    let (claims, _) = state
-        .control_plane
-        .validate_actor_token(token)
-        .await
-        .map_err(service_auth_error)?;
-    if !can_lookup_device_endpoint(
-        claims.principal_type,
-        &claims.aud,
-        &claims.scope,
-        &state.storage_audience,
-    ) || device_id.is_nil()
-    {
-        return Err(ErrorResponse::new(ErrorCode::AccessDenied));
-    }
-    trusted_device_identity(&state, device_id).await.map(Json)
-}
-
-async fn trusted_device_identity(
-    state: &RouterState,
-    device_id: Id,
-) -> Result<DeviceEndpointIdentity, ErrorResponse> {
-    state
-        .control_plane
-        .get_storage_device_identity(device_id)
-        .await
-        .map_err(|_| ErrorResponse::new(ErrorCode::AccessDenied))
-}
-
-fn devices(
-    state: &RouterState,
-) -> Result<std::sync::Arc<device_service::ofdb::DbDeviceRepo>, ErrorResponse> {
-    state
-        .control_plane
-        .device_repo()
-        .cloned()
-        .map_err(unavailable)
-}
-
-fn service_auth_error(error: String) -> ErrorResponse {
-    if error == "actor token was rejected by IdP" {
-        ErrorResponse::new(ErrorCode::NotAuthorized)
+        .into_iter()
+        .map(device)
+        .collect::<Result<_, _>>()?;
+    let invitations = if service {
+        Vec::new()
     } else {
-        unavailable(error)
-    }
-}
-
-fn unavailable(_: String) -> ErrorResponse {
-    ErrorResponse::new(ErrorCode::TemporarilyUnavailable)
-}
-
-#[utoipa::path(
-    get,
-    path = "/devices/endpoints",
-    responses(
-        (status = 200, description = "Iroh endpoint public keys of approved Devices", body = ApprovedDeviceEndpoints),
-        (status = 401, description = "Invalid client access token"),
-        (status = 403, description = "Client lacks device-list permission")
-    ),
-    security(("authorization" = []))
-)]
-pub(crate) async fn list_approved_device_endpoints(
-    State(state): State<RouterState>,
-    headers: HeaderMap,
-) -> Result<Json<ApprovedDeviceEndpoints>, ErrorResponse> {
-    let token = headers
-        .get(AUTHORIZATION)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|value| value.strip_prefix("Bearer "))
-        .filter(|value| !value.is_empty())
-        .ok_or_else(|| ErrorResponse::new(ErrorCode::NotAuthorized))?;
-    let (claims, _) = state
-        .control_plane
-        .validate_actor_token(token)
-        .await
-        .map_err(service_auth_error)?;
-    if !can_list_device_endpoints(
-        claims.principal_type,
-        &claims.aud,
-        &claims.scope,
-        &state.storage_audience,
-    ) {
-        return Err(ErrorResponse::new(ErrorCode::AccessDenied));
-    }
-    let endpoint_ids = state
-        .control_plane
-        .approved_device_endpoints()
-        .await
-        .map_err(unavailable)?;
-    Ok(Json(ApprovedDeviceEndpoints { endpoint_ids }))
-}
-
-fn can_list_device_endpoints(
-    principal_type: PrincipalType,
-    audience: &str,
-    scopes: &[String],
-    service_audience: &str,
-) -> bool {
-    principal_type == PrincipalType::Client
-        && audience == service_audience
-        && scopes.iter().any(|scope| scope == DEVICE_LIST_SCOPE)
-}
-
-fn can_lookup_device_endpoint(
-    principal_type: PrincipalType,
-    audience: &str,
-    scopes: &[String],
-    service_audience: &str,
-) -> bool {
-    principal_type == PrincipalType::Client
-        && audience == service_audience
-        && scopes.iter().any(|scope| scope == DEVICE_LOOKUP_SCOPE)
-}
-
-#[utoipa::path(
-    get,
-    path = "/devices/trusted",
-    responses((status = 200, description = "Approved Device endpoints in this Installation", body = [TrustedDevice])),
-    security(("authorization" = []))
-)]
-pub(crate) async fn trusted_devices(
-    State(state): State<RouterState>,
-    actor: DeviceAuthorization,
-) -> Result<Json<Vec<TrustedDevice>>, ErrorResponse> {
-    require_identity_permission(
-        &state,
-        &actor,
-        IdentityAction::DevicesRead,
-        PermissionTarget::Installation {
-            resource: IdentityResource::Device { id: None },
-        },
-    )
-    .await?;
-    let mut devices = Vec::new();
-    for device in state
-        .control_plane
-        .device_repo()
-        .map_err(unavailable)?
-        .list()
-        .await
-        .map_err(ErrorResponse::from)?
-    {
-        if device.state == of_model::device::contract::device_state::DeviceState::Approved
-            && device.revoked_at.is_none()
-        {
-            trusted_device_identity(&state, device.id).await?;
-            devices.push(TrustedDevice {
-                public_key: device.public_key,
-                address: device.address,
-            });
-        }
-    }
-    Ok(Json(devices))
-}
-
-#[utoipa::path(
-    get,
-    path = "/devices/enrollments",
-    responses((status = 200, description = "Pending device enrollments", body = [DeviceEnrollment])),
-    security(("authorization" = []))
-)]
-pub(crate) async fn list_pending_enrollments(
-    State(state): State<RouterState>,
-    actor: DeviceAuthorization,
-) -> Result<Json<Vec<DeviceEnrollment>>, ErrorResponse> {
-    require_identity_permission(
-        &state,
-        &actor,
-        IdentityAction::DevicesRead,
-        PermissionTarget::Installation {
-            resource: IdentityResource::Device { id: None },
-        },
-    )
-    .await?;
-    DeviceEnrollmentService::new(devices(&state)?)
-        .list_pending()
-        .await
-        .map(Json)
+        state
+            .nodes
+            .invitations()
+            .into_iter()
+            .map(invitation)
+            .collect::<Result<_, _>>()?
+    };
+    Ok(Json(DeviceList {
+        devices,
+        invitations,
+    }))
 }
 
 #[utoipa::path(
     post,
-    path = "/devices/enrollments",
-    request_body = DeviceEnrollmentRequest,
-    responses((status = 200, description = "Device enrollment", body = DeviceEnrollment)),
+    path = "/devices",
+    description = "Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.",
+    responses(
+        (status = 200, description = "Invitation to give to the new Node", body = InviteDeviceResponse),
+        (status = 401, description = "Invalid access token"),
+        (status = 403, description = "Permission denied"),
+        (status = 409, description = "Too many open invitations")
+    ),
     security(("authorization" = []))
 )]
-pub(crate) async fn enroll_device(
+pub async fn invite_device(
     State(state): State<RouterState>,
     actor: DeviceAuthorization,
-    Json(request): Json<DeviceEnrollmentRequest>,
-) -> Result<Json<DeviceEnrollment>, ErrorResponse> {
-    require_identity_permission(
-        &state,
-        &actor,
-        IdentityAction::DevicesEnroll,
-        PermissionTarget::Installation {
-            resource: IdentityResource::Device { id: None },
-        },
-    )
-    .await?;
-    DeviceEnrollmentService::new(devices(&state)?)
-        .enroll(request)
-        .await
-        .map(Json)
+) -> Result<Json<InviteDeviceResponse>, ApiError> {
+    authorize(&state, &actor, IdentityAction::DevicesEnroll, None).await?;
+    let invite = state.nodes.invite()?;
+    Ok(Json(InviteDeviceResponse {
+        id: parse_id(&invite.id)?,
+        invitation: invite.code,
+        expires_at: seconds(invite.expires_at),
+    }))
 }
 
-#[utoipa::path(post, path = "/devices/pairings",
-    description = "An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.", request_body = DevicePairingRequest,
-    responses((status = 200, description = "Pending Device pairing", body = DeviceEnrollment),
-        (status = 401, description = "User authentication required"), (status = 403, description = "Enrollment not authorized")),
-    security(("authorization" = [])))]
-pub(crate) async fn request_pairing(
+#[utoipa::path(
+    post,
+    path = "/devices/{id}/confirm",
+    description = "Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.",
+    params(("id" = String, Path, description = "Invitation ID")),
+    request_body = ConfirmDeviceRequest,
+    responses(
+        (status = 204, description = "The Node is trusted and has the group"),
+        (status = 400, description = "Invalid Sync Rule"),
+        (status = 401, description = "Invalid access token"),
+        (status = 403, description = "Permission denied"),
+        (status = 404, description = "No Node with this key waits on this invitation"),
+        (status = 409, description = "The Node is already a member, or did not complete pairing")
+    ),
+    security(("authorization" = []))
+)]
+pub async fn confirm_device(
     State(state): State<RouterState>,
+    Path(id): Path<Id>,
     actor: DeviceAuthorization,
-    Json(request): Json<DevicePairingRequest>,
-) -> Result<Json<DeviceEnrollment>, ErrorResponse> {
-    require_pairing_permission(&state, &actor, None).await?;
-    DeviceEnrollmentService::new(devices(&state)?)
-        .request_pairing(request)
-        .await
-        .map(Json)
+    Json(request): Json<ConfirmDeviceRequest>,
+) -> Result<StatusCode, ApiError> {
+    authorize(&state, &actor, IdentityAction::DevicesEnroll, Some(id)).await?;
+    let (applications, users) = rule_ids(&request.rule)?;
+    state
+        .nodes
+        .confirm(&id.to_string(), &request.public_key, applications, users)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(put, path = "/devices/pairings",
-    description = "Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.", request_body = DevicePairingRequest,
-    responses((status = 200, description = "New or exact existing pending Device pairing", body = DeviceEnrollment),
-        (status = 400, description = "Input or retained enrollment does not match"),
-        (status = 401, description = "User authentication required"), (status = 403, description = "Enrollment not authorized"),
-        (status = 503, description = "Device service unavailable")),
-    security(("authorization" = [])))]
-pub(crate) async fn request_pairing_once(
+#[utoipa::path(
+    patch,
+    path = "/devices/{id}",
+    description = "Renames a Node. Requires the Installation permission management.devices.rename.",
+    params(("id" = String, Path, description = "Device ID")),
+    request_body = RenameDeviceRequest,
+    responses(
+        (status = 204, description = "Node renamed"),
+        (status = 400, description = "Invalid name"),
+        (status = 401, description = "Invalid access token"),
+        (status = 403, description = "Permission denied"),
+        (status = 404, description = "Node is not a member")
+    ),
+    security(("authorization" = []))
+)]
+pub async fn rename_device(
     State(state): State<RouterState>,
+    Path(id): Path<Id>,
     actor: DeviceAuthorization,
-    Json(request): Json<DevicePairingRequest>,
-) -> Result<Json<DeviceEnrollment>, ErrorResponse> {
-    require_pairing_permission(&state, &actor, None).await?;
-    DeviceEnrollmentService::new(devices(&state)?)
-        .request_pairing_once(actor.subject.to_string(), request)
-        .await
-        .map(Json)
+    Json(request): Json<RenameDeviceRequest>,
+) -> Result<StatusCode, ApiError> {
+    authorize(&state, &actor, IdentityAction::DevicesRename, Some(id)).await?;
+    let name = request.name.trim();
+    if name.is_empty() || name.len() > MAX_NAME_BYTES || name.chars().any(char::is_control) {
+        return Err(
+            invalid("Device name must be 1 to 512 bytes without control characters").into(),
+        );
+    }
+    state.nodes.rename(&id.to_string(), name.to_owned()).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(get, path = "/devices/pairings/{device_id}/payload",
-    description = "Use a Device-audience access token for an active User with the Installation permission management.devices.enroll. Give the exact payload to the new endpoint to sign.",
-    params(("device_id" = String, Path, description = "Device record ID")),
-    responses((status = 200, description = "Exact payload to sign with the new Device key", body = DevicePairingApprovalPayload),
-        (status = 401, description = "User authentication required"), (status = 403, description = "Pairing not authorized or no longer pending")),
-    security(("authorization" = [])))]
-pub(crate) async fn pairing_approval_payload(
+#[utoipa::path(
+    put,
+    path = "/devices/{id}/rule",
+    description = "Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.",
+    params(("id" = String, Path, description = "Device ID")),
+    request_body = SyncRule,
+    responses(
+        (status = 204, description = "Sync Rule stored"),
+        (status = 400, description = "Invalid Sync Rule"),
+        (status = 401, description = "Invalid access token"),
+        (status = 403, description = "Permission denied"),
+        (status = 404, description = "Node is not a member"),
+        (status = 409, description = "The services use this Node, so it cannot be limited")
+    ),
+    security(("authorization" = []))
+)]
+pub async fn set_device_rule(
     State(state): State<RouterState>,
-    Path(device_id): Path<Id>,
+    Path(id): Path<Id>,
     actor: DeviceAuthorization,
-) -> Result<Json<DevicePairingApprovalPayload>, ErrorResponse> {
-    require_pairing_permission(&state, &actor, Some(device_id)).await?;
-    DeviceEnrollmentService::new(devices(&state)?)
-        .pairing_approval_payload(device_id)
-        .await
-        .map(|payload| Json(DevicePairingApprovalPayload { payload }))
+    Json(rule): Json<SyncRule>,
+) -> Result<StatusCode, ApiError> {
+    authorize(&state, &actor, IdentityAction::DevicesSetRule, Some(id)).await?;
+    let (applications, users) = rule_ids(&rule)?;
+    state
+        .nodes
+        .set_rule(&id.to_string(), applications, users)
+        .await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-#[utoipa::path(post, path = "/devices/pairings/{device_id}/approve",
-    description = "The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.", request_body = DevicePairingApprovalRequest,
-    params(("device_id" = String, Path, description = "Device record ID")),
-    responses((status = 200, description = "Device approved after proof of possession of the new endpoint key", body = DeviceInfo),
-        (status = 401, description = "User authentication required"), (status = 403, description = "Proof or enrollment permission denied")),
-    security(("authorization" = [])))]
-pub(crate) async fn approve_pairing(
+#[utoipa::path(
+    delete,
+    path = "/devices/{id}",
+    description = "Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.",
+    params(("id" = String, Path, description = "Device ID or invitation ID")),
+    responses(
+        (status = 204, description = "Node removed or invitation withdrawn"),
+        (status = 401, description = "Invalid access token"),
+        (status = 403, description = "Permission denied"),
+        (status = 404, description = "Node is not a member"),
+        (status = 409, description = "The services use this Node, so it cannot be removed")
+    ),
+    security(("authorization" = []))
+)]
+pub async fn remove_device(
     State(state): State<RouterState>,
-    Path(device_id): Path<Id>,
+    Path(id): Path<Id>,
     actor: DeviceAuthorization,
-    Json(request): Json<DevicePairingApprovalRequest>,
-) -> Result<Json<DeviceInfo>, ErrorResponse> {
-    require_pairing_permission(&state, &actor, Some(device_id)).await?;
-    DeviceEnrollmentService::new(devices(&state)?)
-        .approve_pairing(device_id, request)
-        .await
-        .map(Json)
+) -> Result<StatusCode, ApiError> {
+    authorize(&state, &actor, IdentityAction::DevicesRevoke, Some(id)).await?;
+    state.nodes.remove(&id.to_string()).await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
-async fn require_pairing_permission(
+async fn authorize(
     state: &RouterState,
     actor: &DeviceAuthorization,
+    action: IdentityAction,
     id: Option<Id>,
 ) -> Result<(), ErrorResponse> {
     require_identity_permission(
         state,
         actor,
-        IdentityAction::DevicesEnroll,
+        action,
         PermissionTarget::Installation {
             resource: IdentityResource::Device { id },
         },
@@ -411,96 +242,62 @@ async fn require_pairing_permission(
     .await
 }
 
-#[utoipa::path(
-    get,
-    path = "/devices",
-    responses((status = 200, description = "Device records in this Installation", body = [DeviceInfo])),
-    security(("authorization" = []))
-)]
-pub(crate) async fn list_devices(
-    State(state): State<RouterState>,
-    actor: DeviceAuthorization,
-) -> Result<Json<Vec<DeviceInfo>>, ErrorResponse> {
-    require_identity_permission(
-        &state,
-        &actor,
-        IdentityAction::DevicesRead,
-        PermissionTarget::Installation {
-            resource: IdentityResource::Device { id: None },
+fn device(member: Member) -> Result<Device, ErrorResponse> {
+    let ids = |ids: &[String]| {
+        ids.iter()
+            .map(|id| parse_id(id))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(Device {
+        id: parse_id(&member.id)?,
+        rule: SyncRule {
+            applications: ids(&member.applications)?,
+            users: ids(&member.users)?,
         },
-    )
-    .await?;
-    DeviceEnrollmentService::new(devices(&state)?)
-        .list()
-        .await
-        .map(Json)
+        public_key: member.public_key,
+        name: member.name,
+        services_node: member.local,
+    })
 }
 
-#[utoipa::path(
-    patch,
-    path = "/devices/{id}",
-    description = "Rename by Device record ID with the Installation permission management.devices.rename.",
-    params(("id" = String, Path, description = "Device record ID")),
-    request_body = UpdateDeviceRequest,
-    responses((status = 200, description = "Updated device", body = DeviceInfo)),
-    security(("authorization" = []))
-)]
-pub(crate) async fn update_device(
-    State(state): State<RouterState>,
-    Path(device_id): Path<Id>,
-    actor: DeviceAuthorization,
-    Json(request): Json<UpdateDeviceRequest>,
-) -> Result<Json<DeviceInfo>, ErrorResponse> {
-    require_identity_permission(
-        &state,
-        &actor,
-        IdentityAction::DevicesRename,
-        PermissionTarget::Installation {
-            resource: IdentityResource::Device {
-                id: Some(device_id),
-            },
-        },
-    )
-    .await?;
-    DeviceEnrollmentService::new(devices(&state)?)
-        .rename(device_id, request)
-        .await
-        .map(Json)
+fn invitation(pending: PendingInvite) -> Result<DeviceInvitation, ErrorResponse> {
+    Ok(DeviceInvitation {
+        id: parse_id(&pending.id)?,
+        expires_at: seconds(pending.expires_at),
+        request: pending.request.map(|(key, name)| DeviceRequest {
+            public_key: key.to_string(),
+            name,
+        }),
+    })
 }
 
-#[utoipa::path(
-    delete,
-    path = "/devices/{id}",
-    description = "Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.",
-    params(("id" = String, Path, description = "Device record ID")),
-    responses((status = 204, description = "Revoked device")),
-    security(("authorization" = []))
-)]
-pub(crate) async fn revoke_device(
-    State(state): State<RouterState>,
-    Path(device_id): Path<Id>,
-    actor: DeviceAuthorization,
-) -> Result<axum::http::StatusCode, ErrorResponse> {
-    require_identity_permission(
-        &state,
-        &actor,
-        IdentityAction::DevicesRevoke,
-        PermissionTarget::Installation {
-            resource: IdentityResource::Device {
-                id: Some(device_id),
-            },
-        },
-    )
-    .await?;
-    DeviceEnrollmentService::new(devices(&state)?)
-        .revoke(
-            device_id,
-            &state
-                .control_plane
-                .device_identity()
-                .map(|identity| identity.endpoint_id().to_string())
-                .unwrap_or_default(),
-        )
-        .await?;
-    Ok(axum::http::StatusCode::NO_CONTENT)
+fn rule_ids(rule: &SyncRule) -> Result<(Vec<String>, Vec<String>), ErrorResponse> {
+    let ids = |ids: &[Id]| {
+        let mut unique = ids.to_vec();
+        unique.sort_unstable();
+        unique.dedup();
+        if unique.len() != ids.len() || ids.len() > MAX_RULE_IDS || ids.iter().any(Id::is_nil) {
+            return Err(invalid(
+                "A Sync Rule takes up to 256 different Applications and 256 different Users",
+            ));
+        }
+        Ok(unique.iter().map(ToString::to_string).collect())
+    };
+    Ok((ids(&rule.applications)?, ids(&rule.users)?))
+}
+
+fn parse_id(id: &str) -> Result<Id, ErrorResponse> {
+    id.parse()
+        .map_err(|_error| ErrorResponse::new(ErrorCode::ServerError))
+}
+
+fn seconds(time: SystemTime) -> i64 {
+    time.duration_since(UNIX_EPOCH)
+        .ok()
+        .and_then(|time| i64::try_from(time.as_secs()).ok())
+        .unwrap_or(0)
+}
+
+fn invalid(reason: &str) -> ErrorResponse {
+    ErrorResponse::new(ErrorCode::InvalidRequest).with_description(reason)
 }

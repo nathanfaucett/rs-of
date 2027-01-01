@@ -12,7 +12,6 @@ use data_node::resources::{
 use file_system::resource::FileSystemId;
 use of_model::server::storage::residency::ResourceResidency;
 use of_model::storage::resource_catalog::ResourceKind;
-use storage_service::ResourceOwner;
 
 use super::{
     resource_access::{authorize_resource_action, recheck_resource_action},
@@ -21,31 +20,6 @@ use super::{
 
 const KIND: ResourceKind = ResourceKind::FileSystem;
 const AUDIENCE: &str = KIND.storage_audience();
-
-async fn require_target(
-    state: &ResourceState,
-    scope: &ResourceOwner,
-    id: FileSystemId,
-) -> Result<(), StatusCode> {
-    #[cfg(feature = "network")]
-    if let Some((endpoint, policy)) = &state.joined_policy {
-        let selected = policy
-            .replica_resources(*endpoint)
-            .await
-            .map_err(|_| StatusCode::FORBIDDEN)?;
-        if !selected.iter().any(|resource| {
-            resource.owner_subject == scope.user_sub
-                && resource.application_id == scope.application_id.to_string()
-                && resource.kind == KIND.policy_kind()
-                && resource.resource_id == id.as_uuid().to_string()
-        }) {
-            return Err(StatusCode::FORBIDDEN);
-        }
-    }
-    #[cfg(not(feature = "network"))]
-    let _ = (state, scope, id);
-    Ok(())
-}
 
 #[utoipa::path(
     get,
@@ -76,7 +50,6 @@ pub async fn get_file_system_residency(
     let scope = authorize_resource_action(&state, &auth, KIND, id.as_uuid(), false)
         .await?
         .owner;
-    require_target(&state, &scope, id).await?;
     let mode = state
         .resources
         .call(GetResidency {
@@ -89,7 +62,6 @@ pub async fn get_file_system_residency(
             _ => StatusCode::INTERNAL_SERVER_ERROR,
         })?;
     recheck_resource_action(&state, &headers, &auth, &scope, KIND, id.as_uuid(), false).await?;
-    require_target(&state, &scope, id).await?;
     Ok(Json(ResourceResidency { mode }))
 }
 
@@ -126,7 +98,6 @@ pub async fn put_file_system_residency(
         return Err(StatusCode::FORBIDDEN);
     }
     let scope = access.owner.clone();
-    require_target(&state, &scope, id).await?;
     let session = state
         .resources
         .open(&Open {
@@ -140,9 +111,7 @@ pub async fn put_file_system_residency(
         .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
     session
         .finish(|| async {
-            recheck_resource_action(&state, &headers, &auth, &scope, KIND, id.as_uuid(), true)
-                .await?;
-            require_target(&state, &scope, id).await
+            recheck_resource_action(&state, &headers, &auth, &scope, KIND, id.as_uuid(), true).await
         })
         .await
         .map_err(|stopped| match stopped {

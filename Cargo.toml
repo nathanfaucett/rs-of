@@ -266,15 +266,10 @@ db = { package = "of-db", path = "services/db", default-features = false, featur
     "ofdb",
     "remote",
 ] }
-device-service = { path = "services/device-service", default-features = false, features = [
-    "ofdb",
-    "std",
-    "utoipa",
-] }
+device-service = { path = "services/device-service", default-features = false }
 http = { version = "1.4", default-features = false }
 
 iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
-iroh-chain = { path = "net/iroh-chain", default-features = false }
 log = { version = "0.4", default-features = false, features = ["std"] }
 management-service = { path = "services/management-service", default-features = false, features = [
     "ofdb",

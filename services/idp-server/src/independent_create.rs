@@ -606,8 +606,6 @@ fn build(config: &AppConfig, owner: &OwnerProvisioner) -> io::Result<IdpRuntime>
     let state = crate::runtime::state_with_service(
         config,
         owner.engine.clone(),
-        None,
-        None,
         Some(permissions),
         Arc::clone(&owner.oauth2),
     )?;

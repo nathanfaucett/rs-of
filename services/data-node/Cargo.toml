@@ -97,6 +97,13 @@ tonic = { version = "0.14", default-features = false, features = [
 tonic-prost-build = { version = "0.14", default-features = false }
 
 [dev-dependencies]
+device-server = { path = "../device-server", default-features = false }
+device-service = { path = "../device-service", default-features = false }
+management-service = { path = "../management-service", default-features = false, features = [
+    "ofdb",
+    "std",
+] }
+tower = { version = "0.5", default-features = false, features = ["util"] }
 tempfile = { version = "3.24", default-features = false }
 axum = { version = "0.8", default-features = false, features = ["http1","json","tokio"] }
 rcgen = { version = "0.14", default-features = false, features = [

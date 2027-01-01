@@ -19,7 +19,7 @@ use std::{
 use axum::{
     Json, Router,
     body::{Body, to_bytes},
-    extract::{Path as AxumPath, State},
+    extract::State,
     http::{Request, StatusCode},
     routing::{get, post},
 };
@@ -52,10 +52,6 @@ use of_model::{
         standard_claims::StandardClaims,
         token_type::TokenType,
         token_use::TokenUse,
-    },
-    device::contract::{
-        approved_device_endpoints::ApprovedDeviceEndpoints,
-        device_endpoint_identity::DeviceEndpointIdentity,
     },
     id::Id,
     idp::contract::{
@@ -149,10 +145,8 @@ async fn seed_kv(runtime: &DatabaseRuntime, scope: &KvNamespace, marker: &str) -
 
 #[derive(Clone, Default)]
 struct DeviceDirectory {
-    identities: Arc<RwLock<HashMap<Id, DeviceEndpointIdentity>>>,
+    devices: Arc<RwLock<HashMap<Id, String>>>,
     list_requests: Arc<AtomicUsize>,
-    endpoint_lookups: Arc<AtomicUsize>,
-    missing_endpoint_lookups: Arc<AtomicUsize>,
 }
 
 async fn issue_device_token() -> Json<Value> {
@@ -160,59 +154,29 @@ async fn issue_device_token() -> Json<Value> {
         "access_token": "storage-device-token",
         "token_type": "Bearer",
         "expires_in": 300,
-        "scope": "management.device.list management.device.lookup",
+        "scope": "management.device.list",
         "iss": "https://idp.example"
     }))
 }
 
-async fn list_approved_device_endpoints(
-    State(directory): State<DeviceDirectory>,
-) -> Json<ApprovedDeviceEndpoints> {
+async fn list_devices(State(directory): State<DeviceDirectory>) -> Json<Value> {
     directory.list_requests.fetch_add(1, Ordering::Relaxed);
-    let endpoint_ids = directory
-        .identities
+    let devices = directory
+        .devices
         .read()
         .await
-        .values()
-        .map(|identity| identity.endpoint_id.clone())
-        .collect();
-    Json(ApprovedDeviceEndpoints { endpoint_ids })
-}
-
-async fn lookup_device_identity(
-    State(directory): State<DeviceDirectory>,
-    AxumPath(device_id): AxumPath<Id>,
-) -> Result<Json<DeviceEndpointIdentity>, StatusCode> {
-    directory
-        .identities
-        .read()
-        .await
-        .get(&device_id)
-        .cloned()
-        .map(Json)
-        .ok_or(StatusCode::NOT_FOUND)
-}
-
-async fn lookup_device_endpoint(
-    State(directory): State<DeviceDirectory>,
-    AxumPath(endpoint_id): AxumPath<String>,
-) -> Result<Json<DeviceEndpointIdentity>, StatusCode> {
-    directory.endpoint_lookups.fetch_add(1, Ordering::Relaxed);
-    let identity = directory
-        .identities
-        .read()
-        .await
-        .values()
-        .find(|identity| identity.endpoint_id == endpoint_id)
-        .cloned();
-    if let Some(identity) = identity {
-        Ok(Json(identity))
-    } else {
-        directory
-            .missing_endpoint_lookups
-            .fetch_add(1, Ordering::Relaxed);
-        Err(StatusCode::NOT_FOUND)
-    }
+        .iter()
+        .map(|(id, public_key)| {
+            json!({
+                "id": id,
+                "publicKey": public_key,
+                "name": "Node",
+                "rule": { "applications": [], "users": [] },
+                "servicesNode": false,
+            })
+        })
+        .collect::<Vec<_>>();
+    Json(json!({ "devices": devices, "invitations": [] }))
 }
 
 fn introspection(
@@ -815,14 +779,7 @@ fn storage_runtime_replicates_selected_sql_for_multiple_users_and_rejects_forged
             (device_two, &endpoint_two),
             (unselected_device, &unselected_endpoint),
         ] {
-            directory.identities.write().await.insert(
-                device_id,
-                DeviceEndpointIdentity {
-                    device_id,
-                    endpoint_id: endpoint.id().to_string(),
-                    admin_allowed: true,
-                },
-            );
+            directory.devices.write().await.insert(device_id, endpoint.id().to_string());
         }
         let listener = TcpListener::bind("127.0.0.1:0")
             .await
@@ -830,18 +787,7 @@ fn storage_runtime_replicates_selected_sql_for_multiple_users_and_rejects_forged
         let mock_base = format!("http://{}", listener.local_addr().expect("mock address"));
         let mock_router = Router::new()
             .route("/idp/oauth2/token", post(issue_device_token))
-            .route(
-                "/device/devices/endpoints",
-                get(list_approved_device_endpoints),
-            )
-            .route(
-                "/device/devices/endpoints/{endpoint_id}",
-                get(lookup_device_endpoint),
-            )
-            .route(
-                "/device/devices/identities/{device_id}",
-                get(lookup_device_identity),
-            )
+            .route("/device/devices", get(list_devices))
             .with_state(directory.clone());
         let mock_server = tokio::spawn(async move {
             axum::serve(listener, mock_router)
@@ -1147,8 +1093,8 @@ fn storage_runtime_replicates_selected_sql_for_multiple_users_and_rejects_forged
         )
         .await;
 
-        let failed_endpoint_lookups = directory.missing_endpoint_lookups.load(Ordering::Relaxed);
-        directory.identities.write().await.remove(&device_two);
+        let listed = directory.list_requests.load(Ordering::Relaxed);
+        directory.devices.write().await.remove(&device_two);
         let (status, body) = execute_sql(
             &router_one,
             "user-two",
@@ -1162,7 +1108,7 @@ fn storage_runtime_replicates_selected_sql_for_multiple_users_and_rejects_forged
             "authorized local write remains available: {body}"
         );
         timeout(Duration::from_secs(10), async {
-            while directory.missing_endpoint_lookups.load(Ordering::Relaxed) <= failed_endpoint_lookups
+            while directory.list_requests.load(Ordering::Relaxed) < listed + 2
             {
                 sleep(Duration::from_millis(20)).await;
             }
@@ -1170,7 +1116,7 @@ fn storage_runtime_replicates_selected_sql_for_multiple_users_and_rejects_forged
         .await
         .expect("Storage learns that the peer Device is revoked");
 
-        let failed_endpoint_lookups = directory.missing_endpoint_lookups.load(Ordering::Relaxed);
+        let listed = directory.list_requests.load(Ordering::Relaxed);
         let (status, body) = execute_sql(
             &router_two,
             "user-two",
@@ -1184,7 +1130,7 @@ fn storage_runtime_replicates_selected_sql_for_multiple_users_and_rejects_forged
             "revoked Device keeps its local Resource: {body}"
         );
         timeout(Duration::from_secs(10), async {
-            while directory.missing_endpoint_lookups.load(Ordering::Relaxed) <= failed_endpoint_lookups
+            while directory.list_requests.load(Ordering::Relaxed) < listed + 2
             {
                 sleep(Duration::from_millis(20)).await;
             }
@@ -1355,14 +1301,11 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
     let server_two = Server::new(endpoint_two.clone(), EndpointIdStore::default());
     let directory = DeviceDirectory::default();
     for (device_id, endpoint) in [(device_one, &endpoint_one), (device_two, &endpoint_two)] {
-        directory.identities.write().await.insert(
-            device_id,
-            DeviceEndpointIdentity {
-                device_id,
-                endpoint_id: endpoint.id().to_string(),
-                admin_allowed: true,
-            },
-        );
+        directory
+            .devices
+            .write()
+            .await
+            .insert(device_id, endpoint.id().to_string());
     }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -1370,18 +1313,7 @@ async fn storage_runtime_replicates_selected_kv_for_multiple_users_and_applicati
     let mock_base = format!("http://{}", listener.local_addr().expect("mock address"));
     let mock_router = Router::new()
         .route("/idp/oauth2/token", post(issue_device_token))
-        .route(
-            "/device/devices/endpoints",
-            get(list_approved_device_endpoints),
-        )
-        .route(
-            "/device/devices/endpoints/{endpoint_id}",
-            get(lookup_device_endpoint),
-        )
-        .route(
-            "/device/devices/identities/{device_id}",
-            get(lookup_device_identity),
-        )
+        .route("/device/devices", get(list_devices))
         .with_state(directory.clone());
     let mock_server = tokio::spawn(async move {
         axum::serve(listener, mock_router)
@@ -1818,14 +1750,11 @@ async fn storage_runtime_reports_sql_and_kv_readiness_across_restart_and_reconne
     }
     let directory = DeviceDirectory::default();
     for (device_id, endpoint) in [(device_one, &endpoint_one), (device_two, &endpoint_two)] {
-        directory.identities.write().await.insert(
-            device_id,
-            DeviceEndpointIdentity {
-                device_id,
-                endpoint_id: endpoint.id().to_string(),
-                admin_allowed: true,
-            },
-        );
+        directory
+            .devices
+            .write()
+            .await
+            .insert(device_id, endpoint.id().to_string());
     }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -1833,18 +1762,7 @@ async fn storage_runtime_reports_sql_and_kv_readiness_across_restart_and_reconne
     let mock_base = format!("http://{}", listener.local_addr().expect("mock address"));
     let mock_router = Router::new()
         .route("/idp/oauth2/token", post(issue_device_token))
-        .route(
-            "/device/devices/endpoints",
-            get(list_approved_device_endpoints),
-        )
-        .route(
-            "/device/devices/endpoints/{endpoint_id}",
-            get(lookup_device_endpoint),
-        )
-        .route(
-            "/device/devices/identities/{device_id}",
-            get(lookup_device_identity),
-        )
+        .route("/device/devices", get(list_devices))
         .with_state(directory.clone());
     let mock_server = tokio::spawn(async move {
         axum::serve(listener, mock_router)
@@ -2329,32 +2247,18 @@ async fn storage_runtime_keeps_filesystem_selection_namespace_and_local_residenc
     lookup.set_endpoint_info(endpoint.addr());
     let server = Server::new(endpoint.clone(), EndpointIdStore::default());
     let directory = DeviceDirectory::default();
-    directory.identities.write().await.insert(
-        device_id,
-        DeviceEndpointIdentity {
-            device_id,
-            endpoint_id: endpoint.id().to_string(),
-            admin_allowed: true,
-        },
-    );
+    directory
+        .devices
+        .write()
+        .await
+        .insert(device_id, endpoint.id().to_string());
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
         .expect("Device mock listener");
     let mock_base = format!("http://{}", listener.local_addr().expect("mock address"));
     let mock_router = Router::new()
         .route("/idp/oauth2/token", post(issue_device_token))
-        .route(
-            "/device/devices/endpoints",
-            get(list_approved_device_endpoints),
-        )
-        .route(
-            "/device/devices/endpoints/{endpoint_id}",
-            get(lookup_device_endpoint),
-        )
-        .route(
-            "/device/devices/identities/{device_id}",
-            get(lookup_device_identity),
-        )
+        .route("/device/devices", get(list_devices))
         .with_state(directory);
     let mock_server = tokio::spawn(async move {
         axum::serve(listener, mock_router)
@@ -2818,14 +2722,11 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
         (device_two, &endpoint_two),
         (unselected_device, &unselected_endpoint),
     ] {
-        directory.identities.write().await.insert(
-            device_id,
-            DeviceEndpointIdentity {
-                device_id,
-                endpoint_id: endpoint.id().to_string(),
-                admin_allowed: true,
-            },
-        );
+        directory
+            .devices
+            .write()
+            .await
+            .insert(device_id, endpoint.id().to_string());
     }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -2833,18 +2734,7 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
     let mock_base = format!("http://{}", listener.local_addr().expect("mock address"));
     let mock_router = Router::new()
         .route("/idp/oauth2/token", post(issue_device_token))
-        .route(
-            "/device/devices/endpoints",
-            get(list_approved_device_endpoints),
-        )
-        .route(
-            "/device/devices/endpoints/{endpoint_id}",
-            get(lookup_device_endpoint),
-        )
-        .route(
-            "/device/devices/identities/{device_id}",
-            get(lookup_device_identity),
-        )
+        .route("/device/devices", get(list_devices))
         .with_state(directory.clone());
     let mock_server = tokio::spawn(async move {
         axum::serve(listener, mock_router)
@@ -3361,7 +3251,7 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
     let endpoint_one = bind_endpoint_with_key(&lookup, source_key).await;
     let endpoint_two = bind_endpoint_with_key(&lookup, target_key).await;
     lookup.set_endpoint_info(endpoint_two.addr());
-    let before_restart = directory.endpoint_lookups.load(Ordering::Relaxed);
+    let before_restart = directory.list_requests.load(Ordering::Relaxed);
     let (database_one, runtime_one) = build_storage_runtime(
         &root_one,
         &mock_base,
@@ -3374,7 +3264,7 @@ async fn storage_runtime_exchanges_filesystem_metadata_only_for_currently_select
     )
     .await;
     timeout(Duration::from_secs(10), async {
-        while directory.endpoint_lookups.load(Ordering::Relaxed) < before_restart + 3 {
+        while directory.list_requests.load(Ordering::Relaxed) < before_restart + 3 {
             sleep(Duration::from_millis(20)).await;
         }
     })
@@ -3449,14 +3339,11 @@ async fn storage_runtime_reports_filesystem_readiness_and_materializes_offline_c
 
     let directory = DeviceDirectory::default();
     for (device_id, endpoint) in [(device_one, &endpoint_one), (device_two, &endpoint_two)] {
-        directory.identities.write().await.insert(
-            device_id,
-            DeviceEndpointIdentity {
-                device_id,
-                endpoint_id: endpoint.id().to_string(),
-                admin_allowed: true,
-            },
-        );
+        directory
+            .devices
+            .write()
+            .await
+            .insert(device_id, endpoint.id().to_string());
     }
     let listener = TcpListener::bind("127.0.0.1:0")
         .await
@@ -3464,18 +3351,7 @@ async fn storage_runtime_reports_filesystem_readiness_and_materializes_offline_c
     let mock_base = format!("http://{}", listener.local_addr().expect("mock address"));
     let mock_router = Router::new()
         .route("/idp/oauth2/token", post(issue_device_token))
-        .route(
-            "/device/devices/endpoints",
-            get(list_approved_device_endpoints),
-        )
-        .route(
-            "/device/devices/endpoints/{endpoint_id}",
-            get(lookup_device_endpoint),
-        )
-        .route(
-            "/device/devices/identities/{device_id}",
-            get(lookup_device_identity),
-        )
+        .route("/device/devices", get(list_devices))
         .with_state(directory.clone());
     let mock_server = tokio::spawn(async move {
         axum::serve(listener, mock_router)
@@ -3952,7 +3828,7 @@ async fn storage_runtime_reports_filesystem_readiness_and_materializes_offline_c
         .await,
         StorageResponse::Written { .. }
     ));
-    directory.identities.write().await.remove(&device_two);
+    directory.devices.write().await.remove(&device_two);
 
     let endpoint_one = bind_endpoint_with_key(&lookup, key_one).await;
     lookup.set_endpoint_info(endpoint_one.addr());

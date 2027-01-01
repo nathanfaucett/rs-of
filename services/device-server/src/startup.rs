@@ -48,21 +48,6 @@ pub fn prepare_setup(
     config: &AppConfig,
     address: SocketAddr,
 ) -> io::Result<Option<IndependentSetupHost>> {
-    if let Some(remote) = &config.device_database {
-        remote.validate()?;
-        if Path::new(&config.data_dir)
-            .join("devices.redb")
-            .try_exists()?
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "remote Device consumer cannot also own devices.redb",
-            ));
-        }
-        if std::env::var_os("SERVER_IDP_OAUTH_CLIENT_ID").is_some() {
-            return Ok(None);
-        }
-    }
     IndependentSetupHost::prepare(
         "device",
         Path::new(&config.data_dir),

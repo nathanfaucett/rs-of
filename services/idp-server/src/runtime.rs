@@ -2,7 +2,7 @@ use std::{io, path::Path, sync::Arc};
 
 use axum::Router;
 use db::Store;
-use device_service::{DeviceIdentity, HostedControlPlane, ofdb::DbDeviceRepo};
+use device_service::HostedControlPlane;
 use idp_service::{
     oauth2::service::OAuth2Service,
     ofdb::{
@@ -12,7 +12,6 @@ use idp_service::{
     },
     repo::{EncryptedKeys, KeyService},
 };
-use iroh_chain::Server;
 use management_service::LocalPermissions;
 use of_model::{
     id::Id,
@@ -62,9 +61,6 @@ impl IdpRuntime {
 pub async fn build_runtime(
     config: &AppConfig,
     engine: ofdb_sql::Client,
-    devices: Option<Arc<DbDeviceRepo>>,
-    device_identity: Arc<DeviceIdentity>,
-    server: Server,
     local_permissions: Option<LocalPermissions>,
 ) -> io::Result<IdpRuntime> {
     if config.node.is_some() {
@@ -73,20 +69,7 @@ pub async fn build_runtime(
             "an injected identity owner and a Node connection are mutually exclusive",
         ));
     }
-    if device_identity.endpoint_id() != server.endpoint().id() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "device identity does not match the injected Iroh server",
-        ));
-    }
-    let state = build_state(
-        config,
-        engine,
-        devices,
-        Some(device_identity),
-        local_permissions,
-    )
-    .await?;
+    let state = build_state(config, engine, local_permissions).await?;
     Ok(runtime_from_state(config, state))
 }
 
@@ -112,15 +95,13 @@ pub async fn build_oauth_runtime(
             "an IdP that uses a Node requires management_permissions, because Management owns the policy",
         ));
     }
-    let state = build_state(config, engine, None, None, None).await?;
+    let state = build_state(config, engine, None).await?;
     Ok(runtime_from_state(config, state))
 }
 
 pub async fn build_state(
     config: &AppConfig,
     engine: ofdb_sql::Client,
-    devices: Option<Arc<DbDeviceRepo>>,
-    device_identity: Option<Arc<DeviceIdentity>>,
     local_permissions: Option<LocalPermissions>,
 ) -> io::Result<RouterState> {
     if config.management_data_dir.is_some() && config.management_permissions.is_some() {
@@ -136,15 +117,7 @@ pub async fn build_state(
         ManagementPermissionClient::validate(remote)?;
     }
     let keys = crate::private_keys::private_key_repo(config)?;
-    build_state_with_keys(
-        config,
-        engine,
-        devices,
-        device_identity,
-        local_permissions,
-        keys,
-    )
-    .await
+    build_state_with_keys(config, engine, local_permissions, keys).await
 }
 
 /// Builds the OAuth owner state using a caller-supplied private-key provider.
@@ -154,8 +127,6 @@ pub async fn build_state(
 pub async fn build_state_with_keys(
     config: &AppConfig,
     engine: ofdb_sql::Client,
-    devices: Option<Arc<DbDeviceRepo>>,
-    device_identity: Option<Arc<DeviceIdentity>>,
     local_permissions: Option<LocalPermissions>,
     keys: EncryptedKeys,
 ) -> io::Result<RouterState> {
@@ -187,21 +158,12 @@ pub async fn build_state_with_keys(
         config.oauth2.clone(),
     ));
 
-    state_with_service(
-        config,
-        engine,
-        devices,
-        device_identity,
-        local_permissions,
-        oauth2_service,
-    )
+    state_with_service(config, engine, local_permissions, oauth2_service)
 }
 
 pub fn state_with_service(
     config: &AppConfig,
     engine: ofdb_sql::Client,
-    devices: Option<Arc<DbDeviceRepo>>,
-    device_identity: Option<Arc<DeviceIdentity>>,
     local_permissions: Option<LocalPermissions>,
     oauth2_service: Arc<crate::native_oauth2_service::NativeOAuth2Service>,
 ) -> io::Result<RouterState> {
@@ -237,15 +199,13 @@ pub fn state_with_service(
         ));
     }
 
-    let mut router_state = RouterState::new_oauth(
+    let router_state = RouterState::new(
         &config.ui_public_uri,
         &config.api_public_uri,
         engine,
         Arc::clone(&oauth2_service),
     )
     .with_service_audience(service_audience);
-    router_state.devices = devices;
-    router_state.device_identity = device_identity;
     let router_state = match control_plane {
         Some(control_plane) => router_state.with_hosted_control_plane(control_plane),
         None => router_state,

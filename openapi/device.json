@@ -1,20 +1,6 @@
 {
   "components": {
     "schemas": {
-      "ApprovedDeviceEndpoints": {
-        "additionalProperties": false,
-        "properties": {
-          "endpointIds": {
-            "description": "Canonical Iroh endpoint public keys, not Device record IDs.",
-            "items": {
-              "type": "string"
-            },
-            "type": "array"
-          }
-        },
-        "required": ["endpointIds"],
-        "type": "object"
-      },
       "Challenge": {
         "additionalProperties": false,
         "properties": {
@@ -32,168 +18,93 @@
         "required": ["operation", "recipient", "registration", "challenge"],
         "type": "object"
       },
-      "Device": {
-        "properties": {
-          "address": {
-            "type": "string"
-          },
-          "publicKey": {
-            "description": "Canonical Iroh endpoint public key.",
-            "type": "string"
-          }
-        },
-        "required": ["publicKey", "address"],
-        "type": "object"
-      },
-      "DeviceEndpointIdentity": {
-        "properties": {
-          "adminAllowed": {
-            "description": "Current Device policy permits Storage replication.",
-            "type": "boolean"
-          },
-          "deviceId": {
-            "description": "Device record ID, not an endpoint public key.",
-            "type": "string"
-          },
-          "endpointId": {
-            "description": "Canonical Iroh endpoint public key.",
-            "type": "string"
-          }
-        },
-        "required": ["deviceId", "endpointId", "adminAllowed"],
-        "type": "object"
-      },
-      "DeviceEnrollment": {
-        "properties": {
-          "id": {
-            "description": "Device record ID, not an endpoint public key.",
-            "type": "string"
-          },
-          "state": {
-            "$ref": "#/components/schemas/DeviceState"
-          }
-        },
-        "required": ["id", "state"],
-        "type": "object"
-      },
-      "DeviceEnrollmentRequest": {
-        "properties": {
-          "address": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "publicKey": {
-            "description": "Canonical Iroh endpoint public key.",
-            "type": "string"
-          }
-        },
-        "required": ["name", "publicKey", "address"],
-        "type": "object"
-      },
-      "DeviceInfo": {
-        "properties": {
-          "address": {
-            "type": "string"
-          },
-          "createdAt": {
-            "format": "int64",
-            "type": "integer"
-          },
-          "id": {
-            "description": "Device record ID, not an endpoint public key.",
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "publicKey": {
-            "description": "Canonical Iroh endpoint public key.",
-            "type": "string"
-          },
-          "revokedAt": {
-            "format": "int64",
-            "type": ["integer", "null"]
-          },
-          "state": {
-            "$ref": "#/components/schemas/DeviceState"
-          },
-          "updatedAt": {
-            "format": "int64",
-            "type": "integer"
-          }
-        },
-        "required": ["id", "name", "publicKey", "address", "state", "createdAt", "updatedAt"],
-        "type": "object"
-      },
-      "DevicePairingApprovalPayload": {
-        "properties": {
-          "payload": {
-            "description": "Exact text to sign as UTF-8 with the new endpoint private key.",
-            "type": "string"
-          }
-        },
-        "required": ["payload"],
-        "type": "object"
-      },
-      "DevicePairingApprovalRequest": {
-        "properties": {
-          "signature": {
-            "description": "Ed25519 signature over the exact UTF-8 approval payload, made with the new endpoint private key and encoded as base64url without padding.",
-            "type": "string"
-          }
-        },
-        "required": ["signature"],
-        "type": "object"
-      },
-      "DevicePairingRequest": {
-        "properties": {
-          "acceptingPublicKey": {
-            "description": "Canonical Iroh endpoint public key of the approved accepting Device.",
-            "type": "string"
-          },
-          "address": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "publicKey": {
-            "description": "Canonical Iroh endpoint public key of the new Device.",
-            "type": "string"
-          }
-        },
-        "required": ["name", "publicKey", "address", "acceptingPublicKey"],
-        "type": "object"
-      },
-      "DeviceRestriction": {
+      "ConfirmDeviceRequest": {
         "additionalProperties": false,
         "properties": {
-          "adminAllowed": {
+          "publicKey": {
+            "description": "The key that the person compared.",
+            "type": "string"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/SyncRule"
+          }
+        },
+        "required": ["publicKey", "rule"],
+        "type": "object"
+      },
+      "Device": {
+        "description": "A trusted Node of the Installation.",
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "publicKey": {
+            "description": "Public key of the Node.",
+            "type": "string"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/SyncRule"
+          },
+          "servicesNode": {
+            "description": "Whether the services use this Node. It cannot be limited or removed.",
             "type": "boolean"
           }
         },
-        "required": ["adminAllowed"],
+        "required": ["id", "publicKey", "name", "rule", "servicesNode"],
         "type": "object"
       },
-      "DeviceSelfRevocationRequest": {
+      "DeviceInvitation": {
+        "description": "An open invitation. Its ID becomes the device ID.",
         "properties": {
-          "publicKey": {
-            "description": "Canonical Iroh endpoint public key of the Device to revoke.",
+          "expiresAt": {
+            "description": "Unix time in seconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
             "type": "string"
           },
-          "signature": {
-            "description": "Ed25519 signature over the UTF-8 self-revocation payload, made with the endpoint private key and encoded as base64url without padding.",
+          "request": {
+            "$ref": "#/components/schemas/DeviceRequest"
+          }
+        },
+        "required": ["id", "expiresAt"],
+        "type": "object"
+      },
+      "DeviceList": {
+        "properties": {
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/Device"
+            },
+            "type": "array"
+          },
+          "invitations": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceInvitation"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["devices", "invitations"],
+        "type": "object"
+      },
+      "DeviceRequest": {
+        "description": "The new Node that used an invitation and waits for confirmation.",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "publicKey": {
+            "description": "Compare this key with the key that the new Node shows.",
             "type": "string"
           }
         },
-        "required": ["publicKey", "signature"],
+        "required": ["publicKey", "name"],
         "type": "object"
-      },
-      "DeviceState": {
-        "enum": ["pending", "approved", "revoked"],
-        "type": "string"
       },
       "HealthResponse": {
         "properties": {
@@ -300,6 +211,25 @@
         "required": ["operation", "owner", "clients", "facts", "registered"],
         "type": "object"
       },
+      "InviteDeviceResponse": {
+        "description": "A new one-time invitation.",
+        "properties": {
+          "expiresAt": {
+            "description": "Unix time in seconds.",
+            "format": "int64",
+            "type": "integer"
+          },
+          "id": {
+            "type": "string"
+          },
+          "invitation": {
+            "description": "Give this code to the new Node. It is not shown again.",
+            "type": "string"
+          }
+        },
+        "required": ["id", "invitation", "expiresAt"],
+        "type": "object"
+      },
       "OwnerSetupStatus": {
         "properties": {
           "owners": {
@@ -338,26 +268,36 @@
         "required": ["operation", "recipient", "registration", "challenge"],
         "type": "object"
       },
-      "TrustedDevice": {
-        "properties": {
-          "address": {
-            "type": "string"
-          },
-          "publicKey": {
-            "description": "Canonical Iroh endpoint public key.",
-            "type": "string"
-          }
-        },
-        "required": ["publicKey", "address"],
-        "type": "object"
-      },
-      "UpdateDeviceRequest": {
+      "RenameDeviceRequest": {
+        "additionalProperties": false,
         "properties": {
           "name": {
             "type": "string"
           }
         },
         "required": ["name"],
+        "type": "object"
+      },
+      "SyncRule": {
+        "additionalProperties": false,
+        "description": "What a Node gets. If both lists have entries, a Resource must match both.",
+        "properties": {
+          "applications": {
+            "description": "Chosen Applications. Empty means every Application.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          },
+          "users": {
+            "description": "Chosen Users. Empty means every User.",
+            "items": {
+              "type": "string"
+            },
+            "type": "array"
+          }
+        },
+        "required": ["applications", "users"],
         "type": "object"
       },
       "VersionResponse": {
@@ -411,134 +351,26 @@
   },
   "openapi": "3.1.0",
   "paths": {
-    "/device": {
-      "get": {
-        "operationId": "device",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Device"
-                }
-              }
-            },
-            "description": "Local endpoint public key and address; not a Device record ID or proof of approval"
-          }
-        }
-      }
-    },
     "/devices": {
       "get": {
+        "description": "Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.",
         "operationId": "list_devices",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/DeviceInfo"
-                  },
-                  "type": "array"
+                  "$ref": "#/components/schemas/DeviceList"
                 }
               }
             },
-            "description": "Device records in this Installation"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/endpoints": {
-      "get": {
-        "operationId": "list_approved_device_endpoints",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ApprovedDeviceEndpoints"
-                }
-              }
-            },
-            "description": "Iroh endpoint public keys of approved Devices"
+            "description": "Trusted Nodes and open invitations"
           },
           "401": {
-            "description": "Invalid client access token"
+            "description": "Invalid access token"
           },
           "403": {
-            "description": "Client lacks device-list permission"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/endpoints/{endpoint_id}": {
-      "get": {
-        "operationId": "lookup_device_endpoint",
-        "parameters": [
-          {
-            "description": "Iroh endpoint public key",
-            "in": "path",
-            "name": "endpoint_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceEndpointIdentity"
-                }
-              }
-            },
-            "description": "Approved Installation Device endpoint binding"
-          },
-          "401": {
-            "description": "Invalid client access token"
-          },
-          "403": {
-            "description": "Client lacks device lookup permission"
-          },
-          "404": {
-            "description": "Endpoint is not an approved device"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/enrollments": {
-      "get": {
-        "operationId": "list_pending_enrollments",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/DeviceEnrollment"
-                  },
-                  "type": "array"
-                }
-              }
-            },
-            "description": "Pending device enrollments"
+            "description": "Permission denied"
           }
         },
         "security": [
@@ -548,345 +380,27 @@
         ]
       },
       "post": {
-        "operationId": "enroll_device",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DeviceEnrollmentRequest"
-              }
-            }
-          },
-          "required": true
-        },
+        "description": "Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.",
+        "operationId": "invite_device",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DeviceEnrollment"
+                  "$ref": "#/components/schemas/InviteDeviceResponse"
                 }
               }
             },
-            "description": "Device enrollment"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/identities/{device_id}": {
-      "get": {
-        "operationId": "lookup_device_identity",
-        "parameters": [
-          {
-            "description": "Device record ID",
-            "in": "path",
-            "name": "device_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceEndpointIdentity"
-                }
-              }
-            },
-            "description": "Approved Installation Device endpoint binding"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/pairings": {
-      "post": {
-        "description": "An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.",
-        "operationId": "request_pairing",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DevicePairingRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceEnrollment"
-                }
-              }
-            },
-            "description": "Pending Device pairing"
+            "description": "Invitation to give to the new Node"
           },
           "401": {
-            "description": "User authentication required"
+            "description": "Invalid access token"
           },
           "403": {
-            "description": "Enrollment not authorized"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      },
-      "put": {
-        "description": "Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.",
-        "operationId": "request_pairing_once",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DevicePairingRequest"
-              }
-            }
+            "description": "Permission denied"
           },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceEnrollment"
-                }
-              }
-            },
-            "description": "New or exact existing pending Device pairing"
-          },
-          "400": {
-            "description": "Input or retained enrollment does not match"
-          },
-          "401": {
-            "description": "User authentication required"
-          },
-          "403": {
-            "description": "Enrollment not authorized"
-          },
-          "503": {
-            "description": "Device service unavailable"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/pairings/{device_id}/approve": {
-      "post": {
-        "description": "The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.",
-        "operationId": "approve_pairing",
-        "parameters": [
-          {
-            "description": "Device record ID",
-            "in": "path",
-            "name": "device_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DevicePairingApprovalRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceInfo"
-                }
-              }
-            },
-            "description": "Device approved after proof of possession of the new endpoint key"
-          },
-          "401": {
-            "description": "User authentication required"
-          },
-          "403": {
-            "description": "Proof or enrollment permission denied"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/pairings/{device_id}/payload": {
-      "get": {
-        "description": "Use a Device-audience access token for an active User with the Installation permission management.devices.enroll. Give the exact payload to the new endpoint to sign.",
-        "operationId": "pairing_approval_payload",
-        "parameters": [
-          {
-            "description": "Device record ID",
-            "in": "path",
-            "name": "device_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DevicePairingApprovalPayload"
-                }
-              }
-            },
-            "description": "Exact payload to sign with the new Device key"
-          },
-          "401": {
-            "description": "User authentication required"
-          },
-          "403": {
-            "description": "Pairing not authorized or no longer pending"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/revoke-self": {
-      "post": {
-        "description": "Revoke the Device identified by its endpoint public key. The signature proves possession of that key. No User token or Management permission is required.",
-        "operationId": "revoke_self",
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DeviceSelfRevocationRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "description": "Device revoked"
-          }
-        }
-      }
-    },
-    "/devices/trusted": {
-      "get": {
-        "operationId": "trusted_devices",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "items": {
-                    "$ref": "#/components/schemas/TrustedDevice"
-                  },
-                  "type": "array"
-                }
-              }
-            },
-            "description": "Approved Device endpoints in this Installation"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/{device_id}/restriction": {
-      "get": {
-        "operationId": "get_device_restriction",
-        "parameters": [
-          {
-            "description": "Device record ID",
-            "in": "path",
-            "name": "device_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceRestriction"
-                }
-              }
-            },
-            "description": "Current Device restriction"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      },
-      "put": {
-        "operationId": "put_device_restriction",
-        "parameters": [
-          {
-            "description": "Device record ID",
-            "in": "path",
-            "name": "device_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/DeviceRestriction"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "204": {
-            "description": "Device restriction updated"
+          "409": {
+            "description": "Too many open invitations"
           }
         },
         "security": [
@@ -898,11 +412,11 @@
     },
     "/devices/{id}": {
       "delete": {
-        "description": "Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.",
-        "operationId": "revoke_device",
+        "description": "Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.",
+        "operationId": "remove_device",
         "parameters": [
           {
-            "description": "Device record ID",
+            "description": "Device ID or invitation ID",
             "in": "path",
             "name": "id",
             "required": true,
@@ -913,7 +427,19 @@
         ],
         "responses": {
           "204": {
-            "description": "Revoked device"
+            "description": "Node removed or invitation withdrawn"
+          },
+          "401": {
+            "description": "Invalid access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Node is not a member"
+          },
+          "409": {
+            "description": "The services use this Node, so it cannot be removed"
           }
         },
         "security": [
@@ -923,11 +449,11 @@
         ]
       },
       "patch": {
-        "description": "Rename by Device record ID with the Installation permission management.devices.rename.",
-        "operationId": "update_device",
+        "description": "Renames a Node. Requires the Installation permission management.devices.rename.",
+        "operationId": "rename_device",
         "parameters": [
           {
-            "description": "Device record ID",
+            "description": "Device ID",
             "in": "path",
             "name": "id",
             "required": true,
@@ -940,22 +466,131 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/UpdateDeviceRequest"
+                "$ref": "#/components/schemas/RenameDeviceRequest"
               }
             }
           },
           "required": true
         },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceInfo"
-                }
+          "204": {
+            "description": "Node renamed"
+          },
+          "400": {
+            "description": "Invalid name"
+          },
+          "401": {
+            "description": "Invalid access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Node is not a member"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ]
+      }
+    },
+    "/devices/{id}/confirm": {
+      "post": {
+        "description": "Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.",
+        "operationId": "confirm_device",
+        "parameters": [
+          {
+            "description": "Invitation ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmDeviceRequest"
               }
-            },
-            "description": "Updated device"
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "The Node is trusted and has the group"
+          },
+          "400": {
+            "description": "Invalid Sync Rule"
+          },
+          "401": {
+            "description": "Invalid access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "No Node with this key waits on this invitation"
+          },
+          "409": {
+            "description": "The Node is already a member, or did not complete pairing"
+          }
+        },
+        "security": [
+          {
+            "authorization": []
+          }
+        ]
+      }
+    },
+    "/devices/{id}/rule": {
+      "put": {
+        "description": "Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.",
+        "operationId": "set_device_rule",
+        "parameters": [
+          {
+            "description": "Device ID",
+            "in": "path",
+            "name": "id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SyncRule"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {
+            "description": "Sync Rule stored"
+          },
+          "400": {
+            "description": "Invalid Sync Rule"
+          },
+          "401": {
+            "description": "Invalid access token"
+          },
+          "403": {
+            "description": "Permission denied"
+          },
+          "404": {
+            "description": "Node is not a member"
+          },
+          "409": {
+            "description": "The services use this Node, so it cannot be limited"
           }
         },
         "security": [

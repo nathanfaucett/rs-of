@@ -1,15 +1,15 @@
 # of-device-client
 
-Generated Device HTTP client. See [services/setup](../setup/README.md) for the integration.
+Generated Device HTTP client. See [services/data-node](../data-node/README.md) for the integration.
 
 ## First check
 
 Use Unix and the repository Rust toolchain. Run from the repository root.
 
 ```sh
-cargo test --locked -p setup --features join --test join_admission
+cargo test --locked -p data-node --lib device_client
 ```
 
-The tests exercise the joining Node's Device admission path.
+The tests read the Device list from a local HTTP fixture.
 
 See the [generated Device contract](../../openapi/device.json) for requests and responses.

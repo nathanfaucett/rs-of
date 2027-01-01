@@ -22,7 +22,7 @@ The tests check serialization of the shared contracts.
 | --------------------- | --------------------------------------------------------------------------------- |
 | `config`              | `Environment` and `ServerConfig`                                                  |
 | `contract`            | Common token, health, authorization, and replication payloads                     |
-| `device`              | Device, enrollment, pairing, approval, restriction, and selection types           |
+| `device`              | Selection types of the Storage API                                                |
 | `idp`                 | Identity entities and OAuth/OIDC contracts                                        |
 | `storage`             | Resource identities, namespaces, catalogs, sessions, and synchronization payloads |
 | `server`              | HTTP contracts shared by router handlers                                          |

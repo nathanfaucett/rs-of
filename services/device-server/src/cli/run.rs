@@ -175,7 +175,7 @@ pub async fn run() -> io::Result<()> {
             .map_err(std::io::Error::other)?,
         None => control,
     };
-    let router = Box::pin(build_configured_router(&app_config, Arc::new(control))).await?;
+    let (router, node) = Box::pin(build_configured_router(&app_config, Arc::new(control))).await?;
     let router = router
         .layer(CorsLayer::very_permissive().allow_private_network(true))
         .layer(TraceLayer::new_for_http())
@@ -222,7 +222,7 @@ pub async fn run() -> io::Result<()> {
       }
     }
 
-    Ok(())
+    node.shutdown().await
 }
 
 #[cfg(test)]

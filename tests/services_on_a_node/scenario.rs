@@ -314,8 +314,8 @@ async fn move_to_node(deployment: &Deployment, node: &Path) -> PermissionFixture
         ..Default::default()
     };
     config.oauth2.issuer = deployment.issuer();
-    let endpoint = || SecretKey::generate().public().to_string();
-    let mut fixture = seed_idp_with_config(&source, &config, &endpoint(), &endpoint()).await;
+    let mut fixture =
+        seed_idp_with_config(&config, &SecretKey::generate().public().to_string()).await;
     let accounts = source.join("idp/idp.redb");
     allow_storage_audiences(&accounts, &config).await;
     seed_permissions_at(&accounts, &mut fixture).await;

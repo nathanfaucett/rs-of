@@ -13,8 +13,16 @@
  */
 
 import { mapValues } from '../runtime.js';
+import type { SyncRule } from './SyncRule.js';
+import {
+    SyncRuleFromJSON,
+    SyncRuleFromJSONTyped,
+    SyncRuleToJSON,
+    SyncRuleToJSONTyped,
+} from './SyncRule.js';
+
 /**
- * 
+ * A trusted Node of the Installation.
  * @export
  * @interface Device
  */
@@ -22,19 +30,34 @@ export interface Device {
     /**
      * 
      */
-    address: string;
+    id: string;
     /**
-     * Canonical Iroh endpoint public key.
+     * 
+     */
+    name: string;
+    /**
+     * Public key of the Node.
      */
     publicKey: string;
+    /**
+     * 
+     */
+    rule: SyncRule;
+    /**
+     * Whether the services use this Node. It cannot be limited or removed.
+     */
+    servicesNode: boolean;
 }
 
 /**
  * Check if a given object implements the Device interface.
  */
 export function instanceOfDevice(value: object): value is Device {
-    if (!('address' in value) || value['address'] === undefined) return false;
+    if (!('id' in value) || value['id'] === undefined) return false;
+    if (!('name' in value) || value['name'] === undefined) return false;
     if (!('publicKey' in value) || value['publicKey'] === undefined) return false;
+    if (!('rule' in value) || value['rule'] === undefined) return false;
+    if (!('servicesNode' in value) || value['servicesNode'] === undefined) return false;
     return true;
 }
 
@@ -48,8 +71,11 @@ export function DeviceFromJSONTyped(json: any, ignoreDiscriminator: boolean): De
     }
     return {
         
-        'address': json['address'],
+        'id': json['id'],
+        'name': json['name'],
         'publicKey': json['publicKey'],
+        'rule': SyncRuleFromJSON(json['rule']),
+        'servicesNode': json['servicesNode'],
     };
 }
 
@@ -64,8 +90,11 @@ export function DeviceToJSONTyped(value?: Device | null, ignoreDiscriminator: bo
 
     return {
         
-        'address': value['address'],
+        'id': value['id'],
+        'name': value['name'],
         'publicKey': value['publicKey'],
+        'rule': SyncRuleToJSON(value['rule']),
+        'servicesNode': value['servicesNode'],
     };
 }
 

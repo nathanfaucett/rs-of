@@ -12,12 +12,10 @@ impl log::Log for SetupTimingLog {
                     || metadata.target() == "idp_server::hosted_setup")
             || metadata.level() == log::Level::Debug
                 && [
-                    "device_service::join_history",
                     "idp_server::independent",
                     "device_server::independent",
                     "storage_server::independent",
                     "storage_server::idp_client",
-                    "device_server::router::routes::replication",
                 ]
                 .iter()
                 .any(|target| metadata.target().starts_with(*target))

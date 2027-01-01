@@ -11,4 +11,4 @@ cargo test --locked -p iroh-chain --test mesh direct_stream_exchanges_bytes_both
 pnpm --filter @ofsdk/net run build
 ```
 
-See [networking and synchronization](../../docs/architecture.md#networking-and-synchronization) for ownership boundaries. Endpoint pairing and allowlisting must not be used as substitutes for Device approval or Resource authorization.
+See [networking and synchronization](../../docs/architecture.md#networking-and-synchronization) for ownership boundaries. Endpoint pairing and allowlisting must not be used as substitutes for group membership or Resource authorization.

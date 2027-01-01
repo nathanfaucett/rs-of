@@ -1,5 +1,5 @@
 <script lang="ts">
-    import { type DeviceInfo, DeviceState } from "@ofsdk/device-client";
+    import type { Device } from "@ofsdk/device-client";
     import {
         Configuration,
         type ReplicaReadiness,
@@ -15,12 +15,12 @@
     import { onMount } from "svelte";
     import { listDevices } from "$lib/common/state/devices.svelte";
     import {
-        type Application,
-        idpAdministration,
-    } from "$lib/common/state/idpAdministration";
+        readAllApplications,
+        readAllUsers,
+    } from "$lib/common/state/directory";
+    import type { Application } from "$lib/common/state/idpAdministration";
     import {
         getIdpApiUrl,
-        idpApi,
         ownerAccessToken,
     } from "$lib/common/state/idpClient.svelte";
     import {
@@ -43,10 +43,7 @@
         }[]
     >([]);
     let applications = $state<Application[]>([]);
-    let devices = $state.raw<DeviceInfo[]>([]);
-    let approvedDevices = $derived(
-        devices.filter((device) => device.state === DeviceState.Approved),
-    );
+    let devices = $state.raw<Device[]>([]);
     let userId = $state("");
     let applicationId = $state("");
     let deviceId = $state("");
@@ -105,47 +102,11 @@
     async function loadSelectors() {
         loading = true;
         const [foundUsers, foundApplications, foundDevices] = await Promise.all(
-            [
-                (async () => {
-                    const result: typeof users = [];
-                    for (let offset = 0; ; offset += 100) {
-                        const page = await idpApi.listUsers({
-                            offset,
-                            limit: 100,
-                        });
-                        result.push(
-                            ...page.map(
-                                ({ sub, name, preferredUsername, email }) => ({
-                                    sub,
-                                    name: name ?? null,
-                                    preferredUsername:
-                                        preferredUsername ?? null,
-                                    email: email ?? null,
-                                }),
-                            ),
-                        );
-                        if (page.length < 100) break;
-                    }
-                    return result;
-                })(),
-                (async () => {
-                    const result: Application[] = [];
-                    for (let offset = 0; ; offset += 100) {
-                        const page = await idpAdministration.listApplications({
-                            offset,
-                            limit: 100,
-                        });
-                        result.push(...page);
-                        if (page.length < 100) break;
-                    }
-                    return result;
-                })(),
-                listDevices(),
-            ],
+            [readAllUsers(), readAllApplications(), listDevices()],
         );
         users = foundUsers;
         applications = foundApplications;
-        devices = foundDevices;
+        devices = foundDevices.devices;
         userId = "";
         applicationId = "";
         deviceId = "";
@@ -344,7 +305,7 @@
 
 <Card
     title="Resource inventory"
-    description="Choose a User and Application to browse Resources. Choose an approved Device to change its Selection. Selection does not grant access or confirm that a copy is ready."
+    description="Choose a User and Application to browse Resources. Choose a Device to change its Selection. Selection does not grant access or confirm that a copy is ready."
 >
     <div
         class="grid min-w-0 gap-4 [grid-template-columns:repeat(auto-fit,minmax(min(100%,12rem),1fr))]"
@@ -390,7 +351,7 @@
                 </Select>
             {/snippet}
         </FormField>
-        <FormField label="Approved Device">
+        <FormField label="Device">
             {#snippet children(control)}
                 <Select
                     class="min-w-0 max-w-full"
@@ -400,8 +361,8 @@
                     disabled={selectionBusyId !== ""}
                     {...control}
                 >
-                    <option value="">Select an approved Device</option>
-                    {#each approvedDevices as device (device.id)}
+                    <option value="">Select a Device</option>
+                    {#each devices as device (device.id)}
                         <option value={device.id}>
                             {device.name} — {device.id}
                         </option>
@@ -410,8 +371,8 @@
             {/snippet}
         </FormField>
     </div>
-    {#if approvedDevices.length === 0 && !loading}
-        <p role="status">No approved Devices are available for Selection.</p>
+    {#if devices.length === 0 && !loading}
+        <p role="status">No Devices are available for Selection.</p>
     {/if}
     {#if selectionError}
         <Alert tone="danger">{selectionError}</Alert>

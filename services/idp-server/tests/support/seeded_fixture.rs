@@ -127,7 +127,7 @@ pub async fn build_seeded_router_with_management_application(
         keys.clone(),
         &config.key_namespace,
     );
-    let state = build_state_with_keys(&config, engine, None, None, Some(permissions), keys).await?;
+    let state = build_state_with_keys(&config, engine, Some(permissions), keys).await?;
     let management_application = seed(&state, &fixture_keys, origin, app_origins).await?;
     for (username, password) in users {
         let user = of_model::id::Id::new_v5(

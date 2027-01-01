@@ -56,13 +56,9 @@ The SDK synchronizes encrypted history in the background. Unlinked local vaults 
 
 The desktop sidebar and Settings show live sync status. The app configures one SDK-wide sync status callback and owns status display and notice policy. The vault selector has no manual connect, restore, merge, attach, or sync controls. Signing out stops exchange without deleting local vaults. If credential cleanup fails, retry sign-out without clearing browser data. Guarded first-upload, restore, merge, revision, and publication checks remain active; the application automates the workflow, not the safety checks.
 
-An owned vault attaches by its creation key or the Resource ID discovered through the account catalog. A joined Node without a catalog can restore only by known creation keys. A shared vault attaches by the owner's Storage Resource ID, which the application records locally when the member joins. Device Selection remains part of native Device-to-Device replication, not Password Manager browser sync.
+An owned vault attaches by its creation key or the Resource ID discovered through the account catalog. A shared vault attaches by the owner's Storage Resource ID, which the application records locally when the member joins. The SDK does not probe retired creation keys or migrate Resources. Development-era shared vault bindings that used an unscoped identity are not migrated.
 
 The **Browser vault sync acceptance** CI job starts a fresh production Unified Node through Management Create. Chromium creates and edits a vault while the Sync Server is down. After sign-in and explicit linking, the test checks automatic upload through authorized Storage SQL and checks server files for the test master password and item plaintext. It stops the Node, restarts it with the same root and addresses, and checks that a clean profile can sign in and unlock the vault without a manual restore. It also checks automatic edits, offline history merge, and signed-out local edits that do not change the remote vault until sign-in. This check covers only the local Chromium web workflow. It does not cover Direct browser sync, native replication, or other browsers.
-
-For a joined Unified Node, select both the owned vault SQL Resource and its separate encrypted User identity SQL Resource for the accepting and receiving Devices. In Password Manager Settings, point the browser at the receiving Node and sign in to the existing Installation. The receiving Node serves local SQL history. Each new request needs current issuer keys. When the authority is unreachable, the joined Node denies new access even with an unexpired token. The browser can still open and edit its local vault. Native exchange still requires live policy. A saved Selection does not confirm a usable Replica.
-
-On Linux, after the frontend setup below, run `pnpm --filter @ofsdk/password-manager test:native-vault`. The Ubuntu Chromium CI check uses the same command. The tests resume pending pairing after a reload in Management Join and approve the same Device as an administrator of the existing Installation. They select the receiving Device’s vault and identity Resources in Management Storage. They block browser HTTP and WebSocket traffic to the accepting Node’s Storage and verify that the original master password unlocks the selected vault through the joined Node. After a cold restart with the authority down, the joined Node must reject a new SQL session. The existing Password Manager profile locks and unlocks its local vault and checks the disconnected edit without a new sign-in. The tests check convergence after reconnect and that learned revocation blocks further exchange without erasing the browser copy. These checks do not qualify other topologies or every revocation race.
 
 ### Run browser vault sync acceptance locally
 
@@ -76,7 +72,7 @@ pnpm exec playwright install chromium
 pnpm --filter @ofsdk/password-manager test:sync
 ```
 
-These tests use OpenSSL to create a temporary certificate and start their own loopback HTTPS listeners. They do not need Portless or system trust changes. If the default backend ports (18420–18424) are busy, set `OF_SYNC_PORT_BASE` to a free range. The tests build the Node and use temporary data, not development data.
+These tests use OpenSSL to create a temporary certificate and start their own loopback HTTPS listeners. They do not need Portless or system trust changes. If the default backend ports (18420–18422) are busy, set `OF_SYNC_PORT_BASE` to a free range. The tests build the Node and use temporary data, not development data.
 
 ## Shared vaults
 

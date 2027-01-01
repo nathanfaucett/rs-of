@@ -30,8 +30,6 @@ pub fn run() {
             app::set_local_trust_consent,
             app::reset_device,
             app::recover_reset_references,
-            app::revoke_reset_on_peer,
-            app::pending_reset_revocations,
         ])
         .setup(|app| {
             if cfg!(debug_assertions) {

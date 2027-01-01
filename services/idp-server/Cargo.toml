@@ -31,11 +31,7 @@ completions = ["cli?/completions", "dep:clap_complete"]
 
 [dependencies]
 
-device-service = { path = "../device-service", default-features = false, features = [
-    "ofdb",
-    "std",
-    "utoipa",
-] }
+device-service = { path = "../device-service", default-features = false }
 # Generated HTTP operations
 of-idp-client = { path = "../idp-client", default-features = false }
 of-management-client = { path = "../management-client", default-features = false }
@@ -76,8 +72,6 @@ of-model = { path = "../model", default-features = false, features = [
 idp-service = { path = "../idp-service", default-features = false, features = [
     "ofdb",
     "std",
-] }
-iroh-chain = { path = "../../net/iroh-chain", default-features = false, features = [
 ] }
 key = { path = "../key", default-features = false, features = ["std"] }
 management-service = { path = "../management-service", default-features = false, features = [

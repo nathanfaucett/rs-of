@@ -222,12 +222,19 @@ impl Group {
         Ok(candidate)
     }
 
-    #[must_use]
-    pub fn trusted(&self, key: &str) -> Option<&Device> {
+    /// Trusted devices by ID.
+    pub fn members(&self) -> impl Iterator<Item = (&str, &Device)> {
         self.devices
             .iter()
-            .find(|(id, d)| d.key == key && !self.removals.contains(*id))
-            .map(|(_, d)| d)
+            .filter(|(id, _)| !self.removals.contains(*id))
+            .map(|(id, device)| (id.as_str(), device))
+    }
+
+    #[must_use]
+    pub fn trusted(&self, key: &str) -> Option<&Device> {
+        self.members()
+            .find(|(_, device)| device.key == key)
+            .map(|(_, device)| device)
     }
 
     /// # Errors

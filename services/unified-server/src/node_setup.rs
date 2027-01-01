@@ -39,7 +39,6 @@ pub const ADMISSION: &str = "node-admission";
 #[serde(rename_all = "snake_case")]
 pub enum Choice {
     Create,
-    Join,
 }
 
 #[derive(Clone)]
@@ -60,7 +59,6 @@ pub enum Descriptor {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         active: bool,
     },
-    Joining,
     Blocked {
         #[serde(skip_serializing_if = "std::ops::Not::not")]
         create: bool,
@@ -68,11 +66,7 @@ pub enum Descriptor {
     Ready {
         idp: String,
         storage: String,
-        #[serde(skip_serializing_if = "Option::is_none")]
-        login_client: Option<LoginClient>,
-        /// Set only on the authority Node after verifying its approved Device.
-        #[serde(skip_serializing_if = "Option::is_none")]
-        accepting_public_key: Option<String>,
+        login_client: LoginClient,
     },
 }
 
@@ -98,10 +92,7 @@ impl NodeSetup {
         let retained = admission.host_intent().map_err(io::Error::other)?;
         let choice = match retained.as_deref() {
             None => None,
-            Some(intent) if intent == choice_intent(Choice::Create, &binding) => {
-                Some(Choice::Create)
-            }
-            Some(intent) if intent == choice_intent(Choice::Join, &binding) => Some(Choice::Join),
+            Some(intent) if intent == choice_intent(&binding) => Some(Choice::Create),
             _ => {
                 return Err(io::Error::other(
                     "retained Node choice or HTTPS origins disagree",
@@ -136,9 +127,9 @@ impl NodeSetup {
         Arc::clone(&self.admission)
     }
 
-    pub fn retire(&self, choice: Choice) -> io::Result<()> {
+    pub fn retire(&self) -> io::Result<()> {
         self.admission
-            .retire_host(&choice_intent(choice, &self.binding))
+            .retire_host(&choice_intent(&self.binding))
             .map_err(io::Error::other)
     }
 
@@ -180,7 +171,7 @@ async fn describe(State(node): State<NodeSetup>) -> Response {
 }
 
 #[utoipa::path(get, path = "/setup/node/events", operation_id = "node_setup_events", responses(
-    (status = 200, content_type = "text/event-stream", body = Descriptor, description = "Server-sent message events. Each data field is a JSON setup descriptor. Sends the current snapshot, then pushes setup changes for Create and Join."),
+    (status = 200, content_type = "text/event-stream", body = Descriptor, description = "Server-sent message events. Each data field is a JSON setup descriptor. Sends the current snapshot, then pushes setup changes."),
     (status = 503, description = "The Node setup runtime is unavailable")
 ))]
 async fn events(State(node): State<NodeSetup>) -> Response {
@@ -205,12 +196,8 @@ async fn events(State(node): State<NodeSetup>) -> Response {
         .into_response()
 }
 
-fn choice_intent(choice: Choice, binding: &str) -> String {
-    let mode = match choice {
-        Choice::Create => "create",
-        Choice::Join => "join",
-    };
-    format!("node-v1:{mode} {binding}")
+fn choice_intent(binding: &str) -> String {
+    format!("node-v1:create {binding}")
 }
 
 #[utoipa::path(post, path = "/setup/node/choice", operation_id = "select_node_setup", request_body = Choice,
@@ -227,7 +214,7 @@ async fn select(
     Json(choice): Json<Choice>,
 ) -> Result<StatusCode, SetupAdmissionError> {
     node.admission
-        .bind(&headers, &choice_intent(choice, &node.binding))?;
+        .bind(&headers, &choice_intent(&node.binding))?;
     node.choice.send_if_modified(|current| {
         if current.is_some() {
             return false;
@@ -274,7 +261,6 @@ pub fn node_setup_openapi() -> Document {
                 "Setup <protected Node code>",
             ))),
         );
-    document.merge(setup::join::join_openapi());
     document
 }
 
@@ -440,10 +426,10 @@ mod tests {
         node.admission
             .bind(
                 &headers,
-                &choice_intent(Choice::Create, "https://node.test https://app.test"),
+                &choice_intent("https://node.test https://app.test"),
             )
             .expect("bind Create choice");
-        node.retire(Choice::Create).expect("retire Create");
+        node.retire().expect("retire Create");
         assert!(!admission.exists());
         drop(node);
 

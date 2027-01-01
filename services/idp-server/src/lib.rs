@@ -84,8 +84,6 @@
 
 // Shorter namespace aliases for use within this crate
 pub use device_service as device;
-pub use device_service::db_kv;
-pub use device_service::db_sql;
 pub use of_model as model;
 
 #[cfg(feature = "cli")]

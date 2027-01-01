@@ -12,116 +12,46 @@ use super::{ContentType, Error, configuration};
 use crate::{apis::ResponseContent, models};
 use serde::{Deserialize, Serialize, de::Error as _};
 
-/// struct for passing parameters to the method [`approve_pairing`]
+/// struct for passing parameters to the method [`confirm_device`]
 #[derive(Clone, Debug)]
-pub struct ApprovePairingParams {
-    /// Device record ID
-    pub device_id: String,
-    pub device_pairing_approval_request: models::DevicePairingApprovalRequest,
+pub struct ConfirmDeviceParams {
+    /// Invitation ID
+    pub id: String,
+    pub confirm_device_request: models::ConfirmDeviceRequest,
 }
 
-/// struct for passing parameters to the method [`enroll_device`]
+/// struct for passing parameters to the method [`remove_device`]
 #[derive(Clone, Debug)]
-pub struct EnrollDeviceParams {
-    pub device_enrollment_request: models::DeviceEnrollmentRequest,
-}
-
-/// struct for passing parameters to the method [`get_device_restriction`]
-#[derive(Clone, Debug)]
-pub struct GetDeviceRestrictionParams {
-    /// Device record ID
-    pub device_id: String,
-}
-
-/// struct for passing parameters to the method [`lookup_device_endpoint`]
-#[derive(Clone, Debug)]
-pub struct LookupDeviceEndpointParams {
-    /// Iroh endpoint public key
-    pub endpoint_id: String,
-}
-
-/// struct for passing parameters to the method [`lookup_device_identity`]
-#[derive(Clone, Debug)]
-pub struct LookupDeviceIdentityParams {
-    /// Device record ID
-    pub device_id: String,
-}
-
-/// struct for passing parameters to the method [`pairing_approval_payload`]
-#[derive(Clone, Debug)]
-pub struct PairingApprovalPayloadParams {
-    /// Device record ID
-    pub device_id: String,
-}
-
-/// struct for passing parameters to the method [`put_device_restriction`]
-#[derive(Clone, Debug)]
-pub struct PutDeviceRestrictionParams {
-    /// Device record ID
-    pub device_id: String,
-    pub device_restriction: models::DeviceRestriction,
-}
-
-/// struct for passing parameters to the method [`request_pairing`]
-#[derive(Clone, Debug)]
-pub struct RequestPairingParams {
-    pub device_pairing_request: models::DevicePairingRequest,
-}
-
-/// struct for passing parameters to the method [`request_pairing_once`]
-#[derive(Clone, Debug)]
-pub struct RequestPairingOnceParams {
-    pub device_pairing_request: models::DevicePairingRequest,
-}
-
-/// struct for passing parameters to the method [`revoke_device`]
-#[derive(Clone, Debug)]
-pub struct RevokeDeviceParams {
-    /// Device record ID
+pub struct RemoveDeviceParams {
+    /// Device ID or invitation ID
     pub id: String,
 }
 
-/// struct for passing parameters to the method [`revoke_self`]
+/// struct for passing parameters to the method [`rename_device`]
 #[derive(Clone, Debug)]
-pub struct RevokeSelfParams {
-    pub device_self_revocation_request: models::DeviceSelfRevocationRequest,
-}
-
-/// struct for passing parameters to the method [`update_device`]
-#[derive(Clone, Debug)]
-pub struct UpdateDeviceParams {
-    /// Device record ID
+pub struct RenameDeviceParams {
+    /// Device ID
     pub id: String,
-    pub update_device_request: models::UpdateDeviceRequest,
+    pub rename_device_request: models::RenameDeviceRequest,
 }
 
-/// struct for typed errors of method [`approve_pairing`]
+/// struct for passing parameters to the method [`set_device_rule`]
+#[derive(Clone, Debug)]
+pub struct SetDeviceRuleParams {
+    /// Device ID
+    pub id: String,
+    pub sync_rule: models::SyncRule,
+}
+
+/// struct for typed errors of method [`confirm_device`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum ApprovePairingError {
+pub enum ConfirmDeviceError {
+    Status400(),
     Status401(),
     Status403(),
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`device`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum DeviceError {
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`enroll_device`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum EnrollDeviceError {
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`get_device_restriction`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum GetDeviceRestrictionError {
+    Status404(),
+    Status409(),
     UnknownValue(serde_json::Value),
 }
 
@@ -133,12 +63,13 @@ pub enum HealthError {
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`list_approved_device_endpoints`]
+/// struct for typed errors of method [`invite_device`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum ListApprovedDeviceEndpointsError {
+pub enum InviteDeviceError {
     Status401(),
     Status403(),
+    Status409(),
     UnknownValue(serde_json::Value),
 }
 
@@ -146,30 +77,8 @@ pub enum ListApprovedDeviceEndpointsError {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum ListDevicesError {
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`list_pending_enrollments`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum ListPendingEnrollmentsError {
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`lookup_device_endpoint`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum LookupDeviceEndpointError {
     Status401(),
     Status403(),
-    Status404(),
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`lookup_device_identity`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum LookupDeviceIdentityError {
     UnknownValue(serde_json::Value),
 }
 
@@ -180,67 +89,37 @@ pub enum OpenapiJsonError {
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`pairing_approval_payload`]
+/// struct for typed errors of method [`remove_device`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum PairingApprovalPayloadError {
+pub enum RemoveDeviceError {
     Status401(),
     Status403(),
+    Status404(),
+    Status409(),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`put_device_restriction`]
+/// struct for typed errors of method [`rename_device`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum PutDeviceRestrictionError {
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`request_pairing`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum RequestPairingError {
-    Status401(),
-    Status403(),
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`request_pairing_once`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum RequestPairingOnceError {
+pub enum RenameDeviceError {
     Status400(),
     Status401(),
     Status403(),
-    Status503(),
+    Status404(),
     UnknownValue(serde_json::Value),
 }
 
-/// struct for typed errors of method [`revoke_device`]
+/// struct for typed errors of method [`set_device_rule`]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
-pub enum RevokeDeviceError {
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`revoke_self`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum RevokeSelfError {
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`trusted_devices`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum TrustedDevicesError {
-    UnknownValue(serde_json::Value),
-}
-
-/// struct for typed errors of method [`update_device`]
-#[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(untagged)]
-pub enum UpdateDeviceError {
+pub enum SetDeviceRuleError {
+    Status400(),
+    Status401(),
+    Status403(),
+    Status404(),
+    Status409(),
     UnknownValue(serde_json::Value),
 }
 
@@ -251,17 +130,17 @@ pub enum VersionError {
     UnknownValue(serde_json::Value),
 }
 
-/// The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.
+/// Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
-pub async fn approve_pairing(
+pub async fn confirm_device(
     configuration: &configuration::Configuration,
-    params: ApprovePairingParams,
-) -> Result<models::DeviceInfo, Error<ApprovePairingError>> {
+    params: ConfirmDeviceParams,
+) -> Result<(), Error<ConfirmDeviceError>> {
     let uri_str = format!(
-        "{}/devices/pairings/{device_id}/approve",
+        "{}/devices/{id}/confirm",
         configuration.base_path,
-        device_id = crate::apis::urlencode(params.device_id)
+        id = crate::apis::urlencode(params.id)
     );
     let mut req_builder = configuration
         .client
@@ -273,195 +152,19 @@ pub async fn approve_pairing(
     if let Some(ref token) = configuration.bearer_access_token {
         req_builder = req_builder.bearer_auth(token.to_owned());
     }
-    req_builder = req_builder.json(&params.device_pairing_approval_request);
+    req_builder = req_builder.json(&params.confirm_device_request);
 
     let req = req_builder.build()?;
     configuration::check_request(&req, configuration.request_limit)?;
     let resp = configuration.client.execute(req).await?;
 
     let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
 
-    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-
-    if status.as_u16() == 200 {
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DeviceInfo`",
-            ))),
-            ContentType::Unsupported(unknown_type) => {
-                Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DeviceInfo`"
-                ))))
-            }
-        }
+    if status.as_u16() == 204 {
+        Ok(())
     } else {
-        let entity: Option<ApprovePairingError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn device(
-    configuration: &configuration::Configuration,
-) -> Result<models::Device, Error<DeviceError>> {
-    let uri_str = format!("{}/device", configuration.base_path);
-    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
-
-    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-
-    if status.as_u16() == 200 {
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::Device`",
-            ))),
-            ContentType::Unsupported(unknown_type) => {
-                Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::Device`"
-                ))))
-            }
-        }
-    } else {
-        let entity: Option<DeviceError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn enroll_device(
-    configuration: &configuration::Configuration,
-    params: EnrollDeviceParams,
-) -> Result<models::DeviceEnrollment, Error<EnrollDeviceError>> {
-    let uri_str = format!("{}/devices/enrollments", configuration.base_path);
-    let mut req_builder = configuration
-        .client
-        .request(reqwest::Method::POST, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-    req_builder = req_builder.json(&params.device_enrollment_request);
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
-
-    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-
-    if status.as_u16() == 200 {
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DeviceEnrollment`",
-            ))),
-            ContentType::Unsupported(unknown_type) => {
-                Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DeviceEnrollment`"
-                ))))
-            }
-        }
-    } else {
-        let entity: Option<EnrollDeviceError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn get_device_restriction(
-    configuration: &configuration::Configuration,
-    params: GetDeviceRestrictionParams,
-) -> Result<models::DeviceRestriction, Error<GetDeviceRestrictionError>> {
-    let uri_str = format!(
-        "{}/devices/{device_id}/restriction",
-        configuration.base_path,
-        device_id = crate::apis::urlencode(params.device_id)
-    );
-    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
-
-    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-
-    if status.as_u16() == 200 {
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DeviceRestriction`",
-            ))),
-            ContentType::Unsupported(unknown_type) => {
-                Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DeviceRestriction`"
-                ))))
-            }
-        }
-    } else {
-        let entity: Option<GetDeviceRestrictionError> = serde_json::from_str(&content).ok();
+        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
+        let entity: Option<ConfirmDeviceError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,
@@ -518,13 +221,16 @@ pub async fn health(
     }
 }
 
+/// Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
-pub async fn list_approved_device_endpoints(
+pub async fn invite_device(
     configuration: &configuration::Configuration,
-) -> Result<models::ApprovedDeviceEndpoints, Error<ListApprovedDeviceEndpointsError>> {
-    let uri_str = format!("{}/devices/endpoints", configuration.base_path);
-    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
+) -> Result<models::InviteDeviceResponse, Error<InviteDeviceError>> {
+    let uri_str = format!("{}/devices", configuration.base_path);
+    let mut req_builder = configuration
+        .client
+        .request(reqwest::Method::POST, &uri_str);
 
     if let Some(ref user_agent) = configuration.user_agent {
         req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
@@ -551,16 +257,16 @@ pub async fn list_approved_device_endpoints(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::ApprovedDeviceEndpoints`",
+                "Received `text/plain` content type response that cannot be converted to `models::InviteDeviceResponse`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::ApprovedDeviceEndpoints`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::InviteDeviceResponse`"
                 ))))
             }
         }
     } else {
-        let entity: Option<ListApprovedDeviceEndpointsError> = serde_json::from_str(&content).ok();
+        let entity: Option<InviteDeviceError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,
@@ -569,11 +275,12 @@ pub async fn list_approved_device_endpoints(
     }
 }
 
+/// Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn list_devices(
     configuration: &configuration::Configuration,
-) -> Result<Vec<models::DeviceInfo>, Error<ListDevicesError>> {
+) -> Result<models::DeviceList, Error<ListDevicesError>> {
     let uri_str = format!("{}/devices", configuration.base_path);
     let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
 
@@ -602,179 +309,16 @@ pub async fn list_devices(
         match content_type {
             ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
             ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::DeviceInfo&gt;`",
+                "Received `text/plain` content type response that cannot be converted to `models::DeviceList`",
             ))),
             ContentType::Unsupported(unknown_type) => {
                 Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::DeviceInfo&gt;`"
+                    "Received `{unknown_type}` content type response that cannot be converted to `models::DeviceList`"
                 ))))
             }
         }
     } else {
         let entity: Option<ListDevicesError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn list_pending_enrollments(
-    configuration: &configuration::Configuration,
-) -> Result<Vec<models::DeviceEnrollment>, Error<ListPendingEnrollmentsError>> {
-    let uri_str = format!("{}/devices/enrollments", configuration.base_path);
-    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
-
-    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-
-    if status.as_u16() == 200 {
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::DeviceEnrollment&gt;`",
-            ))),
-            ContentType::Unsupported(unknown_type) => {
-                Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::DeviceEnrollment&gt;`"
-                ))))
-            }
-        }
-    } else {
-        let entity: Option<ListPendingEnrollmentsError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn lookup_device_endpoint(
-    configuration: &configuration::Configuration,
-    params: LookupDeviceEndpointParams,
-) -> Result<models::DeviceEndpointIdentity, Error<LookupDeviceEndpointError>> {
-    let uri_str = format!(
-        "{}/devices/endpoints/{endpoint_id}",
-        configuration.base_path,
-        endpoint_id = crate::apis::urlencode(params.endpoint_id)
-    );
-    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
-
-    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-
-    if status.as_u16() == 200 {
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DeviceEndpointIdentity`",
-            ))),
-            ContentType::Unsupported(unknown_type) => {
-                Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DeviceEndpointIdentity`"
-                ))))
-            }
-        }
-    } else {
-        let entity: Option<LookupDeviceEndpointError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn lookup_device_identity(
-    configuration: &configuration::Configuration,
-    params: LookupDeviceIdentityParams,
-) -> Result<models::DeviceEndpointIdentity, Error<LookupDeviceIdentityError>> {
-    let uri_str = format!(
-        "{}/devices/identities/{device_id}",
-        configuration.base_path,
-        device_id = crate::apis::urlencode(params.device_id)
-    );
-    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
-
-    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-
-    if status.as_u16() == 200 {
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DeviceEndpointIdentity`",
-            ))),
-            ContentType::Unsupported(unknown_type) => {
-                Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DeviceEndpointIdentity`"
-                ))))
-            }
-        }
-    } else {
-        let entity: Option<LookupDeviceIdentityError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,
@@ -814,220 +358,13 @@ pub async fn openapi_json(
     }
 }
 
-/// Use a Device-audience access token for an active User with the Installation permission management.devices.enroll. Give the exact payload to the new endpoint to sign.
+/// Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
-pub async fn pairing_approval_payload(
+pub async fn remove_device(
     configuration: &configuration::Configuration,
-    params: PairingApprovalPayloadParams,
-) -> Result<models::DevicePairingApprovalPayload, Error<PairingApprovalPayloadError>> {
-    let uri_str = format!(
-        "{}/devices/pairings/{device_id}/payload",
-        configuration.base_path,
-        device_id = crate::apis::urlencode(params.device_id)
-    );
-    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
-
-    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-
-    if status.as_u16() == 200 {
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DevicePairingApprovalPayload`",
-            ))),
-            ContentType::Unsupported(unknown_type) => {
-                Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DevicePairingApprovalPayload`"
-                ))))
-            }
-        }
-    } else {
-        let entity: Option<PairingApprovalPayloadError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn put_device_restriction(
-    configuration: &configuration::Configuration,
-    params: PutDeviceRestrictionParams,
-) -> Result<(), Error<PutDeviceRestrictionError>> {
-    let uri_str = format!(
-        "{}/devices/{device_id}/restriction",
-        configuration.base_path,
-        device_id = crate::apis::urlencode(params.device_id)
-    );
-    let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-    req_builder = req_builder.json(&params.device_restriction);
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-
-    if status.as_u16() == 204 {
-        Ok(())
-    } else {
-        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-        let entity: Option<PutDeviceRestrictionError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn request_pairing(
-    configuration: &configuration::Configuration,
-    params: RequestPairingParams,
-) -> Result<models::DeviceEnrollment, Error<RequestPairingError>> {
-    let uri_str = format!("{}/devices/pairings", configuration.base_path);
-    let mut req_builder = configuration
-        .client
-        .request(reqwest::Method::POST, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-    req_builder = req_builder.json(&params.device_pairing_request);
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
-
-    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-
-    if status.as_u16() == 200 {
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DeviceEnrollment`",
-            ))),
-            ContentType::Unsupported(unknown_type) => {
-                Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DeviceEnrollment`"
-                ))))
-            }
-        }
-    } else {
-        let entity: Option<RequestPairingError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn request_pairing_once(
-    configuration: &configuration::Configuration,
-    params: RequestPairingOnceParams,
-) -> Result<models::DeviceEnrollment, Error<RequestPairingOnceError>> {
-    let uri_str = format!("{}/devices/pairings", configuration.base_path);
-    let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-    req_builder = req_builder.json(&params.device_pairing_request);
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
-
-    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-
-    if status.as_u16() == 200 {
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DeviceEnrollment`",
-            ))),
-            ContentType::Unsupported(unknown_type) => {
-                Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DeviceEnrollment`"
-                ))))
-            }
-        }
-    } else {
-        let entity: Option<RequestPairingOnceError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn revoke_device(
-    configuration: &configuration::Configuration,
-    params: RevokeDeviceParams,
-) -> Result<(), Error<RevokeDeviceError>> {
+    params: RemoveDeviceParams,
+) -> Result<(), Error<RemoveDeviceError>> {
     let uri_str = format!(
         "{}/devices/{id}",
         configuration.base_path,
@@ -1054,7 +391,7 @@ pub async fn revoke_device(
         Ok(())
     } else {
         let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-        let entity: Option<RevokeDeviceError> = serde_json::from_str(&content).ok();
+        let entity: Option<RemoveDeviceError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,
@@ -1063,100 +400,13 @@ pub async fn revoke_device(
     }
 }
 
-/// Revoke the Device identified by its endpoint public key. The signature proves possession of that key. No User token or Management permission is required.
+/// Renames a Node. Requires the Installation permission management.devices.rename.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
-pub async fn revoke_self(
+pub async fn rename_device(
     configuration: &configuration::Configuration,
-    params: RevokeSelfParams,
-) -> Result<(), Error<RevokeSelfError>> {
-    let uri_str = format!("{}/devices/revoke-self", configuration.base_path);
-    let mut req_builder = configuration
-        .client
-        .request(reqwest::Method::POST, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    req_builder = req_builder.json(&params.device_self_revocation_request);
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-
-    if status.as_u16() == 200 {
-        Ok(())
-    } else {
-        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-        let entity: Option<RevokeSelfError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn trusted_devices(
-    configuration: &configuration::Configuration,
-) -> Result<Vec<models::TrustedDevice>, Error<TrustedDevicesError>> {
-    let uri_str = format!("{}/devices/trusted", configuration.base_path);
-    let mut req_builder = configuration.client.request(reqwest::Method::GET, &uri_str);
-
-    if let Some(ref user_agent) = configuration.user_agent {
-        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
-    }
-    if let Some(ref token) = configuration.bearer_access_token {
-        req_builder = req_builder.bearer_auth(token.to_owned());
-    }
-
-    let req = req_builder.build()?;
-    configuration::check_request(&req, configuration.request_limit)?;
-    let resp = configuration.client.execute(req).await?;
-
-    let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
-
-    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-
-    if status.as_u16() == 200 {
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `Vec&lt;models::TrustedDevice&gt;`",
-            ))),
-            ContentType::Unsupported(unknown_type) => {
-                Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `Vec&lt;models::TrustedDevice&gt;`"
-                ))))
-            }
-        }
-    } else {
-        let entity: Option<TrustedDevicesError> = serde_json::from_str(&content).ok();
-        Err(Error::ResponseError(ResponseContent {
-            status,
-            content,
-            entity,
-        }))
-    }
-}
-
-/// Rename by Device record ID with the Installation permission management.devices.rename.
-/// # Errors
-/// Returns an error when the request or response cannot be processed.
-pub async fn update_device(
-    configuration: &configuration::Configuration,
-    params: UpdateDeviceParams,
-) -> Result<models::DeviceInfo, Error<UpdateDeviceError>> {
+    params: RenameDeviceParams,
+) -> Result<(), Error<RenameDeviceError>> {
     let uri_str = format!(
         "{}/devices/{id}",
         configuration.base_path,
@@ -1172,36 +422,60 @@ pub async fn update_device(
     if let Some(ref token) = configuration.bearer_access_token {
         req_builder = req_builder.bearer_auth(token.to_owned());
     }
-    req_builder = req_builder.json(&params.update_device_request);
+    req_builder = req_builder.json(&params.rename_device_request);
 
     let req = req_builder.build()?;
     configuration::check_request(&req, configuration.request_limit)?;
     let resp = configuration.client.execute(req).await?;
 
     let status = resp.status();
-    let content_type = resp
-        .headers()
-        .get("content-type")
-        .and_then(|v| v.to_str().ok())
-        .unwrap_or("application/octet-stream");
-    let content_type = super::ContentType::from(content_type);
 
-    let content = configuration::bounded_text(resp, configuration.response_limit).await?;
-
-    if status.as_u16() == 200 {
-        match content_type {
-            ContentType::Json => serde_json::from_str(&content).map_err(Error::from),
-            ContentType::Text => Err(Error::from(serde_json::Error::custom(
-                "Received `text/plain` content type response that cannot be converted to `models::DeviceInfo`",
-            ))),
-            ContentType::Unsupported(unknown_type) => {
-                Err(Error::from(serde_json::Error::custom(format!(
-                    "Received `{unknown_type}` content type response that cannot be converted to `models::DeviceInfo`"
-                ))))
-            }
-        }
+    if status.as_u16() == 204 {
+        Ok(())
     } else {
-        let entity: Option<UpdateDeviceError> = serde_json::from_str(&content).ok();
+        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
+        let entity: Option<RenameDeviceError> = serde_json::from_str(&content).ok();
+        Err(Error::ResponseError(ResponseContent {
+            status,
+            content,
+            entity,
+        }))
+    }
+}
+
+/// Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.
+/// # Errors
+/// Returns an error when the request or response cannot be processed.
+pub async fn set_device_rule(
+    configuration: &configuration::Configuration,
+    params: SetDeviceRuleParams,
+) -> Result<(), Error<SetDeviceRuleError>> {
+    let uri_str = format!(
+        "{}/devices/{id}/rule",
+        configuration.base_path,
+        id = crate::apis::urlencode(params.id)
+    );
+    let mut req_builder = configuration.client.request(reqwest::Method::PUT, &uri_str);
+
+    if let Some(ref user_agent) = configuration.user_agent {
+        req_builder = req_builder.header(reqwest::header::USER_AGENT, user_agent.clone());
+    }
+    if let Some(ref token) = configuration.bearer_access_token {
+        req_builder = req_builder.bearer_auth(token.to_owned());
+    }
+    req_builder = req_builder.json(&params.sync_rule);
+
+    let req = req_builder.build()?;
+    configuration::check_request(&req, configuration.request_limit)?;
+    let resp = configuration.client.execute(req).await?;
+
+    let status = resp.status();
+
+    if status.as_u16() == 204 {
+        Ok(())
+    } else {
+        let content = configuration::bounded_text(resp, configuration.response_limit).await?;
+        let entity: Option<SetDeviceRuleError> = serde_json::from_str(&content).ok();
         Err(Error::ResponseError(ResponseContent {
             status,
             content,

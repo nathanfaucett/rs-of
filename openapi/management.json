@@ -82,10 +82,7 @@
           "devices_enroll",
           "devices_rename",
           "devices_revoke",
-          "device_restrictions_read",
-          "device_restrictions_update",
-          "device_pairing_read",
-          "device_pairing_update",
+          "devices_set_rule",
           "idp_security_sync",
           "management_security_sync",
           "storage_catalog_read",
@@ -170,16 +167,6 @@
               },
               "type": {
                 "enum": ["device"],
-                "type": "string"
-              }
-            },
-            "required": ["type"],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "type": {
-                "enum": ["devicePairing"],
                 "type": "string"
               }
             },

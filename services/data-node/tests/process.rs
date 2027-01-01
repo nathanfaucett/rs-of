@@ -159,7 +159,7 @@ async fn provision(roots: [&Path; 2], keys: &[String; 2], group: &Database) {
     for i in 0..2 {
         let config = serde_json::json!({
             "bind": addresses[i],
-            "peers": {(keys[1 - i].clone()): addresses[1 - i]},
+            "peers": {(keys[1 - i].clone()): [addresses[1 - i]]},
         });
         fs::write(roots[i].join("network.json"), config.to_string()).expect("network");
         Database::open(roots[i].join("group.redb"))
@@ -385,9 +385,9 @@ async fn group_denial_case() {
         .local_addr()
         .expect("address");
     let config = serde_json::json!({"bind":address,"peers":{
-        (trusted.public().to_string()):"127.0.0.1:1",
-        (removed.public().to_string()):"127.0.0.1:2",
-        (unknown.public().to_string()):"127.0.0.1:3"
+        (trusted.public().to_string()):["127.0.0.1:1"],
+        (removed.public().to_string()):["127.0.0.1:2"],
+        (unknown.public().to_string()):["127.0.0.1:3"]
     }});
     fs::write(root.join("network.json"), config.to_string()).expect("network");
     let group = Database::open(root.join("group.redb")).expect("group");

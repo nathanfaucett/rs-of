@@ -60,9 +60,6 @@ pub struct ResourceState {
     pub resources: Resources,
     pub databases: Option<Arc<DatabaseRuntime>>,
     pub file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
-    pub native_policy: super::native_policy::NativePolicyState,
-    #[cfg(feature = "network")]
-    pub(crate) joined_policy: Option<(EndpointId, data_node::LocalReplicationAuthorizer)>,
     pub(crate) readiness: crate::replica_readiness::ExchangeTracker,
 }
 
@@ -79,9 +76,6 @@ impl ResourceState {
             resources,
             databases,
             file_systems,
-            native_policy: super::native_policy::NativePolicyState::default(),
-            #[cfg(feature = "network")]
-            joined_policy: None,
             readiness,
         }
     }
@@ -179,14 +173,6 @@ pub(crate) fn resource_router_with_readiness(
     let mut router = Router::new()
         .merge(super::grants::router())
         .route("/storage/catalog/resources", get(list_storage_inventory))
-        .route(
-            "/storage/native/replication/policy/challenge",
-            post(super::native_policy::native_replication_challenge),
-        )
-        .route(
-            "/storage/native/replication/policy",
-            post(super::native_policy::native_replication_policy),
-        )
         .route(
             "/storage/selections",
             get(super::selections::list_selections).put(super::selections::create_selection),

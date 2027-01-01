@@ -45,11 +45,9 @@ cli = { path = "../cli", default-features = false, features = [
 ], optional = true }
 
 # Internal
+data-node = { path = "../data-node", default-features = false }
 device-server = { path = "../device-server", default-features = false }
-device-service = { path = "../device-service", default-features = false, features = [
-    "ofdb",
-    "std",
-] }
+device-service = { path = "../device-service", default-features = false }
 idp-service = { path = "../idp-service", default-features = false, features = [
     "ofdb",
     "std",
@@ -71,7 +69,6 @@ storage-server = { path = "../storage-server", default-features = false, feature
 ] }
 
 setup = { path = "../setup", default-features = false, features = [
-    "join",
     "operator-login",
 ], optional = true }
 
@@ -79,7 +76,6 @@ of-model = { path = "../model", default-features = false, features = [
     "std",
 ] }
 iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
-iroh-chain = { path = "../../net/iroh-chain", default-features = false }
 
 # Serialization
 serde = { version = "1.0", default-features = false, features = [

@@ -16,8 +16,8 @@
 name: of-separate
 
 services:
-  # The IdP and Management share identity.redb; the Device service uses
-  # devices.redb. The SQL owners run domain migrations before serving.
+  # The IdP and Management share identity.redb. The SQL owner runs domain
+  # migrations before serving. The Device service runs a Node in its own volume.
   db-identity:
     image: ghcr.io/nathanfaucett/rs-of/identity-database:main
     build:
@@ -33,22 +33,6 @@ services:
       - 127.0.0.1:8081
     volumes:
       - db-identity:/app/data
-
-  db-devices:
-    image: ghcr.io/nathanfaucett/rs-of/device-database:main
-    build:
-      context: .
-      dockerfile: Dockerfile
-      target: device-database
-    restart: unless-stopped
-    network_mode: host
-    command:
-      - --database
-      - /app/data/devices.redb
-      - --listen
-      - 127.0.0.1:8082
-    volumes:
-      - db-devices:/app/data
 
   idp:
     image: ghcr.io/nathanfaucett/rs-of/idp-server:main
@@ -111,8 +95,6 @@ services:
       # Device and Storage share one Replica root, so they share this volume.
       - node-data:/app/data
     depends_on:
-      db-devices:
-        condition: service_started
       db-identity:
         condition: service_started
       idp:
@@ -163,7 +145,6 @@ services:
 
 volumes:
   db-identity:
-  db-devices:
   idp-data:
   management-data:
   node-data:
