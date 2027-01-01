@@ -21,6 +21,7 @@ it("labels missing and invalid timestamps without an invalid semantic time", asy
       canEdit: true,
       onedit: () => {},
       onclose: () => {},
+      ondelete: () => {},
       folderAssignment: createRawSnippet(() => ({ render: () => "<div></div>" })),
     },
   });
@@ -58,6 +59,7 @@ function launchLinks(uris: string[]) {
       canEdit: true,
       onedit: () => {},
       onclose: () => {},
+      ondelete: () => {},
       folderAssignment: createRawSnippet(() => ({ render: () => "<div></div>" })),
     },
   });
