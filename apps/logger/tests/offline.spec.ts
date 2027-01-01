@@ -2,6 +2,43 @@ import { expect, type Page, test } from "@playwright/test";
 import { retryFailedCallback } from "../../../tests/callback.js";
 import { failNextSave } from "../../../tests/local-save-fault.js";
 import { checkSettingsWithoutServer } from "../../../tests/no-server.js";
+import { checkLoggerOfflineRoutes } from "./offline-routes.js";
+
+test("Logger routes start offline with an empty HTTP cache", async ({ page, context }) => {
+  await checkLoggerOfflineRoutes(page, context);
+});
+
+test("missing startup file reports incomplete offline setup", async ({ page }) => {
+  await page.addInitScript(() => {
+    const postMessage = ServiceWorker.prototype.postMessage;
+    ServiceWorker.prototype.postMessage = function (
+      this: ServiceWorker,
+      message: unknown,
+      options?: StructuredSerializeOptions
+    ) {
+      if (message !== "offline-status") return postMessage.call(this, message, options);
+      // The app has loaded env.js. Damage its stored copy just before the readiness check.
+      void caches.keys().then(async (names) => {
+        for (const name of names) await (await caches.open(name)).delete("/app/env.js");
+        postMessage.call(this, message, options);
+      });
+    } as typeof postMessage;
+  });
+  await page.goto("/");
+  await expect(page.getByText("Offline assets missing", { exact: true })).toBeVisible();
+  await expect(page.getByText("Ready for offline use", { exact: true })).toHaveCount(0);
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+
+  // Keep the network on to prove the worker does not fill the damaged copy.
+  const response = await page.evaluate(async () => {
+    const asset = await fetch("/app/env.js");
+    return { status: asset.status, message: await asset.text() };
+  });
+  expect(response.status).toBe(503);
+  expect(response.message).toBe(
+    "Offline assets are missing. Connect and retry offline setup. Do not clear Logger storage."
+  );
+});
 
 /** Selecting a tile or card opens the record; edit and delete live in that dialog. */
 async function openEntry(page: Page, text: string) {

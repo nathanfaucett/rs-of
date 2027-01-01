@@ -13,7 +13,7 @@ pnpm --filter @ofsdk/logger dev
 
 Open the URL that Portless prints in a disposable browser profile. Select **New Log**, then **Diary**. Select **Add Entry**, enter a test note, and select **Save Entry**. Reload the same URL and open Diary. The Entry remains in the history. This task needs no account.
 
-Use the production build for offline reload checks. With Playwright Chromium installed, run `pnpm --filter @ofsdk/logger test:offline` from the repository root. Run `pnpm --filter @ofsdk/logger test:sync` for the Unified backend scenarios, including image sync. Before that command, run `pnpm exec portless proxy start --port 1355`. If ports 18430–18432 are busy, set `OF_SYNC_PORT_BASE` to a free range. Stop the development server with Ctrl+C.
+The offline suite serves the static production build and checks startup with an empty HTTP cache. With Playwright Chromium installed, run `pnpm --filter @ofsdk/logger test:offline` from the repository root. Run `pnpm --filter @ofsdk/logger test:sync` for the Unified backend scenarios, including image sync. Before that command, run `pnpm exec portless proxy start --port 1355`. If ports 18430–18432 are busy, set `OF_SYNC_PORT_BASE` to a free range. Stop the development server with Ctrl+C.
 
 ## Restore an Entry with an image
 
