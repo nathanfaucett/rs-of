@@ -8,8 +8,8 @@ use automerge::{AutoCommit, ROOT, transaction::Transactable};
 use btree::BTreeTransaction;
 use btree_automerge::{AutomergeBTreeTransaction, AutomergeChangeStore, ThresholdPolicy};
 use engine::{
-    ENGINE_TABLE_FIELDS_STORAGE, ENGINE_TABLES_STORAGE, Engine, EngineResult, InMemoryKernel,
-    Kernel, ReadTransaction, RowCatalog, RowCodec, WriteTransaction,
+    ENGINE_TABLE_FIELDS_STORAGE, ENGINE_TABLES_STORAGE, Engine, EngineError, EngineResult,
+    InMemoryKernel, Kernel, MutationMode, ReadTransaction, RowCatalog, RowCodec, WriteTransaction,
 };
 use engine_automerge::AutomergeRowCodec;
 use futures::{FutureExt, Stream, executor::block_on};
@@ -87,7 +87,7 @@ impl RowCodec for CountingCodec {
         row: Uuid,
         value: &Row,
         changed_columns: &[usize],
-        allow_conflicts: bool,
+        mode: MutationMode,
         max_history_bytes: Option<usize>,
     ) -> EngineResult<(Option<Row>, Option<Row>, Vec<u8>)> {
         let result = self
@@ -98,7 +98,7 @@ impl RowCodec for CountingCodec {
                 row,
                 value,
                 changed_columns,
-                allow_conflicts,
+                mode,
                 max_history_bytes,
             )
             .await?;
@@ -370,7 +370,7 @@ fn cached_catalog_stays_with_its_kernel_snapshot_and_next_transaction_is_fresh()
     clippy::large_futures,
     reason = "sequential integration test operations"
 )]
-fn dml_ddl_and_mixed_batches_invalidate_before_reusing_catalogs() {
+fn only_ddl_invalidates_the_catalog_in_mixed_batches() {
     block_on(async {
         let (engine, _, reads, ids) = fixture().await;
         engine
@@ -403,11 +403,7 @@ fn dml_ddl_and_mixed_batches_invalidate_before_reusing_catalogs() {
                 .expect("DML conflict inspection"),
             [] as [String; 0]
         );
-        assert_eq!(
-            reads.take(),
-            (1, 1, 1),
-            "DML conservatively discards even unchanged schema"
-        );
+        assert_eq!(reads.take(), (0, 0, 1), "DML keeps the schema");
         transaction
             .translate_and_execute(
                 "ALTER TABLE items ADD COLUMN extra TEXT DEFAULT 'default'",
@@ -441,7 +437,7 @@ fn dml_ddl_and_mixed_batches_invalidate_before_reusing_catalogs() {
                 .expect("after mixed final write"),
             [] as [String; 0]
         );
-        assert_eq!(reads.take(), (1, 1, 1));
+        assert_eq!(reads.take(), (0, 0, 1));
         transaction
             .rollback()
             .await
@@ -503,7 +499,7 @@ fn failed_write_cannot_use_cached_catalog_or_commit_partial_changes() {
     clippy::large_futures,
     reason = "sequential integration test operations"
 )]
-fn cancelled_writes_discard_catalog_before_schema_ensure_and_after_actual_mutation() {
+fn cancelled_data_writes_keep_the_catalog_and_read_current_rows() {
     block_on(async {
         let (engine, _, reads, ids) = fixture().await;
         engine
@@ -536,8 +532,8 @@ fn cancelled_writes_discard_catalog_before_schema_ensure_and_after_actual_mutati
         );
         assert_eq!(
             reads.take(),
-            (1, 1, 1),
-            "invalidation precedes ensure_schema await"
+            (0, 0, 1),
+            "ensuring storage does not change the schema"
         );
         reads.pause_merge.store(true, Ordering::Relaxed);
         assert!(
@@ -559,7 +555,7 @@ fn cancelled_writes_discard_catalog_before_schema_ensure_and_after_actual_mutati
                 .expect("inspect actual changed row"),
             [] as [String; 0]
         );
-        assert_eq!(reads.take(), (1, 1, 1));
+        assert_eq!(reads.take(), (0, 0, 1));
         transaction
             .rollback()
             .await
@@ -738,5 +734,69 @@ fn cached_schema_does_not_skip_malformed_nonmatching_row_decoding() {
             .expect_err("nonmatching malformed row is still decoded");
         assert_eq!(reads.take(), (1, 1, 1));
         transaction.rollback().await.expect("finish rejected read");
+    });
+}
+
+#[test]
+fn catalog_changes_take_effect_before_the_next_write() {
+    block_on(async {
+        let engine = Engine::new(InMemoryKernel::new(), AutomergeRowCodec::new());
+        let results = engine
+            .translate_and_execute(
+                "CREATE TABLE items (id UUID PRIMARY KEY, label TEXT);
+             INSERT INTO items (label) VALUES ('first');
+             ALTER TABLE items ADD COLUMN weight INTEGER DEFAULT 1;
+             INSERT INTO items (label, weight) VALUES ('next', 2);
+             CREATE UNIQUE INDEX weights ON items (weight);
+             INSERT INTO items (label, weight) VALUES ('last', 3);
+             DROP INDEX weights;
+             INSERT INTO items (label, weight) VALUES ('duplicate', 3) RETURNING weight;
+             DROP TABLE items;
+             CREATE TABLE items (id UUID PRIMARY KEY, replacement TEXT);
+             INSERT INTO items (replacement) VALUES ('new') RETURNING replacement",
+                &SqlTranslator,
+            )
+            .await
+            .expect("writes follow the active schema and index constraints");
+        assert_eq!(results[7].rows, vec![Row::from([3])]);
+        assert_eq!(results[10].rows, vec![Row::from(["new"])]);
+    });
+}
+
+#[test]
+#[allow(
+    clippy::large_futures,
+    reason = "sequential integration test operations"
+)]
+fn new_unique_index_rejects_duplicates_after_warming_the_write_catalog() {
+    block_on(async {
+        let engine = Engine::new(InMemoryKernel::new(), AutomergeRowCodec::new());
+        engine
+            .translate_and_execute(
+                "CREATE TABLE items (id UUID PRIMARY KEY, label TEXT)",
+                &SqlTranslator,
+            )
+            .await
+            .expect("create table");
+        let mut tx = engine.transaction().await.expect("transaction");
+        let insert = "INSERT INTO items (label) VALUES ('first')";
+        tx.translate_and_execute(insert, &SqlTranslator)
+            .await
+            .expect("warm write catalog");
+        tx.translate_and_execute(
+            "CREATE UNIQUE INDEX labels ON items (label)",
+            &SqlTranslator,
+        )
+        .await
+        .expect("index existing row");
+        let error = tx
+            .translate_and_execute(insert, &SqlTranslator)
+            .await
+            .expect_err("new index must reject duplicate");
+        assert!(matches!(
+            error,
+            EngineError::InvalidQuery("Unique index violation")
+        ));
+        tx.rollback().await.expect("rollback failed insert");
     });
 }

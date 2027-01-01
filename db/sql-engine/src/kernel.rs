@@ -12,6 +12,16 @@ use platform::{MaybeSend, MaybeSync};
 use crate::EngineResult;
 
 pub trait ReadTransaction: MaybeSend + MaybeSync {
+    /// Live catalog rows for SQL data mutations in this transaction.
+    fn catalog_rows(&self, _table: &str) -> Option<&[(uuid::Uuid, value::Row)]> {
+        None
+    }
+
+    /// Table drop history for SQL data mutations.
+    fn definition_dropped(&self, _id: &uuid::Uuid) -> Option<bool> {
+        None
+    }
+
     /// Sets a cumulative budget before owned native read materialization. Unsupported backends fail closed.
     ///
     /// # Errors

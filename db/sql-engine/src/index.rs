@@ -383,8 +383,7 @@ async fn apply_index_updates<T: WriteTransaction, R: RowCodec>(
                     }
                     if index.unique
                         && !has_null_prefix(&new_key)
-                        && (unique_key_exists(transaction, name, &new_key).await?
-                            || deleted_unique_claim_exists(transaction, name, &new_key).await?)
+                        && unique_key_conflicts(transaction, name, &new_key).await?
                     {
                         return Err(EngineError::InvalidQuery("Unique index violation"));
                     }
@@ -612,7 +611,7 @@ async fn tombstone_loser<T: WriteTransaction, R: RowCodec>(
     Ok(())
 }
 
-async fn deleted_unique_claim_exists<T: ReadTransaction>(
+async fn unique_key_conflicts<T: ReadTransaction>(
     transaction: &T,
     storage: &str,
     key: &Row,
@@ -628,40 +627,16 @@ async fn deleted_unique_claim_exists<T: ReadTransaction>(
     pin_mut!(entries);
     while let Some(entry) = entries.next().await {
         let (candidate, value) = entry?;
-        if is_tombstone_entry(&value)
-            && candidate.values.get(..unique_values.len()) == Some(unique_values)
-            && candidate
-                .values
-                .last()
-                .and_then(Value::as_uuid)
-                .is_some_and(|id| *id > candidate_id)
-        {
-            return Ok(true);
+        if candidate.values.get(..unique_values.len()) != Some(unique_values) {
+            continue;
         }
-    }
-    Ok(false)
-}
-
-async fn unique_key_exists<T: ReadTransaction>(
-    transaction: &T,
-    storage: &str,
-    key: &Row,
-) -> EngineResult<bool> {
-    let candidate_id = key
-        .values
-        .last()
-        .and_then(Value::as_uuid)
-        .copied()
-        .ok_or(EngineError::InvalidQuery("Index key has no row UUID"))?;
-    let unique_values = &key.values[..key.values.len() - 1];
-    let entries = transaction.scan_prefix_entries(storage, unique_values);
-    pin_mut!(entries);
-    while let Some(entry) = entries.next().await {
-        let (candidate, value) = entry?;
-        if !is_tombstone_entry(&value)
-            && candidate.values.get(..unique_values.len()) == Some(unique_values)
-            && candidate.values.last().and_then(Value::as_uuid) != Some(&candidate_id)
-        {
+        let owner = candidate.values.last().and_then(Value::as_uuid);
+        let conflicts = if is_tombstone_entry(&value) {
+            owner.is_some_and(|id| *id > candidate_id)
+        } else {
+            owner != Some(&candidate_id)
+        };
+        if conflicts {
             return Ok(true);
         }
     }
