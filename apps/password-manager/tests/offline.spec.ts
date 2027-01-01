@@ -415,7 +415,6 @@ test("scrolls vault items without moving search or filters", async ({ page }) =>
     "true"
   );
 
-  const items = page.getByRole("list", { name: "Items", exact: true });
   const results = page.getByRole("region", { name: "Vault results" });
   const search = page.getByRole("searchbox", { name: "Search items", exact: true });
   await expect(
@@ -424,7 +423,7 @@ test("scrolls vault items without moving search or filters", async ({ page }) =>
       .getByText("Folders are not nested. Folders can share a name.")
   ).toBeVisible();
   await expect(results.getByText("Folders are not nested.", { exact: false })).toHaveCount(0);
-  await expect(items.getByRole("listitem")).toHaveCount(30);
+  await expect(results.getByText("30 items found.", { exact: true })).toBeVisible();
   for (const width of [1280, 390]) {
     await page.setViewportSize({ width, height: 740 });
     const filters =
@@ -445,6 +444,142 @@ test("scrolls vault items without moving search or filters", async ({ page }) =>
     expect(await page.getByRole("main").evaluate((region) => region.scrollTop)).toBe(0);
     expect(await search.boundingBox()).toEqual(before);
     await expect(filters).toBeInViewport();
+  }
+});
+
+test("a vault with 1,000 items renders only the rows near the view", async ({ page }) => {
+  test.setTimeout(300_000);
+  const total = 1_000;
+  const longName = `Login 0500 ${"with a long name ".repeat(12)}`.trim();
+  await page.goto("/");
+  await setUpMasterPassword(page, "synthetic-large-vault");
+  await createNamedVault(page, "Large vault");
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByText("Tools", { exact: true })
+    .click();
+  await page.getByRole("link", { name: "Import items", exact: true }).click();
+  await page.getByLabel("Bitwarden file").setInputFiles({
+    name: "logins.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(
+      JSON.stringify({
+        items: Array.from({ length: total }, (_, index) => {
+          const number = String(index + 1).padStart(4, "0");
+          return {
+            name: number === "0500" ? longName : `Login ${number}`,
+            type: 1,
+            login: { username: `user-${number}`, password: `synthetic-${number}` },
+          };
+        }),
+      })
+    ),
+  });
+  await page.getByRole("button", { name: "Import items", exact: true }).click();
+  await expect(page.getByText("Import complete: 1000 items, 0 folders.")).toBeVisible({
+    timeout: 240_000,
+  });
+  await page.getByRole("link", { name: "Back to vault", exact: true }).click();
+
+  const results = page.getByRole("region", { name: "Vault results" });
+  const rows = page.getByRole("list", { name: "Items", exact: true }).getByRole("listitem");
+  const search = page.getByRole("searchbox", { name: "Search items" });
+  const item = (name: string) => page.getByRole("button", { name, exact: true });
+  const count = results.getByText(/^\d+ items? found\.$/);
+
+  async function expectFewRows() {
+    await expect(rows.first()).toBeVisible();
+    expect(await rows.count()).toBeLessThan(40);
+  }
+
+  async function expectNoOverlap() {
+    await expect
+      .poll(async () => {
+        const boxes = await rows.evaluateAll((elements) =>
+          elements
+            .map((element) => element.getBoundingClientRect())
+            .map(({ top, bottom }) => ({ top, bottom }))
+        );
+        return boxes.every(({ top }, index) => {
+          const previous = boxes[index - 1];
+          return !previous || previous.bottom <= top + 1;
+        });
+      })
+      .toBe(true);
+  }
+
+  await expect(count).toHaveText("1000 items found.");
+  await expect(count).toHaveAttribute("aria-live", "polite");
+  await expectFewRows();
+  await expect(rows.first()).toHaveAttribute("aria-posinset", "1");
+  await expect(rows.first()).toHaveAttribute("aria-setsize", String(total));
+
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 740 });
+    await search.fill("login 0");
+    await expect(count).toHaveText("999 items found.");
+    await expectFewRows();
+    await search.fill("long name");
+    await expect(count).toHaveText("1 item found.");
+    await expect(rows).toHaveCount(1);
+    const name = await item(longName).getByText(longName).boundingBox();
+    const row = await rows.boundingBox();
+    if (!name || !row) throw new Error("Expected a visible row");
+    expect(name.y).toBeGreaterThanOrEqual(row.y);
+    expect(name.y + name.height).toBeLessThanOrEqual(row.y + row.height);
+    expect(name.x + name.width).toBeLessThanOrEqual(width);
+    await search.fill("");
+    await expect(count).toHaveText("1000 items found.");
+    await expectFewRows();
+
+    // The Tab key goes to rows that the list did not render before.
+    await results.evaluate((region) => region.scrollTo(0, 0));
+    await expect(item("Login 0001")).toBeInViewport();
+    await item("Login 0001").focus();
+    for (let index = 0; index < 60; index += 1) await page.keyboard.press("Tab");
+    await expect(item("Login 0016")).toBeFocused();
+    await expect(item("Login 0016")).toBeInViewport({ ratio: 1 });
+    await expectNoOverlap();
+    await page.keyboard.press("Shift+Tab");
+    await expect(item("Edit: Login 0015")).toBeFocused();
+
+    // The end of the list, and then the row with the long name.
+    await results.evaluate((region) => region.scrollTo(0, region.scrollHeight));
+    await expect(async () => {
+      await results.evaluate((region) => region.scrollTo(0, region.scrollHeight));
+      await expect(item("Login 1000")).toBeInViewport({ ratio: 1, timeout: 500 });
+    }).toPass();
+    await expectFewRows();
+    await expectNoOverlap();
+    // A row keeps focus when it scrolls out of the view.
+    await expect(item("Edit: Login 0015")).toBeFocused();
+
+    // Focus returns to an item that scrolled out of the view while its details were open.
+    await item("Login 1000").press("Enter");
+    await expect(page.getByRole("heading", { name: "Login 1000", exact: true })).toBeFocused();
+    if (width === 1280) {
+      await results.evaluate((region) => region.scrollTo(0, 0));
+      await expect(item("Login 0001")).toBeInViewport();
+    }
+    await page.getByRole("button", { name: "Close details", exact: true }).click();
+    await expect(item("Login 1000")).toBeFocused();
+    await expect(item("Login 1000")).toBeInViewport({ ratio: 1 });
+    await expectFewRows();
+
+    // Search while the details are open removes the item. Focus then returns to it after a clear.
+    if (width === 1280) {
+      await item("Login 1000").press("Enter");
+      await search.fill("user-0002");
+      await expect(rows).toHaveCount(1);
+      await search.fill("");
+      await results.evaluate((region) => region.scrollTo(0, 0));
+      await page.getByRole("button", { name: "Close details", exact: true }).click();
+      await expect(item("Login 1000")).toBeFocused();
+      await expect(item("Login 1000")).toBeInViewport({ ratio: 1 });
+    }
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    ).toBe(true);
   }
 });
 

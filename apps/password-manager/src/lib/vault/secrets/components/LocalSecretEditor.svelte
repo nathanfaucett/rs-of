@@ -3,6 +3,7 @@ import { KeyRound, Pencil, User } from "@lucide/svelte";
 import { Alert, Button, buttonVariants, Dialog, FormField, Input, Select } from "@ofsdk/ui";
 
 import { onDestroy, onMount, tick, untrack } from "svelte";
+import { Virtualizer, type VirtualizerHandle } from "virtua/svelte";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import type { AutofillItemSummary } from "$lib/extension/autofill-match";
@@ -129,7 +130,13 @@ async function quickFill(itemId: string) {
     }
 }
 const searchId = `${uid}-search`;
-let detailTrigger: HTMLButtonElement | undefined;
+const itemButtonId = (id: string) => `${uid}-item-${id}`;
+let resultsRegion = $state<HTMLElement>();
+let resultsList = $state<VirtualizerHandle>();
+let resultsHeaderHeight = $state(0);
+// The list keeps this row in the page, so that the row does not lose focus when it is out of the view.
+let focusedId = $state<string | null>(null);
+const focusedIndex = $derived(results.findIndex(({ id }) => id === focusedId));
 const detail = $derived(workflow.editor ? null : workflow.detail);
 const folderChoices = $derived.by(() => {
     const folders = workflow.folders;
@@ -166,11 +173,18 @@ export function retire() {
 }
 
 async function closeDetails() {
-    const trigger = detailTrigger;
-    detailTrigger = undefined;
+    const id = detail?.id;
     workflow.open(null);
+    if (id) await focusItem(id);
+}
+
+async function focusItem(id: string) {
+    focusedId = id;
     await tick();
-    (trigger?.isConnected ? trigger : document.getElementById(`${searchId}-text`))?.focus();
+    const button = document.getElementById(itemButtonId(id));
+    if (!button) return document.getElementById(`${searchId}-text`)?.focus();
+    button.focus({ preventScroll: true });
+    resultsList?.scrollToIndex(focusedIndex, { align: "nearest" });
 }
 
 function navigate(action: () => void) {
@@ -218,7 +232,8 @@ function navigate(action: () => void) {
     </aside>
 
     <div class={["col-start-1 row-start-2 grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-4 overflow-hidden lg:col-start-2", filtersOpen && "max-lg:hidden", detail && "lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"]}>
-    <section aria-label="Vault results" class={["min-h-0 min-w-0 overflow-y-auto overscroll-contain rounded-xl border bg-card p-3", detail && "max-lg:hidden"]}>
+    <section bind:this={resultsRegion} aria-label="Vault results" class={["min-h-0 min-w-0 overflow-y-auto overscroll-contain rounded-xl border bg-card px-3 pb-3", detail && "max-lg:hidden"]}>
+        <div class="flow-root pt-3" bind:offsetHeight={resultsHeaderHeight}>
             {#if suggestions.length}
                 <section class="mb-4" aria-labelledby={`${uid}-autofill`}>
                     <h2 id={`${uid}-autofill`} class="text-sm font-semibold">Autofill</h2>
@@ -265,11 +280,26 @@ function navigate(action: () => void) {
                 </div>
             {:else}
                 <p aria-live="polite" aria-atomic="true">{results.length} {results.length === 1 ? "item" : "items"} found.</p>
-                <ul aria-label="Items" class="@container m-0 flex list-none flex-col gap-2 p-0">
-                    {#each results as value (value.id)}
-                        <li class="relative flex shrink-0 items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3 shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 @max-md:flex-col @max-md:items-stretch @max-md:gap-1">
+            {/if}
+        {/if}
+        </div>
+        {#if results.length}
+            <!-- biome-ignore lint/a11y/useSemanticElements: The virtual list puts a sizing element between the list and its rows. HTML does not permit that in a `ul`. -->
+            <div role="list" aria-label="Items" class="@container">
+                <Virtualizer bind:this={resultsList} data={results} getKey={({ id }) => id} scrollRef={resultsRegion}
+                    startMargin={resultsHeaderHeight} keepMounted={focusedIndex < 0 ? [] : [focusedIndex]}
+                    itemProps={({ item, index }) => ({
+                        role: "listitem",
+                        "aria-posinset": index + 1,
+                        "aria-setsize": results.length,
+                        onfocusin: () => { focusedId = item.id; },
+                        // The list hides a row until it has a height. A hidden row cannot get focus.
+                        style: item.id === focusedId ? { visibility: "visible" } : undefined,
+                    })}>
+                    {#snippet children(value)}
+                        <div class="relative mb-2.5 flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3 shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 @max-md:flex-col @max-md:items-stretch @max-md:gap-1">
                             <div class="min-w-0 flex-1">
-                                <Button variant="ghost" size="md" class="h-auto min-h-9 w-full justify-start whitespace-normal px-0 text-left font-medium" type="button" disabled={!workflow.canEdit} onclick={(event) => navigate(() => { detailTrigger = event.currentTarget; workflow.open(value.id); })}>
+                                <Button id={itemButtonId(value.id)} variant="ghost" size="md" class="h-auto min-h-9 w-full justify-start whitespace-normal px-0 text-left font-medium" type="button" disabled={!workflow.canEdit} onclick={() => navigate(() => workflow.open(value.id))}>
                                     <span class="min-w-0 wrap-anywhere">{#if value.favorite}<span aria-hidden="true">★ </span>{/if}{value.name}</span>
                                 </Button>
                                 <p class="text-xs text-muted-foreground">{secretKindLabels[value.kind]}</p>
@@ -291,10 +321,10 @@ function navigate(action: () => void) {
                                         <Pencil class="w-4 h-4" />
                                     </Button>
                             </div>
-                        </li>
-                    {/each}
-                </ul>
-            {/if}
+                        </div>
+                    {/snippet}
+                </Virtualizer>
+            </div>
         {/if}
     </section>
 
