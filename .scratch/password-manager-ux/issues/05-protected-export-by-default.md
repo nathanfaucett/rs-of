@@ -36,6 +36,7 @@ Evidence (Linux, Chromium):
 - `test:offline`: 17 passed with one worker. An earlier run with the default workers on an overloaded machine (load 70 on 16 cores) had 7 failures, and the repeats of the transfer test also failed.
 - `test:extension -g "password-protected Bitwarden"`: 1 passed.
 - `lint`, `check`, `test` (343 tests) and `pnpm check:docs` passed.
+- After the final merge, `lint`, `check` and the transfer test passed. Two full unit runs on the loaded machine had 3 and 2 failures of 348 in vault key and folder tests. The second run's failures were timeouts. Those three files then passed alone (30 tests), one file at a time.
 - Screenshots at desktop and phone widths, in light and dark mode. The format was changed by keyboard.
 
 Not run: the other extension tests, the sharing, sync, device and native vault suites, Firefox and WebKit, and the released Bitwarden client harness.
