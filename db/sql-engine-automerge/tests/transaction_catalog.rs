@@ -8,8 +8,8 @@ use automerge::{AutoCommit, ROOT, transaction::Transactable};
 use btree::BTreeTransaction;
 use btree_automerge::{AutomergeBTreeTransaction, AutomergeChangeStore, ThresholdPolicy};
 use engine::{
-    ENGINE_TABLE_FIELDS_STORAGE, ENGINE_TABLES_STORAGE, Engine, EngineResult, InMemoryKernel,
-    Kernel, MutationMode, ReadTransaction, RowCatalog, RowCodec, WriteTransaction,
+    ENGINE_TABLE_FIELDS_STORAGE, ENGINE_TABLES_STORAGE, Engine, EngineError, EngineResult,
+    InMemoryKernel, Kernel, MutationMode, ReadTransaction, RowCatalog, RowCodec, WriteTransaction,
 };
 use engine_automerge::AutomergeRowCodec;
 use futures::{FutureExt, Stream, executor::block_on};
@@ -760,5 +760,43 @@ fn catalog_changes_take_effect_before_the_next_write() {
             .expect("writes follow the active schema and index constraints");
         assert_eq!(results[7].rows, vec![Row::from([3])]);
         assert_eq!(results[10].rows, vec![Row::from(["new"])]);
+    });
+}
+
+#[test]
+#[allow(
+    clippy::large_futures,
+    reason = "sequential integration test operations"
+)]
+fn new_unique_index_rejects_duplicates_after_warming_the_write_catalog() {
+    block_on(async {
+        let engine = Engine::new(InMemoryKernel::new(), AutomergeRowCodec::new());
+        engine
+            .translate_and_execute(
+                "CREATE TABLE items (id UUID PRIMARY KEY, label TEXT)",
+                &SqlTranslator,
+            )
+            .await
+            .expect("create table");
+        let mut tx = engine.transaction().await.expect("transaction");
+        let insert = "INSERT INTO items (label) VALUES ('first')";
+        tx.translate_and_execute(insert, &SqlTranslator)
+            .await
+            .expect("warm write catalog");
+        tx.translate_and_execute(
+            "CREATE UNIQUE INDEX labels ON items (label)",
+            &SqlTranslator,
+        )
+        .await
+        .expect("index existing row");
+        let error = tx
+            .translate_and_execute(insert, &SqlTranslator)
+            .await
+            .expect_err("new index must reject duplicate");
+        assert!(matches!(
+            error,
+            EngineError::InvalidQuery("Unique index violation")
+        ));
+        tx.rollback().await.expect("rollback failed insert");
     });
 }
