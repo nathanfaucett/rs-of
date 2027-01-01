@@ -1,11 +1,9 @@
 /**
- * The Node origin the app signs in to. Defaults to the build-time
- * `PUBLIC_UNIFIED_ORIGIN`, but a person can point this browser profile at a
+ * The Node origin the app signs in to, if there is one. A build can supply it in
+ * `PUBLIC_UNIFIED_ORIGIN`, and a person can point this browser profile at a
  * different Node from Settings. `discover()` in @ofsdk/sdk requires an origin,
  * so the override rejects paths, credentials, and non-HTTPS (except loopback).
  */
-
-const defaultOrigin = "https://unified.localhost:1355";
 
 export function normalizeNodeOrigin(value: string): string {
   const input = value.trim();
@@ -29,17 +27,17 @@ export function normalizeNodeOrigin(value: string): string {
 }
 
 export function createNodeOriginPreference(storageKey: string) {
-  /** The Node this browser profile is configured to use, override or default. */
-  function nodeOrigin(envValue?: string): string {
+  /** The saved Node or the Node of the build. Undefined when neither is set and valid. */
+  function nodeOrigin(envValue?: string): string | undefined {
     return loadNodeOrigin() ?? defaultNodeOrigin(envValue);
   }
 
-  function defaultNodeOrigin(envValue?: string): string {
-    if (!envValue) return defaultOrigin;
+  function defaultNodeOrigin(envValue?: string): string | undefined {
+    if (!envValue) return undefined;
     try {
       return normalizeNodeOrigin(envValue);
     } catch {
-      return defaultOrigin;
+      return undefined;
     }
   }
 

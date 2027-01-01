@@ -89,9 +89,17 @@ let error = $state<string | null>(null);
 let logoutError = $state<string | null>(null);
 let setupUrl = $state<string | null>(null);
 
+/** The server that the User saved or that this build supplies. */
+function configuredOrigin() {
+  return resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]);
+}
+
 function getSdk() {
+  const nodeOrigin = configuredOrigin();
+  if (!nodeOrigin) {
+    return Promise.reject(new Error("Save a Sync Server URL in Settings, then sign in."));
+  }
   const {
-    PUBLIC_UNIFIED_ORIGIN,
     PUBLIC_IDP_BASE_URL: idpBaseUrl,
     PUBLIC_STORAGE_BASE_URL,
     PUBLIC_STORAGE_URL = PUBLIC_STORAGE_BASE_URL,
@@ -101,7 +109,7 @@ function getSdk() {
     PUBLIC_OIDC_SCOPES: scopes,
   } = env;
   sdkPromise ??= createBrowserApplicationSdk({
-    nodeOrigin: resolveNodeOrigin(PUBLIC_UNIFIED_ORIGIN),
+    nodeOrigin,
     ...(idpBaseUrl === undefined ? {} : { idpBaseUrl }),
     ...(PUBLIC_STORAGE_URL === undefined ? {} : { storageBaseUrl: PUBLIC_STORAGE_URL }),
     ...(clientId === undefined ? {} : { clientId }),
@@ -301,9 +309,7 @@ function restartSync() {
 /** Device sync decides which exchange runs: the bound Room, or Storage without one. */
 const deviceSync: DeviceSync = app.syncDevices({
   signalingUrl: () =>
-    unifiedSignalingUrl(loadNodeOrigin() ?? env["PUBLIC_UNIFIED_ORIGIN"]) ||
-    env["PUBLIC_SIGNALING_URL"] ||
-    defaultSignalingUrl,
+    unifiedSignalingUrl(configuredOrigin()) || env["PUBLIC_SIGNALING_URL"] || defaultSignalingUrl,
   stunServers: parseStunServers(env["PUBLIC_STUN_SERVERS"]),
   async open(_room, signal) {
     const store = await loggerState.start();
@@ -343,8 +349,7 @@ deviceSync.watch((next) => {
 
 function showAuthError(cause: unknown, fallback: string) {
   if (cause instanceof NodeSetupRequiredError) {
-    const { PUBLIC_NODE_SETUP_URL = "https://management.localhost:1355/setup" } = env;
-    setupUrl = PUBLIC_NODE_SETUP_URL;
+    setupUrl = env["PUBLIC_NODE_SETUP_URL"] ?? null;
     error = "Finish Node setup before signing in to sync. You can still use local Logs.";
   } else {
     setupUrl = null;
@@ -355,9 +360,13 @@ function showAuthError(cause: unknown, fallback: string) {
 function restore() {
   startup ??= (async () => {
     if (await deviceSync.room()) return;
+    const origin = configuredOrigin();
+    if (!origin) return;
+    error = null;
+    setupUrl = null;
     const sdk = await getSdk();
     try {
-      await checkNodeHealth(resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]));
+      await checkNodeHealth(origin);
     } catch (cause) {
       // Local records stay usable; report the Node once, without blocking startup.
       notifications.add(
@@ -435,7 +444,7 @@ export const application = {
     return deviceChannelStatus(deviceStatus);
   },
   get nodeOrigin() {
-    return resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]);
+    return configuredOrigin();
   },
   get nodeOriginOverridden() {
     return loadNodeOrigin() !== undefined;

@@ -62,7 +62,7 @@ const sdk = vi.hoisted(() => ({
 vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
 vi.mock("$app/navigation", () => ({ goto: vi.fn(async () => {}) }));
 vi.mock("$env/dynamic/public", () => ({
-  env: { PUBLIC_SIGNALING_URL: "ws://127.0.0.1:9", PUBLIC_STUN_SERVERS: "none" },
+  env: { PUBLIC_UNIFIED_ORIGIN: "http://127.0.0.1:9", PUBLIC_STUN_SERVERS: "none" },
 }));
 
 // The real SDK runs device sync here. Only sign-in and Storage are replaced.

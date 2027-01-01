@@ -20,6 +20,7 @@ it("isolates persisted Node overrides and restores each app's default", () => {
   expect(() => logger.saveNodeOrigin("http://logs.example")).toThrow(/https/);
   logger.clearNodeOrigin();
   expect(logger.nodeOrigin("https://default.example/")).toBe("https://default.example");
-  expect(logger.nodeOrigin("invalid")).toBe("https://unified.localhost:1355");
+  expect(logger.nodeOrigin("invalid")).toBeUndefined();
+  expect(logger.nodeOrigin()).toBeUndefined();
   expect(vault.nodeOrigin()).toBe("http://localhost:3000");
 });

@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { retryFailedCallback } from "../../../tests/callback.js";
 import { failNextSave } from "../../../tests/local-save-fault.js";
+import { checkSettingsWithoutServer } from "../../../tests/no-server.js";
 import { checkDamagedShell, checkOfflineRoutes } from "./offline-routes.js";
 import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-flow.js";
 
@@ -819,8 +820,14 @@ test("a page that fails to render keeps the app layout", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
 });
 
+test("Settings without a server is calm, and a saved server can be checked and removed", async ({
+  page,
+}) => {
+  await checkSettingsWithoutServer(page);
+});
+
 test("failed callback allows one retry and a return to local work", async ({ page }) => {
-  await retryFailedCallback(page);
+  await retryFailedCallback(page, "password-manager");
   await page.getByRole("link", { name: "Continue with local vaults" }).click();
   await expect(page.getByRole("heading", { name: "Create master password" })).toBeVisible();
   await page.goto("/settings");

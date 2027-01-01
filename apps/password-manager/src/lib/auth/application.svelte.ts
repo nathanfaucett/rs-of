@@ -124,9 +124,17 @@ let stopMemberWakeups: (() => void) | undefined;
 const cleanupError =
   "Sign-out is incomplete. Check browser storage and retry sign-out. Local vaults are still available.";
 
+/** The server that the User saved or that this build supplies. */
+function configuredOrigin() {
+  return resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]);
+}
+
 function getSdk() {
+  const nodeOrigin = configuredOrigin();
+  if (!nodeOrigin) {
+    return Promise.reject(new Error("Save a Sync Server URL in Settings, then sign in."));
+  }
   const {
-    PUBLIC_UNIFIED_ORIGIN,
     PUBLIC_IDP_BASE_URL: idpBaseUrl,
     PUBLIC_STORAGE_BASE_URL,
     PUBLIC_STORAGE_URL = PUBLIC_STORAGE_BASE_URL,
@@ -138,7 +146,7 @@ function getSdk() {
     PUBLIC_OIDC_SCOPES: scopes,
   } = env;
   sdkPromise ??= createBrowserApplicationSdk({
-    nodeOrigin: resolveNodeOrigin(PUBLIC_UNIFIED_ORIGIN),
+    nodeOrigin,
     ...(idpBaseUrl === undefined ? {} : { idpBaseUrl }),
     ...(PUBLIC_STORAGE_URL === undefined ? {} : { storageBaseUrl: PUBLIC_STORAGE_URL }),
     ...(clientId === undefined ? {} : { clientId }),
@@ -498,9 +506,7 @@ async function openRoom(room: PeerRoom): Promise<SyncedStores> {
 /** Syncs one vault with approved devices. Storage sync stays active next to it. */
 const deviceSync: DeviceSync = app.syncDevices({
   signalingUrl: () =>
-    unifiedSignalingUrl(loadNodeOrigin() ?? env["PUBLIC_UNIFIED_ORIGIN"]) ||
-    env["PUBLIC_SIGNALING_URL"] ||
-    defaultSignalingUrl,
+    unifiedSignalingUrl(configuredOrigin()) || env["PUBLIC_SIGNALING_URL"] || defaultSignalingUrl,
   stunServers: parseStunServers(env["PUBLIC_STUN_SERVERS"]),
   open: openRoom,
   async bind({ created, current, details }) {
@@ -803,8 +809,7 @@ async function revokeMember(memberSubject: string) {
 
 function showAuthError(cause: unknown, fallback: string) {
   if (cause instanceof NodeSetupRequiredError) {
-    const { PUBLIC_NODE_SETUP_URL = "https://management.localhost:1355/setup" } = env;
-    setupUrl = PUBLIC_NODE_SETUP_URL;
+    setupUrl = env["PUBLIC_NODE_SETUP_URL"] ?? null;
     error = "Finish Node setup before signing in to sync. You can still use local vaults.";
   } else {
     setupUrl = null;
@@ -825,9 +830,13 @@ function restore() {
       return;
     }
     await trackDatabases();
+    const origin = configuredOrigin();
+    if (!origin) return;
+    error = null;
+    setupUrl = null;
     const sdk = await getSdk();
     try {
-      await checkNodeHealth(resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]));
+      await checkNodeHealth(origin);
     } catch (cause) {
       // Local vaults stay usable; report the Node once, without blocking startup.
       notifications.add(
@@ -939,7 +948,7 @@ export const application = {
     return inviteError;
   },
   get nodeOrigin() {
-    return resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]);
+    return configuredOrigin();
   },
   get nodeOriginOverridden() {
     return loadNodeOrigin() !== undefined;
@@ -973,12 +982,11 @@ export const application = {
   async signin() {
     await restore();
     if (isExtension) {
+      const node = configuredOrigin();
+      if (!node) return;
       error = null;
       try {
-        await sendRequest({
-          type: "sync:signin",
-          node: resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]),
-        });
+        await sendRequest({ type: "sync:signin", node });
       } catch (cause) {
         showAuthError(cause, "Could not start sign-in.");
       }
