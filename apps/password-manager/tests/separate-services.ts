@@ -11,6 +11,8 @@ type Process = "idp" | "management" | "device" | "storage" | "node";
 interface SeparateServices {
   start(name: Process): Promise<void>;
   stop(name: Process): Promise<void>;
+  /** Stops a process while Storage has an open sync session, which then continues. */
+  stopDuringSync(name: Process): Promise<void>;
 }
 
 /** A User that the deployment creates. */
@@ -49,6 +51,7 @@ export const test = base.extend<{ services: SeparateServices }>({
     };
 
     const sockets = new Set<Socket>();
+    let duringSync: (() => Promise<void>) | undefined;
     let ready: { addresses: Record<string, string>; loginClient: string } | undefined;
     const target = ({ url = "/" }: IncomingMessage) => {
       const [host, port] = (ready?.addresses[url.split("/")[1] ?? ""] ?? "").split(":");
@@ -104,6 +107,17 @@ export const test = base.extend<{ services: SeparateServices }>({
         service.write(`${request.method} ${request.url} HTTP/1.1\r\n${headers}\r\n`);
         service.write(head);
         socket.pipe(service).pipe(socket);
+        const interrupt = duringSync;
+        duringSync = undefined;
+        if (!interrupt) return;
+        // The first answer after the upgrade is that Storage accepted the session.
+        service.once("data", () =>
+          service.once("data", () => {
+            socket.unpipe(service);
+            socket.pause();
+            void interrupt().then(() => socket.pipe(service));
+          })
+        );
       });
     });
     ingress.on("connection", (socket) => {
@@ -118,6 +132,10 @@ export const test = base.extend<{ services: SeparateServices }>({
       await use({
         start: (name) => command(`start ${name}`),
         stop: (name) => command(`stop ${name}`),
+        stopDuringSync: (name) =>
+          new Promise((resolve, reject) => {
+            duringSync = () => command(`stop ${name}`).then(resolve, reject);
+          }),
       });
     } finally {
       deployment.stdin.end();

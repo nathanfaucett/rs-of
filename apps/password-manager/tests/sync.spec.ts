@@ -403,7 +403,7 @@ test("an open page syncs edits from an outage after the server returns", async (
   const client = storageClient(page.context(), nodeOrigin, identity);
   const resource = await client.findSqlDatabaseByCreationKey("password-manager.vault");
   if (!resource) throw new Error("Expected the linked Resource");
-  let remote = await waitForRemote(
+  const remote = await waitForRemote(
     client,
     resource.id,
     (snapshot) => snapshot.secrets.length === 2,
@@ -412,32 +412,22 @@ test("an open page syncs edits from an outage after the server returns", async (
   // A reload would start a new sync and hide one that stopped for good.
   await page.evaluate(() => Object.assign(window, { openedBeforeOutage: true }));
 
-  const idp = (url: URL) => url.origin === nodeOrigin && url.pathname.startsWith("/idp/");
-  const outages = [
-    { stop: () => syncNode.stop(), start: () => syncNode.start("ready") },
-    // Only the IdP is down for the browser. Storage still answers.
-    {
-      stop: () => page.route(idp, (route) => route.fulfill({ status: 502 })),
-      start: () => page.unroute(idp),
-    },
-  ];
-  for (const outage of outages) {
-    await outage.stop();
-    await editLoginPassword(page, passwordManagerOrigin, loginName, `offline-${randomUUID()}`);
-    await page.getByRole("button", { name: "Lock vault", exact: true }).last().click();
-    await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
-    await expect(synced).toHaveCount(0);
-    await outage.start();
-    // The page gets no browser event. Its own retry or freshness check finds the server.
-    await expect(synced).toBeVisible({ timeout: 150_000 });
-    const before = remote;
-    remote = await waitForRemote(
-      client,
-      resource.id,
-      (snapshot) => changedSecretCiphertext(before, snapshot),
-      "The edit made during the outage did not reach the server"
-    );
-  }
+  await syncNode.stop();
+  await editLoginPassword(page, passwordManagerOrigin, loginName, `offline-${randomUUID()}`);
+  await page.getByRole("button", { name: "Lock vault", exact: true }).last().click();
+  await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
+  await expect(
+    page.locator('[data-channel="Cloud sync"][data-status="error"]').first()
+  ).toBeVisible({ timeout: 60_000 });
+  await syncNode.start("ready");
+  // The page gets no browser event. Its own retry or freshness check finds the server.
+  await expect(synced).toBeVisible({ timeout: 150_000 });
+  await waitForRemote(
+    client,
+    resource.id,
+    (snapshot) => changedSecretCiphertext(remote, snapshot),
+    "The edit made during the outage did not reach the server"
+  );
   expect(await page.evaluate(() => "openedBeforeOutage" in window)).toBe(true);
 });
 

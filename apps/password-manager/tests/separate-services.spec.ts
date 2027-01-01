@@ -49,19 +49,42 @@ test("an open page syncs again after each part of a separate deployment was down
   // A reload would start a new sync and hide one that stopped for good.
   await page.evaluate(() => Object.assign(window, { openedBeforeOutage: true }));
 
-  for (const name of ["idp", "storage", "node"] as const) {
+  const edit = () =>
+    editLoginPassword(page, passwordManagerOrigin, loginName, `offline-${randomUUID()}`);
+  const before = async (name: "idp" | "storage" | "node") => {
     await services.stop(name);
-    await editLoginPassword(page, passwordManagerOrigin, loginName, `offline-${randomUUID()}`);
+    await edit();
+  };
+  const outages = [
+    { name: "idp", begin: () => before("idp") },
+    {
+      // Storage checks the User again while a session is open. An outage is not a denial.
+      name: "idp",
+      begin: () => Promise.all([services.stopDuringSync("idp"), edit()]),
+    },
+    { name: "storage", begin: () => before("storage") },
+    {
+      // Longer than all the retries of the page together.
+      name: "node",
+      begin: async () => {
+        await before("node");
+        await expect(status("error")).toBeVisible({ timeout: 60_000 });
+        await page.waitForTimeout(90_000);
+      },
+    },
+  ] as const;
+  for (const [index, { name, begin }] of outages.entries()) {
+    await begin();
     await expect(status("error")).toBeVisible({ timeout: 60_000 });
     await services.start(name);
     // The page gets no browser event. Its own retry or freshness check finds the service.
     await expect(status("synced")).toBeVisible({ timeout: 150_000 });
-    const before = remote;
+    const last = remote;
     remote = await waitForRemote(
       client,
       resource.id,
-      (snapshot) => changedSecretCiphertext(before, snapshot),
-      `The edit made while ${name} was down did not reach the Node`
+      (snapshot) => changedSecretCiphertext(last, snapshot),
+      `The edit of outage ${index} (${name}) did not reach the Node`
     );
   }
   expect(await page.evaluate(() => "openedBeforeOutage" in window)).toBe(true);
