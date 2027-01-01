@@ -13,13 +13,13 @@ use std::{io, net::SocketAddr, path::Path};
 
 use setup::IndependentSetupHost;
 
-use crate::AppConfig;
+use crate::{AppConfig, config::environment};
 
 #[cfg(feature = "cli")]
 pub(crate) fn load_config(path: &Path) -> io::Result<AppConfig> {
     let raw = config::Config::builder()
         .add_source(config::File::from(path).required(false))
-        .add_source(config::Environment::with_prefix("SERVER"))
+        .add_source(environment())
         .build()
         .map_err(|_| io::Error::other("invalid Device configuration"))?;
     let explicit_data = raw.get_string("data_dir").is_ok();

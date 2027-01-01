@@ -5,6 +5,13 @@ use of_model::config::server::ServerConfig;
 
 use serde::Deserialize;
 
+/// Two underscores name a nested setting: `SERVER_MANAGEMENT_PERMISSIONS__CLIENT_SECRET`.
+pub fn environment() -> config::Environment {
+    config::Environment::with_prefix("SERVER")
+        .prefix_separator("_")
+        .separator("__")
+}
+
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -55,11 +62,7 @@ impl<'a> TryFrom<&'a Path> for AppConfig {
             .add_source(
                 config::File::with_name(config_path.to_string_lossy().as_ref()).required(false),
             )
-            .add_source(
-                config::Environment::with_prefix("SERVER")
-                    .prefix_separator("_")
-                    .separator("__"),
-            )
+            .add_source(environment())
             .build()?
             .try_deserialize()?;
         app_config.replica_storage = replica_storage;

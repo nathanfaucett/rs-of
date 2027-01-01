@@ -55,7 +55,6 @@ db = { package = "of-db", path = "../db", default-features = false, features = [
     "native",
     "ofdb",
     "remote",
-    "server",
 ] }
 of-model = { path = "../model", default-features = false, features = [
     "axum",

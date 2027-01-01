@@ -82,6 +82,10 @@ impl Deployment {
         format!("{}/idp", self.origin("idp"))
     }
 
+    fn device_api(&self) -> String {
+        format!("{}/device", self.origin("device"))
+    }
+
     fn secret(&self) -> PathBuf {
         self.root.join("credentials").join(SIGNING_SECRET)
     }
@@ -107,6 +111,7 @@ impl Deployment {
                     "management_permissions": {
                         "api_base_uri": format!("{management}/management"),
                         "client_id": "idp-evaluator",
+                        "client_secret": "idp-evaluator-secret",
                     },
                 }),
             ),
@@ -123,7 +128,7 @@ impl Deployment {
             (
                 "device",
                 json!({
-                    "api_public_uri": format!("{}/device", self.origin("device")),
+                    "api_public_uri": self.device_api(),
                     "idp_api_base": issuer,
                     "expected_issuer": issuer,
                     "storage_api_base": self.origin("storage"),
@@ -187,10 +192,6 @@ impl Deployment {
             .env("SERVER_IDP_OAUTH_CLIENT_ID", "management-idp")
             .env("SERVER_IDP_OAUTH_CLIENT_SECRET", "management-idp-secret")
             .env("SERVER_IDP_SERVICE_AUDIENCE", "idp-services")
-            .env(
-                "LIDP_MANAGEMENT_PERMISSIONS__CLIENT_SECRET",
-                "idp-evaluator-secret",
-            )
             .env(
                 "SERVER_MANAGEMENT_PERMISSIONS__CLIENT_SECRET",
                 "device-evaluator-secret",
@@ -316,10 +317,10 @@ impl Deployment {
     /// Returns the ID of the Node that holds the group.
     async fn check_group(&self) -> Value {
         let base = self.origin("idp");
-        let management = management_service::MANAGEMENT_APPLICATION_URI;
-        let devices = format!("{}/device/devices", self.origin("device"));
-        let administrator = user_token(&self.http, &base, "administrator", management).await;
-        let other = user_token(&self.http, &base, "unassigned", management).await;
+        let api = self.device_api();
+        let devices = format!("{api}/devices");
+        let administrator = user_token(&self.http, &base, "administrator", &api).await;
+        let other = user_token(&self.http, &base, "unassigned", &api).await;
         for method in ["GET", "POST"] {
             let (status, _) = self.admin(method, &devices, &other, &Value::Null).await;
             assert_eq!(status, StatusCode::FORBIDDEN);
@@ -333,7 +334,7 @@ impl Deployment {
             .await;
         assert_eq!(status, StatusCode::OK, "{list}");
         assert_eq!(list["devices"].as_array().map(Vec::len), Some(1));
-        assert_eq!(list["devices"][0]["services_node"], true);
+        assert_eq!(list["devices"][0]["servicesNode"], true);
         assert!(
             list["invitations"]
                 .as_array()
@@ -397,7 +398,7 @@ async fn move_to_node(deployment: &Deployment, node: &Path) -> PermissionFixture
     let mut fixture =
         seed_idp_with_config(&config, &SecretKey::generate().public().to_string()).await;
     let accounts = source.join("idp/idp.redb");
-    allow_storage_audiences(&accounts, &config).await;
+    allow_audiences(&accounts, &config, deployment.device_api()).await;
     seed_permissions_at(&accounts, &mut fixture).await;
     let services = node.join("services");
     fs::create_dir(&services).expect("service stores");
@@ -416,7 +417,7 @@ async fn move_to_node(deployment: &Deployment, node: &Path) -> PermissionFixture
     fixture
 }
 
-async fn allow_storage_audiences(accounts: &Path, config: &AppConfig) {
+async fn allow_audiences(accounts: &Path, config: &AppConfig, device_api: String) {
     let database = Database::open(accounts).expect("accounts");
     let keys = Arc::new(KeyService::new(
         DbKeyRepo::new(database.client()),
@@ -424,18 +425,28 @@ async fn allow_storage_audiences(accounts: &Path, config: &AppConfig) {
         config.key_namespace.clone(),
     ));
     let clients = DbClientRepo::new(database.client(), keys);
-    for name in ["human-client", "storage-idp", "idp-evaluator"] {
+    for name in [
+        "human-client",
+        "storage-idp",
+        "management-idp",
+        "idp-evaluator",
+    ] {
         let mut client = clients
             .find_client_by_client_id(name)
             .await
             .expect("read Client")
             .expect("fixture Client");
-        if name == "idp-evaluator" {
-            client.token_endpoint_auth_method = TokenEndpointAuthMethod::ClientSecretBasic;
-        } else {
-            client
-                .allowed_audiences
-                .extend(AUDIENCES.map(str::to_owned));
+        match name {
+            "idp-evaluator" => {
+                client.token_endpoint_auth_method = TokenEndpointAuthMethod::ClientSecretBasic;
+            }
+            "management-idp" => client.allowed_audiences.push(device_api.clone()),
+            _ => {
+                client
+                    .allowed_audiences
+                    .extend(AUDIENCES.map(str::to_owned));
+                client.allowed_audiences.push(device_api.clone());
+            }
         }
         clients
             .update_client(client, None)

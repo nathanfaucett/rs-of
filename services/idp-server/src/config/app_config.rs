@@ -12,6 +12,13 @@ use serde::{Deserialize, Serialize};
 
 use device_service::ManagementPermissionConfig;
 
+/// Two underscores name a nested setting: `LIDP_MANAGEMENT_PERMISSIONS__CLIENT_SECRET`.
+pub fn environment() -> config::Environment {
+    config::Environment::with_prefix("LIDP")
+        .prefix_separator("_")
+        .separator("__")
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct AppConfig {
@@ -108,11 +115,7 @@ impl TryFrom<&Path> for AppConfig {
             .add_source(config::File::with_name(
                 config_path.to_string_lossy().as_ref(),
             ))
-            .add_source(
-                config::Environment::with_prefix("LIDP")
-                    .prefix_separator("_")
-                    .separator("__"),
-            )
+            .add_source(environment())
             .build()?
             .try_deserialize()
     }

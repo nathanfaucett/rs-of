@@ -2,13 +2,13 @@ use std::{io, net::SocketAddr, path::Path};
 
 use setup::independent_setup::IndependentSetupHost;
 
-use crate::config::app_config::AppConfig;
+use crate::config::{AppConfig, environment};
 
 #[allow(clippy::redundant_pub_crate, reason = "used by CLI")]
 pub(crate) fn load_config(path: &Path) -> io::Result<AppConfig> {
     let raw = config::Config::builder()
         .add_source(config::File::from(path).required(false))
-        .add_source(config::Environment::with_prefix("LIDP"))
+        .add_source(environment())
         .build()
         .map_err(|_err| io::Error::other("invalid IdP configuration"))?;
     let explicit_data = raw.get_string("data_dir").is_ok();
@@ -74,7 +74,7 @@ mod tests {
     #[test]
     fn fresh_owner_routing_settings_are_not_relationship_credentials() {
         let root = std::env::temp_dir().join(format!("idp-routing-{}", of_model::id::Id::now_v7()));
-        let config = crate::config::app_config::AppConfig {
+        let config = crate::config::AppConfig {
             data_dir: root.join("idp").to_string_lossy().into_owned(),
             control_plane_uri: Some("https://127.0.0.1:3001".into()),
             ..crate::AppConfig::default()
@@ -91,7 +91,7 @@ mod tests {
     fn fresh_owner_startup_does_not_create_domain_state_or_select_issuer() {
         let root =
             std::env::temp_dir().join(format!("idp-independent-{}", of_model::id::Id::now_v7()));
-        let config = crate::config::app_config::AppConfig {
+        let config = crate::config::AppConfig {
             data_dir: root.join("idp").to_string_lossy().into_owned(),
             ..crate::AppConfig::default()
         };
