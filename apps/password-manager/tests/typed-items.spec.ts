@@ -1,4 +1,4 @@
-import { expect, type Locator, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { createNamedVault, setUpMasterPassword } from "./vault-flow.js";
 
 test("creates, edits, reveals and filters typed vault items", async ({ page }) => {
@@ -163,6 +163,81 @@ test("shows login fields first and copies them in place", async ({ page, context
   await reveal.press("Enter");
   await expect(field("Password")).toContainText("synthetic-secret");
   await expect(field("Password").getByRole("button", { name: "Hide Password" })).toBeFocused();
+});
+
+async function openLoginDetails(page: Page) {
+  await page.clock.install();
+  await page.goto("/");
+  await setUpMasterPassword(page, "synthetic-master-password");
+  await createNamedVault(page, "Clipboard vault");
+  await page.getByRole("button", { name: "New item", exact: true }).click();
+  await page.getByRole("menuitem", { name: "New login", exact: true }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Test login");
+  await page.getByLabel("Username", { exact: true }).fill("synthetic-user");
+  await page.getByLabel("Password", { exact: true }).fill("synthetic-secret");
+  await page.getByRole("button", { name: "Create item" }).click();
+  await page.getByRole("button", { name: "Test login", exact: true }).click();
+  const details = page.getByRole("region", { name: "Test login", exact: true });
+  return async (name: string, message: string) => {
+    const field = details.getByRole("group", { name, exact: true });
+    await field.getByRole("button", { name: `Copy ${name}`, exact: true }).click();
+    await expect(field.getByText(message, { exact: true })).toBeVisible();
+  };
+}
+
+const cleared = "Copied. Clears after 60 seconds or on lock.";
+const kept = "Copied. Not cleared automatically.";
+
+test("clears only its own copied password after 60 seconds or on lock", async ({
+  page,
+  context,
+}) => {
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const copy = await openLoginDetails(page);
+  const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
+
+  await copy("Password", cleared);
+  await page.clock.fastForward(50_000);
+  expect(await clipboard()).toBe("synthetic-secret");
+  await page.clock.fastForward(10_000);
+  await expect.poll(clipboard).toBe("");
+
+  await copy("Password", cleared);
+  await copy("Username", kept);
+  await page.clock.fastForward(61_000);
+  expect(await clipboard()).toBe("synthetic-user");
+
+  await copy("Password", cleared);
+  await page.evaluate(() => navigator.clipboard.writeText("text from another app"));
+  await page.clock.fastForward(61_000);
+  expect(await clipboard()).toBe("text from another app");
+
+  await copy("Password", cleared);
+  await page.getByRole("button", { name: "Lock vault", exact: true }).first().click();
+  await expect(page.getByRole("button", { name: "Unlock", exact: true })).toBeVisible();
+  await expect.poll(clipboard).toBe("");
+});
+
+test("leaves the clipboard unchanged when a check needs permission", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-write"]);
+  await page.addInitScript(() => {
+    navigator.clipboard.readText = () => {
+      document.documentElement.dataset["clipboardRead"] = "true";
+      return Promise.reject(new Error("Unexpected clipboard read"));
+    };
+  });
+  const copy = await openLoginDetails(page);
+  await copy("Password", kept);
+  await page.clock.fastForward(61_000);
+  await page.getByRole("button", { name: "Lock vault", exact: true }).first().click();
+  await expect(page.getByRole("button", { name: "Unlock", exact: true })).toBeVisible();
+  await expect(page.locator("html")).not.toHaveAttribute("data-clipboard-read");
+
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+  const reader = await context.newPage();
+  await reader.goto("/");
+  await reader.getByRole("button", { name: "Unlock", exact: true }).waitFor();
+  expect(await reader.evaluate(() => navigator.clipboard.readText())).toBe("synthetic-secret");
 });
 
 test("enters an item password once and keeps the old one in the history", async ({ page }) => {

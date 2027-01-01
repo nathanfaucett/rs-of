@@ -21,17 +21,31 @@ Use the production build to verify an offline reload. See [Local development](#l
 - Use **Vault**, **Generate**, **Trash**, and **Settings** in the desktop sidebar or mobile bottom bar. **Generate** makes a password without an unlocked vault and keeps nothing. Lock the vault from the sidebar or mobile header. On the web, sign in from Settings and link local vaults explicitly to sync through Storage.
 - **Settings** has three sections. **Sync and devices** (`/settings`) has devices, the Sync Server, and vault linking. **Security** (`/settings/security`) has the lock timeout, the master password, and **Lock vault**. **Sharing** (`/settings/sharing`) has the vault members, or tells you what to do first. The extension has no Sharing section.
 
-- Press Enter to submit master-password setup, unlock, or vault creation. Setup shows the password rule and includes the password generator.
+- Press Enter to submit master-password setup, unlock, or vault creation. A new or changed master password needs at least 12 characters and a strong result from a local check, which also works offline. **Generate passphrase** gives six words that you must save. An older, weaker master password still unlocks.
 - Vault names are not encrypted. A Sync Server that stores the vault can read them. Item names, folder names, passwords, and notes stay encrypted.
-- Protected values start masked. Use **Show** to reveal one field. Changing a populated hidden custom field to another type asks before clearing its draft value. Saved secure notes also start masked in the editor. Copy feedback appears beside the field label for a short time and does not include the value. The application does not clear the clipboard automatically.
+- Protected values start masked. Use **Show** to reveal one field. Changing a populated hidden custom field to another type asks before clearing its draft value. Saved secure notes also start masked in the editor. Copy feedback appears beside the field label for a short time and does not include the value. It says if the application will clear the clipboard. See [Copied secrets](#copied-secrets).
 - A confirmed inactivity timeout save starts a new deadline for the unlocked vault. Unlock loads the saved setting from the encrypted vault. Opening the unlock page again, for example with the Password Manager link in the sidebar, ends the unlocked session.
 - Leaving a dirty item draft asks for confirmation. Locking does not ask: it clears the decrypted view and discards unsaved edits. A save already written to local storage can still be present after unlock. The editor opens again with the stored item, not with the discarded draft.
 - If an item save is unconfirmed, use **Save** again in the same editor to check the stored item. The editor keeps the draft until it confirms the save or you leave the editor.
+- When you create or open a vault, the app asks the browser to keep its storage, so that low disk space does not delete the vault. Firefox can ask you to permit this. Vaults work without this permission, but the browser can then delete them.
 - Browser storage is not a recovery copy. For file transfer, see [Bitwarden transfer](#bitwarden-transfer).
 - **Settings → Sync and devices → Sync Server** holds the **Node URL** for this browser, and the sign-in and sign-out actions. The Node URL is checked against the Node health endpoints before it is saved, and the same check runs when the app restores its sign-in on load and reports a notification when the Node does not answer.
 - Items stay in Trash until you restore them or confirm permanent deletion. There is no automatic deletion. Permanent deletion does not change existing exports.
 
 Use test secrets only. Do not infer production cryptographic, browser, or remote synchronization qualification from local CRUD tests.
+
+## Copied secrets
+
+Where the platform permits it, the app clears a copied password or other protected value after 60 seconds or on lock. It first checks that the clipboard still holds that value. It never asks for permission to do this, and it does not clear a username or other visible value.
+
+| Platform         | Result                                                                                                                              |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
+| Web, Chrome      | Cleared only if you already permit this site to read the clipboard. If another window has focus, the app clears it when you return. |
+| Linux            | Cleared, also while another window has focus.                                                                                       |
+| Chrome extension | Not cleared. A check needs a new permission, and the popup closes too early.                                                        |
+| Android          | Not cleared. Android refuses a check while another app has focus.                                                                   |
+
+The app cannot clear the clipboard after you close or reload it. Clipboard managers can keep their own copy. Linux was tested on X11 and GNOME Wayland. If a check does not work, the copy message says that the value is not cleared.
 
 ## Bitwarden transfer
 
