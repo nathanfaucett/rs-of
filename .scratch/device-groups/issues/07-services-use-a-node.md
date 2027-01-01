@@ -66,3 +66,9 @@ The browser baseline was stopped during its first build because other builds wer
 - The Device service drives `data_node::NodeGroup` in its own process. It is the interface that needs a remote form: list, invite, confirm, rename, set rule, remove and the services' own Node.
 - 04 deleted the Password Manager `native-vault` browser tests and `tests/system/unified-join.mjs`, because they set up a second server with Join. Browser qualification through a second Node is open and belongs here.
 - Only `unified-server` and `device-server` create a Node for the services. They keep it in the Node data directory and in `<data_dir>/node`.
+
+### From 05
+
+- `StorageReplicationRuntime::start` takes the `NodeGroup` and the two stores. `LocalReplicationAuthorizer`, `DeviceClient`, `ExchangeTracker`, `set_policy_changes` and `start_group_sync` are deleted. `start_sync` takes `hold_files`.
+- `build_shared_http_runtime_with_group` replaces `build_shared_http_runtime_with_server`. `RouterState` has no Device client and no Node group.
+- 05 deleted `database_sync_capacity.rs` and `storage_replication_selection.rs`, because they set up replication with Selections. They also covered a KV store larger than one session, a SQL store over its size limit next to healthy Resources, and restarts of a Storage runtime. The Node tests do not cover these cases.

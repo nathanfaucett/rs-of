@@ -1,6 +1,6 @@
 # Services
 
-See the [standalone data Node](data-node/README.md) for service-free replication between provisioned full members.
+See the [standalone data Node](data-node/README.md) for service-free replication between provisioned members.
 Start with [local Unified setup](../README.md#local-backend) to run one Node. See [container deployment](../docs/deployment.md) for the separate service composition.
 
 | Context               | Service guide                              | HTTP host                                        |
