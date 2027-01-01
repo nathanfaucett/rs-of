@@ -518,9 +518,8 @@ async fn save_journal<P: HistoryReplicaPeer>(
         .replace_initial_restore_tag_checked(previous, bytes.clone(), || activity(peer))
         .await?
     {
-        return Err(ReplicaError::Protocol(
-            "Another SQL sync changed the publication journal",
-        ));
+        // Another sync of this database finished first. The next round reads its journal.
+        return Err(ReplicaError::Publication(SyncError::DestinationChanged));
     }
     Ok(bytes)
 }
