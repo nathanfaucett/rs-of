@@ -922,6 +922,63 @@ async fn another_sync_of_the_same_replica_ends_the_round_as_a_conflict() {
         .await;
 }
 
+/// Runs one round whose validator writes to `written`, or to its candidate.
+async fn reconcile_writing(
+    local: &Database,
+    peer: &Peer,
+    written: Option<&Database>,
+) -> Result<Option<String>, String> {
+    local
+        .history_session()
+        .reconcile_replica(
+            peer,
+            "scope".into(),
+            "user".into(),
+            Some("destination".into()),
+            RECORDS,
+            |candidate| async move {
+                let target = written.unwrap_or(&candidate);
+                execute(target, "INSERT INTO items VALUES ('during', 'x')").await;
+                Ok(())
+            },
+        )
+        .await
+        .map_err(|error| format!("{error:?}"))
+}
+
+#[tokio::test]
+async fn a_local_write_during_validation_ends_the_round_as_a_conflict() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, peer) = replicas(4).await;
+            execute(&peer.remote, "INSERT INTO items VALUES ('remote', 'x')").await;
+
+            let error = reconcile_writing(&local, &peer, Some(&local))
+                .await
+                .expect_err("local history moved");
+            assert!(error.contains("DestinationChanged"), "{error}");
+
+            reconcile(&local, &peer).await.expect("retry");
+            assert_converged(&local, &peer.remote).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_validator_that_writes_to_its_candidate_is_rejected() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, peer) = replicas(4).await;
+            execute(&peer.remote, "INSERT INTO items VALUES ('remote', 'x')").await;
+
+            let error = reconcile_writing(&local, &peer, None)
+                .await
+                .expect_err("the candidate changed");
+            assert!(error.contains("Validation changed"), "{error}");
+        })
+        .await;
+}
+
 #[tokio::test]
 async fn a_new_login_replaces_the_checkpoint_of_the_old_one() {
     LocalSet::new()
