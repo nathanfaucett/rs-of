@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: implemented; the browser measurement is open
+Work status: implemented
 
 Blocked by: 03
 
@@ -115,9 +115,43 @@ The sync client also called every token failure an authorization error. It separ
 
 The signing secret comes from a configured path. The cross-process test searches the Node directory for the old and the new secret and finds neither. After an issuer key rotation, old tokens fail at once at the IdP, Management, Device and Storage, and an open sync ends. Services ask the IdP about each token, so there is no saved JWKS.
 
+### Validation
+
+On the merge with `ef471d23d` (tickets 05 and 09, and main). Every command passed.
+
+| Command                                                                             | Result                                                                                            |
+| ----------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------- |
+| `cargo fmt --all -- --check`                                                        | Passed                                                                                            |
+| `cargo clippy --locked --workspace --all-targets -- -D warnings`                    | Passed                                                                                            |
+| `just test-rust`                                                                    | 1,347 passed, 0 failed, 47 ignored. Includes `services_on_a_node`                                 |
+| `cargo test --locked -p unified-server --features test-fixtures --test composition` | Passed                                                                                            |
+| `pnpm frontend:prepare`, `just check-web`, `just openapi-check`                     | Passed                                                                                            |
+| Package tests through `turbo run test`                                              | sync client 172, Storage client 49, UI 78, Password Manager 370, Logger 111, Management 64 passed |
+| `pnpm --filter @ofsdk/sdk run test`                                                 | 316 and 48 passed                                                                                 |
+| `pnpm --filter @ofsdk/logger run test:sync`                                         | 10 passed                                                                                         |
+| `pnpm --filter @ofsdk/password-manager run test:sync`                               | 5 passed, including `separate-services`                                                           |
+| `pnpm --filter @ofsdk/password-manager run test:extension-sync`                     | 1 passed                                                                                          |
+| `pnpm --filter @ofsdk/password-manager run test:share`                              | 1 passed. Also 3 of 3 before the merge of 09                                                      |
+
+Not run: CRAP and coverage (CI runs them), the SQL, KV, File System and Net parts of `just test-browser`, Logger `test:devices`, the app and image builds, and Management `test:controls`.
+
+### Measurement
+
+`measure-browser-sync.sh`, three runs each, on an idle host. "Before" is `ef471d23d`, not `cb12a103`, so that only this branch differs. Times are medians in milliseconds, with the range.
+
+| Case                     | Before                    | After                     |
+| ------------------------ | ------------------------- | ------------------------- |
+| Upload 256 small files   | 22,899 (22,630 to 23,318) | 24,329 (23,148 to 25,394) |
+| Restore 256 small files  | 26,419 (26,274 to 26,474) | 26,787 (26,070 to 28,791) |
+| Retry after a disconnect | 20,569 (20,552 to 20,607) | 20,773 (20,627 to 22,582) |
+| Restore 64 files         | 5,580 (5,502 to 5,750)    | 5,848 (5,448 to 6,328)    |
+| Sync one changed file    | 525 (524 to 534)          | 588 (547 to 651)          |
+
+Bytes, rounds and sessions are equal. The medians are 1 to 12 percent higher, and the runs after the change vary more. The one-file and upload cases are probably a real cost of the added relay. Three runs cannot prove it for the other cases.
+
 ### Limits
 
-- The browser measurement before and after is open. It needs an idle host.
+- The measurement covers `unified-server`, where the Node is in the same process. Browser sync time and memory with a separate Node are not measured.
 - File System sync against a separate Node is tested at the wire level, not in a real browser. Management against a separate Node and a browser through a second joined Node are not tested in a browser.
 - In `unified-server`, IdP and Management still share one local SQL client.
 - `/health` of a service does not report whether its Node answers.
