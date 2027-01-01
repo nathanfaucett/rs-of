@@ -24,6 +24,9 @@ export function syncSummary(direct: SyncChannel, cloud: SyncChannel): SyncSummar
   if (used.length === 0) return { state: "local", text: "Only on this device" };
   if (used.includes("syncing")) return { state: "busy", text: "Syncing" };
   if (used.includes("connecting")) return { state: "busy", text: "Connecting" };
-  if (used.every((status) => status === "synced")) return { state: "synced", text: "Synced" };
+  // Devices are often away, so a completed server sync does not wait for them.
+  if ((cloud.active ? cloud : direct).status === "synced") {
+    return { state: "synced", text: "Synced" };
+  }
   return { state: "waiting", text: "Not connected" };
 }

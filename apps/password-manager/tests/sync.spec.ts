@@ -550,7 +550,7 @@ test("one owned vault exchanges locked history over both direct sync and Storage
     );
     await owner.goto(`${passwordManagerOrigin}/settings`);
     await expect(
-      owner.getByRole("link", { name: "Sync status: Synced", exact: true })
+      owner.getByRole("link", { name: "Sync status: Synced 1 approved device", exact: true })
     ).toBeVisible();
     await owner.getByRole("link", { name: "Back to vault selector" }).click();
     await unlockExistingVault(owner, passwordManagerOrigin, vaultName, masterPassword);

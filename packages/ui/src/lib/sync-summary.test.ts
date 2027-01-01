@@ -31,10 +31,19 @@ describe("syncSummary", () => {
     expect(syncSummary(on("synced"), on("connecting")).text).toBe("Connecting");
   });
 
-  it("does not show Synced until each path in use finished", () => {
-    expect(syncSummary(on("idle"), on("synced")).text).toBe("Not connected");
-    expect(syncSummary(on("synced"), on("idle")).text).toBe("Not connected");
+  it("shows Synced with the server while approved devices are away", () => {
+    expect(syncSummary(on("idle"), on("synced")).text).toBe("Synced");
     expect(syncSummary(off, on("synced")).text).toBe("Synced");
     expect(syncSummary(on("synced"), on("synced")).text).toBe("Synced");
+  });
+
+  it("does not hide a server that is not connected", () => {
+    expect(syncSummary(on("synced"), on("idle")).text).toBe("Not connected");
+    expect(syncSummary(off, on("idle")).text).toBe("Not connected");
+  });
+
+  it("follows device sync without a server", () => {
+    expect(syncSummary(on("synced"), off).text).toBe("Synced");
+    expect(syncSummary(on("idle"), off).text).toBe("Not connected");
   });
 });
