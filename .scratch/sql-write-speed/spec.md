@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: open
+Work status: resolved
 
 Milestone: M2 (offline applications) in the [product goal](../../docs/goal.md)
 
@@ -52,3 +52,7 @@ Read the catalog one time for each SQL write transaction, and read it again only
 - 100 items: 5,204 IndexedDB transactions. About half of the time is idle wait for IndexedDB.
 
 The cause comes from this profile and from the source. No fix was tried, so the gain is not known.
+
+## Result
+
+Both tickets are resolved. The engine reuses the transaction catalog, validates inserts during the row load and checks live and deleted unique claims in one scan. The final production build imported 1,000 logins in about 3 seconds in the back-to-back check. See [catalog validation](issues/01-read-the-catalog-once.md) and [import measurements](issues/02-import-in-ten-seconds.md) for load, tests and limits.
