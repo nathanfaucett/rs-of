@@ -1,5 +1,5 @@
 <script lang="ts">
-import { ExternalLink } from "@lucide/svelte";
+import { ExternalLink, Trash2 } from "@lucide/svelte";
 import { Button, buttonVariants, Card } from "@ofsdk/ui";
 import type { Snippet } from "svelte";
 import { formatTimestamp } from "$lib/shared/util/timestamp";
@@ -7,11 +7,12 @@ import { type Secret, secretKindLabels, uriMatchLabels } from "../secret";
 import { typedFields } from "../typed-fields";
 import ProtectedValue from "./ProtectedValue.svelte";
 
-let { record, canEdit, onedit, onclose, folderAssignment }: {
+let { record, canEdit, onedit, onclose, ondelete, folderAssignment }: {
     record: Secret;
     canEdit: boolean;
     onedit: () => void;
     onclose: () => void;
+    ondelete: (trigger: HTMLButtonElement) => void;
     folderAssignment: Snippet;
 } = $props();
 
@@ -88,6 +89,8 @@ function websiteHref(value: string): string | undefined {
                 <p class="mb-0">Created: {@render timestamp(record.createdAt)}</p>
                 <p class="mb-0">Updated: {@render timestamp(record.updatedAt)}</p>
             </div>
+            <Button variant="outline" size="lg" class="gap-2 self-start text-destructive hover:text-destructive" type="button" disabled={!canEdit}
+                onclick={(event) => ondelete(event.currentTarget)}><Trash2 class="size-4" aria-hidden="true" />Move to Trash</Button>
         </div>
     </section>
 </Card>

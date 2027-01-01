@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Eye, EyeOff, Lock, WandSparkles } from "@lucide/svelte";
+import { Lock } from "@lucide/svelte";
 import { Alert, Button, buttonVariants, Card, FormField, focusFirstInvalid, Input, Page, PageHeader } from "@ofsdk/ui";
 import { isRedirect } from "@sveltejs/kit";
 import { onMount } from "svelte";
@@ -7,17 +7,15 @@ import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import { application } from "$lib/auth/application.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import MasterPasswordField from "$lib/vault/components/MasterPasswordField.svelte";
+import NewMasterPassword from "$lib/vault/components/NewMasterPassword.svelte";
 import SharedVaultInvites from "$lib/vault/components/SharedVaultInvites.svelte";
-import { generatePassword } from "$lib/vault/secrets/generate-password";
-import { ACCOUNT_PASSWORD_CONFLICT, MINIMUM_MASTER_PASSWORD_LENGTH } from "$lib/vault/session";
+import { ACCOUNT_PASSWORD_CONFLICT } from "$lib/vault/session";
 import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 import type { VaultIdentity } from "$lib/vault/vault";
 
 let password = $state("");
-let mismatch = $state(false);
-let confirmation = $state("");
-let showPassword = $state(false);
-let showConfirmation = $state(false);
+let newPassword = $state<NewMasterPassword>();
 let name = $state("");
 let error = $state("");
 let busy = $state(false);
@@ -97,22 +95,20 @@ function selectVault(identity: VaultIdentity) {
     void run(() => vaultStateModule.selectVault(identity), "Could not open the vault.");
 }
 
-function submitPassword(setup: boolean, form: HTMLFormElement) {
-    mismatch = setup && password !== confirmation;
-    if (mismatch) {
-        error = "";
-        void focusFirstInvalid(form);
-        return;
-    }
-    void run(async () => {
-        if (setup) await vaultStateModule.setupMasterPassword(password);
-        else {
+async function submitPassword(setup: boolean, form: HTMLFormElement) {
+    let valid = true;
+    await run(async () => {
+        if (setup) {
+            valid = (await newPassword?.validate()) ?? false;
+            if (!valid) return;
+            await vaultStateModule.setupMasterPassword(password);
+        } else {
             await vaultStateModule.unlockProfile(password);
             unlocked = true;
         }
-        password = confirmation = "";
-        showPassword = showConfirmation = false;
+        password = "";
     }, setup ? "Could not create the master password." : "Could not unlock Password Manager.");
+    if (!valid) await focusFirstInvalid(form);
 }
 
 function submitVault() {
@@ -133,36 +129,9 @@ function startCreation(kind: "local" | "account") {
     unlocked = false;
     creating = kind;
 }
-
-function generateMasterPassword() {
-    password = confirmation = generatePassword();
-    showPassword = true;
-}
 </script>
 
 <svelte:head><title>{title === "Password Manager" ? title : `${title} | Password Manager`}</title></svelte:head>
-
-{#snippet passwordInput(id: string, label: string, setup: boolean, confirm: boolean)}
-    <FormField {id} {label} issues={confirm && mismatch ? [{ message: "The passwords do not match." }] : []} description={setup && !confirm ? `Use at least ${MINIMUM_MASTER_PASSWORD_LENGTH} characters.` : undefined} required>
-        {#snippet children(control)}
-            {@const visible = confirm ? showConfirmation : showPassword}
-            <div class="flex gap-2">
-                {#if confirm}
-                    <Input {...control} bind:value={confirmation} type={visible ? "text" : "password"} autocomplete="new-password" disabled={busy} class="flex-1" />
-                {:else}
-                    <Input {...control} {@attach (element) => element.focus()} bind:value={password} minlength={setup ? MINIMUM_MASTER_PASSWORD_LENGTH : undefined} type={visible ? "text" : "password"} autocomplete={setup ? "new-password" : "current-password"} disabled={busy} class="flex-1" />
-                {/if}
-                <Button
-                    variant="ghost" size="md" class="self-end" type="button" disabled={busy}
-                    aria-label={`${visible ? "Hide" : "Show"} ${confirm ? "confirmation password" : "master password"}`}
-                    aria-pressed={visible}
-                    onclick={() => { if (confirm) showConfirmation = !showConfirmation; else showPassword = !showPassword; }}>
-                    {#if visible}<EyeOff class="size-5" />{:else}<Eye class="size-5" />{/if}
-                </Button>
-            </div>
-        {/snippet}
-    </FormField>
-{/snippet}
 
 <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-card focus:p-3">Skip to content</a>
 <main id="main-content" tabindex="-1" class="min-h-0 grow overflow-auto px-2 py-6 sm:py-10">
@@ -198,17 +167,13 @@ function generateMasterPassword() {
             {#if (view.status === "setup" && !setupPending) || view.status === "locked"}
                 {@const setup = view.status === "setup"}
                 <Card>
-                    <form class="flex flex-col gap-4" oninput={() => mismatch = false} onsubmit={(event) => { event.preventDefault(); submitPassword(setup, event.currentTarget); }}>
-                        {@render passwordInput("password", "Master password", setup, false)}
+                    <form class="flex flex-col gap-4" {@attach (form) => form.querySelector("input")?.focus()} onsubmit={(event) => { event.preventDefault(); void submitPassword(setup, event.currentTarget); }}>
                         {#if setup}
-                            {@render passwordInput("confirm", "Confirm master password", true, true)}
+                            <NewMasterPassword bind:this={newPassword} bind:value={password} label="Master password" confirmLabel="Confirm master password" disabled={busy} />
+                        {:else}
+                            <MasterPasswordField id="password" label="Master password" toggleLabel="master password" autocomplete="current-password" bind:value={password} disabled={busy} />
                         {/if}
                         <div class="flex flex-wrap gap-2">
-                            {#if setup}
-                                <Button variant="secondary" class="flex items-center gap-2" type="button" disabled={busy} onclick={generateMasterPassword}>
-                                    <WandSparkles class="size-4" aria-hidden="true" /> Generate password
-                                </Button>
-                            {/if}
                             <Button variant="default" type="submit" disabled={busy}>
                                 {setup ? (busy ? "Creating…" : "Create master password") : (busy ? "Unlocking…" : "Unlock")}
                             </Button>
