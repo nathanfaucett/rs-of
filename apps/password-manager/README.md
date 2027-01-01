@@ -17,8 +17,9 @@ Use the production build to verify an offline reload. See [Local development](#l
 - Vaults use the browser `@ofsdk/sql` package and IndexedDB.
 - Core local vault operations do not require an IdP account or Storage service.
 - On first use, create a master password. Unlock Password Manager once, then choose any available vault. Create a vault with only a name. Use **Switch vault** to change vaults in the same session. Lock, inactivity expiry, reload, and sign-out end the web unlock session. After you unlock and choose a vault, the page that you used opens again. If its item is not in that vault, the item list opens with a message.
-- Search and filters work together. Copy the username or password of a login from the list. Select an item name to view its details, copy a value, move it to an existing folder or to Trash, or choose **Edit**. Details show the item values first and leave out empty fields. Details appear beside the list on desktop and below it on narrow screens. Login details show password history. **Launch** opens a valid HTTP or HTTPS website in a new tab, and uses HTTPS when the saved website has no scheme.
+- Search and filters work together. Copy the username or password of a login from the list. Select an item name to view its details, copy a value, move it to an existing folder or to Trash, or choose **Edit**. Details show the item values first and leave out empty fields. Details appear beside the list on desktop and replace it on narrow screens. Browser Back or **Close details** returns to the item in the list. The page address contains only the item ID. After you save an item, its details open and a message confirms the save. Search, filters, folder, and order stay until the vault locks or you switch vaults. Login details show password history. **Launch** opens a valid HTTP or HTTPS website in a new tab, and uses HTTPS when the saved website has no scheme.
 - Use **Vault**, **Generate**, **Trash**, and **Settings** in the desktop sidebar or mobile bottom bar. **Generate** makes a password without an unlocked vault and keeps nothing. Lock the vault from the sidebar or mobile header. On the web, sign in from Settings and link local vaults explicitly to sync through Storage.
+- **Settings** has three sections. **Sync and devices** (`/settings`) has devices, the Sync Server, and vault linking. **Security** (`/settings/security`) has the lock timeout, the master password, and **Lock vault**. **Sharing** (`/settings/sharing`) has the vault members, or tells you what to do first. The extension has no Sharing section.
 
 - Press Enter to submit master-password setup, unlock, or vault creation. A new or changed master password needs at least 12 characters and a strong result from a local check, which also works offline. **Generate passphrase** gives six words that you must save. An older, weaker master password still unlocks.
 - Vault names are not encrypted. A Sync Server that stores the vault can read them. Item names, folder names, passwords, and notes stay encrypted.
@@ -28,7 +29,7 @@ Use the production build to verify an offline reload. See [Local development](#l
 - If an item save is unconfirmed, use **Save** again in the same editor to check the stored item. The editor keeps the draft until it confirms the save or you leave the editor.
 - When you create or open a vault, the app asks the browser to keep its storage, so that low disk space does not delete the vault. Firefox can ask you to permit this. Vaults work without this permission, but the browser can then delete them.
 - Browser storage is not a recovery copy. For file transfer, see [Bitwarden transfer](#bitwarden-transfer).
-- **Settings → Sync Server** holds the **Node URL** for this browser, the sign-in and sign-out actions, and the device settings. The Node URL is checked against the Node health endpoints before it is saved, and the same check runs when the app restores its sign-in on load and reports a notification when the Node does not answer.
+- **Settings → Sync and devices → Sync Server** holds the **Node URL** for this browser, and the sign-in and sign-out actions. The Node URL is checked against the Node health endpoints before it is saved, and the same check runs when the app restores its sign-in on load and reports a notification when the Node does not answer.
 - Items stay in Trash until you restore them or confirm permanent deletion. There is no automatic deletion. Permanent deletion does not change existing exports.
 
 Use test secrets only. Do not infer production cryptographic, browser, or remote synchronization qualification from local CRUD tests.
@@ -59,12 +60,12 @@ In the web app and extension, open **Tools → Import items** or **Tools → Exp
 Use a ready [local Installation](../../README.md#local-backend) and a test vault created in the first browser profile.
 
 1. Open **Settings** and sign in to the Sync Server. The local vault stays unlinked.
-2. Unlock the local vault if needed, open **Settings**, and select **Link vault to account**. Wait for sync to complete. Linking keeps the vault ID and encrypted history. If it fails, the local vault stays available.
+2. Unlock the local vault if needed, open **Settings → Sync and devices**, and select **Link vault to account**. Wait for sync to complete. Linking keeps the vault ID and encrypted history. If it fails, the local vault stays available.
 3. Open the same Password Manager URL in a clean browser profile and sign in to the same account. Wait for account vaults to become ready, then unlock with the same master password. Open the restored vault and check the test note.
 
 Keep the first profile until you confirm the restore.
 
-Create an **account vault** from the unlocked selector. The same master password opens local vaults, owned account vaults, and accepted shares. A clean profile can sign in from Settings and restore the account identity and owned history before unlock. A known profile can unlock cached vaults offline. If the restored account uses a different master password, change this profile’s master password to match or use a clean browser profile. **Settings → Change master password** rewraps retained identity records and keeps vault keys and item history.
+Create an **account vault** from the unlocked selector. The same master password opens local vaults, owned account vaults, and accepted shares. A clean profile can sign in from Settings and restore the account identity and owned history before unlock. A known profile can unlock cached vaults offline. If the restored account uses a different master password, change this profile’s master password to match or use a clean browser profile. **Settings → Security → Change master password** rewraps retained identity records and keeps vault keys and item history.
 
 The SDK synchronizes encrypted history in the background. Unlinked local vaults do not attach to Storage. A linked or accepted shared vault stays attached while a direct Room also exchanges its history. Password Manager does not configure Devices, Selection, or Resource placement.
 
@@ -94,7 +95,7 @@ These tests use OpenSSL to create a temporary certificate and start their own lo
 
 ## Shared vaults
 
-A vault owner invites another User by their sign-in subject in the vault's **Settings**. New invitations give read and write access to that vault only. Password Manager does not change existing grants. A member signs in, unlocks an account vault with their own master password, and opens **Switch vault** to accept the invitation. The first acceptance submits their account public key. The owner leaves the vault unlocked so Password Manager can protect its key for the member and publish it to Storage. When the invitation is ready, the member accepts it again. Password Manager restores the shared vault by its Storage Resource ID and opens it in the same unlock session. The member can switch between it and their owned vaults without a password prompt. **Lock vault** locks them all. The owner's password is never used.
+A vault owner invites another User by their sign-in subject in **Settings → Sharing**. New invitations give read and write access to that vault only. Password Manager does not change existing grants. A member signs in, unlocks an account vault with their own master password, and opens **Switch vault** to see each invitation with the owner's sharing ID and the access level. The sharing ID is the owner's sign-in subject. The vault name appears after the vault opens. **Accept** submits the member's account public key for that vault only. The member then waits until the owner opens the vault while signed in, so Password Manager can protect its key for the member and publish it to Storage. When the invitation is ready, the member selects **Open vault**. Other invitations do not change. Password Manager restores the shared vault by its Storage Resource ID and opens it in the same unlock session. The member can switch between it and their owned vaults without a password prompt. **Lock vault** locks them all. The owner's password is never used.
 
 A read-only member's write is denied by the server, and the application shows that denial instead of losing the edit. A member's password change re-wraps only their own identity key, so the vault data, the owner's access, and the other members are untouched. A revoked member's later exchange is denied, and their local copy stays usable offline, which matches the documented no-erasure policy.
 
@@ -104,7 +105,7 @@ See the [vault data guide](docs/vault-data.md) for the local data format and the
 
 ## Device settings
 
-1. On each device, open **Settings → Devices**. Use the same Password Manager HTTPS origin.
+1. On each device, open **Settings → Sync and devices**. Use the same Password Manager HTTPS origin.
 2. On the first device, select **Add a device**. On the other device, scan the QR code or open the invite link.
 3. Compare the device codes and select **Confirm device** on the first device.
 

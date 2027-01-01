@@ -7,6 +7,8 @@ interface OfflineNoticeOptions {
   base: string;
   storage: string;
   update: string;
+  /** Local storage key that records the readiness notice for this browser profile. */
+  readyKey: string;
   checkWorker?: boolean;
   notifications: ReturnType<typeof createNotifications<DefaultNotificationType>>;
 }
@@ -15,6 +17,7 @@ export function useOfflineNotices({
   base,
   storage,
   update,
+  readyKey,
   checkWorker = true,
   notifications,
 }: OfflineNoticeOptions) {
@@ -26,7 +29,7 @@ export function useOfflineNotices({
         if (!mounted) return;
         switch (result.status) {
           case "ready":
-            notifications.add("Ready for offline use", "success");
+            if (isFirstReady(readyKey)) notifications.add("Ready for offline use", "success");
             break;
           case "unsupported":
             notifications.add(
@@ -72,6 +75,16 @@ export function useOfflineNotices({
     });
     wasOnline = online;
   });
+}
+
+function isFirstReady(key: string): boolean {
+  try {
+    if (localStorage.getItem(key) !== null) return false;
+    localStorage.setItem(key, "true");
+  } catch {
+    // Denied or full storage must not hide the notice.
+  }
+  return true;
 }
 
 function offlineError(cause: unknown, storage: string): string {

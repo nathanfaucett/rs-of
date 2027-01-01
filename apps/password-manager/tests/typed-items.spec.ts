@@ -300,6 +300,8 @@ test("copies login values from the list and moves an item to Trash from its deta
     await page.getByRole("button", { name: "Create item" }).click();
   }
 
+  await page.getByRole("button", { name: "Close details" }).click();
+
   const list = page.getByRole("list", { name: "Items", exact: true });
   const button = (name: string) => list.getByRole("button", { name, exact: true });
   const row = list

@@ -1,6 +1,6 @@
 # Pair devices and sync a vault directly
 
-Open **Settings → Devices**. No account or unlocked vault is required. Use the same Password Manager HTTPS origin on both devices, and use a different browser profile or browser for the second Device. Tabs in one browser profile share one Device identity and cannot pair with each other.
+Open **Settings → Sync and devices**. No account or unlocked vault is required. Use the same Password Manager HTTPS origin on both devices, and use a different browser profile or browser for the second Device. Tabs in one browser profile share one Device identity and cannot pair with each other.
 
 - Select **Add a device**. On your other device, scan the QR code or open the invite link. On the first device, check the device code, keep or edit the suggested name, and select **Confirm device**. Pairing shares a short device label, such as Linux desktop or Android phone, not the full browser identifier. Keep the invite private. It expires after 5 minutes. The link does not contain the 12-word sync code. The inviting device sends it encrypted after you confirm the other device. If the other browser uses a different code, it asks before switching sync chains. The app host can still see any connection server credentials in the link.
 - To enter a code without an invitation, open **Use a sync code instead**. Joining by code does not approve devices. The invitation handles both setup and approval.

@@ -4,13 +4,17 @@ import { Alert, Button, buttonVariants, Dialog, FormField, Input, Select } from 
 
 import { onDestroy, onMount, tick, untrack } from "svelte";
 import { Virtualizer, type VirtualizerHandle } from "virtua/svelte";
-import { goto } from "$app/navigation";
+import { afterNavigate, goto } from "$app/navigation";
 import { resolve } from "$app/paths";
+import { page } from "$app/state";
 import type { AutofillItemSummary } from "$lib/extension/autofill-match";
 import { listenToWorker, popupMatches } from "$lib/extension/client";
 import { isExtension } from "$lib/shared/runtime";
+import { leavePage } from "$lib/shared/state/leave-page";
 import type { VaultHandleLike } from "$lib/vault/types";
-import { type ItemSort, type ItemTypeFilter, searchItems } from "../search";
+import type { createFilterState } from "../filter-state.svelte";
+import { ITEM_PARAMETER, itemPage, reportMissingItem } from "../item-page";
+import { searchItems } from "../search";
 import { type Secret, secretKindLabels } from "../secret";
 import { createLocalSecretWorkflow } from "../workflow.svelte";
 import CopyButton from "./CopyButton.svelte";
@@ -21,43 +25,23 @@ import SecretDetail from "./SecretDetail.svelte";
 
 interface Props {
     vault: VaultHandleLike;
-    // Filter state (controlled by parent)
-    searchText?: string;
-    itemType?: ItemTypeFilter;
-    favoritesOnly?: boolean;
-    sort?: ItemSort;
-    onSearchTextChange?: (value: string) => void;
-    onItemTypeChange?: (value: ItemTypeFilter) => void;
-    onFavoritesOnlyChange?: (value: boolean) => void;
-    onSortChange?: (value: ItemSort) => void;
-    onClearFilters?: () => void;
+    filters: ReturnType<typeof createFilterState>;
 }
 
-let {
-    vault,
-    searchText = "",
-    itemType = "all",
-    favoritesOnly = false,
-    sort = "favorites",
-    onSearchTextChange,
-    onItemTypeChange,
-    onFavoritesOnlyChange,
-    onSortChange,
-    onClearFilters
-}: Props = $props();
+let { vault, filters }: Props = $props();
 
-const workflow = untrack(() => createLocalSecretWorkflow({ vault }));
+const workflow = untrack(() => createLocalSecretWorkflow({ vault, filters }));
 
 onDestroy(retire);
 
 let retired = $state(false);
 
 function clearFilters() {
-    if (setFolderFilter("all")) onClearFilters?.();
+    if (setFolderFilter("all")) filters.clearFilters();
 }
 
 const results = $derived(retired ? [] : searchItems(workflow.records, {
-    text: searchText, kind: itemType, favoritesOnly, sort,
+    text: filters.searchText, kind: filters.itemType, favoritesOnly: filters.favoritesOnly, sort: filters.sort,
 }));
 
 
@@ -76,11 +60,12 @@ async function cancelDelete() {
 
 async function confirmDelete() {
     const value = pendingDelete;
+    const trigger = deleteTrigger;
     pendingDelete = null;
     deleteTrigger = null;
     if (value) await workflow.delete(value);
     await tick();
-    document.getElementById(`${searchId}-text`)?.focus();
+    (workflow.error && trigger?.isConnected ? trigger : document.getElementById(`${searchId}-text`))?.focus();
 }
 let fillNotice = $state("");
 let filling = $state(false);
@@ -137,7 +122,28 @@ let resultsHeaderHeight = $state(0);
 // The list keeps this row in the page, so that the row does not lose focus when it is out of the view.
 let focusedId = $state<string | null>(null);
 const focusedIndex = $derived(results.findIndex(({ id }) => id === focusedId));
-const detail = $derived(workflow.editor ? null : workflow.detail);
+const openId = $derived(page.url.searchParams.get(ITEM_PARAMETER));
+const detail = $derived(openId === null ? null : workflow.item(openId));
+const missingId = $derived(detail === null ? openId : null);
+let shownId: string | undefined;
+
+$effect(() => {
+    if (detail) shownId = detail.id;
+    if (missingId === null) return;
+    // An item that was open until now went to Trash. The User did not ask for a missing item.
+    const wasOpen = missingId === shownId;
+    // Untracked, because a new notification reads the list that it changes.
+    untrack(() => {
+        if (!wasOpen) reportMissingItem();
+        leavePage(resolve("/vault"));
+    });
+});
+
+afterNavigate(async ({ from, to }) => {
+    const closedId = from?.route.id === to?.route.id ? from?.url.searchParams.get(ITEM_PARAMETER) : null;
+    if (!closedId || openId !== null) return;
+    await focusItem(closedId);
+});
 const folderChoices = $derived.by(() => {
     const folders = workflow.folders;
     const totals = new Map<string, number>();
@@ -165,17 +171,10 @@ function setFolderFilter(id: string) {
 }
 export function retire() {
     retired = true;
-    onClearFilters?.();
     pendingDelete = null;
     deleteTrigger = null;
     folderControls?.retire();
     workflow.dispose();
-}
-
-async function closeDetails() {
-    const id = detail?.id;
-    workflow.open(null);
-    if (id) await focusItem(id);
 }
 
 async function focusItem(id: string) {
@@ -185,6 +184,16 @@ async function focusItem(id: string) {
     if (!button) return document.getElementById(`${searchId}-text`)?.focus();
     button.focus({ preventScroll: true });
     resultsList?.scrollToIndex(focusedIndex, { align: "nearest" });
+}
+
+function openItem(id: string) {
+    workflow.cancel();
+    void goto(itemPage(id), { replaceState: openId !== null });
+}
+
+// Another page takes the place of the open item, so that one Back always returns to the list.
+function openEditor(address: string, itemId?: string) {
+    void goto(address, { replaceState: openId !== null && openId !== itemId });
 }
 
 function navigate(action: () => void) {
@@ -200,6 +209,17 @@ function navigate(action: () => void) {
     if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ""; }
 }} />
 
+{#snippet actionStatus()}
+    {#if workflow.error}
+        <Alert tone="danger" title="Action failed">{workflow.error}</Alert>
+    {/if}
+    {#if workflow.busy && !workflow.refreshing}
+        <p role="status">Saving changes…</p>
+    {:else if workflow.notice}
+        <Alert tone="success">{workflow.notice}</Alert>
+    {/if}
+{/snippet}
+
 <div class="grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 lg:grid-cols-[16rem_minmax(0,1fr)] lg:gap-x-6">
     <div class="flex min-w-0 flex-wrap items-end gap-2 lg:col-start-2">
         <div class="min-w-0 flex-[1_1_12rem]">
@@ -207,8 +227,8 @@ function navigate(action: () => void) {
                 {#snippet children(control)}
                     <Input {...control} type="search" autocomplete="off" spellcheck="false"
                         placeholder="Name, username, website, or notes"
-                        value={searchText} disabled={workflow.loading || !!workflow.loadError}
-                        oninput={(e) => onSearchTextChange?.(e.currentTarget.value)} />
+                        value={filters.searchText} disabled={workflow.loading || !!workflow.loadError}
+                        oninput={(e) => filters.searchText = e.currentTarget.value} />
                 {/snippet}
             </FormField>
         </div>
@@ -216,14 +236,15 @@ function navigate(action: () => void) {
             aria-controls={`${uid}-filters`} aria-expanded={filtersOpen}
             onclick={() => filtersOpen = !filtersOpen}>Filters and sort</Button>
         <Button variant="secondary" size="md" type="button" disabled={!workflow.canRefresh} onclick={() => navigate(() => void workflow.refresh())}>Refresh</Button>
-        <NewItemMenu disabled={!workflow.canEdit} onselect={(kind) => navigate(() => goto(resolve(`/vault/new?kind=${kind}`)))} />
+        <NewItemMenu disabled={!workflow.canEdit} onselect={(kind) => navigate(() => openEditor(resolve(`/vault/new?kind=${kind}`)))} />
     </div>
 
     <aside id={`${uid}-filters`} aria-label="Filters"
         class={["col-start-1 row-start-2 min-h-0 min-w-0 overflow-y-auto overscroll-contain lg:row-span-2 lg:row-start-1 lg:block", !filtersOpen && "hidden"]}>
-        <FilterSidebar folderFilter={workflow.folderFilter} {searchText} {itemType} {favoritesOnly} {sort}
-            onItemTypeChange={(value) => onItemTypeChange?.(value)}
-            onFavoritesOnlyChange={(value) => onFavoritesOnlyChange?.(value)} onSortChange={(value) => onSortChange?.(value)}
+        <FilterSidebar folderFilter={workflow.folderFilter} searchText={filters.searchText} itemType={filters.itemType}
+            favoritesOnly={filters.favoritesOnly} sort={filters.sort}
+            onItemTypeChange={(value) => filters.itemType = value}
+            onFavoritesOnlyChange={(value) => filters.favoritesOnly = value} onSortChange={(value) => filters.sort = value}
             onClearFilters={clearFilters}>
             {#snippet folderActions()}
                 <FolderControls bind:this={folderControls} {workflow} {navigate} folders={folderChoices} onselect={setFolderFilter} />
@@ -258,18 +279,11 @@ function navigate(action: () => void) {
         {:else if workflow.loading}
             <p role="status">Loading items…</p>
         {:else}
-            {#if workflow.error}
-                <Alert tone="danger" title="Action failed">{workflow.error}</Alert>
-            {/if}
-            {#if workflow.busy && !workflow.refreshing}
-                <p role="status">Saving changes…</p>
-            {:else if workflow.notice}
-                <Alert tone="success">{workflow.notice}</Alert>
-            {/if}
+            {#if !detail}{@render actionStatus()}{/if}
             {#if isExtension}<p role="status">{fillNotice}</p>{/if}
             {#if results.length === 0}
                 <div class="flex flex-col items-center rounded-2xl border border-dashed bg-card px-6 py-10 text-center">
-                                <p class="mb-0 text-sm text-muted-foreground" role="status">{!workflow.hasItems ? "No items yet." : searchText.trim() || itemType !== "all" || favoritesOnly ? "No items match. Clear filters to show all items." : "No items in this folder view."}</p>
+                                <p class="mb-0 text-sm text-muted-foreground" role="status">{!workflow.hasItems ? "No items yet." : filters.searchText.trim() || filters.itemType !== "all" || filters.favoritesOnly ? "No items match. Clear filters to show all items." : "No items in this folder view."}</p>
                 {#if !workflow.hasItems}
                     <div class="mt-3 flex flex-wrap gap-2">
                         <a class={buttonVariants({ variant: "default", size: "md" })} href={resolve("/vault/new?kind=login")}>New login</a>
@@ -299,7 +313,7 @@ function navigate(action: () => void) {
                     {#snippet children(value)}
                         <div class="relative mb-2.5 flex items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3 shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 @max-md:flex-col @max-md:items-stretch @max-md:gap-1">
                             <div class="min-w-0 flex-1">
-                                <Button id={itemButtonId(value.id)} variant="ghost" size="md" class="h-auto min-h-9 w-full justify-start whitespace-normal px-0 text-left font-medium" type="button" disabled={!workflow.canEdit} onclick={() => navigate(() => workflow.open(value.id))}>
+                                <Button id={itemButtonId(value.id)} variant="ghost" size="md" class="h-auto min-h-9 w-full justify-start whitespace-normal px-0 text-left font-medium" type="button" disabled={!workflow.canEdit} onclick={() => navigate(() => openItem(value.id))}>
                                     <span class="min-w-0 wrap-anywhere">{#if value.favorite}<span aria-hidden="true">★ </span>{/if}{value.name}</span>
                                 </Button>
                                 <p class="text-xs text-muted-foreground">{secretKindLabels[value.kind]}</p>
@@ -317,7 +331,7 @@ function navigate(action: () => void) {
                                     {#if isExtension && value.kind === "login"}
                                         <Button variant="secondary" size="sm" type="button" disabled={filling} aria-label={`Fill: ${value.name}`} onclick={() => quickFill(value.id)}>Fill</Button>
                                     {/if}
-                                    <Button variant="ghost" size="sm" class="p-1.5 text-muted-foreground hover:text-foreground hover:bg-accent rounded" type="button" disabled={!workflow.canEdit} aria-label={`Edit: ${value.name}`} onclick={() => navigate(() => goto(resolve(`/vault/edit/${value.id}`)))}>
+                                    <Button variant="ghost" size="sm" class="p-1.5 text-muted-foreground hover:text-foreground hover:bg-accent rounded" type="button" disabled={!workflow.canEdit} aria-label={`Edit: ${value.name}`} onclick={() => navigate(() => openEditor(resolve(`/vault/edit/${value.id}`), value.id))}>
                                         <Pencil class="w-4 h-4" />
                                     </Button>
                             </div>
@@ -329,10 +343,13 @@ function navigate(action: () => void) {
     </section>
 
     {#if detail}
-        <div class="min-h-0 min-w-0 overflow-y-auto overscroll-contain">
+        <div class="flex min-h-0 min-w-0 flex-col gap-3">
+        <!-- Narrow screens hide the results, and details scroll. Keep the action result in view. -->
+        {@render actionStatus()}
+        <div class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
         {#key detail.id}
             <SecretDetail record={detail} canEdit={workflow.canEdit}
-                onedit={() => navigate(() => goto(resolve(`/vault/edit/${detail.id}`)))} onclose={closeDetails}
+                onedit={() => navigate(() => openEditor(resolve(`/vault/edit/${detail.id}`), detail.id))} onclose={() => leavePage(resolve("/vault"))}
                 ondelete={(trigger) => navigate(() => { deleteTrigger = trigger; pendingDelete = detail; })}>
                 {#snippet folderAssignment()}
                     <form class="flex flex-wrap items-end gap-2" onsubmit={(event) => {
@@ -353,6 +370,7 @@ function navigate(action: () => void) {
                 {/snippet}
             </SecretDetail>
         {/key}
+        </div>
         </div>
     {/if}
 
