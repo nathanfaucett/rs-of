@@ -481,6 +481,7 @@ fn prefix_seeked_lookup_and_unique_checks_avoid_linear_scans() {
             )
             .await
             .expect("create schema");
+        kernel.reset();
         let values = (0..200)
             .map(|i| format!("('code-{i:04}', 'grp-{}')", i % 10))
             .collect::<Vec<_>>()
@@ -492,6 +493,7 @@ fn prefix_seeked_lookup_and_unique_checks_avoid_linear_scans() {
             )
             .await
             .expect("seed 200 rows");
+        assert_eq!(kernel.scan_range_count("idx_code"), 200);
 
         kernel.reset();
         let found_unique = engine
