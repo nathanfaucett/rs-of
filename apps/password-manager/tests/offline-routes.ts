@@ -10,7 +10,7 @@ const routes: [path: string, heading: string][] = [
   ["/trash", locked],
   ["/tools/import", locked],
   ["/tools/export", locked],
-  ["/tools/generate", "Generate password"],
+  ["/tools/generate", "Password generator"],
   ["/settings", "Settings"],
   ["/settings/security", "Automatic lock"],
   ["/settings/sharing", "Share a vault"],

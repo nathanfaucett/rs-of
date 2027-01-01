@@ -332,7 +332,7 @@ test("Sync Server sign-in is reachable before creating a vault", async ({
 }, testInfo) => {
   const { context, popup } = await launchExtension(testInfo.outputPath("profile"));
   try {
-    await popup.getByRole("link", { name: "Sync and device settings" }).click();
+    await popup.getByRole("link", { name: "Sync and devices" }).click();
     await expect(popup.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
     await expect(popup.getByLabel("Sync Server URL")).toBeVisible();
     await expect(popup.getByText("Not connected", { exact: true })).toBeVisible();

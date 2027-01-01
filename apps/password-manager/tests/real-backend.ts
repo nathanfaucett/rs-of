@@ -221,14 +221,14 @@ export async function signInFromPasswordManager(
 ) {
   if (page.url() !== `${origin}/settings`) {
     await page.goto(origin);
-    await page.getByRole("link", { name: "Sync and device settings" }).click();
+    await page.getByRole("link", { name: "Sync and devices" }).click();
   }
   await page.getByRole("button", { name: "Sign in to sync" }).click();
   await page.waitForURL((url) => url.origin !== origin, { timeout: 60_000 });
 
   await completeAuthorization(page, origin, usernameValue, passwordValue);
   await expect(page).toHaveURL(origin, { timeout: 60_000 });
-  await page.getByRole("link", { name: "Sync and device settings" }).click();
+  await page.getByRole("link", { name: "Sync and devices" }).click();
   await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
   await page.goto(origin);
 }

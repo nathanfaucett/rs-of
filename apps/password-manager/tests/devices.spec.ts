@@ -722,7 +722,7 @@ test("extension profiles sync a vault directly through a Room", async ({
       await expect(target.getByRole("button", { name: vault, exact: true })).toHaveCount(0);
 
       for (const page of [source, target]) {
-        await page.getByRole("link", { name: /^(Settings|Sync and device settings)$/ }).click();
+        await page.getByRole("link", { name: /^(Settings|Sync and devices)$/ }).click();
       }
       await joinRoom(target, await start(source));
       const sourceKey = await key(source);

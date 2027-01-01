@@ -196,7 +196,7 @@ function startCreation(kind: "local" | "account") {
                 {/if}
             {/if}
             {#if !switching && (!creating || !vaultStateModule.profileUnlocked)}
-                <div><a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/settings")}>Sync and device settings</a></div>
+                <div><a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/settings")}>Sync and devices</a></div>
             {/if}
         {/if}
     </Page>

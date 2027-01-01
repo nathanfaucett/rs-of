@@ -385,7 +385,7 @@ test("two Users share one vault and sync it directly and through Storage", async
       memberUsername,
       memberPassword
     );
-    await memberProfile.page.getByRole("link", { name: "Sync and device settings" }).click();
+    await memberProfile.page.getByRole("link", { name: "Sync and devices" }).click();
     const memberSubject = await copySharingId(memberProfile);
     await memberProfile.page.getByRole("link", { name: "Back to vault selector" }).click();
     log("member subject", memberSubject);

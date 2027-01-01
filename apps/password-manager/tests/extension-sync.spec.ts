@@ -22,8 +22,7 @@ import {
 } from "./real-backend.js";
 import { dataRoot, managementOrigin, nodeOrigin } from "./sync-test-config.js";
 
-const settings = (page: Page) =>
-  page.getByRole("link", { name: /^(Settings|Sync and device settings)$/ });
+const settings = (page: Page) => page.getByRole("link", { name: /^(Settings|Sync and devices)$/ });
 
 test("unpacked Chromium uploads, restores, and merges encrypted vault history with a real Node", async ({
   page,

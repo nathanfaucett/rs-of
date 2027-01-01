@@ -49,7 +49,7 @@ function vaultLabel(database: string) {
 }
 </script>
 
-<svelte:head><title>Sync and device settings | Password Manager</title></svelte:head>
+<svelte:head><title>Sync and devices settings | Password Manager</title></svelte:head>
 
 <Card>
 	{#if loadFailed}

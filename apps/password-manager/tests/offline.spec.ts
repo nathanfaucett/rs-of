@@ -124,7 +124,7 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
-  await expect(page.getByRole("link", { name: "Sync and device settings" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sync and devices" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Create master password" })).toBeVisible();
   await expect(
     page.getByRole("button", { name: /^(Create new vault|Create account vault)$/ })
@@ -171,7 +171,7 @@ test("a logged-out user can unlock a local vault after an offline reload", async
   await expect(page).toHaveURL(/\/\?return=/);
 
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
-  await expect(page.getByRole("link", { name: "Sync and device settings" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Sync and devices" })).toBeVisible();
   await expect(page.getByText("Offline note", { exact: true })).toBeHidden();
   await unlockProfile(page, password);
   await page.getByRole("button", { name: "Offline vault", exact: true }).click();
