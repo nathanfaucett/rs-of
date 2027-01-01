@@ -1,6 +1,7 @@
 <script lang="ts">
 import { Alert, Button, Card, FormField, inputVariants, Select } from "@ofsdk/ui";
 import { onDestroy, onMount } from "svelte";
+import { beforeNavigate } from "$app/navigation";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { Folder, VaultHandleLike } from "../types";
 import { BITWARDEN_MAX_BYTES, BitwardenFormatError, encodeBitwardenCsv, encodeBitwardenJson, parseBitwardenCsv, parseBitwardenJson } from "./bitwarden";
@@ -23,6 +24,11 @@ function clearPasswords() {
 	password = exportPassword = confirmExportPassword = "";
 }
 let busy = $state(false);
+/** The current import step. The counts are present only while the vault reports them. */
+let progress = $state.raw<{ step: string; written?: number; total?: number }>();
+let announcement = $state("");
+let announcedAt = 0;
+const ANNOUNCE_INTERVAL_MS = 5000;
 let error = $state("");
 let notice = $state("");
 let active = true;
@@ -42,6 +48,22 @@ function isCurrent(target: VaultHandleLike) {
 	return active && current?.vault === target && !current.inactivity.check();
 }
 
+function showProgress(step: string, written?: number, total?: number) {
+	const counting = written !== undefined && progress?.written !== undefined;
+	progress = { step, written, total };
+	// A screen reader hears each new step, but only some of the counts.
+	if (counting && performance.now() - announcedAt < ANNOUNCE_INTERVAL_MS) return;
+	announcement = step;
+	announcedAt = performance.now();
+}
+
+beforeNavigate((navigation) => {
+	// A lock retires the vault first and must not wait for an answer.
+	if (!progress || vaultStateModule.vaultData?.vault !== vault) return;
+	if (navigation.willUnload) navigation.cancel();
+	else if (!window.confirm("The import is not finished. If you leave this page, it continues, but you will not see the result. Leave this page?")) navigation.cancel();
+});
+
 async function importItems(event: SubmitEvent) {
 	event.preventDefault();
 	const target = vault;
@@ -60,6 +82,7 @@ async function importItems(event: SubmitEvent) {
 	const filePassword = exportPassword;
 	clearPasswords();
 	let attemptedWrite = false;
+	showProgress("Reading the data…");
 	try {
 		const text = file ? await file.text() : pasted;
 		if (!isCurrent(target)) return;
@@ -68,8 +91,13 @@ async function importItems(event: SubmitEvent) {
 		if (!isCurrent(target)) return;
 		if (snapshot.items.length || snapshot.folders.length) {
 			const items = folderId ? snapshot.items.map((item) => item.folderId ? item : { ...item, folderId }) : snapshot.items;
+			const records = snapshot.folders.length ? "items and folders" : "items";
 			attemptedWrite = true;
-			await target.mutateItems({ folders: snapshot.folders, upsert: items });
+			showProgress(`Encrypting ${records}…`);
+			await target.mutateItems({ folders: snapshot.folders, upsert: items }, (written, total) => {
+				if (written === total) showProgress("Finishing the import…");
+				else showProgress(`Saving ${written.toLocaleString()} of ${total.toLocaleString()} ${records}…`, written, total);
+			});
 		}
 		if (!isCurrent(target)) return;
 		files = undefined;
@@ -84,6 +112,8 @@ async function importItems(event: SubmitEvent) {
 			: attemptedWrite ? "Import could not be confirmed. Check the vault before you try again."
 			: "Could not read the vault data. Check the selected format and try again.";
 	} finally {
+		progress = undefined;
+		announcement = "";
 		busy = false;
 	}
 }
@@ -208,6 +238,12 @@ async function exportItems(event: SubmitEvent) {
 		{#if mode === "export" && error}<p role="alert" class="text-sm text-destructive">{error}</p>{/if}
 
 		<div><Button type="submit" disabled={busy}>{mode === "import" ? (busy ? "Importing…" : "Import items") : (busy ? "Preparing export…" : format === "encrypted" ? "Download encrypted export" : "Download unencrypted export")}</Button></div>
-		<p role="status">{notice}</p>
+		{#if progress}
+			<div class="grid gap-1 text-sm">
+				<p id={`${id}-progress`}>{progress.step}</p>
+				<progress class="h-2 w-full accent-primary" aria-labelledby={`${id}-progress`} value={progress.written} max={progress.total}></progress>
+			</div>
+		{/if}
+		<p role="status" class={progress ? "sr-only" : ""}>{progress ? announcement : notice}</p>
 	</form>
 </Card>
