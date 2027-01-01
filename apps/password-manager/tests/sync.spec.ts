@@ -66,10 +66,15 @@ async function warmLoginEditor(page: Page, loginName: string) {
 }
 
 async function moveItemToTrash(page: Page, itemName: string) {
-  const item = page.getByRole("button", { name: itemName, exact: true });
-  const row = page.getByRole("listitem").filter({ has: item });
-  await row.getByRole("button", { name: `Move to Trash: ${itemName}`, exact: true }).click();
-  await page.getByRole("button", { name: "Confirm delete", exact: true }).click();
+  await page.getByRole("button", { name: itemName, exact: true }).click();
+  await page
+    .getByRole("region", { name: itemName, exact: true })
+    .getByRole("button", { name: "Move to Trash", exact: true })
+    .click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Move to Trash", exact: true })
+    .click();
   await expect(page.getByRole("button", { name: itemName, exact: true })).toHaveCount(0);
 }
 

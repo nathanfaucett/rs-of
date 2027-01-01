@@ -1,4 +1,4 @@
-import { expect, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { retryFailedCallback } from "../../../tests/callback.js";
 import { failNextSave } from "../../../tests/local-save-fault.js";
 import { checkDamagedShell, checkOfflineRoutes } from "./offline-routes.js";
@@ -15,6 +15,70 @@ test("signed-out startup reports readiness, not a reconnect", async ({ page, con
   await expect(page.getByText("Network offline", { exact: true })).toBeVisible();
   await context.setOffline(false);
   await expect(reconnect).toBeVisible();
+});
+
+/** Reloads and waits until the page has asked the worker about its cache and had time to report it. */
+async function reloadAndCheckOffline(page: Page) {
+  await page.reload();
+  await page.waitForFunction(() => document.documentElement.dataset["offlineChecked"] === "true");
+}
+
+/** Marks the page when the worker answers its offline check. */
+function markOfflineCheck() {
+  const postMessage = ServiceWorker.prototype.postMessage;
+  ServiceWorker.prototype.postMessage = function (
+    this: ServiceWorker,
+    message: unknown,
+    options?: StructuredSerializeOptions
+  ) {
+    const { port1, port2 } = new MessageChannel();
+    postMessage.call(this, message, options);
+    port1.onmessage = () =>
+      setTimeout(() => {
+        document.documentElement.dataset["offlineChecked"] = "true";
+      }, 500);
+    postMessage.call(this, message, { transfer: [port2] });
+  } as typeof postMessage;
+}
+
+test("offline readiness is announced once, and problems are announced each time", async ({
+  page,
+}) => {
+  const ready = page.getByText("Ready for offline use", { exact: true });
+  await page.addInitScript(markOfflineCheck);
+  await page.goto("/");
+  await expect(ready).toBeVisible();
+
+  await reloadAndCheckOffline(page);
+  // Check at once: a retried check would pass after the message expires.
+  expect(await ready.count()).toBe(0);
+
+  await page.evaluate(async () => {
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const asset of await cache.keys()) {
+        if (asset.url.endsWith(".png")) await cache.delete(asset);
+      }
+    }
+  });
+  for (let load = 0; load < 2; load += 1) {
+    await reloadAndCheckOffline(page);
+    await expect(page.getByText("Offline assets missing", { exact: true })).toBeVisible();
+    expect(await ready.count()).toBe(0);
+  }
+
+  await page.addInitScript(() => {
+    const register = ServiceWorkerContainer.prototype.register;
+    ServiceWorkerContainer.prototype.register = async function (...args) {
+      const registration = await register.apply(this, args);
+      Object.defineProperty(registration, "waiting", { value: registration.active });
+      return registration;
+    };
+  });
+  for (let load = 0; load < 2; load += 1) {
+    await page.reload();
+    await expect(page.getByText("Offline update ready", { exact: true })).toBeVisible();
+  }
 });
 
 test("every app route opens and reloads offline", async ({ page, context }) => {
@@ -42,6 +106,8 @@ test("offline setup failure keeps local data and explains how to retry", async (
   await expect(
     page.getByText(/^Local storage is denied.*reload to retry.*Do not clear existing vault data/)
   ).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Offline setup failed", { exact: true })).toBeVisible();
   await expect(page.getByText("Back online", { exact: true })).toHaveCount(0);
   await unlockProfile(page, password);
   await expect(page.getByRole("button", { name: "Recovered vault" })).toBeVisible();
@@ -158,6 +224,7 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
     .click();
   await page.getByRole("link", { name: "Import items", exact: true }).click();
 
+  await expect(page.getByLabel("File format")).toHaveValue("json");
   const input = page.getByLabel("Bitwarden file");
   const importButton = page.getByRole("button", { name: "Import items", exact: true });
   const folder = { id: "folder-id", name: "Example folder" };
@@ -250,6 +317,14 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   const downloads: string[] = [];
   page.on("download", (download) => downloads.push(download.suggestedFilename()));
 
+  const format = page.getByLabel("File format");
+  const warning = page.getByText("Anyone who opens this file can read your passwords");
+  await expect(format).toHaveValue("encrypted");
+  await expect(page.getByRole("button", { name: "Download encrypted export" })).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await format.selectOption("json");
+  await expect(warning).toBeVisible();
+
   await expect(exportPassword).toHaveAttribute("required", "");
   await exportPassword.fill("wrong-transfer-master");
   await downloadButton.click();
@@ -258,13 +333,14 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   );
   expect(downloads).toEqual([]);
 
-  await page.getByLabel("File format").selectOption("csv");
+  await format.selectOption("csv");
+  await expect(warning).toBeVisible();
   await exportPassword.fill(password);
   await downloadButton.click();
   await expect(page.getByRole("alert")).toContainText("CSV supports only logins and secure notes");
   expect(downloads).toEqual([]);
 
-  await page.getByLabel("File format").selectOption("json");
+  await format.selectOption("json");
   await exportPassword.fill(password);
   const [download] = await Promise.all([page.waitForEvent("download"), downloadButton.click()]);
   expect(download.suggestedFilename()).toBe("bitwarden-export.json");
@@ -290,7 +366,8 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   await expect(exportPassword).toBeEmpty();
 
   const filePassword = "synthetic-export-password";
-  await page.getByLabel("File format").selectOption("encrypted");
+  await format.selectOption("encrypted");
+  await expect(warning).toHaveCount(0);
   await page.getByLabel("Export password", { exact: true }).fill(filePassword);
   await page.getByLabel("Confirm export password").fill(filePassword);
   await exportPassword.fill(password);
@@ -644,7 +721,7 @@ test("failed callback allows one retry and a return to local work", async ({ pag
 
 test("master password mismatch focuses the confirmation field", async ({ page }) => {
   await page.goto("/");
-  await page.getByLabel("Master password", { exact: true }).fill("synthetic-password");
+  await page.getByLabel("Master password", { exact: true }).fill("synthetic-mismatch-master");
   const confirm = page.getByLabel("Confirm master password", { exact: true });
   await confirm.fill("different-password");
   await page.getByRole("button", { name: "Create master password" }).click();
@@ -653,4 +730,189 @@ test("master password mismatch focuses the confirmation field", async ({ page })
   await expect(confirm).toHaveAccessibleDescription("The passwords do not match.");
   await page.getByRole("link", { name: /Skip to/ }).press("Enter");
   await expect(page.getByRole("main")).toBeFocused();
+});
+
+type StorageAnswer = "granted" | "refused" | "error" | "unsupported" | "pending";
+
+/** Controls the browser's answer. The request count survives a reload. */
+async function answerStorageRequests(page: Page, answer: StorageAnswer) {
+  await page.addInitScript((value) => {
+    if (value === "unsupported") {
+      Object.defineProperty(Navigator.prototype, "storage", { value: undefined });
+      return;
+    }
+    const requests = () => Number(localStorage.getItem("test-storage-requests"));
+    StorageManager.prototype.persisted = async () => value === "granted" && requests() > 0;
+    StorageManager.prototype.persist = async () => {
+      localStorage.setItem("test-storage-requests", String(requests() + 1));
+      if (value === "error") throw new TypeError("Storage request failed");
+      if (value === "pending") return new Promise<boolean>(() => {});
+      return value === "granted";
+    };
+  }, answer);
+}
+
+const storageRequests = (page: Page) =>
+  page.evaluate(() => Number(localStorage.getItem("test-storage-requests")));
+
+for (const { answer, afterReload } of [
+  { answer: "granted", afterReload: 1 },
+  { answer: "refused", afterReload: 2 },
+] as const) {
+  test(`a ${answer} persistent storage request is made once in each page session`, async ({
+    page,
+  }) => {
+    const password = "synthetic-storage-master";
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await answerStorageRequests(page, answer);
+    await page.goto("/");
+    await setUpMasterPassword(page, password);
+    await expect(button("Create new vault")).toBeVisible();
+    expect(await storageRequests(page)).toBe(0);
+
+    await createNamedVault(page, "First vault");
+    await expect(button("New item")).toBeVisible();
+    await expect.poll(() => storageRequests(page)).toBe(1);
+    await button("Switch vault").click();
+    await createNamedVault(page, "Second vault");
+    await expect(button("New item")).toBeVisible();
+    expect(await storageRequests(page)).toBe(1);
+
+    await page.reload();
+    await unlockProfile(page, password);
+    await button("First vault").click();
+    await expect(button("New item")).toBeVisible();
+    await expect.poll(() => storageRequests(page)).toBe(afterReload);
+    await button("Switch vault").click();
+    await button("Second vault").click();
+    await expect(button("New item")).toBeVisible();
+    expect(await storageRequests(page)).toBe(afterReload);
+  });
+}
+
+for (const answer of ["refused", "error", "unsupported", "pending"] as const) {
+  test(`vault actions work when the persistent storage answer is ${answer}`, async ({ page }) => {
+    const errors: Error[] = [];
+    page.on("pageerror", (error) => errors.push(error));
+    const password = "synthetic-storage-master";
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await answerStorageRequests(page, answer);
+    await page.goto("/");
+    await setUpMasterPassword(page, password);
+    await createNamedVault(page, "Local vault");
+    await button("New item").click();
+    await page.getByRole("menuitem", { name: "New secure note" }).click();
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill("Kept note");
+    await button("Create item").click();
+    await expect(button("Kept note")).toBeVisible();
+    expect(await storageRequests(page)).toBe(answer === "unsupported" ? 0 : 1);
+
+    await page.reload();
+    await unlockProfile(page, password);
+    await button("Local vault").click();
+    await expect(button("Kept note")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}
+
+test("notifications leave the main action and search usable", async ({ page, context }) => {
+  const notice = page.getByRole("status").filter({ hasText: "Network offline" });
+  /** Shows a notification, then checks that a pointer can reach each control under it. */
+  async function expectReachable(...controls: Locator[]) {
+    await context.setOffline(true);
+    await expect(notice).toBeVisible();
+    for (const control of controls) await control.click({ trial: true, timeout: 2_000 });
+    await expect(notice).toBeVisible();
+    await notice.getByRole("button", { name: "Dismiss notification" }).click();
+    await expect(notice).toHaveCount(0);
+    await context.setOffline(false);
+  }
+  const sizes = [
+    { width: 1280, height: 720 },
+    { width: 390, height: 664 },
+  ];
+
+  await page.goto("/");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  for (const size of sizes) {
+    await page.setViewportSize(size);
+    await expectReachable(
+      page.getByLabel("Master password", { exact: true }),
+      page.getByRole("button", { name: "Create master password", exact: true })
+    );
+  }
+  await setUpMasterPassword(page, "synthetic-notice-master");
+  await createNamedVault(page, "Notice vault");
+  for (const size of sizes) {
+    await page.setViewportSize(size);
+    await expectReachable(
+      page.getByRole("searchbox", { name: "Search items" }),
+      page.getByRole("button", { name: "New item", exact: true })
+    );
+  }
+  await page.getByRole("button", { name: "New item", exact: true }).click();
+  await page.getByRole("menuitem", { name: "New login" }).click();
+  for (const size of sizes) {
+    await page.setViewportSize(size);
+    await expectReachable(page.getByRole("button", { name: "Create item", exact: true }));
+  }
+});
+
+test("setup refuses a weak master password and generates a passphrase offline", async ({
+  page,
+  context,
+}) => {
+  await page.goto("/");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await context.setOffline(true);
+  await page.reload();
+  const password = page.getByLabel("Master password", { exact: true });
+  const confirm = page.getByLabel("Confirm master password", { exact: true });
+  const create = page.getByRole("button", { name: "Create master password", exact: true });
+  await expect(password).toBeFocused();
+
+  await password.fill("password");
+  await confirm.fill("password");
+  await create.click();
+  await expect(password).toBeFocused();
+  await expect(password).toHaveAccessibleDescription(/too short.*at least 12 characters/);
+
+  await password.fill("passwordpassword");
+  await confirm.fill("passwordpassword");
+  await expect(password).not.toHaveAttribute("aria-invalid");
+  await create.click();
+  await expect(password).toBeFocused();
+  await expect(password).toHaveAccessibleDescription(/Avoid repeated words/);
+
+  await page.getByRole("button", { name: "Generate passphrase" }).click();
+  await expect(page.getByText("Save this passphrase")).toBeVisible();
+  const passphrase = await password.inputValue();
+  expect(passphrase.split(" ")).toHaveLength(6);
+  await expect(page.getByText(passphrase, { exact: true })).toBeVisible();
+  await expect(confirm).toHaveValue("");
+  await confirm.fill(passphrase);
+  await create.click();
+  await createNamedVault(page, "Passphrase vault");
+
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  const current = page.getByLabel("Current master password", { exact: true });
+  const next = page.getByLabel("New master password", { exact: true });
+  const confirmNext = page.getByLabel("Confirm new master password", { exact: true });
+  const change = page.getByRole("button", { name: "Change master password", exact: true });
+  await current.fill(passphrase);
+  await next.fill("Password123!");
+  await confirmNext.fill("Password123!");
+  await change.click();
+  await expect(next).toBeFocused();
+  await expect(next).toHaveAccessibleDescription(/similar to a commonly used password/);
+  const replacement = "synthetic-replacement-master";
+  await next.fill(replacement);
+  await confirmNext.fill(replacement);
+  await change.click();
+  await expect(page.getByText("Master password changed.", { exact: true })).toBeVisible();
+  await expect(next).toHaveValue("");
+
+  await page.goto("/");
+  await unlockProfile(page, replacement);
+  await expect(page.getByRole("button", { name: "Passphrase vault" })).toBeVisible();
 });
