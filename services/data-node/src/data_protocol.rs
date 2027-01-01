@@ -265,6 +265,8 @@ mod tests {
             .await
             .expect("bind peer endpoint");
         lookup.add_endpoint_info(server.endpoint().addr());
+        // Only a member of the group can keep a stream open without a handshake.
+        server.peers().replace([peer_endpoint.id()]);
         let (peer_connection, accepted_connection) =
             tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(

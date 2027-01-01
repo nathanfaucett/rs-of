@@ -438,3 +438,30 @@ async fn pairing_offer_and_reply_exchange() {
     .await
     .expect("pairing test timed out");
 }
+
+/// More than one thread lets the transport run between the steps of the drop.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_unanswered_pairing_offer_is_an_error_and_never_an_empty_reply() {
+    let initiator = Server::bind(presets::Minimal, EndpointIdStore::new())
+        .await
+        .unwrap();
+    let receiver = Server::bind(presets::Minimal, EndpointIdStore::new())
+        .await
+        .unwrap();
+    let _router = receiver.router(Echo);
+    assert!(initiator.peers().add(receiver.endpoint().id()));
+    receiver.set_pairing_enabled(true);
+    let mut offers = receiver.subscribe_pairing_offers();
+    let refusing = tokio::spawn(async move { while offers.recv().await.is_ok() {} });
+    for _ in 0..200 {
+        let address = receiver.endpoint().addr();
+        let refused = timeout(
+            Duration::from_secs(10),
+            initiator.send_pairing_offer(address, b"pair me"),
+        );
+        refused.await.expect("refused in time").unwrap_err();
+    }
+    refusing.abort();
+    initiator.close().await;
+    receiver.close().await;
+}

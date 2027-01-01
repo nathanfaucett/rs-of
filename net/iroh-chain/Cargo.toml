@@ -75,6 +75,7 @@ iroh = { version = "1.4", default-features = true }
 log = "0.4"
 env_logger = "0.11"
 test-log = "0.2"
+tokio = { version = "1.53", default-features = false, features = ["macros", "rt-multi-thread"] }
 
 [lints]
 workspace = true

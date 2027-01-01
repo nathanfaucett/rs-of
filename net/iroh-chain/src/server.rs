@@ -319,7 +319,8 @@ impl Server {
     ///
     /// # Errors
     ///
-    /// Returns an error for an invalid payload, connection failure, or stream failure.
+    /// Returns an error for an invalid payload, connection failure, or stream failure, and when the
+    /// peer does not answer the offer.
     pub async fn send_pairing_offer(
         &self,
         endpoint: impl Into<EndpointAddr>,
@@ -439,7 +440,7 @@ impl ProtocolHandler for PairingHandler {
     async fn accept(&self, connection: Connection) -> Result<(), AcceptError> {
         let remote_id = connection.remote_id();
         let generation = self.server.pairing_acceptance_generation();
-        let (mut send, mut recv) = connection.accept_bi().await?;
+        let (send, mut recv) = connection.accept_bi().await?;
         let payload = recv
             .read_to_end(MAX_PAIRING_PAYLOAD_LENGTH)
             .await
@@ -447,7 +448,7 @@ impl ProtocolHandler for PairingHandler {
         let Some(generation) = generation
             .filter(|generation| self.server.pairing_acceptance_generation() == Some(*generation))
         else {
-            send.finish().map_err(Error::other)?;
+            connection.close(0_u32.into(), b"pairing is not open");
             return Ok(());
         };
         self.server
