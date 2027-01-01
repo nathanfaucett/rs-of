@@ -57,3 +57,16 @@ Branch `feat/free-narrowed-data`. The guide to the protocol is in `services/data
 - The warning state is in memory. After a restart it is unknown until the Node reports again.
 - A full Node cannot prove that a narrowed Node really deleted a copy. It shows what the Node reports.
 - Grant rows stay on the narrowed Node.
+
+### Validation
+
+2027-01-01. Each command ended with exit code 0, except the last one.
+
+- `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`
+- `cargo test -p data-node`, `cargo test -p storage-service -p storage-server -p device-server` and the changed `db` and `fs` crates, `just test-rust`
+- `just openapi-check`, `pnpm lint`, `pnpm check`, `pnpm check:docs`, `just test-web`, `just build-apps`, `just test-browser`
+- Management `test:controls`, which has the warning on the Devices page
+- After the merge of `c0353f363` (an SDK handshake fix, no Rust change): formatting, lint, type check, docs check, the `@ofsdk/sdk` tests, `test:controls` and `cargo test -p data-node --test device_service`
+- `just test-sync`: stopped on request before its end. The password manager part (3 tests), the Logger device part (13) and 8 tests of Logger `sync.spec.ts` passed. The other tests of that file have no result.
+
+Left to CI: the rest of `just test-sync`, CRAP and coverage, `just test-extension`, `just test-net-wasm`, and the image, desktop and mobile builds. 07 was not in the integration branch, so nothing was tested with it.
