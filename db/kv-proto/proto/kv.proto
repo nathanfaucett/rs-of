@@ -1,5 +1,5 @@
 syntax = "proto3";
-package kvdb.v2;
+package kvdb.v1;
 
 import "google/protobuf/empty.proto";
 
@@ -59,18 +59,15 @@ message JsonObjectEntry { string key = 1; JsonValue value = 2; }
 
 message GetRequest {
   string key = 1;
-  reserved 2;
 }
 
 message GetResponse {
-  reserved 1;
-  Value value = 4;
+  Value value = 1;
 }
 
 message SetRequest {
   string key = 1;
-  reserved 2;
-  Value value = 4;
+  Value value = 2;
   optional int64 expires_at = 3;
 }
 
@@ -85,18 +82,15 @@ message DeleteResponse {}
 message ScanRequest {
   string start = 1;
   string end = 2;
-  reserved 3;
 }
 
 message ScanPrefixRequest {
   string prefix = 1;
-  reserved 2;
 }
 
 message ScanEntry {
   string key = 1;
-  reserved 2;
-  Value value = 4;
+  Value value = 2;
 }
 
 message ScanResponse {
@@ -104,7 +98,6 @@ message ScanResponse {
 }
 
 message ScanAllRequest {
-  reserved 1;
 }
 
 message ScanAllResponse {

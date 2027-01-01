@@ -83,7 +83,7 @@ pub(crate) async fn run(data: &Path) -> io::Result<()> {
         .any(|owner| !matches!(owner.as_str(), "idp" | "device" | "storage"))
     {
         return Err(io::Error::other(
-            "unsupported reset evidence; preserve the root and restore the previous binary for exact reset/recovery",
+            "unsupported reset evidence",
         ));
     }
     publish(data, JOURNAL, &json!(completed))?;
@@ -129,11 +129,6 @@ pub(crate) async fn run(data: &Path) -> io::Result<()> {
 }
 
 pub(crate) fn recover(data: &Path) -> io::Result<()> {
-    if read_optional(&data.join("setup-reference-backup.json"))?.is_some() {
-        return Err(io::Error::other(
-            "unsupported previous Unified Host reference backup; preserve it and use the previous binary for exact recovery/reset",
-        ));
-    }
     let root = data.join("node");
     for owner in ["idp", "device", "storage"] {
         if !root.join(format!("{owner}.setup-host")).is_dir() {

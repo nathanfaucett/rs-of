@@ -20,7 +20,7 @@ Each selected filesystem has a metadata worker. A Full Residency request fetches
 
 Startup loads persisted Selections and the Resource catalogs after trusted policy and approved peer inventory are available. Each admitted live Resource starts with a fresh inventory exchange. Owner history identifies missing batches and retains earlier commits across an interruption. Local commit notifications and filesystem wakeups can be lost on shutdown. Startup recovers the work from owner history. Cancellation or a lost response leaves reconciliation pending until a fresh exchange succeeds or current policy removes admission.
 
-A persisted Resource Tombstone schedules a separate delivery to each authorized peer. The peer applies the Tombstone before it acknowledges delivery. Storage records completion in the Node control store for the exact local endpoint, peer endpoint, namespace, Resource kind, and Resource ID. Startup skips deliveries with a receipt. If the acknowledgement or receipt is lost, Storage retries the idempotent Tombstone. Receipts use a new key in the existing control store. The wire protocol and existing persisted records require no migration.
+A persisted Resource Tombstone schedules a separate delivery to each authorized peer. The peer applies the Tombstone before it acknowledges delivery. Storage records completion in the Node control store for the exact local endpoint, peer endpoint, namespace, Resource kind, and Resource ID. Startup skips deliveries with a receipt. If the acknowledgement or receipt is lost, Storage retries the idempotent Tombstone.
 
 ## Policy fencing and execution checks
 

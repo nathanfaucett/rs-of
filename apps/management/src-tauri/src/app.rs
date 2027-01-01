@@ -1,4 +1,4 @@
-use std::{fs, io, path::Path};
+use std::io;
 
 use tauri::{AppHandle, Manager, Wry, async_runtime::Mutex};
 
@@ -6,39 +6,6 @@ use crate::{native_host::NativeHost, setup_reset as reset};
 
 static LIFECYCLE: std::sync::LazyLock<crate::lifecycle::Lifecycle> =
     std::sync::LazyLock::new(crate::lifecycle::Lifecycle::default);
-
-pub(crate) fn reject_legacy_state(data: &Path, config: &Path) -> io::Result<()> {
-    for path in [
-        data.join("lidp.redb"),
-        config.join("lidp.redb"),
-        data.join("services"),
-        data.join("setup-ids.json"),
-        data.join("node-setup.json"),
-        data.join("setup-ready"),
-        data.join("setup-provisioning.json"),
-        data.join("reset-pending"),
-        data.join("storage-residency.json"),
-        data.join("vaults"),
-        data.join("https-port"),
-        data.join("localhost-ca.key"),
-        data.join("localhost-server.key"),
-    ] {
-        match fs::symlink_metadata(&path) {
-            Ok(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    format!(
-                        "legacy native setup state at {}; exact explicit recovery is required, not migration or replacement",
-                        path.display()
-                    ),
-                ));
-            }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => (),
-            Err(error) => return Err(error),
-        }
-    }
-    Ok(())
-}
 
 pub(crate) async fn start_native_host(app: &AppHandle<Wry>) -> io::Result<()> {
     start_native_host_with_consent(app, false).await
@@ -74,8 +41,6 @@ async fn start_host(
     cancellation: tokio_util::sync::CancellationToken,
 ) -> io::Result<()> {
     let data = app.path().app_data_dir().map_err(io::Error::other)?;
-    let config = app.path().app_config_dir().map_err(io::Error::other)?;
-    reject_legacy_state(&data, &config)?;
     if reset::pending(&data)? {
         return Err(io::Error::other(
             "native reset is pending; explicitly retry reset or recover its references",

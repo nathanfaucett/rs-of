@@ -100,5 +100,5 @@
 
 <div class="mt-4 flex flex-row justify-center gap-4">
     <Button variant="secondary" size="md" type="button" disabled={disabled || loading} onclick={onDenyInternal}>{m.authorize_button_deny()}</Button>
-    <Button variant="primary" size="md" type="button" disabled={disabled || loading} onclick={onAllowInternal}>{m.authorize_button_allow()}</Button>
+    <Button variant="default" size="md" type="button" disabled={disabled || loading} onclick={onAllowInternal}>{m.authorize_button_allow()}</Button>
 </div>

@@ -101,7 +101,7 @@
                     </p>
                     <div class="flex flex-row gap-4">
                         <Button
-                            variant="primary"
+                            variant="default"
                             size="md"
                             type="button"
                             onclick={() => trustConsent(true)}
@@ -149,7 +149,7 @@
                     </Button>
                     {#if bundled && observation.action !== "repair"}
                         <Button
-                            variant="primary"
+                            variant="default"
                             size="md"
                             type="button"
                             onclick={retryRuntime}

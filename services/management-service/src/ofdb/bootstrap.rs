@@ -44,7 +44,7 @@ pub async fn provision_initial_operator(
 ) -> ManagementResult<()> {
     if management_application.is_nil() {
         return Err(ManagementError::InvalidInput(
-            "Management Application must not be the legacy Installation policy".into(),
+            "Management Application must not be the Installation policy".into(),
         ));
     }
     provision_administrator(

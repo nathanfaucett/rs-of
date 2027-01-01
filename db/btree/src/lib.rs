@@ -10,9 +10,7 @@ mod changes;
 mod changes_tests;
 mod commit_origin;
 #[cfg(feature = "changes")]
-pub use changes::{
-    ChangeEvent, ChangeSignal, ChangeSubscription, ChangeWork, StorageInvalidation, StorageKey,
-};
+pub use changes::{ChangeSignal, ChangeSubscription, ChangeWork, StorageInvalidation};
 pub use commit_origin::CommitOrigin;
 #[cfg(feature = "in-memory")]
 mod in_memory_btree;

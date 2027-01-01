@@ -242,7 +242,7 @@ impl Fixture {
                 protocol_version: super::SYNC_PROTOCOL_VERSION,
                 manifest: Vec::new(),
                 store_identity: identity.clone(),
-                supported_protocols: vec![ProtocolId::OfdbSqlV10],
+                supported_protocols: vec![ProtocolId::OfdbSql],
             }),
         )
         .await;
@@ -311,7 +311,7 @@ impl SyncTransport for ClientTransport {
         send(
             &mut self.0,
             SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSqlV10,
+                protocol_id: ProtocolId::OfdbSql,
                 payload: frame,
             },
         )
@@ -321,7 +321,7 @@ impl SyncTransport for ClientTransport {
     async fn receive(&mut self) -> io::Result<Vec<u8>> {
         match receive(&mut self.0).await {
             SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSqlV10,
+                protocol_id: ProtocolId::OfdbSql,
                 payload,
             } => Ok(payload),
             message => Err(io::Error::new(
@@ -595,7 +595,7 @@ async fn ws_real_typed_sql_exchange_is_scoped_and_retries_after_revocation() {
     send(
         &mut socket,
         SyncMessage::OwnerMessage {
-            protocol_id: ProtocolId::OfdbSqlV10,
+            protocol_id: ProtocolId::OfdbSql,
             payload: vec![0],
         },
     )
@@ -904,7 +904,7 @@ async fn ws_pull_needs_read_and_never_accepts_incoming_sql_history() {
     send(
         &mut socket,
         SyncMessage::OwnerMessage {
-            protocol_id: ProtocolId::OfdbSqlV10,
+            protocol_id: ProtocolId::OfdbSql,
             payload: vec![],
         },
     )
@@ -1892,7 +1892,7 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
         send(
             &mut socket,
             SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSqlV10,
+                protocol_id: ProtocolId::OfdbSql,
                 payload: vec![0],
             },
         )
@@ -2087,7 +2087,7 @@ async fn ws_sql_exchanges_a_manifest_larger_than_one_frame() {
 }
 
 #[tokio::test]
-async fn ws_rejects_hello_without_v10_in_supported_protocols() {
+async fn ws_rejects_hello_without_sql_in_supported_protocols() {
     let fixture = Fixture::new().await;
     let (mut socket, _) = connect_async(&fixture.url)
         .await
@@ -2098,7 +2098,7 @@ async fn ws_rejects_hello_without_v10_in_supported_protocols() {
             protocol_version: super::SYNC_PROTOCOL_VERSION,
             manifest: Vec::new(),
             store_identity: fixture.identity.clone(),
-            supported_protocols: vec![ProtocolId::Other("ofdb-sql-v8".into())],
+            supported_protocols: vec![ProtocolId::Other("unknown".into())],
         }),
     )
     .await;
@@ -2109,7 +2109,7 @@ async fn ws_rejects_hello_without_v10_in_supported_protocols() {
 }
 
 #[tokio::test]
-async fn ws_rejects_a_legacy_protocol_version_explicitly() {
+async fn ws_rejects_another_protocol_version_explicitly() {
     let fixture = Fixture::new().await;
     let (mut socket, _) = connect_async(&fixture.url)
         .await
@@ -2117,10 +2117,10 @@ async fn ws_rejects_a_legacy_protocol_version_explicitly() {
     send(
         &mut socket,
         SyncMessage::Hello(Hello {
-            protocol_version: 1,
+            protocol_version: super::SYNC_PROTOCOL_VERSION + 1,
             manifest: Vec::new(),
             store_identity: fixture.identity.clone(),
-            supported_protocols: vec![ProtocolId::OfdbSqlV10],
+            supported_protocols: vec![ProtocolId::OfdbSql],
         }),
     )
     .await;

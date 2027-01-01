@@ -111,7 +111,7 @@ async function confirmDelete() {
   <div class="mx-auto flex w-full max-w-4xl flex-col gap-6">
   <PageHeader title="Your Logs" description="Keep track of daily life. Everything works offline.">
     {#snippet actions()}
-      <Button variant="primary" size="md" type="button" onclick={() => createLogDialog.show()}>
+      <Button variant="default" size="md" type="button" onclick={() => createLogDialog.show()}>
         <Plus class="size-4" aria-hidden="true" />
         Create Log
       </Button>
@@ -149,7 +149,7 @@ async function confirmDelete() {
       <p class="mt-2 max-w-md text-sm leading-6 text-muted-foreground text-pretty">
         Choose a ready-made template for diaries, meals, walks, and more. You can also build a custom log.
       </p>
-      <Button variant="primary" size="md" class="mt-6" type="button" onclick={() => createLogDialog.show()}>
+      <Button variant="default" size="md" class="mt-6" type="button" onclick={() => createLogDialog.show()}>
         <Plus class="size-4" aria-hidden="true" />
         Create Your First Log
       </Button>
@@ -209,7 +209,7 @@ async function confirmDelete() {
         </FormField>
         <div class="flex flex-wrap justify-end gap-2">
           <Button variant="secondary" size="md" type="button" disabled={renameBusy} onclick={() => { renaming = undefined; }}>Cancel</Button>
-          <Button variant="primary" size="md" type="submit" disabled={renameBusy}>{renameBusy ? "Saving…" : "Save"}</Button>
+          <Button variant="default" size="md" type="submit" disabled={renameBusy}>{renameBusy ? "Saving…" : "Save"}</Button>
         </div>
       </form>
     {/if}

@@ -68,7 +68,7 @@ pub fn canonical_key_cmp(left: &SyncKey, right: &SyncKey) -> Ordering {
 #[must_use]
 pub fn range_digest(entries: &[RowSyncSummary]) -> StateDigest {
     let mut hash = Sha256::new();
-    hash.update(b"ofdb-sql-range-digest-v10");
+    hash.update(b"ofdb-sql-range-digest-v1");
     hash.update((entries.len() as u64).to_le_bytes());
     for entry in entries {
         hash.update(entry.row.as_bytes());

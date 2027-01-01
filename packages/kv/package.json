@@ -49,7 +49,7 @@
     "rolldown": "^1.1.5",
     "shx": "^0.4.0",
     "typescript": "^5.9.3",
-    "wasm-pack": "^0.13.0"
+    "wasm-pack": "^0.15.2"
   },
   "files": [
     "esm",

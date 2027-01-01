@@ -14,7 +14,7 @@
     reason = "generated protobuf code"
 )]
 
-tonic::include_proto!("kvdb.v2");
+tonic::include_proto!("kvdb.v1");
 
 #[cfg(feature = "file-descriptor-set")]
 pub const FILE_DESCRIPTOR_SET: &[u8] = tonic::include_file_descriptor_set!("kv");

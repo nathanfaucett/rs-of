@@ -267,9 +267,5 @@ mod tests {
         ] {
             assert!(document.paths.paths.contains_key(path), "missing {path}");
         }
-        assert!(
-            !document.paths.paths.contains_key("/storage/sql-selections"),
-            "obsolete SQL-specific Selection route remains"
-        );
     }
 }

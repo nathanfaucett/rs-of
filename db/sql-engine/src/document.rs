@@ -16,7 +16,7 @@ pub struct DocumentChangeId(pub Vec<u8>);
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize, Deserialize)]
 pub struct DocumentDigest(pub [u8; 32]);
 
-const DOCUMENT_DIGEST_DOMAIN: &[u8] = b"ofdb-sql-document-digest-v2";
+const DOCUMENT_DIGEST_DOMAIN: &[u8] = b"ofdb-sql-document-digest-v1";
 
 impl DocumentDigest {
     #[must_use]

@@ -217,6 +217,6 @@ async function submit(form: HTMLFormElement) {
     <Button variant="secondary" size="icon" type="button" title="Cancel" aria-label="Cancel" disabled={busy} onclick={oncancel}>
       <X class="size-4" aria-hidden="true" />
     </Button>
-    <Button variant="primary" size="md" type="submit" disabled={busy}>{busy ? "Saving…" : submitLabel}</Button>
+    <Button variant="default" size="md" type="submit" disabled={busy}>{busy ? "Saving…" : submitLabel}</Button>
   </div>
 </form>

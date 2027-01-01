@@ -94,14 +94,14 @@ async fn interrupted_owner_completion_resumes_before_and_after_desktop_acknowled
 }
 
 #[test]
-fn legacy_reference_recovery_refuses_without_reprovisioning() {
-    let data = std::env::temp_dir().join(format!("native-legacy-reset-{}", uuid::Uuid::new_v4()));
-    fs::create_dir_all(data.join("node")).expect("legacy root");
-    fs::write(data.join("node/host.redb"), b"retained legacy evidence").expect("old state");
+fn recovery_without_owner_evidence_refuses_without_reprovisioning() {
+    let data = std::env::temp_dir().join(format!("native-missing-owner-reset-{}", uuid::Uuid::new_v4()));
+    fs::create_dir_all(data.join("node")).expect("root");
+    fs::write(data.join("node/host.redb"), b"retained evidence").expect("retained state");
     assert!(super::recover(&data).is_err());
     assert_eq!(
-        fs::read(data.join("node/host.redb")).expect("preserve old state"),
-        b"retained legacy evidence"
+        fs::read(data.join("node/host.redb")).expect("preserve retained state"),
+        b"retained evidence"
     );
     fs::remove_dir_all(data).expect("cleanup");
 }

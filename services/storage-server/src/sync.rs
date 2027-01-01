@@ -41,13 +41,13 @@ use crate::{
 pub const MAX_FRAME_PAYLOAD: u32 = 1024 * 1024;
 pub const MAX_SESSION_BYTES: u64 = DEFAULT_MAX_SESSION_BYTES as u64;
 pub const FRAMING_VERSION: u8 = 1;
-pub const SYNC_PROTOCOL_VERSION: u16 = 3;
+pub const SYNC_PROTOCOL_VERSION: u16 = 1;
 const PUBLISH_AUTH_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
 pub enum ProtocolId {
-    OfdbSqlV10,
+    OfdbSql,
     Other(String),
 }
 
@@ -488,7 +488,7 @@ impl SyncTransport for WebSocketTransport<'_> {
             self.check().await?;
             match message {
                 SyncMessage::OwnerMessage {
-                    protocol_id: ProtocolId::OfdbSqlV10,
+                    protocol_id: ProtocolId::OfdbSql,
                     payload,
                 } if payload.len() <= MAX_FRAME_PAYLOAD as usize => return Ok(payload),
                 SyncMessage::OwnerMessage { .. } => {
@@ -518,7 +518,7 @@ impl SyncTransport for WebSocketTransport<'_> {
         }
         self.wire
             .send(SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSqlV10,
+                protocol_id: ProtocolId::OfdbSql,
                 payload: frame,
             })
             .await
@@ -564,7 +564,7 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
     let hello = match wire.receive().await {
         Ok(SyncMessage::Hello(hello))
             if hello.protocol_version == SYNC_PROTOCOL_VERSION
-                && hello.supported_protocols.contains(&ProtocolId::OfdbSqlV10) =>
+                && hello.supported_protocols.contains(&ProtocolId::OfdbSql) =>
         {
             hello
         }
@@ -575,7 +575,7 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
         protocol_version: SYNC_PROTOCOL_VERSION,
         manifest: Vec::new(),
         store_identity: hello.store_identity.clone(),
-        supported_protocols: vec![ProtocolId::OfdbSqlV10],
+        supported_protocols: vec![ProtocolId::OfdbSql],
     }))
     .await
     .map_err(|_| AbortReason::MalformedMessage)?;

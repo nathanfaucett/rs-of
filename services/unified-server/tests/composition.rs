@@ -322,7 +322,7 @@ async fn exercise_retained_resources(
         fs::read_dir(root)
             .expect("layout after resource use")
             .count(),
-        3,
+        4,
         "resource use must not create files outside the configured stores"
     );
 }

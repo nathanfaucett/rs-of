@@ -825,7 +825,7 @@
                     class="grid justify-items-start gap-2 border-t border-border pt-4"
                 >
                     <Button
-                        variant="danger"
+                        variant="destructive"
                         type="button"
                         disabled={saving || starting || !!pairing}
                         onclick={() => {
@@ -849,7 +849,7 @@
             <div class="grid gap-2">
                 <div class="flex flex-wrap gap-2">
                     <Button
-                        variant="primary"
+                        variant="default"
                         type="button"
                         disabled={!pairReady ||
                             starting ||
@@ -916,7 +916,7 @@
                         </label>
                         <div class="flex flex-wrap gap-2">
                             <Button
-                                variant="primary"
+                                variant="default"
                                 type="button"
                                 disabled={saving}
                                 onclick={() => void confirm(candidate)}
@@ -1044,7 +1044,7 @@
                                             )}
                                         </p>
                                         <Button
-                                            variant="danger"
+                                            variant="destructive"
                                             type="button"
                                             disabled={saving}
                                             onclick={() => {
@@ -1087,7 +1087,7 @@
                 {#if failedRemoval}
                     <div>
                         <Button
-                            variant="danger"
+                            variant="destructive"
                             type="button"
                             disabled={saving}
                             onclick={() => void remove(failedRemoval)}
@@ -1126,7 +1126,7 @@
                         </label>
                         <div class="flex flex-wrap gap-2">
                             <Button
-                                variant="primary"
+                                variant="default"
                                 type="submit"
                                 disabled={!pairReady || saving}
                             >
@@ -1148,7 +1148,7 @@
                 {:else}
                     <div class="flex flex-wrap gap-2">
                         <Button
-                            variant="primary"
+                            variant="default"
                             type="button"
                             disabled={!pairReady || saving}
                             onclick={() => void startDirectSync()}

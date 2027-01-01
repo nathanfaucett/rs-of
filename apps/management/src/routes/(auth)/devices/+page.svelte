@@ -241,7 +241,7 @@
         >
             Cancel
         </Button>
-        <Button variant="primary" size="md" type="submit" disabled={busy}>
+        <Button variant="default" size="md" type="submit" disabled={busy}>
             {submit}
         </Button>
     </div>
@@ -254,7 +254,7 @@
     >
         {#snippet actions()}
             <Button
-                variant="primary"
+                variant="default"
                 size="md"
                 type="button"
                 disabled={busy}
@@ -300,7 +300,7 @@
                 <div class="flex flex-wrap gap-2">
                     {#if open.request}
                         <Button
-                            variant="primary"
+                            variant="default"
                             size="md"
                             type="button"
                             disabled={busy}
@@ -400,7 +400,7 @@
                                             Set rule
                                         </Button>
                                         <Button
-                                            variant="danger"
+                                            variant="destructive"
                                             size="md"
                                             type="button"
                                             disabled={busy}

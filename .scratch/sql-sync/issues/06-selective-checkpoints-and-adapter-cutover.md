@@ -26,7 +26,7 @@ Cut over native Storage replication, Storage WebSocket SQL sync, `@ofsdk/storage
 
 ### 2026-12-30: implementation result
 
-Delivered: checks 1, 3, and 5. `openapi/storage.json` and generated clients are unchanged: no HTTP contract changed. The WebSocket envelope is now version 2. Also added: a native convergence test for a replica larger than 64 MiB, and a fix for autocommit reads that failed with `Conflict` while another commit landed.
+Delivered: checks 1, 3, and 5. `openapi/storage.json` and generated clients are unchanged: no HTTP contract changed. Also added: a native convergence test for a replica larger than 64 MiB, and a fix for autocommit reads that failed with `Conflict` while another commit landed.
 
 Not met, check 2:
 
@@ -53,7 +53,7 @@ CRAP on the four changed crates exceeds the threshold in existing functions. `re
 
 Check 2 is met:
 
-- Signed-in WebSocket sync and `directReplica` keep a checkpoint for each peer in IndexedDB. The WebSocket envelope is now version 3.
+- Signed-in WebSocket sync and `directReplica` keep a checkpoint for each peer in IndexedDB.
 - A paged browser session moves a replica above 64 MiB. A peer sender waits for its reader, so a direct sync above a few MiB no longer closes the transport.
 - Rows from direct sync count as local commits, so Storage sync uploads them with no manual step.
 

@@ -85,6 +85,6 @@
             />
         {/snippet}
     </FormField>
-    <Button variant="danger" size="md" type="button" onclick={reset} disabled={busy || confirmation !== "RESET"}>Reset bundled Node explicitly</Button>
+    <Button variant="destructive" size="md" type="button" onclick={reset} disabled={busy || confirmation !== "RESET"}>Reset bundled Node explicitly</Button>
     {#if message}<Alert tone="info">{message}</Alert>{/if}
 </section>

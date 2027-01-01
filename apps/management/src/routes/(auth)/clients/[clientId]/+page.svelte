@@ -432,7 +432,7 @@
             description="Deleting this client cannot be undone."
         >
             <div class="flex justify-end">
-                <Button variant="danger" size="md" type="button" onclick={onDeleteClient} disabled={deleting || saving}>
+                <Button variant="destructive" size="md" type="button" onclick={onDeleteClient} disabled={deleting || saving}>
                     {deleting ? "Deleting..." : "Delete client"}
                 </Button>
             </div>
@@ -469,7 +469,7 @@
                 <Button variant="secondary" size="md" type="button" onclick={() => editModalRef.close()} disabled={saving}>
                     Cancel
                 </Button>
-                <Button variant="primary" size="md" type="submit" disabled={saving || deleting}>
+                <Button variant="default" size="md" type="submit" disabled={saving || deleting}>
                     {saving ? "Saving..." : "Save"}
                 </Button>
             </div>
@@ -525,7 +525,7 @@
                     </div>
                 </div>
                 <form method="dialog" class="flex justify-end">
-                    <Button variant="primary" size="md" type="submit" onclick={() => (secretModal = null)}>
+                    <Button variant="default" size="md" type="submit" onclick={() => (secretModal = null)}>
                         Done
                     </Button>
                 </form>

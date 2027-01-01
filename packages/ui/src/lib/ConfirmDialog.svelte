@@ -52,7 +52,7 @@
                 {cancelLabel}
             </Button>
             <Button
-                variant="danger"
+                variant="destructive"
                 size="md"
                 type="button"
                 disabled={busy}

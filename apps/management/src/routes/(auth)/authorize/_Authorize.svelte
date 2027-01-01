@@ -172,7 +172,7 @@
             before granting access.
         </p>
         <div class="mt-4 flex flex-row justify-center gap-4">
-            <Button variant="primary" size="md" type="button" disabled={loading} onclick={onRegister}>{m.client_accept()}</Button>
+            <Button variant="default" size="md" type="button" disabled={loading} onclick={onRegister}>{m.client_accept()}</Button>
             <Button variant="secondary" size="md" type="button" disabled={loading} onclick={onDeny}>{m.client_reject()}</Button>
         </div>
     </section>

@@ -49,21 +49,21 @@ describe("secret drafts", () => {
     expect(record.fields[0].value).toBe("1234");
   });
 
-  it("saves login draft fields without discarding legacy data or history", () => {
+  it("saves login draft fields without discarding other data or history", () => {
     const draft = createSecretDraft(record);
     draft.username = "user@example.com";
-    const legacy = { ...record, totp: "test-authenticator-key" };
+    const stored = { ...record, totp: "test-authenticator-key" };
     draft.secret = "new password";
     draft.uris.push({ uri: "  ", match: "domain" });
     draft.fields.push({ name: "Enabled", value: "false", type: "boolean" });
     draft.notes = "Login notes";
     draft.favorite = true;
-    const result = constructSecret(legacy, draft, id, now);
+    const result = constructSecret(stored, draft, id, now);
     expect(result.success).toBe(true);
     if (!result.success) throw new Error("Expected a valid login");
     expect(result.output).toMatchObject({
       username: draft.username,
-      totp: legacy.totp,
+      totp: stored.totp,
       secret: draft.secret,
       uris: record.uris,
       fields: draft.fields,
@@ -83,13 +83,13 @@ describe("secret drafts", () => {
       const draft = createSecretDraft(record);
       draft.fields.push({ name: "Flag", type: "boolean", value });
       expect(constructSecret(record, draft, id, now).success).toBe(false);
-      const legacy = {
+      const invalid = {
         ...record,
         fields: [{ name: "Flag", type: "boolean" as const, value }],
       };
-      expect(constructSecret(legacy, createSecretDraft(legacy), id, now).success).toBe(false);
+      expect(constructSecret(invalid, createSecretDraft(invalid), id, now).success).toBe(false);
       const valid = {
-        ...legacy,
+        ...invalid,
         fields: [{ name: "Flag", type: "boolean" as const, value: "true" }],
       };
       const changed = createSecretDraft(valid);

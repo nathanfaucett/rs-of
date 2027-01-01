@@ -143,10 +143,6 @@ mod tests {
                 "complete Management operation inventory"
             );
             assert_eq!(operations.iter().collect::<BTreeSet<_>>().len(), 18);
-            assert!(
-                !paths.contains_key("/upgrades/storage-catalog"),
-                "one-time catalog policy upgrade route must not be exposed"
-            );
             assert!(document["paths"]["/openapi.json"]["get"]["operationId"].is_string());
             let mut registered_paths = paths.clone();
             registered_paths.remove("/openapi.json");

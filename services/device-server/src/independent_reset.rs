@@ -49,7 +49,7 @@ pub async fn reset_independent(
             if references.complete || !references.device.is_nil() {
                 ids.push(references.device);
             }
-            if references.version != 2 {
+            if references.version != 1 {
                 return Err(io::Error::other("unsupported Device reset record"));
             }
             if ids.iter().any(Id::is_nil)

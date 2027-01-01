@@ -430,7 +430,10 @@ mod tests {
             .route(
                 "/idp/oauth2/token",
                 post(|body: String| async move {
-                    assert!(body.contains("scope=management.device.list&"));
+                    assert!(
+                        body.split('&')
+                            .any(|field| field == "scope=management.device.list")
+                    );
                     assert!(body.contains("client_id=storage-service"));
                     assert!(body.contains("client_secret=test-secret"));
                     assert!(body.contains("audience=https%3A%2F%2Fdevice-api.example"));

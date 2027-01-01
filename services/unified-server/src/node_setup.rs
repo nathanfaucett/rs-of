@@ -197,7 +197,7 @@ async fn events(State(node): State<NodeSetup>) -> Response {
 }
 
 fn choice_intent(binding: &str) -> String {
-    format!("node-v2:create {binding}")
+    format!("node-v1:create {binding}")
 }
 
 #[utoipa::path(post, path = "/setup/node/choice", operation_id = "select_node_setup", request_body = Choice,
