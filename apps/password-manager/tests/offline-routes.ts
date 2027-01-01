@@ -12,6 +12,8 @@ const routes: [path: string, heading: string][] = [
   ["/tools/export", locked],
   ["/tools/generate", "Generate password"],
   ["/settings", "Settings"],
+  ["/settings/security", "Automatic lock"],
+  ["/settings/sharing", "Share a vault"],
 ];
 
 async function expectShell(open: () => ReturnType<Page["goto"]>) {
