@@ -5,7 +5,7 @@ import { app } from "$lib/app";
 // - LockSettings.svelte (UI)
 // - vault.svelte.ts (state machine, session)
 // - routes/(app)/layout/NavSidebar.svelte (lock button)
-// - routes/(app)/settings/+page.svelte (lock button)
+// - routes/(app)/settings/security/+page.svelte (lock button)
 
 export const LockSettingsSchema = v.strictObject({
   timeoutMinutes: v.union([v.picklist([1, 5, 15, 30]), v.literal(0)]),
