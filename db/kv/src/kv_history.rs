@@ -1,9 +1,16 @@
+#[cfg(feature = "redb")]
+use core::fmt;
 use core::future::ready;
+#[cfg(feature = "redb")]
+use std::io;
+
+#[cfg(feature = "redb")]
+use btree_redb::{ExclusiveGuard, RedbByteBTree};
 
 use super::{Database, Storage};
-use crate::history::{self, Config, Error, KvSnapshot, SyncRole, SyncTransport};
+use crate::history::{self, Config, Error, KvHeads, KvSnapshot, SyncRole, SyncTransport};
 use btree::BTree;
-use kv_store::{KvInvalidation, KvStore};
+use kv_store::{KvInvalidation, KvStore, decode_document_id};
 
 use crate::history::CandidateValidator;
 
@@ -130,6 +137,67 @@ impl Database {
                 .map_err(|error| Error::PreApply(error.to_string()))?,
         }
     }
+    /// Lists the native heads of every key, including tombstones, in key order.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for storage or summary decoding failure.
+    pub async fn history_heads(&self) -> Result<Vec<KvHeads>, crate::Error> {
+        match &self.storage {
+            #[cfg(feature = "in-memory")]
+            Storage::Memory(store) => heads(store).await,
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            Storage::IndexedDb(store) => heads(store).await,
+            #[cfg(feature = "redb")]
+            Storage::Redb(resource) => {
+                let store = resource.read().await.map_err(btree::BTreeError::custom)?;
+                heads(&*store).await
+            }
+        }
+    }
+
+    /// Returns whether this database already holds every change up to `heads`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid identity or a storage failure.
+    pub async fn contains_history(&self, heads: &[KvHeads]) -> Result<bool, crate::Error> {
+        match &self.storage {
+            #[cfg(feature = "in-memory")]
+            Storage::Memory(store) => contains(store, heads).await,
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            Storage::IndexedDb(store) => contains(store, heads).await,
+            #[cfg(feature = "redb")]
+            Storage::Redb(resource) => {
+                let store = resource.read().await.map_err(btree::BTreeError::custom)?;
+                contains(&*store, heads).await
+            }
+        }
+    }
+
+    /// Aborts sync sessions, waits for running operations, then excludes all others.
+    /// This lets an owner check the history and retire the database as one step.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database is retired, hosted or not native.
+    #[cfg(feature = "redb")]
+    pub async fn exclusive_history(&self) -> io::Result<ExclusiveHistory<'_>> {
+        match &self.storage {
+            Storage::Redb(resource) => resource.exclusive().await.map(ExclusiveHistory),
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            Storage::IndexedDb(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "not a native resource",
+            )),
+            #[cfg(feature = "in-memory")]
+            Storage::Memory(_) => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "not a native resource",
+            )),
+        }
+    }
+
     /// Exports the latest snapshot for every key.
     ///
     /// # Errors
@@ -179,6 +247,58 @@ impl Database {
         }
     }
 }
+/// Sole access to a native database, from [`Database::exclusive_history`].
+#[cfg(feature = "redb")]
+pub struct ExclusiveHistory<'a>(ExclusiveGuard<'a, KvStore<RedbByteBTree>>);
+
+#[cfg(feature = "redb")]
+impl fmt::Debug for ExclusiveHistory<'_> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExclusiveHistory").finish_non_exhaustive()
+    }
+}
+
+#[cfg(feature = "redb")]
+impl ExclusiveHistory<'_> {
+    /// Reads the heads that no write can change while this access exists.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for storage or summary decoding failure.
+    pub async fn heads(&self) -> Result<Vec<KvHeads>, crate::Error> {
+        heads(&*self.0).await
+    }
+
+    /// Refuses every later operation. `Database::retire_and_remove` then removes the file.
+    pub fn retire(self) {
+        self.0.retire();
+    }
+}
+
+async fn heads<B: BTree<Vec<u8>, Vec<u8>>>(
+    store: &KvStore<B>,
+) -> Result<Vec<KvHeads>, crate::Error> {
+    let history = store.read_snapshot().await?.history_heads().await?;
+    Ok(history
+        .into_iter()
+        .map(|(id, heads)| KvHeads { id, heads })
+        .collect())
+}
+
+async fn contains<B: BTree<Vec<u8>, Vec<u8>>>(
+    store: &KvStore<B>,
+    heads: &[KvHeads],
+) -> Result<bool, crate::Error> {
+    let read = store.read_snapshot().await?;
+    for KvHeads { id, heads } in heads {
+        let (key, generation) = decode_document_id(id)?;
+        if !read.contains_changes(&key, generation, heads).await? {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
 async fn export<B: BTree<Vec<u8>, Vec<u8>>>(
     store: &KvStore<B>,
 ) -> Result<Vec<KvSnapshot>, crate::Error> {

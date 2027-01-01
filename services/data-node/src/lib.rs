@@ -71,6 +71,7 @@
     clippy::let_underscore_must_use,
     reason = "Must-use values are intentionally ignored"
 )]
+mod copy_release;
 mod data_protocol;
 mod database_protocol;
 mod database_sessions;

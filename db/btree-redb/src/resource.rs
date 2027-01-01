@@ -7,7 +7,7 @@ use std::{
     sync::{Arc, Mutex as StdMutex, Weak},
 };
 
-use async_lock::{Mutex, MutexGuard, RwLock, RwLockReadGuard};
+use async_lock::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
 use futures::future::{AbortHandle, Abortable};
 
 use crate::shared::SharedNamespace;
@@ -64,6 +64,10 @@ struct State {
 impl State {
     fn fence_sessions(&mut self) {
         self.sessions_fenced = true;
+        self.abort_sessions();
+    }
+
+    fn abort_sessions(&mut self) {
         for session in self.sessions.drain(..) {
             if let Some(session) = session.upgrade() {
                 session.abort();
@@ -502,6 +506,43 @@ impl<R: Clone + Send + Sync> NativeResource<R> {
         result
     }
 
+    /// Aborts running sessions, drains admitted operations and excludes new ones until the
+    /// returned guard is dropped. A last check and the retirement can thus be one step for
+    /// every other owner. An aborted session can start again if the resource does not retire.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the resource is retired or has unmanaged hosting.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the resource state lock is poisoned.
+    pub async fn exclusive(&self) -> io::Result<ExclusiveGuard<'_, R>> {
+        self.inner
+            .state
+            .lock()
+            .expect("resource state lock")
+            .abort_sessions();
+        let backend = self.inner.backend.write().await;
+        let (retired, hosted) = {
+            let state = self.inner.state.lock().expect("resource state lock");
+            (state.retired, state.hosted)
+        };
+        if retired || backend.is_none() {
+            return Err(retired_error());
+        }
+        if hosted {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "unmanaged hosting prevents retirement",
+            ));
+        }
+        Ok(ExclusiveGuard {
+            backend,
+            state: &self.inner.state,
+        })
+    }
+
     /// Retires the resource and removes its owned persistence.
     ///
     /// # Errors
@@ -645,6 +686,41 @@ impl<R> Deref for ResourceGuard<'_, R> {
         self.backend
             .as_ref()
             .expect("admitted resource owns backend")
+    }
+}
+
+/// Sole access to a resource, from [`NativeResource::exclusive`].
+pub struct ExclusiveGuard<'a, R> {
+    backend: RwLockWriteGuard<'a, Option<R>>,
+    state: &'a StdMutex<State>,
+}
+
+impl<R> fmt::Debug for ExclusiveGuard<'_, R> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ExclusiveGuard").finish_non_exhaustive()
+    }
+}
+
+impl<R> Deref for ExclusiveGuard<'_, R> {
+    type Target = R;
+    fn deref(&self) -> &R {
+        self.backend
+            .as_ref()
+            .expect("exclusive resource owns backend")
+    }
+}
+
+impl<R> ExclusiveGuard<'_, R> {
+    /// Permanently refuses every later operation of this process, without removing data.
+    /// [`NativeResource::retire_and_remove`] then removes the persistence.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the resource state lock is poisoned.
+    pub fn retire(self) {
+        let mut state = self.state.lock().expect("resource state lock");
+        state.retired = true;
+        state.fence_sessions();
     }
 }
 

@@ -31,6 +31,11 @@ pub struct Device {
     pub rule: SyncRule,
     /// Whether the services use this Node. It cannot be limited or removed.
     pub services_node: bool,
+    /// Whether the Node still holds data that its Sync Rule does not include. It frees the data
+    /// when another Node holds a copy. Absent until the Node reports for its current rule.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "utoipa", schema(nullable = false))]
+    pub holds_data_outside_rule: Option<bool>,
 }
 
 /// The new Node that used an invitation and waits for confirmation.

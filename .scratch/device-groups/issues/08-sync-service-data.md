@@ -38,3 +38,13 @@ Needs a security review before merging. The new host for the services needs the 
 
 - Storage has no Device client any more. Setup still registers the OAuth client "Storage to Device" (`SetupRelationship::StorageManagement`), and the Device API still accepts the service scope `management.device.list`. Nothing uses either of them.
 - Group data goes only from full members. A Node with a rule sends an empty group history, and the exchange of identity data can use the same check: `Data::Service` in `Group::permits`.
+
+### From 09
+
+A narrowed Node frees Resources only. 09 leaves the accounts and keys part of its acceptance check open, because Nodes do not hold that data before this ticket. This ticket must add, in `data-node/src/copy_release.rs`:
+
+- A claim subject for each service database and key store. A claim names a `ReplicaResource` now. The full Node must check the new subject with the same rule as the exchange: `Data::Service` in `Group::permits`. The data is outside the rule of every Node that has a rule. `NodeGroup::permit_release` and `copies_outside_rule` must include it.
+- The path from the subject to the database. Use the same evidence (`Rows` and `RowHistory` for SQL, `Heads` for KV), then `Database::exclusive_history` of `ofdb-sql` or `ofdb-kv` to compare the revision and retire the database in one step.
+- A durable decision before the removal, as `LocalCopyPolicy` has for Resources, so that a restart completes the removal. The services must not create an empty database in place of the removed one.
+- The service databases in the report of data outside the rule, so that the Devices page keeps its warning until they are gone.
+- Two tests with real Nodes: a narrowed Node has no file with accounts or keys, and it keeps them while no full Node confirms.

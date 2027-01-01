@@ -17,7 +17,9 @@ use iroh::{
     endpoint::{Connection, RecvStream, SendStream, presets},
 };
 use iroh_chain::{EndpointIdStore, Server};
-use ofdb_sql::{Database, Migration, SessionConfig, SyncRole, SyncTransport};
+use ofdb_sql::{
+    Database, Migration, SessionConfig, SyncRole, SyncTransport, history::HistoryRevision,
+};
 use serde::{Deserialize, Serialize};
 use storage_service::{
     database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
@@ -26,6 +28,7 @@ use tokio::sync::{Mutex, broadcast::error::RecvError, watch};
 use uuid::Uuid;
 
 use crate::{
+    copy_release::holds_copy,
     pairing::{Invite, Pairing, PairingError, PendingInvite},
     replica_access::{Access, ReplicaResource, valid_resource},
     replication_admission::ReplicationAdmission,
@@ -129,6 +132,13 @@ pub struct Member {
     pub users: Vec<String>,
     /// Whether this is the Node that holds this copy of the group.
     pub local: bool,
+    /// Whether the Node still holds data that its rule does not include.
+    /// `None` until the Node reports it for its current rule.
+    pub holds_data_outside_rule: Option<bool>,
+}
+
+fn includes(device: &Device, resource: &ReplicaResource) -> bool {
+    device.permits(&resource.application_id, &resource.owner_subject)
 }
 
 pub fn endpoint_addr(peer: EndpointId, addresses: &[SocketAddr]) -> EndpointAddr {
@@ -139,6 +149,21 @@ pub fn endpoint_addr(peer: EndpointId, addresses: &[SocketAddr]) -> EndpointAddr
         })
 }
 
+/// What a Node tells another Node after they exchanged the group.
+#[derive(Deserialize, Serialize)]
+struct Inventory {
+    resources: BTreeSet<ReplicaResource>,
+    report: Option<RuleReport>,
+}
+
+/// Whether a Node still holds data that this rule does not include.
+#[derive(Deserialize, Serialize)]
+struct RuleReport {
+    applications: Vec<String>,
+    users: Vec<String>,
+    holds_data_outside: bool,
+}
+
 struct State {
     database: Database,
     group: Group,
@@ -146,6 +171,10 @@ struct State {
     /// Connections whose group exchange finished. Only these exchange Resources.
     ready: BTreeMap<EndpointId, usize>,
     resources: BTreeSet<ReplicaResource>,
+    /// Resources in the catalogs of this Node, and whether it holds data of each one.
+    /// `None` until the catalogs are read.
+    local: Option<BTreeMap<ReplicaResource, bool>>,
+    reports: BTreeMap<EndpointId, RuleReport>,
 }
 
 /// The Node group as this Node holds it, and the endpoint that syncs it.
@@ -221,6 +250,8 @@ impl NodeGroup {
                 network: endpoint.network,
                 ready: BTreeMap::new(),
                 resources: BTreeSet::new(),
+                local: None,
+                reports: BTreeMap::new(),
             }),
             changes: watch::channel(()).0,
             admission: OnceLock::new(),
@@ -275,6 +306,22 @@ impl NodeGroup {
                 applications: device.applications.clone(),
                 users: device.users.clone(),
                 local: device.key == local,
+                holds_data_outside_rule: if device.full() {
+                    Some(false)
+                } else if device.key == local {
+                    self.report(&state).map(|report| report.holds_data_outside)
+                } else {
+                    device
+                        .key
+                        .parse()
+                        .ok()
+                        .and_then(|peer: EndpointId| state.reports.get(&peer))
+                        .filter(|report| {
+                            report.applications == device.applications
+                                && report.users == device.users
+                        })
+                        .map(|report| report.holds_data_outside)
+                },
             })
             .collect::<Vec<_>>();
         drop(state);
@@ -446,6 +493,97 @@ impl NodeGroup {
         self.state.lock().await.resources.iter().cloned().collect()
     }
 
+    /// File Systems of which this Node keeps the content.
+    pub async fn file_systems(&self) -> BTreeSet<ReplicaResource> {
+        let state = self.state.lock().await;
+        let Some(own) = state.group.trusted(&self.local.to_string()) else {
+            return BTreeSet::new();
+        };
+        state
+            .resources
+            .iter()
+            .filter(|resource| resource.kind == "filesystem" && includes(own, resource))
+            .cloned()
+            .collect()
+    }
+
+    /// Copies on this Node that its own rule does not include.
+    pub async fn copies_outside_rule(&self) -> Vec<ReplicaResource> {
+        self.outside_rule(&*self.state.lock().await)
+            .cloned()
+            .collect()
+    }
+
+    /// A Node that is not a member has no rule, so it frees nothing.
+    fn outside_rule<'a>(&self, state: &'a State) -> impl Iterator<Item = &'a ReplicaResource> {
+        let own = state.group.trusted(&self.local.to_string());
+        state
+            .local
+            .iter()
+            .flatten()
+            .filter(move |(resource, held)| {
+                **held && own.is_some_and(|own| !includes(own, resource))
+            })
+            .map(|(resource, _)| resource)
+    }
+
+    fn report(&self, state: &State) -> Option<RuleReport> {
+        let own = state.group.trusted(&self.local.to_string())?;
+        state.local.as_ref()?;
+        Some(RuleReport {
+            applications: own.applications.clone(),
+            users: own.users.clone(),
+            holds_data_outside: self.outside_rule(state).next().is_some(),
+        })
+    }
+
+    /// Connected Nodes that keep every Resource.
+    pub async fn full_peers(&self) -> Vec<EndpointId> {
+        let state = self.state.lock().await;
+        state
+            .ready
+            .keys()
+            .copied()
+            .filter(|peer| {
+                state
+                    .group
+                    .trusted(&peer.to_string())
+                    .is_some_and(Device::full)
+            })
+            .collect()
+    }
+
+    pub async fn revision(&self) -> io::Result<HistoryRevision> {
+        let state = self.state.lock().await;
+        state
+            .database
+            .history_revision()
+            .await
+            .map_err(io::Error::other)
+    }
+
+    /// Checks that `limited` may free its copy because `full` keeps one. This is true only in
+    /// the group state `revision`. The group cannot change while the returned value lives.
+    pub async fn permit_release(
+        &self,
+        full: EndpointId,
+        limited: EndpointId,
+        resource: &ReplicaResource,
+        revision: HistoryRevision,
+    ) -> Option<impl Send + use<'_>> {
+        let state = self.state.lock().await;
+        let keeps = state
+            .group
+            .trusted(&full.to_string())
+            .is_some_and(Device::full);
+        let excluded = state
+            .group
+            .trusted(&limited.to_string())
+            .is_some_and(|device| !includes(device, resource));
+        let current = state.database.history_revision().await.ok()?;
+        (keeps && excluded && current == revision).then_some(state)
+    }
+
     pub async fn access(&self, peer: EndpointId, resource: &ReplicaResource) -> Access {
         let state = self.state.lock().await;
         if peer != self.local
@@ -505,9 +643,23 @@ impl NodeGroup {
                 });
             }
         }
+        let mut local = BTreeMap::new();
+        for resource in inventory {
+            let held = holds_copy(db, files, &resource).await?;
+            local.insert(resource, held);
+        }
         let mut state = self.state.lock().await;
-        if !inventory.is_subset(&state.resources) {
-            state.resources.extend(inventory);
+        // A Resource that left the catalogs was freed. It can arrive again from another Node.
+        for (resource, _) in state.local.take().into_iter().flatten() {
+            if !local.contains_key(&resource) {
+                state.resources.remove(&resource);
+            }
+        }
+        let known = state.resources.len();
+        state.resources.extend(local.keys().cloned());
+        let outside = self.outside_rule(&state).count();
+        state.local = Some(local);
+        if state.resources.len() != known || self.outside_rule(&state).count() > outside {
             drop(state);
             self.changes.send_replace(());
         }
@@ -679,15 +831,21 @@ impl NodeGroup {
             .iter()
             .filter(|resource| self.shares(&state.group, peer, resource))
             .cloned()
-            .collect::<BTreeSet<_>>();
+            .collect();
+        let inventory = Inventory {
+            resources,
+            report: self.report(&state),
+        };
         drop(state);
-        postcard::to_allocvec(&resources).map_err(io::Error::other)
+        postcard::to_allocvec(&inventory).map_err(io::Error::other)
     }
 
     async fn admit(&self, connection: &Connection, bytes: &[u8]) -> io::Result<()> {
         let peer = connection.remote_id();
-        let mut resources: BTreeSet<ReplicaResource> =
-            postcard::from_bytes(bytes).map_err(io::Error::other)?;
+        let Inventory {
+            mut resources,
+            report,
+        } = postcard::from_bytes(bytes).map_err(io::Error::other)?;
         if !resources.iter().all(valid_resource) {
             return Err(io::ErrorKind::InvalidData.into());
         }
@@ -695,6 +853,10 @@ impl NodeGroup {
         self.check(&state.group, peer)?;
         // The peer can hold an older group, or ignore the rules.
         resources.retain(|resource| self.shares(&state.group, peer, resource));
+        match report {
+            Some(report) => state.reports.insert(peer, report),
+            None => state.reports.remove(&peer),
+        };
         if state.ready.insert(peer, connection.stable_id()) != Some(connection.stable_id())
             || !resources.is_subset(&state.resources)
         {
@@ -740,5 +902,67 @@ impl NodeGroup {
         self.reconcile(peer, &mut wire, SyncRole::Initiator).await?;
         wire.send(self.inventory(peer).await?).await?;
         self.admit(connection, &wire.receive().await?).await
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_confirmation_ends_when_the_rule_or_the_members_change() {
+        let root = tempfile::tempdir().expect("root");
+        let group = NodeGroup::create(root.path(), SecretKey::generate(), "Services")
+            .await
+            .expect("group");
+        let services = group.endpoint_id();
+        let (limited, other) = (
+            SecretKey::generate().public(),
+            SecretKey::generate().public(),
+        );
+        for (id, key) in [("limited", limited), ("other", other)] {
+            let device = Device {
+                key: key.to_string(),
+                name: id.to_owned(),
+                applications: Vec::new(),
+                users: Vec::new(),
+            };
+            group.apply(id, Change::Add(device)).await.expect("add");
+        }
+        let id = || Uuid::now_v7().to_string();
+        let resource = ReplicaResource {
+            owner_subject: id(),
+            application_id: id(),
+            kind: "sql".to_owned(),
+            resource_id: id(),
+        };
+        let permits = async |full, revision| {
+            group
+                .permit_release(full, limited, &resource, revision)
+                .await
+                .is_some()
+        };
+        let revision = async || group.revision().await.expect("revision");
+
+        assert!(!permits(services, revision().await).await, "no rule");
+        let narrow = vec![id()];
+        let narrowed = group.set_rule("limited", narrow.clone(), Vec::new()).await;
+        narrowed.expect("narrow");
+        let confirmed = revision().await;
+        assert!(permits(services, confirmed).await);
+        assert!(permits(other, confirmed).await);
+        assert!(!permits(limited, confirmed).await, "a limited Node");
+
+        let widened = group.set_rule("limited", Vec::new(), Vec::new()).await;
+        widened.expect("widen");
+        assert!(!permits(services, confirmed).await, "a wider rule");
+        let narrowed = group.set_rule("limited", narrow, Vec::new()).await;
+        narrowed.expect("narrow again");
+        let confirmed = revision().await;
+        group.remove("other").await.expect("remove");
+        assert!(!permits(other, confirmed).await, "a removed Node");
+        assert!(!permits(other, revision().await).await, "a removed Node");
+        assert!(!permits(services, confirmed).await, "an old confirmation");
+        assert!(permits(services, revision().await).await);
     }
 }

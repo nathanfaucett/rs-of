@@ -11,6 +11,7 @@
     reason = "integration scenarios exercise generated client APIs end to end"
 )]
 use of_model::contract::authorization_details::StorageAuthorizationAction::{Read, Write};
+use of_model::id::Id;
 use serde_json::{Value, json};
 
 use crate::support::native::Fixture;
@@ -218,10 +219,7 @@ async fn restart_preserves_sql_and_fences_never_reinitialize_content() {
         result["results"][0]["rows"],
         json!([[{"type":"text", "value":"persisted"}]])
     );
-    f.databases
-        .remove_local_copy(&f.scope, id.parse().expect("database ID"))
-        .await
-        .expect("retire local owner copy");
+    retire(&f, id.parse().expect("database ID")).await;
     assert_eq!(
         sql(&f, &token, &id, json!([{"sql":"SELECT id FROM records"}]))
             .await
@@ -880,9 +878,22 @@ async fn password_manager_schema_and_crud_requests_survive_retry_and_native_rest
     f.stop().await;
 }
 
+/// Decides to free the local copy, and removes nothing yet.
+async fn retire(f: &Fixture, id: Id) {
+    let database = f.databases.open_retained(&f.scope, id).expect("database");
+    let revision = database.expect("local copy").history_revision().await;
+    let retired = f
+        .databases
+        .retire_copy(&f.scope, id, Some(revision.expect("history")), async {
+            Some(())
+        })
+        .await;
+    assert!(retired.expect("retire local copy"));
+}
+
 #[tokio::test]
 async fn corrupt_acknowledged_content_fails_selected_open_ensure_and_execution_after_restart() {
-    for reselected in [false, true] {
+    for arrived_again in [false, true] {
         for damage in [
             None,
             Some(b"".as_slice()),
@@ -897,23 +908,16 @@ async fn corrupt_acknowledged_content_fails_selected_open_ensure_and_execution_a
                 .expect("resource");
             let id = resource["id"].as_str().expect("ID");
             let database_id = id.parse().expect("database ID");
-            if reselected {
+            if arrived_again {
+                retire(&f, database_id).await;
                 f.databases
-                    .remove_local_copy(&f.scope, database_id)
+                    .remove_retired_copies()
                     .await
-                    .expect("retire original local generation");
-                f.databases
-                    .reconcile_selected_copies(&[(
-                        f.scope.user_sub.clone(),
-                        f.scope.application_id,
-                        database_id,
-                    )])
-                    .await
-                    .expect("explicit trusted reselection");
+                    .expect("free the first local copy");
                 drop(
                     f.databases
                         .open_selected(&f.scope, database_id)
-                        .expect("provision fresh selected generation")
+                        .expect("provision a new copy")
                         .expect("resource"),
                 );
             }

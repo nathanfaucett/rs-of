@@ -166,6 +166,12 @@ impl ManagedCopy {
         }
     }
 
+    /// Refuses every later operation of this process, without removing data.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn refuse(&self) {
+        self.retired.send_replace(true);
+    }
+
     pub(crate) async fn remove(&self) -> Result<(), Error> {
         self.root.read().await.retire().await?;
         self.retired.send_replace(true);

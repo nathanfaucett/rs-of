@@ -1,11 +1,11 @@
-use std::{collections::BTreeSet, fs, io, path::Path, sync::Arc, time::Duration};
+use std::{collections::BTreeMap, fs, io, path::Path, sync::Arc, time::Duration};
 
 use file_system::{ContentChanges, FileSystemId, Residency};
 use iroh::{EndpointId, SecretKey};
 use storage_service::{
     ResourceOwner, database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
 };
-use tokio::task::JoinSet;
+use tokio::task::{AbortHandle, JoinSet};
 use tokio_util::sync::CancellationToken;
 
 use crate::{
@@ -85,7 +85,7 @@ pub async fn sync_group(
     let mut database_changes = databases.catalog_changes();
     let mut file_changes = files.catalog_changes();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
-    let mut held = BTreeSet::new();
+    let mut held = BTreeMap::<ReplicaResource, AbortHandle>::new();
     let mut content = JoinSet::new();
     let mut stale = true;
     loop {
@@ -101,11 +101,20 @@ pub async fn sync_group(
             _ = file_changes.changed() => stale = true,
             _ = tick.tick() => {
                 if hold_files {
-                    for resource in group.resources().await {
-                        if resource.kind == "filesystem" && held.insert(resource.clone()) {
-                            content.spawn(hold_content(Arc::clone(&files), resource));
+                    let wanted = group.file_systems().await;
+                    held.retain(|resource, task| {
+                        let keep = wanted.contains(resource);
+                        if !keep {
+                            task.abort();
                         }
+                        keep
+                    });
+                    for resource in wanted {
+                        held.entry(resource).or_insert_with_key(|resource| {
+                            content.spawn(hold_content(Arc::clone(&files), resource.clone()))
+                        });
                     }
+                    while content.try_join_next().is_some() {}
                 }
                 let targets = group.dial_targets().await;
                 let exchanges = targets.into_iter().map(|peer| exchange(&runtime, peer));

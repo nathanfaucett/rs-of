@@ -20,10 +20,6 @@ async fn projected_eviction_revokes_retained_native_handles() {
     let root = env::temp_dir().join(format!("offs-retirement-{}", Uuid::now_v7()));
     let catalog = FileSystemCatalog::open(&root).expect("open catalog");
     let resource = catalog.create(None).await.expect("create resource");
-    catalog
-        .mark_projected(resource.id)
-        .await
-        .expect("mark projected");
     let filesystem = Arc::new(
         catalog
             .open_filesystem(resource.id, 1_u8)
@@ -51,12 +47,10 @@ async fn projected_eviction_revokes_retained_native_handles() {
         stream.next().await.expect("chunk").expect("read").as_ref(),
         b"nat"
     );
-    assert!(
-        catalog
-            .evict_projected_copy(resource.id)
-            .await
-            .expect("evict")
-    );
+    catalog
+        .remove_managed_copy(resource.id)
+        .await
+        .expect("remove copy");
     assert!(matches!(
         cloned.read("file").await,
         Err(Error::PermissionDenied)

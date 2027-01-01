@@ -19,14 +19,9 @@ struct CopyPolicy {
     pending: BTreeSet<(String, Id, Id)>,
     #[serde(default)]
     sql_initializing: BTreeSet<(String, Id, Id)>,
-    selected: BTreeSet<(String, Id, Id)>,
     passthrough: BTreeSet<(String, Id, Id)>,
     #[serde(default)]
-    removed: BTreeSet<(String, Id, Id)>,
-    #[serde(default)]
     generations: Vec<(String, Id, Id, u64)>,
-    #[serde(default)]
-    reselected: BTreeSet<(String, Id, Id)>,
     #[serde(default)]
     filesystem_initializing: BTreeSet<(String, Id, Id)>,
     #[serde(default)]
@@ -67,9 +62,7 @@ impl LocalCopyPolicy {
             .lock()
             .map_err(|_error| io::Error::other("local copy policy lock poisoned"))?;
         let policy = self.read()?;
-        if policy.pending.contains(&key(scope, resource))
-            || policy.removed.contains(&key(scope, resource))
-        {
+        if policy.pending.contains(&key(scope, resource)) {
             return Err(io::Error::new(
                 io::ErrorKind::PermissionDenied,
                 "local copy cleanup is incomplete",
@@ -78,54 +71,14 @@ impl LocalCopyPolicy {
         Ok(())
     }
 
-    pub(crate) fn reconcile_selected(&self, selected: &[(String, Id, Id)]) -> io::Result<()> {
-        let _guard = self
-            .lock
-            .lock()
-            .map_err(|_error| io::Error::other("local copy policy lock poisoned"))?;
-        let mut policy = self.read()?;
-        let selected = selected.iter().cloned().collect::<BTreeSet<_>>();
-        let retired = policy
-            .selected
-            .difference(&selected)
-            .cloned()
-            .collect::<Vec<_>>();
-        if policy.selected != selected || !retired.is_empty() {
-            policy.reselected.retain(|key| selected.contains(key));
-            for added in selected.difference(&policy.selected) {
-                if policy.pending.contains(added) {
-                    policy.reselected.insert(added.clone());
-                } else {
-                    policy.removed.remove(added);
-                }
-            }
-            policy.pending.extend(
-                retired
-                    .into_iter()
-                    .filter(|key| !policy.removed.contains(key)),
-            );
-            policy.selected = selected;
-            self.write(&policy)?;
-        }
-        if policy.pending.is_empty() {
-            Ok(())
-        } else {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "whole-resource cleanup remains pending",
-            ))
-        }
-    }
-
+    /// Durably decides that the local copy goes away. Every later open fails until `complete`.
     pub(crate) fn retire(&self, scope: &impl StorageNamespace, resource: Id) -> io::Result<()> {
         let _guard = self
             .lock
             .lock()
             .map_err(|_error| io::Error::other("local copy policy lock poisoned"))?;
         let mut policy = self.read()?;
-        if !policy.removed.contains(&key(scope, resource))
-            && policy.pending.insert(key(scope, resource))
-        {
+        if policy.pending.insert(key(scope, resource)) {
             self.write(&policy)?;
         }
         Ok(())
@@ -174,24 +127,8 @@ impl LocalCopyPolicy {
         Ok(())
     }
 
+    /// Records that nothing of the copy is left, so that the Resource can arrive again.
     pub(crate) fn complete(&self, scope: &impl StorageNamespace, resource: Id) -> io::Result<()> {
-        self.complete_copy(scope, resource, false)
-    }
-
-    pub(crate) fn complete_filesystem(
-        &self,
-        scope: &impl StorageNamespace,
-        resource: Id,
-    ) -> io::Result<()> {
-        self.complete_copy(scope, resource, true)
-    }
-
-    fn complete_copy(
-        &self,
-        scope: &impl StorageNamespace,
-        resource: Id,
-        filesystem: bool,
-    ) -> io::Result<()> {
         let _guard = self
             .lock
             .lock()
@@ -209,11 +146,13 @@ impl LocalCopyPolicy {
             } else {
                 policy.generations.push((key.0.clone(), key.1, key.2, 1));
             }
-            if filesystem && policy.filesystem_ready.remove(&key) {
-                policy.filesystem_initializing.insert(key.clone());
-            }
-            if !policy.reselected.remove(&key) {
-                policy.removed.insert(key);
+            for state in [
+                &mut policy.sql_initializing,
+                &mut policy.passthrough,
+                &mut policy.filesystem_initializing,
+                &mut policy.filesystem_ready,
+            ] {
+                state.remove(&key);
             }
             self.write(&policy)?;
         }

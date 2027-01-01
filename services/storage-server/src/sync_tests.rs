@@ -486,6 +486,25 @@ async fn request_member(fixture: &Fixture, direction: AttachDirection) -> (Socke
     (socket, response)
 }
 
+async fn free_copy(fixture: &Fixture, database: &ofdb_sql::Database) {
+    let revision = revision_of(database).await;
+    let retired = fixture
+        .databases
+        .retire_copy(
+            &fixture.namespace,
+            fixture.identity.store_id,
+            Some(revision),
+            async { Some(()) },
+        )
+        .await;
+    assert!(retired.expect("retire copy"));
+    fixture
+        .databases
+        .remove_retired_copies()
+        .await
+        .expect("remove copy");
+}
+
 #[tokio::test]
 async fn ws_sql_replica_in_shared_control_runtime_retires_without_leaving_stage_files() {
     let fixture = Fixture::with_storage(true).await;
@@ -520,11 +539,7 @@ async fn ws_sql_replica_in_shared_control_runtime_retires_without_leaving_stage_
         .join(fixture.namespace.application_id.to_string())
         .join(format!("{}.redb", fixture.identity.store_id));
     assert!(replica.is_file());
-    fixture
-        .databases
-        .remove_local_copy(&fixture.namespace, fixture.identity.store_id)
-        .await
-        .expect("resource retirement");
+    free_copy(&fixture, &target).await;
     assert!(!replica.exists());
     target
         .client()
@@ -1536,33 +1551,14 @@ async fn ws_retirement_fences_compare_waiting_to_publish_across_path_reuse() {
         .expect("open other namespace")
         .expect("selected other Replica");
     sql(&other, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('private')").await;
-    let selected = [(
-        fixture.namespace.user_sub.clone(),
-        fixture.namespace.application_id,
-        id,
-    )];
-    fixture
-        .databases
-        .reconcile_selected_copies(&selected)
+    timeout(Duration::from_secs(5), free_copy(&fixture, &target))
         .await
-        .expect("observe selection");
-    timeout(
-        Duration::from_secs(5),
-        fixture.databases.reconcile_selected_copies(&[]),
-    )
-    .await
-    .expect("retirement deadline")
-    .expect("retire deselected copy");
-    fixture
-        .databases
-        .reconcile_selected_copies(&selected)
-        .await
-        .expect("reselect");
+        .expect("retirement deadline");
     let replacement = fixture
         .databases
         .open_selected(&fixture.namespace, id)
         .expect("open replacement")
-        .expect("reselected Replica");
+        .expect("a new Replica");
     assert!(matches!(receive(&mut socket).await, SyncMessage::Abort(_)));
     assert_eq!(revision_of(&replacement).await, publication.expected);
     assert_eq!(
