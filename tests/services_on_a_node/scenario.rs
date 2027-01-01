@@ -343,6 +343,54 @@ impl Deployment {
             .expect("the same sign-in works after the outage");
     }
 
+    /// A new issuer key ends every earlier sign-in at once. No service keeps the old key.
+    async fn check_key_rotation(&self, owner: &Browser, database: Id, fixture: &PermissionFixture) {
+        let base = self.origin("idp");
+        let api = self.device_api();
+        let management = management_service::MANAGEMENT_APPLICATION_URI;
+        let session = user_token(&self.http, &base, "administrator", "idp-services").await;
+        let old = [
+            (
+                format!("{}/userinfo", self.issuer()),
+                user_token(&self.http, &base, "administrator", "idp-services").await,
+            ),
+            (
+                format!(
+                    "{}/applications/{}/roles",
+                    self.api("management"),
+                    fixture.application_id
+                ),
+                user_token(&self.http, &base, "administrator", management).await,
+            ),
+            (
+                format!("{api}/devices"),
+                user_token(&self.http, &base, "administrator", &api).await,
+            ),
+        ];
+        for (url, token) in &old {
+            let (status, body) = self.admin("GET", url, token, &Value::Null).await;
+            assert_eq!(status, StatusCode::OK, "{url}: {body}");
+        }
+        let open = owner.attach(database, true).await.expect("open sync");
+        let rotate = format!("{}/issuer-keys/rotate", self.issuer());
+        let (status, body) = self.admin("POST", &rotate, &session, &Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        for (url, token) in &old {
+            let (status, body) = self.admin("GET", url, token, &Value::Null).await;
+            assert_eq!(status, StatusCode::UNAUTHORIZED, "{url}: {body}");
+        }
+        let read = "SELECT name FROM notes";
+        assert_eq!(owner.sql(database, read).await.0, StatusCode::UNAUTHORIZED);
+        assert!(owner.attach(database, false).await.is_none());
+        let stopped = exchange(&replica("old key").await, open)
+            .await
+            .expect_err("the open sync ends with the old key");
+        // Public v1 tags: Abort=4, Unauthorized=0.
+        assert!(stopped.contains("[4, 0]"), "{stopped}");
+        let owner = self.sign_in("administrator").await;
+        assert_eq!(owner.names(database).await, NAMES);
+    }
+
     /// Returns the ID of the Node that holds the group.
     async fn check_group(&self) -> Value {
         let base = self.origin("idp");
@@ -685,6 +733,9 @@ pub async fn services_keep_their_data_on_a_node() {
             .expect("restore"),
         BYTES
     );
+    deployment
+        .check_key_rotation(&owner, database, &fixture)
+        .await;
     deployment.stop();
     node.stop();
 }

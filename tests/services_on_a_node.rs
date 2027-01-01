@@ -34,7 +34,7 @@ use idp_server::cli::run as idp;
 use iroh::SecretKey;
 use management_server::cli as management;
 use storage_server::cli as storage;
-use tokio::{runtime::Builder, signal::ctrl_c};
+use tokio::runtime::Builder;
 use tokio_util::sync::CancellationToken;
 
 pub const PROCESS: &str = "OF_TEST_PROCESS";
@@ -95,11 +95,5 @@ async fn run_node() -> io::Result<()> {
         return Ok(());
     }
     let key = SecretKey::try_from(&*fs::read(&key)?).map_err(io::Error::other)?;
-    let shutdown = CancellationToken::new();
-    let signal = shutdown.clone();
-    tokio::spawn(async move {
-        let _ = ctrl_c().await;
-        signal.cancel();
-    });
-    data_node::run(root, key, shutdown).await
+    data_node::run(root, key, CancellationToken::new()).await
 }

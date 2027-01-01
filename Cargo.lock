@@ -1463,6 +1463,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "bytes",
+ "cli",
  "device-server",
  "device-service",
  "env_logger 0.10.2",

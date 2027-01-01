@@ -101,7 +101,7 @@ impl Node {
     fn stop(mut self) {
         assert!(
             Command::new("kill")
-                .args(["-INT", &self.0.id().to_string()])
+                .args(["-TERM", &self.0.id().to_string()])
                 .status()
                 .expect("signal")
                 .success()

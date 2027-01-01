@@ -16,6 +16,7 @@ db = { package = "of-db", path = "../db", default-features = false, features = [
     "remote",
     "server",
 ] }
+cli = { path = "../cli", default-features = false, features = ["std"] }
 of-device-client = { path = "../device-client", default-features = false }
 of-idp-client = { path = "../idp-client", default-features = false }
 file-system = { path = "../../fs/file-system", default-features = false, features = [
@@ -60,7 +61,6 @@ uuid = { version = "1.29", default-features = false, features = [
 tokio = { version = "1.52", default-features = false, features = [
     "macros",
     "rt-multi-thread",
-    "signal",
     "sync",
     "time",
 ] }

@@ -22,7 +22,7 @@ Use an administrator account in Management.
 
 An invitation works once and expires. Restarting the inviting server cancels open invitations. If the command stops before it completes, create a new invitation.
 
-The Node keeps its key, group, catalogs and replica files in the directory. Set `RUST_LOG=data_node=debug` to see why an exchange is pending. Stop with Ctrl+C. Restart with the same directory.
+The Node keeps its key, group, catalogs and replica files in the directory. Set `RUST_LOG=data_node=debug` to see why an exchange is pending. Stop with Ctrl+C or SIGTERM. Restart with the same directory.
 
 ## What a Node gets
 

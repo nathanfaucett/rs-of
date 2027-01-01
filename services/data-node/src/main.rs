@@ -1,8 +1,9 @@
 use std::{env, io, path::Path};
 
+use cli::shutdown_signal;
 use data_node::device_key;
 use env_logger::Env;
-use tokio::{runtime::Builder, signal::ctrl_c};
+use tokio::runtime::Builder;
 use tokio_util::sync::CancellationToken;
 
 fn main() -> io::Result<()> {
@@ -14,11 +15,7 @@ fn main() -> io::Result<()> {
             let root = root.to_owned();
             block_on(async move {
                 let shutdown = CancellationToken::new();
-                let signal = shutdown.clone();
-                tokio::spawn(async move {
-                    let _ = ctrl_c().await;
-                    signal.cancel();
-                });
+                tokio::spawn(shutdown_signal(shutdown.clone()));
                 data_node::run(Path::new(&root), key, shutdown).await
             })
         }

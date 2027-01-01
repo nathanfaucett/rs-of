@@ -78,7 +78,9 @@ test("an open page syncs again after each part of a separate deployment was down
     await expect(status("error")).toBeVisible({ timeout: 60_000 });
     await services.start(name);
     // The page gets no browser event. Its own retry or freshness check finds the service.
-    await expect(status("synced")).toBeVisible({ timeout: 150_000 });
+    await expect(status("synced"), `sync after outage ${index} (${name})`).toBeVisible({
+      timeout: 150_000,
+    });
     const last = remote;
     remote = await waitForRemote(
       client,
