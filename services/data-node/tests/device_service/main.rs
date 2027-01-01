@@ -1,422 +1,22 @@
 //! The Device API on a Node, and the Nodes that join through it.
 #![cfg(unix)]
 
-use std::{
-    io::{BufRead, BufReader, ErrorKind, Read},
-    path::Path,
-    process::{Child, ChildStdout, Command, Stdio},
-    sync::Arc,
-    thread,
-    time::{Duration, Instant},
-};
+mod support;
+mod sync_rules;
 
-use axum::{
-    Router,
-    body::{Body, to_bytes},
-    http::{Method, Request, StatusCode},
-};
+use std::time::{Duration, Instant};
+
+use axum::http::{Method, StatusCode};
 use data_node::{Node, NodeGroup, device_key};
-use device_service::HostedControlPlane;
 use iroh::SecretKey;
-use management_service::{
-    ManagementService,
-    ofdb::{DbPermissionRepo, DbRoleRepo, provision_initial_operator, up},
-};
-use of_model::{
-    contract::{
-        principal_type::PrincipalType, standard_claims::StandardClaims, token_type::TokenType,
-        token_use::TokenUse,
-    },
-    id::Id,
-    idp::contract::introspection_response::IntrospectionResponse,
-};
-use ofdb_sql::Database;
+use of_model::id::Id;
 use serde_json::{Value, json};
-use storage_service::ResourceOwner;
-use tokio::{runtime::Builder, task::spawn_blocking, time::sleep};
+use tokio::{task::spawn_blocking, time::sleep};
 use tokio_util::sync::CancellationToken;
-use tower::ServiceExt;
 
-const API: &str = "https://device.example/device";
-const ISSUER: &str = "https://idp.example";
-const STORAGE: &str = "https://storage.example";
-const DEADLINE: Duration = Duration::from_secs(60);
-
-/// Debug builds of the SQL futures need more than the default test stack.
-fn on_large_stack(test: impl AsyncFnOnce() + Send + 'static) {
-    const STACK: usize = 64 * 1024 * 1024;
-    thread::Builder::new()
-        .stack_size(STACK)
-        .spawn(|| {
-            Builder::new_multi_thread()
-                .worker_threads(4)
-                .thread_stack_size(STACK)
-                .enable_all()
-                .build()
-                .expect("runtime")
-                .block_on(test());
-        })
-        .expect("test thread")
-        .join()
-        .expect("test");
-}
-
-fn claims(sub: &str, principal_type: PrincipalType, aud: &str, scope: &[&str]) -> StandardClaims {
-    StandardClaims {
-        r#type: TokenType::Bearer,
-        r#use: TokenUse::Access,
-        exp: i64::MAX,
-        iat: 0,
-        nbf: 0,
-        iss: ISSUER.into(),
-        aud: aud.into(),
-        client_id: "test-client".into(),
-        sub: sub.into(),
-        principal_type,
-        resource: None,
-        authorization_details: None,
-        scope: scope.iter().map(ToString::to_string).collect(),
-    }
-}
-
-/// The `IdP` answers for these bearer tokens: `user:ID`, `other-audience:ID` and `storage:SCOPE`.
-fn introspect(token: &str) -> Result<IntrospectionResponse, String> {
-    let claims = match token.split_once(':') {
-        Some(("user", id)) => claims(id, PrincipalType::User, API, &[]),
-        Some(("other-audience", id)) => claims(id, PrincipalType::User, STORAGE, &[]),
-        Some(("storage", scope)) => claims(
-            &Id::now_v7().to_string(),
-            PrincipalType::Client,
-            STORAGE,
-            &[scope],
-        ),
-        _ => return Err("actor token was rejected by IdP".into()),
-    };
-    Ok(IntrospectionResponse {
-        claims,
-        application_id: Id::now_v7().to_string(),
-    })
-}
-
-/// The Device service on the Node that it uses.
-struct Services {
-    directory: tempfile::TempDir,
-    node: Node,
-    router: Router,
-    management: ManagementService<DbPermissionRepo, DbRoleRepo>,
-    management_application: Id,
-    administrator: String,
-    shutdown: CancellationToken,
-}
-
-impl Services {
-    async fn start() -> Self {
-        let directory = tempfile::tempdir().expect("services Node");
-        let root = directory.path();
-        let key = device_key(root, true).expect("services Node key");
-        let group = NodeGroup::create(root, key, "My Node")
-            .await
-            .expect("Node group");
-        let shutdown = CancellationToken::new();
-        let node = Node::start(root, &group, shutdown.clone()).expect("services Node");
-        let identity = Database::in_memory().client();
-        up(&identity).await.expect("Management schema");
-        let administrator = Id::now_v7();
-        let management_application = Id::now_v7();
-        provision_initial_operator(&identity, administrator, management_application)
-            .await
-            .expect("administrator");
-        let plane = HostedControlPlane::new(ISSUER)
-            .expect("control plane")
-            .with_local_idp(
-                |token| async move { introspect(&token) },
-                |_user| async { Ok(()) },
-            );
-        let router = device_server::build_router(
-            identity.clone(),
-            group,
-            API,
-            "/device",
-            STORAGE,
-            Arc::new(plane),
-        );
-        Self {
-            directory,
-            node,
-            router,
-            management: ManagementService::new(
-                DbPermissionRepo::new(identity.clone()),
-                DbRoleRepo::new(identity),
-            ),
-            management_application,
-            administrator: format!("user:{administrator}"),
-            shutdown,
-        }
-    }
-
-    /// Returns the token of a new User who has only this permission.
-    async fn user_with(&self, permission: &str) -> String {
-        let user = Id::now_v7();
-        let role = self
-            .management
-            .create_role(self.management_application, &format!("role {user}"), None)
-            .await
-            .expect("role");
-        let permission = self
-            .management
-            .list_permissions(self.management_application, 0, 100)
-            .await
-            .expect("permissions")
-            .into_iter()
-            .find(|existing| existing.name == permission)
-            .unwrap_or_else(|| panic!("the service defines {permission}"));
-        self.management
-            .add_permission_to_role(self.management_application, role.id, permission.id)
-            .await
-            .expect("grant");
-        self.management
-            .add_role_to_user(self.management_application, user, role.id)
-            .await
-            .expect("role of User");
-        format!("user:{user}")
-    }
-
-    async fn call(
-        &self,
-        token: &str,
-        method: Method,
-        path: &str,
-        body: Value,
-    ) -> (StatusCode, Value) {
-        let mut request = Request::builder()
-            .method(method)
-            .uri(format!("/device{path}"))
-            .header("authorization", format!("Bearer {token}"));
-        let body = if body.is_null() {
-            Body::empty()
-        } else {
-            request = request.header("content-type", "application/json");
-            Body::from(body.to_string())
-        };
-        let response = self
-            .router
-            .clone()
-            .oneshot(request.body(body).expect("request"))
-            .await
-            .expect("response");
-        let status = response.status();
-        let body = to_bytes(response.into_body(), 256 * 1024)
-            .await
-            .expect("body");
-        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
-    }
-
-    async fn admin(&self, method: Method, path: &str, body: Value) -> (StatusCode, Value) {
-        self.call(&self.administrator, method, path, body).await
-    }
-
-    async fn list(&self) -> Value {
-        let (status, list) = self.admin(Method::GET, "/devices", Value::Null).await;
-        assert_eq!(status, StatusCode::OK, "{list}");
-        list
-    }
-
-    /// Returns the ID and the code of a new invitation.
-    async fn invite(&self) -> (String, String) {
-        let (status, invite) = self.admin(Method::POST, "/devices", Value::Null).await;
-        assert_eq!(status, StatusCode::OK, "{invite}");
-        (text(&invite["id"]), text(&invite["invitation"]))
-    }
-
-    /// Waits until a Node uses the invitation, and returns what the administrator sees.
-    async fn request(&self, id: &str) -> Value {
-        let end = Instant::now() + DEADLINE;
-        while Instant::now() < end {
-            let list = self.list().await;
-            let open = list["invitations"]
-                .as_array()
-                .expect("invitations")
-                .iter()
-                .find(|open| open["id"] == id)
-                .expect("open invitation");
-            if open["request"].is_object() {
-                return open["request"].clone();
-            }
-            sleep(Duration::from_millis(100)).await;
-        }
-        panic!("no Node used the invitation");
-    }
-
-    async fn confirm(&self, id: &str, key: &Value, rule: Value) -> (StatusCode, Value) {
-        let body = json!({"publicKey": key, "rule": rule});
-        self.admin(Method::POST, &format!("/devices/{id}/confirm"), body)
-            .await
-    }
-
-    async fn stop(self) {
-        self.shutdown.cancel();
-        self.node.shutdown().await.expect("stop services Node");
-        drop(self.directory);
-    }
-}
-
-fn text(value: &Value) -> String {
-    value.as_str().expect("text").to_owned()
-}
-
-fn everything() -> Value {
-    json!({"applications": [], "users": []})
-}
-
-/// The `data-node join` command on the other machine.
-struct Joiner {
-    child: Child,
-    output: BufReader<ChildStdout>,
-    key: String,
-}
-
-impl Joiner {
-    fn start(root: &Path, invitation: &str, name: &str) -> Self {
-        let mut child = Command::new(env!("CARGO_BIN_EXE_data-node"))
-            .arg("join")
-            .args([root.as_os_str(), invitation.as_ref(), name.as_ref()])
-            .env_remove("RUST_MIN_STACK")
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .expect("start join");
-        let mut output = BufReader::new(child.stdout.take().expect("stdout"));
-        let mut line = String::new();
-        output.read_line(&mut line).expect("public key");
-        let key = line
-            .trim()
-            .strip_prefix("Public key ")
-            .unwrap_or_else(|| panic!("no public key in {line:?}"))
-            .to_owned();
-        Self { child, output, key }
-    }
-
-    /// Waits for the command and returns whether it succeeded, with everything it printed.
-    fn finish(mut self) -> (bool, String) {
-        let status = self.child.wait().expect("join");
-        let mut printed = String::new();
-        self.output.read_to_string(&mut printed).expect("stdout");
-        self.child
-            .stderr
-            .take()
-            .expect("stderr")
-            .read_to_string(&mut printed)
-            .expect("stderr text");
-        (status.success(), printed)
-    }
-}
-
-/// A Node on another machine, in this process so that the test can read it while it runs.
-struct Member {
-    id: String,
-    group: Arc<NodeGroup>,
-    node: Node,
-    shutdown: CancellationToken,
-    _directory: tempfile::TempDir,
-}
-
-impl Member {
-    async fn join(services: &Services, name: &str, rule: Value) -> Self {
-        let (id, code) = services.invite().await;
-        let directory = tempfile::tempdir().expect("member Node");
-        let root = directory.path().to_owned();
-        let key = SecretKey::generate();
-        let joining = tokio::spawn({
-            let (root, key, name) = (root.clone(), key.clone(), name.to_owned());
-            async move { data_node::join(&root, key, &code, &name).await }
-        });
-        let request = services.request(&id).await;
-        assert_eq!(request["publicKey"], key.public().to_string());
-        let (status, body) = services.confirm(&id, &request["publicKey"], rule).await;
-        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-        joining.await.expect("join task").expect("joined");
-        let group = NodeGroup::open(&root, key).await.expect("member group");
-        let shutdown = CancellationToken::new();
-        let node = Node::start(&root, &group, shutdown.clone()).expect("member Node");
-        Self {
-            id,
-            group,
-            node,
-            shutdown,
-            _directory: directory,
-        }
-    }
-
-    async fn stop(self) {
-        self.shutdown.cancel();
-        self.node.shutdown().await.expect("stop member Node");
-    }
-}
-
-/// One SQL database that every full member replicates.
-struct Notes {
-    owner: ResourceOwner,
-    id: uuid::Uuid,
-}
-
-impl Notes {
-    async fn create(node: &Node) -> Self {
-        let owner = ResourceOwner {
-            user_sub: Id::now_v7().to_string(),
-            application_id: Id::now_v7(),
-        };
-        let (resource, store) = node.databases.create(&owner, None).expect("database");
-        store
-            .client()
-            .execute_sql("CREATE TABLE notes (id TEXT PRIMARY KEY)", None)
-            .await
-            .expect("table");
-        Self {
-            owner,
-            id: resource.id,
-        }
-    }
-
-    async fn write(&self, node: &Node, entry: &str) {
-        node.databases
-            .open_existing(&self.owner, self.id)
-            .expect("database")
-            .expect("local copy")
-            .client()
-            .execute_sql(&format!("INSERT INTO notes (id) VALUES ('{entry}')"), None)
-            .await
-            .expect("write");
-    }
-
-    async fn holds(&self, node: &Node, entry: &str) -> bool {
-        let store = match node.databases.open_existing(&self.owner, self.id) {
-            Ok(Some(store)) => store,
-            Ok(None) => return false,
-            // The catalog arrives before the content.
-            Err(error) if error.kind() == ErrorKind::NotFound => return false,
-            Err(error) => panic!("database: {error}"),
-        };
-        let query = format!("SELECT id FROM notes WHERE id = '{entry}'");
-        let result = store.client().execute_sql(&query, None).await;
-        result.is_ok_and(|result| result[0].rows.len() == 1)
-    }
-
-    async fn arrives(&self, node: &Node, entry: &str) {
-        let end = Instant::now() + DEADLINE;
-        while !self.holds(node, entry).await {
-            assert!(Instant::now() < end, "{entry} did not arrive");
-            sleep(Duration::from_millis(50)).await;
-        }
-    }
-}
-
-async fn eventually(what: &str, mut check: impl AsyncFnMut() -> bool) {
-    let end = Instant::now() + DEADLINE;
-    while !check().await {
-        assert!(Instant::now() < end, "{what}");
-        sleep(Duration::from_millis(100)).await;
-    }
-}
+use support::{
+    Joiner, Member, Resources, Services, eventually, everything, on_large_stack, owner, text,
+};
 
 #[test]
 fn a_new_node_joins_with_an_invitation_that_an_administrator_confirms() {
@@ -462,7 +62,7 @@ fn a_new_node_joins_with_an_invitation_that_an_administrator_confirms() {
         );
 
         // The Node restarts with only what it saved.
-        let notes = Notes::create(&services.node).await;
+        let notes = Resources::create(&services.node, owner()).await;
         notes.write(&services.node, "before").await;
         let root = other.path();
         let group = NodeGroup::open(root, device_key(root, false).expect("saved key"))
@@ -553,7 +153,7 @@ fn removing_a_connected_node_stops_its_live_sync() {
         let services = Services::start().await;
         let removed = Member::join(&services, "Removed", everything()).await;
         let kept = Member::join(&services, "Kept", everything()).await;
-        let notes = Notes::create(&services.node).await;
+        let notes = Resources::create(&services.node, owner()).await;
         notes.write(&services.node, "first").await;
         notes.arrives(&removed.node, "first").await;
         notes.arrives(&kept.node, "first").await;
@@ -578,9 +178,9 @@ fn removing_a_connected_node_stops_its_live_sync() {
         notes.arrives(&kept.node, "after removal").await;
         let end = Instant::now() + Duration::from_secs(10);
         while Instant::now() < end {
-            assert!(!notes.holds(&removed.node, "after removal").await);
-            assert!(!notes.holds(&services.node, "from the removed").await);
-            assert!(!notes.holds(&kept.node, "from the removed").await);
+            assert!(notes.absent(&removed.node, "after removal").await);
+            assert!(notes.absent(&services.node, "from the removed").await);
+            assert!(notes.absent(&kept.node, "from the removed").await);
             sleep(Duration::from_millis(250)).await;
         }
         assert!(
@@ -637,18 +237,16 @@ fn names_and_rules_reach_the_other_node() {
             })
         })
         .await;
-
-        // A limited Node gets no application data until Sync Rules filter Resources.
-        let notes = Notes::create(&services.node).await;
-        notes.write(&services.node, "hidden").await;
-        sleep(Duration::from_secs(5)).await;
-        assert!(!notes.holds(&member.node, "hidden").await);
-        // Without the limit it gets everything again.
+        // A Node with a rule still learns later changes.
         let (status, body) = services
-            .admin(Method::PUT, &format!("{path}/rule"), everything())
+            .admin(Method::PATCH, &path, json!({"name": "Renamed"}))
             .await;
         assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-        notes.arrives(&member.node, "hidden").await;
+        eventually("the limited Node did not learn its name", async || {
+            let members = member.group.members().await;
+            members.iter().any(|known| known.name == "Renamed")
+        })
+        .await;
 
         for (path, body) in [
             (path.clone(), json!({"name": "  "})),

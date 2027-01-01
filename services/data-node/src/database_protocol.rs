@@ -31,7 +31,6 @@ use iroh_chain::{DATA_ALPN, Server};
 
 use of_model::storage::database_resource::DatabaseId;
 use of_model::storage::namespace::StorageNamespace;
-use of_model::storage::resource_catalog::ResourceKind;
 use ofdb_sql::{SessionConfig, SyncRole, SyncTransport};
 use serde::{Deserialize, Serialize};
 use storage_service::database_runtime::DatabaseRuntime;
@@ -42,14 +41,12 @@ use tokio_util::sync::CancellationToken;
 use db::database_transport::DatabaseTransport;
 
 use crate::database_sessions::DatabaseSessions;
-use crate::local_replication_authorizer::{
-    Access, LocalReplicationAuthorizer, ReplicaResource, SessionAccess,
-};
 use crate::peer_checkpoint::PeerCheckpoint;
+use crate::replica_access::{Access, ReplicaResource, SessionAccess};
 
 use crate::{
     data_protocol::{DATABASE_STREAM_KIND, PeerConnections},
-    replica_readiness::ExchangeTracker,
+    node_group::NodeGroup,
     sync_limits::SESSION_TIMEOUT,
 };
 
@@ -105,11 +102,10 @@ struct DatabaseSyncHandshake {
 #[derive(Clone)]
 pub struct DatabaseProtocolHandler {
     server: Server,
-    authorizer: LocalReplicationAuthorizer,
+    group: Arc<NodeGroup>,
     databases: Arc<DatabaseRuntime>,
     sessions: Arc<DatabaseSessions>,
     pub peer_connections: PeerConnections,
-    pub readiness: ExchangeTracker,
     pub admission: crate::replication_admission::ReplicationAdmission,
     cancellation_token: CancellationToken,
 }
@@ -117,18 +113,16 @@ pub struct DatabaseProtocolHandler {
 impl DatabaseProtocolHandler {
     pub fn new(
         server: Server,
-        authorizer: LocalReplicationAuthorizer,
+        group: Arc<NodeGroup>,
         databases: Arc<DatabaseRuntime>,
-        readiness: ExchangeTracker,
         cancellation_token: CancellationToken,
     ) -> Self {
         Self {
             server,
-            authorizer,
+            group,
             databases,
             sessions: Arc::default(),
             peer_connections: PeerConnections::default(),
-            readiness,
             admission: crate::replication_admission::ReplicationAdmission::new(
                 cancellation_token.clone(),
             ),
@@ -248,9 +242,7 @@ impl DatabaseProtocolHandler {
         resource: &DatabaseResourceDescriptor,
         connection: &Connection,
     ) -> Access {
-        if let Some(group) = self.authorizer.group()
-            && !group.ready(connection).await
-        {
+        if !self.group.ready(connection).await {
             return Access::Unavailable;
         }
         if self.cancellation_token.is_cancelled() || !self.admission.allows() {
@@ -277,9 +269,8 @@ impl DatabaseProtocolHandler {
             return Access::Unavailable;
         }
         let access = self
-            .authorizer
-            .authorize(
-                self.server.endpoint().id(),
+            .group
+            .access(
                 connection.remote_id(),
                 &ReplicaResource {
                     owner_subject: resource.owner_subject.clone(),
@@ -340,21 +331,9 @@ impl DatabaseProtocolHandler {
                     match handshake.resource.kind {
                         DatabaseKind::Sql => {
                             self.databases.apply_tombstone(&namespace, database_id)?;
-                            self.readiness.clear(
-                                &namespace.owner_subject,
-                                namespace.application_id,
-                                ResourceKind::Sql,
-                                database_id,
-                            );
                         }
                         DatabaseKind::Kv => {
                             self.databases.apply_kv_tombstone(&namespace, database_id)?;
-                            self.readiness.clear(
-                                &namespace.owner_subject,
-                                namespace.application_id,
-                                ResourceKind::Kv,
-                                database_id,
-                            );
                         }
                     }
                     self.require_authorized(&handshake.resource, &connection).await?;
@@ -420,10 +399,6 @@ impl DatabaseProtocolHandler {
                     .databases
                     .open_selected(&scope, id)?
                     .ok_or_else(|| io::Error::other("selected SQL resource missing"))?;
-                // Records readiness only when no local write raced the exchange.
-                let mut local = sql.subscribe_local_commits()?;
-                let baseline = local.pending();
-                local.acknowledge(&baseline);
                 let checkpoint =
                     self.sessions
                         .checkpoint(&checkpoint_key, generation, &sql, || {
@@ -454,17 +429,6 @@ impl DatabaseProtocolHandler {
                 }
                 checkpoint.complete();
                 drop(checkpoint);
-                if let Some(after) = sql.change_watermark().ok().flatten()
-                    && local.pending().invalidations().is_empty()
-                {
-                    self.readiness.record(
-                        &scope.owner_subject,
-                        scope.application_id,
-                        ResourceKind::Sql,
-                        id,
-                        after,
-                    );
-                }
                 Ok(PeerSync::Complete)
             }
             DatabaseKind::Kv => {
@@ -472,7 +436,6 @@ impl DatabaseProtocolHandler {
                     .databases
                     .open_kv_selected(&scope, id)?
                     .ok_or_else(|| io::Error::other("selected KV resource missing"))?;
-                let before = kv.change_watermark();
                 let checkpoint = self
                     .sessions
                     .kv_checkpoint(&checkpoint_key, generation, &kv)?;
@@ -498,17 +461,6 @@ impl DatabaseProtocolHandler {
                     self.sessions.discard_checkpoint(&checkpoint_key);
                 }
                 result?;
-                if let Some(after) = kv.change_watermark()
-                    && before.as_deref() == Some(after.as_str())
-                {
-                    self.readiness.record(
-                        &scope.owner_subject,
-                        scope.application_id,
-                        ResourceKind::Kv,
-                        id,
-                        after,
-                    );
-                }
                 Ok(PeerSync::Complete)
             }
         }

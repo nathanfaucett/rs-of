@@ -9,9 +9,9 @@ use tokio::task::JoinSet;
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    ExchangeTracker, NodeGroup,
-    local_replication_authorizer::{LocalReplicationAuthorizer, ReplicaResource},
+    NodeGroup,
     node_group::TIMEOUT,
+    replica_access::ReplicaResource,
     replication_runtime::{GroupExchange, StorageReplicationRuntime},
 };
 
@@ -41,15 +41,12 @@ impl Node {
             group.endpoint_id(),
         )?);
         let mut runtime = StorageReplicationRuntime::start(
-            group.server().clone(),
-            LocalReplicationAuthorizer::from_group(Arc::clone(group)),
-            None,
+            Arc::clone(group),
             Arc::clone(&databases),
             Arc::clone(&files),
-            ExchangeTracker::default(),
             shutdown.clone(),
         );
-        runtime.start_group_sync(shutdown, true)?;
+        runtime.start_sync(shutdown, true);
         Ok(Self {
             databases,
             files,

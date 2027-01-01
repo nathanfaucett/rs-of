@@ -28,14 +28,13 @@ cargo test --locked -p data-node --test process --test device_service
 
 ## Ignored independent-process scenarios
 
-`tests/system_create.rs` contains six serial, ignored scenarios:
+`tests/system_create.rs` contains five serial, ignored scenarios:
 
 - independent Create and Resource use;
 - retained restart;
 - permission and Resource denial;
-- current local-owner Create/restart behavior;
-- SQL access for a second User with a Resource Grant; and
-- the currently unavailable independent Storage Selection path.
+- current local-owner Create/restart behavior; and
+- SQL access for a second User with a Resource Grant.
 
 The test-only `examples/system-test-service.rs` launcher dispatches `OF_SYSTEM_SERVICE` to the existing IdP, Device, Storage, or Management CLI entry point. It does not implement service logic.
 
@@ -50,7 +49,7 @@ Use the same Cargo target directory and profile for both commands. These scenari
 
 ## What the process scenarios cover
 
-The source drives generated clients against independent IdP, Device, Storage, and Management entry points. It checks current Create retries, restart, retained endpoint evidence, token/grant denial, and namespace authorization. The Selection-boundary probe verifies the Management permission to invite Nodes and creates a SQL Resource through Storage; the independent Storage Selection request then returns the observed `503 Service Unavailable`. The independent Storage builder attaches IdP introspection but no Management policy/application ID or Device client, and starts HTTP-only Storage. This is not native replication acceptance.
+The source drives generated clients against independent IdP, Device, Storage, and Management entry points. It checks current Create retries, restart, retained endpoint evidence, token/grant denial, and namespace authorization. The independent Storage builder starts HTTP-only Storage. This is not native replication acceptance.
 
 Filesystem cases exercise exact file bytes, deletion/listing behavior, local Residency transitions, Resource deletion, and retained restart. Authorization cases cover actor/Application substitution, wrong audience, restricted-User permission decisions, ungranted Device actions, read-only writes, and wrong Resource kinds. The process test also observes that deleting a User does not revoke an already-issued, unexpired access token; the existing Filesystem WebSocket and Storage catalog remain usable with that token.
 

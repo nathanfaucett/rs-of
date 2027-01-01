@@ -33,7 +33,7 @@ use file_system::{
     OpenRequest, OrderedFrames, ScanPage, SessionRequest,
 };
 
-use crate::{local_replication_authorizer::Access, sync_limits::SESSION_TIMEOUT};
+use crate::{replica_access::Access, sync_limits::SESSION_TIMEOUT};
 
 pub const FILESYSTEM_STREAM_KIND: u8 = 2;
 
@@ -171,23 +171,13 @@ impl OrderedFrames for RoundFrames {
 }
 
 impl IrohFileTransport {
-    #[cfg(test)]
     pub async fn run_sync(
         self,
         fs: &file_system::FileSystem<EndpointId>,
         control: file_system::OperationControl<EndpointId>,
     ) -> Result<(), file_system::Error> {
-        self.run_sync_with_verified(fs, control, None).await
-    }
-
-    pub async fn run_sync_with_verified(
-        self,
-        fs: &file_system::FileSystem<EndpointId>,
-        control: file_system::OperationControl<EndpointId>,
-        on_verified: Option<Arc<dyn Fn(String) + Send + Sync>>,
-    ) -> Result<(), file_system::Error> {
         let sessions = fs.file_sessions(self.clone(), control.clone()).run();
-        let metadata = self.run_metadata(fs, &control, on_verified);
+        let metadata = self.run_metadata(fs, &control);
         tokio::pin!(sessions, metadata);
         let (result, metadata_result) = tokio::select! {
             result = &mut metadata => {
@@ -217,7 +207,6 @@ impl IrohFileTransport {
         &self,
         fs: &file_system::FileSystem<EndpointId>,
         control: &file_system::OperationControl<EndpointId>,
-        on_verified: Option<Arc<dyn Fn(String) + Send + Sync>>,
     ) -> Result<(), file_system::Error> {
         use ofdb_kv::SyncRole;
         let mut changes = fs.subscribe_metadata_changes();
@@ -262,11 +251,6 @@ impl IrohFileTransport {
                     transport: self.clone(),
                     first: Arc::new(StdMutex::new(first)),
                 };
-                let before = if on_verified.is_some() {
-                    fs.metadata_watermark().await.ok()
-                } else {
-                    None
-                };
                 let exchange = file_system::exchange_ordered_metadata_selected(
                     fs,
                     self.inner.peer,
@@ -286,16 +270,6 @@ impl IrohFileTransport {
                         return Err(Error::new(ErrorKind::TimedOut, "filesystem metadata round deadline expired").into());
                     }
                     result = &mut exchange => result?,
-                }
-                if let Some(on_verified) = &on_verified
-                    && let Some(watermark) = before
-                    && fs
-                        .metadata_watermark()
-                        .await
-                        .as_ref()
-                        .is_ok_and(|after| *after == watermark)
-                {
-                    on_verified(watermark);
                 }
                 if self.inner.initiator {
                     tokio::select! {

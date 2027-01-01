@@ -3,7 +3,6 @@ use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 use iroh::EndpointId;
 use iroh::protocol::Router as ProtocolRouter;
 use iroh_chain::Server;
-use ofdb_sync::StorageInvalidation;
 use storage_service::{
     database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
 };
@@ -16,11 +15,9 @@ use tokio_util::sync::CancellationToken;
 use crate::{
     data_protocol::{DataProtocolHandler, PeerConnections},
     database_protocol::{DatabaseProtocolHandler, PeerSync},
-    device_client::DeviceClient,
-    local_replication_authorizer::{Access, LocalReplicationAuthorizer, ReplicaResource},
     node::sync_group,
     node_group::NodeGroup,
-    replica_readiness::ExchangeTracker,
+    replica_access::{Access, ReplicaResource},
     storage_protocol::StorageProtocolHandler,
 };
 
@@ -30,7 +27,6 @@ pub struct StorageReplicationRuntime {
     host: ReplicationHost,
     changes: watch::Sender<bool>,
     policy_task: Option<JoinHandle<()>>,
-    peer_refresh_task: Option<JoinHandle<()>>,
     sync_task: Option<JoinHandle<()>>,
     group_task: Option<JoinHandle<()>>,
     lifetime: CancellationToken,
@@ -57,8 +53,7 @@ impl GroupExchange {
 #[derive(Clone)]
 struct ReplicationHost {
     server: Server,
-    authorizer: LocalReplicationAuthorizer,
-    device_client: Option<DeviceClient>,
+    group: Arc<NodeGroup>,
     databases: Arc<DatabaseRuntime>,
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
     database: DatabaseProtocolHandler,
@@ -66,18 +61,10 @@ struct ReplicationHost {
 }
 
 type JobKey = (EndpointId, String, String, String, String, bool);
-type AuthorizationKey = (EndpointId, String, String, String, String);
 
 enum Job {
     Running(JoinHandle<bool>),
     TombstoneDelivered,
-}
-
-struct Configured {
-    authorization_cache: BTreeMap<AuthorizationKey, bool>,
-    desired: BTreeMap<JobKey, ReplicaResource>,
-    /// Some decision is unknown. Configure again.
-    unavailable: bool,
 }
 
 #[derive(Default)]
@@ -136,32 +123,28 @@ impl Drop for Jobs {
 impl StorageReplicationRuntime {
     #[allow(clippy::needless_pass_by_value, reason = "Only child_token() is used")]
     pub fn start(
-        server: Server,
-        authorizer: LocalReplicationAuthorizer,
-        device_client: Option<DeviceClient>,
+        group: Arc<NodeGroup>,
         databases: Arc<DatabaseRuntime>,
         file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
-        readiness: ExchangeTracker,
         cancellation_token: CancellationToken,
     ) -> Self {
+        let server = group.server().clone();
         let lifetime = cancellation_token.child_token();
         let admission = crate::replication_admission::ReplicationAdmission::new(lifetime.clone());
         admission.fence();
         let peer_connections = PeerConnections::default();
         let mut database = DatabaseProtocolHandler::new(
             server.clone(),
-            authorizer.clone(),
+            Arc::clone(&group),
             databases.clone(),
-            readiness.clone(),
             lifetime.clone(),
         );
         database.peer_connections = peer_connections.clone();
         database.admission = admission.clone();
         let mut file_system = StorageProtocolHandler::new(
             server.clone(),
-            authorizer.clone(),
+            Arc::clone(&group),
             file_systems.clone(),
-            readiness,
             lifetime.clone(),
         );
         file_system.peer_connections = peer_connections.clone();
@@ -172,16 +155,22 @@ impl StorageReplicationRuntime {
         file_system
             .install_content_materializer()
             .expect("new filesystem content-materializer lock is unpoisoned");
-        let mut handler =
-            DataProtocolHandler::new(database.clone(), file_system.clone(), lifetime.clone());
-        if let Some(group) = authorizer.group() {
-            let group = Arc::clone(group);
-            group.set_admission(database.admission.clone());
-            handler = handler.with_additional_stream(move |kind, connection, send, recv| {
-                let group = Arc::clone(&group);
-                async move { group.accept(kind, &connection, send, recv).await }
-            });
-        }
+        group.set_admission(database.admission.clone());
+        let accepting = Arc::clone(&group);
+        let connections = peer_connections.clone();
+        let handler =
+            DataProtocolHandler::new(database.clone(), file_system.clone(), lifetime.clone())
+                .with_additional_stream(move |kind, connection, send, recv| {
+                    let group = Arc::clone(&accepting);
+                    let connections = connections.clone();
+                    async move {
+                        group.accept(kind, &connection, send, recv).await?;
+                        // Both Nodes can dial at once. Only the connection that exchanged the
+                        // group carries Resources, so it replaces any other.
+                        connections.insert(connection.remote_id(), connection);
+                        Ok(())
+                    }
+                });
         let data_handler = Arc::new(handler);
         peer_connections.set_handler(&data_handler);
         let network_router = server.router(data_handler.as_ref().clone());
@@ -190,8 +179,7 @@ impl StorageReplicationRuntime {
             network_router,
             host: ReplicationHost {
                 server,
-                authorizer,
-                device_client,
+                group,
                 databases,
                 file_systems,
                 database,
@@ -199,97 +187,18 @@ impl StorageReplicationRuntime {
             },
             changes: watch::channel(true).0,
             policy_task: None,
-            peer_refresh_task: None,
             sync_task: None,
             group_task: None,
             lifetime,
         }
     }
 
-    #[must_use]
-    pub const fn follows_group(&self) -> bool {
-        self.host.authorizer.group().is_some()
-    }
-
     pub fn data_handler(&self) -> DataProtocolHandler {
         self.data_handler.as_ref().clone()
     }
 
-    /// Exchanges the Node group and then the Resources of its members.
-    ///
-    /// # Errors
-    /// Returns an error if this runtime does not follow a Node group.
-    pub fn start_group_sync(
-        &mut self,
-        shutdown: CancellationToken,
-        hold_files: bool,
-    ) -> io::Result<()> {
-        if self.group_task.is_some() {
-            return Ok(());
-        }
-        let group = self
-            .host
-            .authorizer
-            .group()
-            .cloned()
-            .ok_or_else(|| io::Error::other("Node group is missing"))?;
-        self.set_remote_policy_changes(group.subscribe());
-        self.start_sync(shutdown)?;
-        let exchange = GroupExchange {
-            group,
-            server: self.host.server.clone(),
-            connections: self.host.file_system.peer_connections.clone(),
-        };
-        self.group_task = Some(tokio::spawn(sync_group(
-            exchange,
-            Arc::clone(&self.host.databases),
-            Arc::clone(&self.host.file_systems),
-            hold_files,
-            self.lifetime.clone(),
-        )));
-        Ok(())
-    }
-
-    /// Install the merged IdP/Management committed-change subscription before starting.
-    /// `affects_policy` tells whether a table or an index can change replication policy.
-    pub fn set_policy_changes(
-        &mut self,
-        mut subscription: ::ofdb_sync::ChangeSubscription,
-        affects_policy: impl Fn(&str) -> bool + Send + 'static,
-    ) {
-        if let Some(task) = self.policy_task.take() {
-            task.abort();
-        }
-        let catalog_changes = self.changes.clone();
-        let admission = self.host.database.admission.clone();
-        let lifetime = self.lifetime.clone();
-        // Every commit so far is covered by this fence.
-        let baseline = subscription.pending();
-        subscription.acknowledge(&baseline);
-        admission.fence();
-        catalog_changes.send_replace(true);
-        self.policy_task = Some(tokio::spawn(async move {
-            loop {
-                let wake_changed = tokio::select! {
-                    biased;
-                    () = lifetime.cancelled() => break,
-                    changed = subscription.changed() => changed,
-                };
-                if !wake_changed {
-                    break;
-                }
-                if !policy_committed(&mut subscription, &affects_policy) {
-                    continue;
-                }
-                admission.fence();
-                catalog_changes.send_modify(|_| {});
-            }
-            admission.fence();
-            catalog_changes.send_replace(false);
-        }));
-    }
-
-    fn set_remote_policy_changes(&mut self, mut policy: watch::Receiver<()>) {
+    fn follow_group(&mut self) {
+        let mut group = self.host.group.subscribe();
         let changes = self.changes.clone();
         let admission = self.host.database.admission.clone();
         let lifetime = self.lifetime.clone();
@@ -297,7 +206,7 @@ impl StorageReplicationRuntime {
             loop {
                 tokio::select! {
                     () = lifetime.cancelled() => break,
-                    result = policy.changed() => if result.is_err() { break; },
+                    result = group.changed() => if result.is_err() { break; },
                 }
                 admission.fence();
                 changes.send_modify(|_| {});
@@ -307,45 +216,37 @@ impl StorageReplicationRuntime {
         }));
     }
 
-    pub fn start_sync(&mut self, cancellation_token: CancellationToken) -> io::Result<()> {
+    /// Exchanges the Node group and then the Resources that its members share.
+    /// `hold_files` also keeps the content of every File System.
+    pub fn start_sync(&mut self, cancellation_token: CancellationToken, hold_files: bool) {
         if self.sync_task.is_some() {
-            return Ok(());
+            return;
         }
-        if self.policy_task.is_none() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Storage replication requires set_policy_changes before start_background_tasks; remote Management needs an explicit notification bridge",
-            ));
-        }
+        self.follow_group();
+        self.group_task = Some(tokio::spawn(sync_group(
+            GroupExchange {
+                group: Arc::clone(&self.host.group),
+                server: self.host.server.clone(),
+                connections: self.host.file_system.peer_connections.clone(),
+            },
+            Arc::clone(&self.host.databases),
+            Arc::clone(&self.host.file_systems),
+            hold_files,
+            self.lifetime.clone(),
+        )));
         let lifetime = self.lifetime.clone();
         let host = self.host.clone();
-        let change_sender = self.changes.clone();
-        self.peer_refresh_task = host.device_client.clone().map(|device_client| {
-            let server = host.server.clone();
-            let lifetime = lifetime.clone();
-            tokio::spawn(async move {
-                refresh_device_peers(server, device_client, lifetime).await;
-            })
-        });
         let mut changes = self.changes.subscribe();
         let mut databases = host.databases.catalog_changes();
         let mut filesystems = host.file_systems.catalog_changes();
-        let mut selections = host.databases.selections().changes();
         let mut peers = host.server.peers().subscribe_changes();
         self.sync_task = Some(tokio::spawn(async move {
             let admission = host.database.admission.clone();
             let mut jobs = Jobs::default();
             let mut retry = Duration::from_millis(250);
-            let mut authorization_cache = BTreeMap::new();
             loop {
-                if selections.has_changed().unwrap_or(false) {
-                    let _ = selections.borrow_and_update();
-                    admission.fence();
-                    change_sender.send_modify(|_| {});
-                }
                 if changes.has_changed().unwrap_or(true) {
                     jobs.cancel().await;
-                    authorization_cache.clear();
                     let _ = changes.borrow_and_update();
                 }
                 if !*changes.borrow() {
@@ -353,7 +254,7 @@ impl StorageReplicationRuntime {
                     return;
                 }
                 let generation = admission.generation();
-                let mut configure = Box::pin(host.configure(authorization_cache.clone()));
+                let mut configure = Box::pin(host.configure());
                 let mut invalidated = false;
                 let mut should_exit_outer = false;
                 let configured = loop {
@@ -363,7 +264,6 @@ impl StorageReplicationRuntime {
                         () = cancellation_token.cancelled() => { lifetime.cancel(); jobs.cancel().await; should_exit_outer = true; should_break = true; },
                         result = changes.changed() => {
                             jobs.cancel().await;
-                            authorization_cache.clear();
                             let result: Result<(), _> = result;
                             if result.is_err() || !*changes.borrow() { should_exit_outer = true; should_break = true; }
                             invalidated = true;
@@ -371,7 +271,6 @@ impl StorageReplicationRuntime {
                         result = peers.changed() => {
                             let result: Result<(), _> = result;
                             if result.is_err() { jobs.cancel().await; should_exit_outer = true; should_break = true; }
-                            authorization_cache.clear();
                             jobs.retain_peers(&host.server).await;
                             invalidated = true;
                         }
@@ -389,28 +288,19 @@ impl StorageReplicationRuntime {
                 if invalidated || generation != admission.generation() {
                     continue;
                 }
-                let failed = configured
-                    .as_ref()
-                    .map_or(true, |configured| configured.unavailable);
+                let failed = configured.is_err();
                 match configured {
                     Err(error) => {
                         log::warn!("Storage replication configuration pending: {error}");
                         admission.fence();
                         jobs.cancel().await;
                     }
-                    Ok(Configured {
-                        authorization_cache: updated_cache,
-                        desired,
-                        unavailable,
-                    }) => {
-                        authorization_cache = updated_cache;
+                    Ok(desired) => {
                         if !admission.open(generation) {
                             continue;
                         }
                         host.configure_jobs(&mut jobs, desired).await;
-                        if !unavailable {
-                            retry = Duration::from_millis(250);
-                        }
+                        retry = Duration::from_millis(250);
                     }
                 }
                 let mut should_exit = false;
@@ -419,22 +309,15 @@ impl StorageReplicationRuntime {
                     () = cancellation_token.cancelled() => { lifetime.cancel(); jobs.cancel().await; should_exit = true; },
                     result = changes.changed() => {
                         jobs.cancel().await;
-                        authorization_cache.clear();
                         let result: Result<(), _> = result;
                         if result.is_err() || !*changes.borrow() { should_exit = true; }
                     }
                     result = peers.changed() => {
                         let result: Result<(), _> = result;
                         if result.is_err() { jobs.cancel().await; should_exit = true; }
-                        authorization_cache.clear();
                         jobs.retain_peers(&host.server).await;
                     }
                     _ = databases.changed() => {}
-                    _ = selections.changed() => {
-                        admission.fence();
-                        authorization_cache.clear();
-                        change_sender.send_modify(|_| {});
-                    }
                     _ = filesystems.changed() => {}
                     () = tokio::time::sleep(jittered(retry)), if failed => {
                         retry = (retry * 2).min(Duration::from_secs(30));
@@ -452,17 +335,12 @@ impl StorageReplicationRuntime {
                 let _ = filesystems.borrow_and_update();
             }
         }));
-        Ok(())
     }
 
     pub async fn shutdown(mut self) -> io::Result<()> {
         self.lifetime.cancel();
         self.changes.send_replace(false);
         if let Some(task) = self.policy_task.take() {
-            task.abort();
-            let _ = task.await;
-        }
-        if let Some(task) = self.peer_refresh_task.take() {
             task.abort();
             let _ = task.await;
         }
@@ -485,133 +363,18 @@ impl StorageReplicationRuntime {
     }
 }
 
-/// Consumes the pending commits, and tells whether one of them can change policy.
-fn policy_committed(
-    subscription: &mut ::ofdb_sync::ChangeSubscription,
-    affects_policy: impl Fn(&str) -> bool,
-) -> bool {
-    let work = subscription.pending();
-    subscription.acknowledge(&work);
-    work.invalidations()
-        .iter()
-        .any(|invalidation| match invalidation {
-            StorageInvalidation::All => true,
-            StorageInvalidation::Table(table) | StorageInvalidation::Key { table, .. } => {
-                affects_policy(table)
-            }
-        })
-}
-
-async fn refresh_device_peers(
-    server: Server,
-    device_client: DeviceClient,
-    lifetime: CancellationToken,
-) {
-    let peers = server.peers();
-    let local = server.endpoint().id();
-    let mut retry = Duration::from_secs(30);
-    loop {
-        match device_client.devices().await {
-            Ok(devices) => {
-                peers.replace(
-                    devices
-                        .into_iter()
-                        .filter_map(|device| device.public_key.parse::<EndpointId>().ok())
-                        .filter(|endpoint| *endpoint != local),
-                );
-                retry = Duration::from_secs(30);
-            }
-            Err(error) => {
-                log::debug!("Storage Device inventory refresh pending: {error}");
-                retry = (retry * 2).min(Duration::from_secs(30));
-            }
-        }
-        tokio::select! {
-            () = lifetime.cancelled() => return,
-            () = tokio::time::sleep(retry) => {}
-        }
-    }
-}
-
 impl ReplicationHost {
-    async fn configure(
-        &self,
-        mut authorization_cache: BTreeMap<AuthorizationKey, bool>,
-    ) -> io::Result<Configured> {
+    async fn configure(&self) -> io::Result<BTreeMap<JobKey, ReplicaResource>> {
         let local = self.server.endpoint().id();
 
-        let selected = self
-            .authorizer
-            .replica_resources(local)
-            .await
-            .map_err(io::Error::other)?;
-        if self.authorizer.group().is_none() {
-            for kind in ["sql", "kv"] {
-                let copies = selected
-                    .iter()
-                    .filter(|resource| resource.kind == kind)
-                    .filter_map(|resource| {
-                        Some((
-                            resource.owner_subject.clone(),
-                            resource.application_id.parse().ok()?,
-                            resource.resource_id.parse().ok()?,
-                        ))
-                    })
-                    .collect::<Vec<_>>();
-                if kind == "sql" {
-                    self.databases.reconcile_selected_copies(&copies).await?;
-                } else {
-                    self.databases.reconcile_kv_selected_copies(&copies).await?;
-                }
-            }
-            let filesystems = selected
-                .iter()
-                .filter(|resource| resource.kind == "filesystem")
-                .filter_map(|resource| {
-                    Some((
-                        resource.owner_subject.clone(),
-                        resource.application_id.parse().ok()?,
-                        file_system::FileSystemId::parse(&resource.resource_id).ok()?,
-                    ))
-                })
-                .collect::<Vec<_>>();
-            self.file_systems
-                .remove_unselected_projected_resources(&filesystems)
-                .await
-                .map_err(io::Error::other)?;
-        }
+        let resources = self.group.resources().await;
         let mut desired = BTreeMap::new();
-        let mut unavailable = false;
-        let mut authorization_keys = std::collections::BTreeSet::new();
         for peer in self.server.peers().ids() {
             if peer == local {
                 continue;
             }
-            for resource in &selected {
-                let key = (
-                    peer,
-                    resource.owner_subject.clone(),
-                    resource.application_id.clone(),
-                    resource.kind.clone(),
-                    resource.resource_id.clone(),
-                );
-                authorization_keys.insert(key.clone());
-                let authorized = if let Some(authorized) = authorization_cache.get(&key) {
-                    *authorized
-                } else {
-                    match self.authorizer.authorize(local, peer, resource).await {
-                        Access::Unavailable => {
-                            unavailable = true;
-                            false
-                        }
-                        access => {
-                            let authorized = access == Access::Granted;
-                            authorization_cache.insert(key, authorized);
-                            authorized
-                        }
-                    }
-                };
-                if !authorized {
+            for resource in &resources {
+                if self.group.access(peer, resource).await != Access::Granted {
                     continue;
                 }
                 let scope = ResourceScope(resource);
@@ -652,12 +415,7 @@ impl ReplicationHost {
                 desired.insert(key, resource.clone());
             }
         }
-        authorization_cache.retain(|key, _| authorization_keys.contains(key));
-        Ok(Configured {
-            authorization_cache,
-            desired,
-            unavailable,
-        })
+        Ok(desired)
     }
 
     async fn configure_jobs(&self, jobs: &mut Jobs, desired: BTreeMap<JobKey, ReplicaResource>) {
@@ -802,7 +560,7 @@ impl ReplicationHost {
                     "Storage {} sync with {peer} pending: {error}",
                     resource.kind
                 );
-                // Park until local data changes. Policy and Selection changes restart the job.
+                // Park until local data changes. Group changes restart the job.
                 if resource.kind != "sql" && crate::sync_limits::is_terminal(&error) {
                     if let Some(changes) = subscription.as_mut() {
                         if !changes.changed().await {
@@ -835,7 +593,7 @@ impl of_model::storage::namespace::StorageNamespace for ResourceScope<'_> {
         self.0
             .application_id
             .parse()
-            .expect("authorizer validates application IDs")
+            .expect("the group validates application IDs")
     }
 }
 
@@ -843,9 +601,6 @@ impl Drop for StorageReplicationRuntime {
     fn drop(&mut self) {
         self.lifetime.cancel();
         if let Some(task) = &self.policy_task {
-            task.abort();
-        }
-        if let Some(task) = &self.peer_refresh_task {
             task.abort();
         }
         for task in [&self.sync_task, &self.group_task].into_iter().flatten() {

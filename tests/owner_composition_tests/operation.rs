@@ -316,31 +316,13 @@ fn operation_runtime(
         "independent-setup:{}",
         root.join("storage.setup-host").display()
     );
-    let client = |index: usize| {
-        let id = record["clients"][index].as_str().expect("Client");
-        (
-            id,
-            idp_service::setup_credentials::load_setup_secret(&scope, id)
-                .expect("protected secret"),
-        )
-    };
-    let (id, secret) = client(0);
+    let id = record["clients"][0].as_str().expect("Client");
+    let secret =
+        idp_service::setup_credentials::load_setup_secret(&scope, id).expect("protected secret");
     let idp = storage_server::IdpClient::new(&intent.idp, id, &secret, &intent.issuer, &intent.idp)
         .expect("IdP client");
-    let (id, secret) = client(1);
-    let device = storage_server::DeviceClient::new(
-        &intent.device,
-        &intent.idp,
-        id,
-        &secret,
-        &intent.issuer,
-        &intent.storage,
-    )
-    .expect("Management client");
     storage_server::build_http_runtime(
-        storage_server::RouterState::new(&intent.storage, endpoint)
-            .with_idp_client(idp)
-            .with_device_client(device),
+        storage_server::RouterState::new(&intent.storage, endpoint).with_idp_client(idp),
         data,
         &root.join("replicas"),
         "/storage",

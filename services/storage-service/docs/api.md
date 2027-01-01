@@ -12,7 +12,7 @@ Ordinary creation adds a new Resource even when a Resource of the same kind has 
 
 Filesystem ensure-by-name requires write access and a non-empty exact name. It creates a Resource only if there is no live match in the verified namespace. One match returns its existing ID. Multiple matches are a conflict. Matching is case-sensitive and does not trim the name. Concurrent ensures on the same Storage runtime share its catalog mutation lock. This does not enforce name uniqueness for ordinary creation or across Nodes.
 
-Resource deletion creates a Tombstone and removes local runtime/catalog availability. It does not guarantee immediate removal of every physical or offline copy. Deselection is a separate desired-replication operation. Full/Passthrough Residency is local filesystem policy, not Selection, Resource ownership, or proof of content availability.
+Resource deletion creates a Tombstone and removes local runtime/catalog availability. It does not guarantee immediate removal of every physical or offline copy. Full/Passthrough Residency is local filesystem policy, not a Sync Rule, Resource ownership, or proof of content availability.
 
 ## Resource grants
 
@@ -22,7 +22,7 @@ An owner creates a grant in the pending state. The member submits its public key
 
 ## Explicit database creation
 
-Database creation and creation-key lookup use the verified User/Application namespace, not the serving Device or its Selection. Database ensure is explicit creation or reopen; authentication and metadata reads do not provision a database. A stable creation key identifies a logical Resource within the verified subject/Application namespace. Retrying the same key converges on the same derived Resource identity; changing it deliberately selects a different identity.
+Database creation and creation-key lookup use the verified User/Application namespace, not the serving Node. Database ensure is explicit creation or reopen; authentication and metadata reads do not provision a database. A stable creation key identifies a logical Resource within the verified subject/Application namespace. Retrying the same key converges on the same derived Resource identity; changing it deliberately selects a different identity.
 
 The current identity derivation uses UUIDv5 over the verified subject, canonical Application ID, and creation key. A read-only creation-key lookup returns only an existing live Resource in that namespace. An initializing Resource is unavailable, not absent. The lookup does not open or create a copy. Names remain non-unique labels. Disconnected Nodes can derive the same identity without global create serialization or globally ordered writes.
 
@@ -48,6 +48,4 @@ Authorization and namespace are rechecked around transaction admission and respo
 
 Catalog listings include live Resources shared with the selected subject in the Application. Shared entries identify the owner and member role. Grant revocation removes the entry from later listings.
 
-To place a shared Resource, select it under its owner subject. Storage checks Management permission, membership of the Node, and the exact Resource tuple. Use the kind-tagged Selection in the [generated Storage contract](../../../openapi/storage.json).
-
-The Management app shows desired Selection, local Replica readiness, and filesystem Residency separately. Readiness for a remote Device is unknown. See the [native replication lifecycle](../../storage-server/REPLICATION.md) for runtime behavior.
+A shared Resource replicates under its owner's User and Application. The [Sync Rule](../../data-node/README.md#what-a-node-gets) of each Node decides which Nodes get it. See the [native replication lifecycle](../../storage-server/REPLICATION.md) for runtime behavior.

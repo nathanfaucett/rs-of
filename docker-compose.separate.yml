@@ -114,9 +114,6 @@ services:
       STORAGE_IDP_OAUTH_CLIENT_ID: ${STORAGE_IDP_OAUTH_CLIENT_ID:?set the Storage IdP client ID}
       STORAGE_IDP_OAUTH_CLIENT_SECRET: ${STORAGE_IDP_OAUTH_CLIENT_SECRET:?set the Storage IdP client secret}
       STORAGE_IDP_SERVICE_AUDIENCE: http://127.0.0.1:3000
-      STORAGE_DEVICE_OAUTH_CLIENT_ID: ${STORAGE_DEVICE_OAUTH_CLIENT_ID:?set the Storage Device client ID}
-      STORAGE_DEVICE_OAUTH_CLIENT_SECRET: ${STORAGE_DEVICE_OAUTH_CLIENT_SECRET:?set the Storage Device client secret}
-      STORAGE_DEVICE_SERVICE_AUDIENCE: http://127.0.0.1:3003
       STORAGE_DEVICE_ENDPOINT_ID: ${STORAGE_DEVICE_ENDPOINT_ID:?set the current Device endpoint ID}
     volumes:
       - ./config/separate/storage.yaml:/app/config.yaml:ro

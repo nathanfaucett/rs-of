@@ -8,7 +8,7 @@
 
     import * as v from "valibot";
 
-    let { filesystemId, storageUrl, onApplied }: { filesystemId: string; storageUrl?: string; onApplied: () => void } = $props();
+    let { filesystemId, storageUrl }: { filesystemId: string; storageUrl?: string } = $props();
     let residencyScopeId = $derived(`residency-scope-${filesystemId}`);
     let accessToken = $state("");
     let requestedMode = $state<ResidencyMode>(ResidencyMode.Full);
@@ -63,7 +63,6 @@
                     { redirect: "error" },
                 );
                 observed = { id, mode };
-                onApplied();
             } else {
                 const result = await api.getFileSystemResidency(
                     { filesystemId: id },

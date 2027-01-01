@@ -26,8 +26,8 @@ use tokio::sync::{Mutex, broadcast::error::RecvError, watch};
 use uuid::Uuid;
 
 use crate::{
-    local_replication_authorizer::{Access, ReplicaResource, valid_resource},
     pairing::{Invite, Pairing, PairingError, PendingInvite},
+    replica_access::{Access, ReplicaResource, valid_resource},
     replication_admission::ReplicationAdmission,
 };
 
@@ -446,17 +446,13 @@ impl NodeGroup {
         self.state.lock().await.resources.iter().cloned().collect()
     }
 
-    pub async fn access(
-        &self,
-        local: EndpointId,
-        peer: EndpointId,
-        resource: &ReplicaResource,
-    ) -> Access {
+    pub async fn access(&self, peer: EndpointId, resource: &ReplicaResource) -> Access {
         let state = self.state.lock().await;
-        if local == self.local
+        if peer != self.local
+            && valid_resource(resource)
             && state.ready.contains_key(&peer)
             && state.resources.contains(resource)
-            && self.allowed(&state.group, peer)
+            && self.shares(&state.group, peer, resource)
         {
             Access::Granted
         } else {
@@ -464,9 +460,16 @@ impl NodeGroup {
         }
     }
 
-    /// Resources reach full members only. Sync Rules do not filter Resources yet.
-    fn allowed(&self, group: &Group, peer: EndpointId) -> bool {
-        group.permits(&peer.to_string(), &self.local.to_string(), Data::Service)
+    /// Whether the Sync Rules of both Nodes include a Resource. This holds in both directions.
+    fn shares(&self, group: &Group, peer: EndpointId, resource: &ReplicaResource) -> bool {
+        group.permits(
+            &self.local.to_string(),
+            &peer.to_string(),
+            Data::Resource {
+                application: &resource.application_id,
+                owner: &resource.owner_subject,
+            },
+        )
     }
 
     fn linked(&self, group: &Group, peer: EndpointId) -> bool {
@@ -533,6 +536,13 @@ impl NodeGroup {
         let restore = other.is_empty() && role == SyncRole::Responder;
         let state = self.state.lock().await;
         self.check(&state.group, peer)?;
+        let full = state
+            .group
+            .trusted(&self.local.to_string())
+            .is_some_and(Device::full);
+        if restore && !full {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         let snapshot = state
             .database
             .pin_history()
@@ -547,10 +557,13 @@ impl NodeGroup {
             return Err(io::Error::other("the new Node restored the group"));
         }
         let remote = Database::in_memory();
+        let nothing = Database::in_memory();
+        // A Node with a Sync Rule learns the group but sends no changes.
+        let sent = if full { &snapshot } else { &nothing };
         // Keep both original histories available to validate immutable keys and retained removals.
         let passes = match role {
-            SyncRole::Initiator => [&snapshot, &remote],
-            SyncRole::Responder => [&remote, &snapshot],
+            SyncRole::Initiator => [sent, &remote],
+            SyncRole::Responder => [&remote, sent],
         };
         for database in passes {
             database
@@ -563,30 +576,40 @@ impl NodeGroup {
                 .await
                 .map_err(io::Error::other)?;
         }
-        if remote.history_revision().await.map_err(io::Error::other)? != other.as_slice() {
-            return Err(io::ErrorKind::InvalidData.into());
-        }
+        let received = remote.history_revision().await.map_err(io::Error::other)?;
+        let silent = received == nothing.history_revision().await.map_err(io::Error::other)?;
         let mut state = self.state.lock().await;
         self.check(&state.group, peer)?;
-        if !state
-            .group
-            .permits(&peer.to_string(), &self.local.to_string(), Data::Group)
+        if silent
+            || !state
+                .group
+                .permits(&peer.to_string(), &self.local.to_string(), Data::Group)
         {
-            // A Node with a Sync Rule learns the group but does not change it.
             return Ok(());
         }
-        if state
+        if received != other.as_slice() {
+            return Err(io::ErrorKind::InvalidData.into());
+        }
+        let current = state
             .database
             .history_revision()
             .await
-            .map_err(io::Error::other)?
-            == remote.history_revision().await.map_err(io::Error::other)?
-        {
+            .map_err(io::Error::other)?;
+        if current == received {
             return Ok(());
         }
         let candidate = Group::stage(&state.database, &remote)
             .await
             .map_err(io::Error::other)?;
+        if candidate
+            .history_revision()
+            .await
+            .map_err(io::Error::other)?
+            == current
+        {
+            // The peer knows nothing new, so live exchanges can go on.
+            return Ok(());
+        }
         let next = Group::read(&candidate).await.map_err(io::Error::other)?;
         let units = candidate.export_history().await.map_err(io::Error::other)?;
         self.fence();
@@ -607,7 +630,7 @@ impl NodeGroup {
     }
 
     fn adopt(&self, state: &mut State, group: Group) {
-        state.ready.retain(|id, _| self.allowed(&group, *id));
+        state.ready.retain(|id, _| self.linked(&group, *id));
         state.group = group;
         self.publish_peers(state);
     }
@@ -651,27 +674,27 @@ impl NodeGroup {
     async fn inventory(&self, peer: EndpointId) -> io::Result<Vec<u8>> {
         let state = self.state.lock().await;
         self.check(&state.group, peer)?;
-        let none = BTreeSet::new();
-        let resources = if self.allowed(&state.group, peer) {
-            &state.resources
-        } else {
-            &none
-        };
-        postcard::to_allocvec(resources).map_err(io::Error::other)
+        let resources = state
+            .resources
+            .iter()
+            .filter(|resource| self.shares(&state.group, peer, resource))
+            .cloned()
+            .collect::<BTreeSet<_>>();
+        drop(state);
+        postcard::to_allocvec(&resources).map_err(io::Error::other)
     }
 
     async fn admit(&self, connection: &Connection, bytes: &[u8]) -> io::Result<()> {
         let peer = connection.remote_id();
-        let resources: BTreeSet<ReplicaResource> =
+        let mut resources: BTreeSet<ReplicaResource> =
             postcard::from_bytes(bytes).map_err(io::Error::other)?;
         if !resources.iter().all(valid_resource) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let mut state = self.state.lock().await;
         self.check(&state.group, peer)?;
-        if !self.allowed(&state.group, peer) {
-            return Ok(());
-        }
+        // The peer can hold an older group, or ignore the rules.
+        resources.retain(|resource| self.shares(&state.group, peer, resource));
         if state.ready.insert(peer, connection.stable_id()) != Some(connection.stable_id())
             || !resources.is_subset(&state.resources)
         {

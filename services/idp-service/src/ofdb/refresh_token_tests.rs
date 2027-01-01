@@ -1,10 +1,9 @@
 use std::sync::{Arc, Barrier};
 use std::thread;
 
-use crate::ofdb::{DbIssuerKeyRepo, DbKeyRepo, is_token_state, up};
+use crate::ofdb::{DbIssuerKeyRepo, DbKeyRepo, up};
 use of_model::id::Id;
 use ofdb_sql::{Database, QueryParams, SharedHost};
-use ofdb_sync::StorageInvalidation;
 
 use crate::repo::{EncryptedKeys, KeyService, OAuth2RefreshToken, OAuth2RefreshTokenRepo};
 
@@ -58,88 +57,6 @@ async fn concurrent_independent_token_issuances_both_succeed() {
     for result in results {
         result.expect("persist independent token");
     }
-}
-
-#[tokio::test]
-async fn token_issuance_commits_only_token_state() {
-    let path = std::env::temp_dir().join(format!("of-refresh-{}.redb", Id::now_v7()));
-    let host = SharedHost::create(&path).expect("open temporary control host");
-    let database = Database::open_shared(&host, "control").expect("open control database");
-    up(&database.client()).await.expect("initialize IdP schema");
-    let mut changes = database.sync_changes().expect("subscribe to commits");
-    let mut committed = || {
-        let work = changes.pending();
-        changes.acknowledge(&work);
-        work.invalidations()
-            .iter()
-            .map(|invalidation| match invalidation {
-                StorageInvalidation::All => String::new(),
-                StorageInvalidation::Table(table) | StorageInvalidation::Key { table, .. } => {
-                    table.clone()
-                }
-            })
-            .collect::<Vec<_>>()
-    };
-    committed();
-
-    let repo = DbOAuth2RefreshTokenRepo::new(database.client());
-    let (client, user) = (Id::now_v7(), Id::now_v7());
-    repo.issue_refresh_token(token("first", client, user), None)
-        .await
-        .expect("issue a token");
-    repo.issue_refresh_token(token("second", client, user), Some("first"))
-        .await
-        .expect("rotate the token");
-    let tokens = committed();
-    assert_ne!(tokens, [] as [String; 0]);
-    assert!(
-        tokens.iter().all(|table| is_token_state(table)),
-        "{tokens:?}"
-    );
-
-    database
-        .client()
-        .execute_sql(
-            "INSERT INTO users (id, name) VALUES ($1, 'new')",
-            Some(&QueryParams::Positional(vec![Value::Uuid(user)])),
-        )
-        .await
-        .expect("write a user");
-    let users = committed();
-    assert!(
-        users.iter().any(|table| !is_token_state(table)),
-        "{users:?}"
-    );
-
-    let issuer_keys = DbIssuerKeyRepo::new(database.client());
-    let keys = KeyService::new(
-        DbKeyRepo::new(database.client()),
-        EncryptedKeys::in_memory([1; 32]),
-        "test",
-    );
-    let [first, second] = [Id::now_v7(), Id::now_v7()]
-        .map(|id| keys.prepare_issuer_key(id).expect("prepare an issuer key"));
-    issuer_keys
-        .install_initial("issuer", &first)
-        .await
-        .expect("install an issuer key");
-    committed();
-    issuer_keys
-        .rotate("issuer", &second, &first.kid)
-        .await
-        .expect("rotate the issuer key");
-    let rotation = committed();
-    assert!(
-        rotation.iter().any(|table| !is_token_state(table)),
-        "issuer rotation must fence replication: {rotation:?}"
-    );
-
-    drop(issuer_keys);
-    drop(keys);
-    drop(repo);
-    drop(database);
-    drop(host);
-    std::fs::remove_file(path).expect("remove temporary database");
 }
 
 #[tokio::test]

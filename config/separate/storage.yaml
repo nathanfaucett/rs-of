@@ -7,10 +7,8 @@ data_dir: /app/data
 replica_root: /app/data/replicas
 idp_api_base_uri: http://127.0.0.1:3000
 idp_issuer_uri: http://127.0.0.1:3000
-device_api_base_uri: http://127.0.0.1:3003
-# The owner setup ceremony gives Storage its IdP and Device service credentials;
-# it passes them as STORAGE_IDP_OAUTH_CLIENT_ID, STORAGE_IDP_OAUTH_CLIENT_SECRET,
-# STORAGE_IDP_SERVICE_AUDIENCE, STORAGE_DEVICE_OAUTH_CLIENT_ID,
-# STORAGE_DEVICE_OAUTH_CLIENT_SECRET, STORAGE_DEVICE_SERVICE_AUDIENCE, and
-# STORAGE_DEVICE_ENDPOINT_ID. See config/README.md.
+# The owner setup ceremony gives Storage its IdP service credentials; it passes
+# them as STORAGE_IDP_OAUTH_CLIENT_ID, STORAGE_IDP_OAUTH_CLIENT_SECRET, and
+# STORAGE_IDP_SERVICE_AUDIENCE. STORAGE_DEVICE_ENDPOINT_ID names the Node of the
+# Device service. See config/README.md.
 log_level: info

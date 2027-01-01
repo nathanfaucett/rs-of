@@ -49,7 +49,7 @@ Inject the retained credentials into the Compose invocation through your private
 
 - Management uses `MANAGEMENT_IDP_CLIENT_ID` and `MANAGEMENT_IDP_CLIENT_SECRET`.
 - Device uses `DEVICE_IDP_CLIENT_ID` and `DEVICE_IDP_CLIENT_SECRET`.
-- Storage uses `STORAGE_IDP_OAUTH_CLIENT_ID`, `STORAGE_IDP_OAUTH_CLIENT_SECRET`, `STORAGE_DEVICE_OAUTH_CLIENT_ID`, `STORAGE_DEVICE_OAUTH_CLIENT_SECRET`, and `STORAGE_DEVICE_ENDPOINT_ID`.
+- Storage uses `STORAGE_IDP_OAUTH_CLIENT_ID`, `STORAGE_IDP_OAUTH_CLIENT_SECRET`, and `STORAGE_DEVICE_ENDPOINT_ID`.
 
 Use the same project name that holds the prepared volumes. The following example uses `of-separate-check`:
 

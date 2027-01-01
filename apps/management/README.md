@@ -12,7 +12,7 @@ pnpm frontend:prepare
 
 Follow the [local backend setup](../../README.md#local-backend) to start Unified and the apps. Open the Management URL that Portless prints. Create a disposable Installation, set its first administrator, and sign in. The **Dashboard** opens after setup.
 
-Use **Devices** to invite, confirm, rename and remove the Nodes of the Installation, and to set what each one gets. See [Add a Node](../../services/data-node/README.md#add-a-node). **Storage** shows Resources and the current Resource Selection. Storage checks Resource access separately. See the [ownership rules](../../docs/architecture.md#identity-and-access).
+Use **Devices** to invite, confirm, rename and remove the Nodes of the Installation, and to set what each one gets. See [Add a Node](../../services/data-node/README.md#add-a-node). **Storage** shows Resources. Storage checks Resource access separately. See the [ownership rules](../../docs/architecture.md#identity-and-access).
 
 Stop the development processes with Ctrl+C. Keep the same data root and URLs if you want to reopen the Installation.
 

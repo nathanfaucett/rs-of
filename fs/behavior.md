@@ -5,9 +5,8 @@
 - **Full** retains metadata and content.
 - **Passthrough** retains metadata and reads content from an authorized available Full provider. It cannot write.
 - **Resource deletion** creates a synchronized tombstone.
-- **Deselection** removes only the selected Device's local replica; it does not delete the logical Resource.
 
-Device approval and Resource Selection belong to the `of` Device and Storage contexts. See [target architecture](../docs/architecture.md).
+Device approval and Sync Rules belong to the `of` Device context. See [target architecture](../docs/architecture.md).
 
 ## Catalog reconciliation and path deletion
 

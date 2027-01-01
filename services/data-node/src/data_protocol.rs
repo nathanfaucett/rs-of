@@ -42,7 +42,7 @@ impl PeerConnections {
             .expect("the peer connection handler is installed once");
     }
 
-    fn insert(&self, peer: EndpointId, connection: Connection) {
+    pub fn insert(&self, peer: EndpointId, connection: Connection) {
         self.connections
             .lock()
             .expect("peer connections lock poisoned")
@@ -236,32 +236,35 @@ impl core::fmt::Debug for DataProtocolHandler {
 mod tests {
     use std::time::Duration;
 
-    use iroh::{Endpoint, address_lookup::MemoryLookup, endpoint::presets};
-    use iroh_chain::{DATA_ALPN, EndpointIdStore};
+    use iroh::{Endpoint, SecretKey, address_lookup::MemoryLookup, endpoint::presets};
+    use iroh_chain::DATA_ALPN;
     use storage_service::{
         database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
     };
 
     use super::*;
-    use crate::local_replication_authorizer::{LocalReplicationAuthorizer, PolicyError};
+    use crate::node_group::NodeGroup;
 
     #[tokio::test]
     async fn stalled_handshake_does_not_block_other_streams_and_shutdown_cleans_tasks() {
-        let lookup = MemoryLookup::new();
-        let storage_endpoint = Endpoint::builder(presets::Minimal)
-            .alpns(vec![DATA_ALPN.to_vec()])
-            .address_lookup(lookup.clone())
-            .bind()
+        let root = std::env::temp_dir().join(format!(
+            "storage-active-shutdown-{}",
+            of_model::id::Id::now_v7()
+        ));
+        let replica_root = root.join("replicas");
+        std::fs::create_dir_all(&replica_root).expect("test Replica root");
+        let group = NodeGroup::create(&root, SecretKey::generate(), "Services")
             .await
-            .expect("bind Storage endpoint");
+            .expect("start group");
+        let server = group.server().clone();
+        let lookup = MemoryLookup::new();
         let peer_endpoint = Endpoint::builder(presets::Minimal)
             .alpns(vec![DATA_ALPN.to_vec()])
             .address_lookup(lookup.clone())
             .bind()
             .await
             .expect("bind peer endpoint");
-        lookup.add_endpoint_info(storage_endpoint.addr());
-        let server = Server::new(storage_endpoint, EndpointIdStore::default());
+        lookup.add_endpoint_info(server.endpoint().addr());
         let (peer_connection, accepted_connection) =
             tokio::time::timeout(Duration::from_secs(5), async {
                 tokio::join!(
@@ -283,17 +286,6 @@ mod tests {
         let peer_connection = peer_connection.expect("peer connects");
         let accepted_connection = accepted_connection.expect("Storage accepts peer");
         let cancellation_token = CancellationToken::new();
-        let authorizer = LocalReplicationAuthorizer::new(|_| async {
-            Err(PolicyError::Unavailable(
-                "local policy unavailable".to_owned(),
-            ))
-        });
-        let root = std::env::temp_dir().join(format!(
-            "storage-active-shutdown-{}",
-            of_model::id::Id::now_v7()
-        ));
-        let replica_root = root.join("replicas");
-        std::fs::create_dir_all(&replica_root).expect("test Replica root");
         let databases = Arc::new(
             DatabaseRuntime::new(&root.join("databases"), &replica_root).expect("open DB"),
         );
@@ -305,19 +297,16 @@ mod tests {
             )
             .expect("open filesystems"),
         );
-        let readiness = crate::replica_readiness::ExchangeTracker::default();
         let database = DatabaseProtocolHandler::new(
             server.clone(),
-            authorizer.clone(),
+            Arc::clone(&group),
             databases,
-            readiness.clone(),
             cancellation_token.clone(),
         );
         let file_system = StorageProtocolHandler::new(
             server.clone(),
-            authorizer,
+            group,
             file_systems,
-            readiness,
             cancellation_token.clone(),
         );
         let handler = DataProtocolHandler::new(database, file_system, cancellation_token.clone())

@@ -60,4 +60,4 @@ Only the issuer can consume grants or issue replacements. Joined Storage require
 
 ## Devices and replication
 
-Device owns the Node group of the Installation. Storage owns Resource Selection and native replication between Nodes. See the [native replication lifecycle](../../storage-server/REPLICATION.md).
+Device owns the Node group of the Installation and its Sync Rules. Nodes replicate Resources with each other. See the [native replication lifecycle](../../storage-server/REPLICATION.md).

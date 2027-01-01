@@ -120,11 +120,7 @@ pub async fn seed_idp_with_config(
             "storage-device",
             "storage-device-secret",
             vec!["storage-service"],
-            vec![
-                "management.device.list",
-                "management.replication.read",
-                "management.replication.admit",
-            ],
+            vec!["management.device.list"],
         ),
     ] {
         clients

@@ -82,8 +82,6 @@ pub enum IdentityAction {
     ManagementSecuritySync,
     #[serde(rename = "storage_catalog_read")]
     StorageCatalogRead,
-    #[serde(rename = "storage_selection_manage")]
-    StorageSelectionManage,
 }
 
 impl fmt::Display for IdentityAction {
@@ -122,7 +120,6 @@ impl fmt::Display for IdentityAction {
             Self::IdpSecuritySync => write!(f, "idp_security_sync"),
             Self::ManagementSecuritySync => write!(f, "management_security_sync"),
             Self::StorageCatalogRead => write!(f, "storage_catalog_read"),
-            Self::StorageSelectionManage => write!(f, "storage_selection_manage"),
         }
     }
 }

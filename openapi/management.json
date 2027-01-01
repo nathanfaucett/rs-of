@@ -85,8 +85,7 @@
           "devices_set_rule",
           "idp_security_sync",
           "management_security_sync",
-          "storage_catalog_read",
-          "storage_selection_manage"
+          "storage_catalog_read"
         ],
         "type": "string"
       },

@@ -93,7 +93,6 @@ mod independent_create;
 mod independent_reset;
 #[cfg(feature = "network")]
 mod provisioning;
-mod replica_readiness;
 pub mod router;
 #[cfg(feature = "network")]
 pub mod runtime;
@@ -108,7 +107,6 @@ pub use config::AppConfig;
 
 #[cfg(feature = "network")]
 pub use data_node::DataProtocolHandler;
-pub use data_node::DeviceClient;
 #[cfg(feature = "network")]
 pub use db::DatabaseTransport;
 pub use idp_client::{IdpClient, IdpIntrospectionError};
@@ -129,7 +127,7 @@ pub use router::{health_routes, openapi_document, openapi_router, public_metadat
 #[cfg(feature = "network")]
 pub use runtime::{
     StorageRuntime, build_http_runtime, build_local_runtime, build_local_runtime_with_management,
-    build_runtime, build_shared_http_runtime, build_shared_http_runtime_with_server,
+    build_runtime, build_shared_http_runtime, build_shared_http_runtime_with_group,
 };
 #[cfg(all(unix, feature = "independent"))]
 pub use startup::prepare_setup;

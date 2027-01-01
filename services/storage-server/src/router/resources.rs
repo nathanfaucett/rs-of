@@ -5,7 +5,7 @@ use axum::{
     Json, Router,
     extract::{DefaultBodyLimit, Path, Query, State, rejection::JsonRejection},
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
-    routing::{delete, get, post, put},
+    routing::{get, post, put},
 };
 use file_system::resource::FileSystemId;
 use file_system::resource::FileSystemResource;
@@ -57,7 +57,6 @@ pub struct ResourceState {
     pub databases: Option<Arc<DatabaseRuntime>>,
     pub file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
     pub metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints,
-    pub(crate) readiness: crate::replica_readiness::ExchangeTracker,
 }
 
 impl ResourceState {
@@ -65,14 +64,12 @@ impl ResourceState {
         router: RouterState,
         databases: Option<Arc<DatabaseRuntime>>,
         file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
-        readiness: crate::replica_readiness::ExchangeTracker,
     ) -> Self {
         Self {
             router,
             databases,
             file_systems,
             metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints::default(),
-            readiness,
         }
     }
 }
@@ -151,32 +148,10 @@ pub fn resource_router(
     databases: Option<Arc<DatabaseRuntime>>,
     file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
 ) -> Router {
-    resource_router_with_readiness(
-        router,
-        databases,
-        file_systems,
-        crate::replica_readiness::ExchangeTracker::default(),
-    )
-}
-
-pub(crate) fn resource_router_with_readiness(
-    router: RouterState,
-    databases: Option<Arc<DatabaseRuntime>>,
-    file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
-    readiness: crate::replica_readiness::ExchangeTracker,
-) -> Router {
-    let state = ResourceState::new(router, databases, file_systems, readiness);
+    let state = ResourceState::new(router, databases, file_systems);
     let mut router = Router::new()
         .merge(super::grants::router())
         .route("/storage/catalog/resources", get(list_storage_inventory))
-        .route(
-            "/storage/selections",
-            get(super::selections::list_selections).put(super::selections::create_selection),
-        )
-        .route(
-            "/storage/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}",
-            delete(super::selections::delete_selection),
-        )
         .route("/storage/kv", get(kv::list_kv).post(kv::create_kv))
         .route("/storage/kv/{id}", get(kv::get_kv).delete(kv::delete_kv))
         .route("/storage/databases/ensure", put(ensure_database))
@@ -202,7 +177,10 @@ pub(crate) fn resource_router_with_readiness(
             "/storage/filesystems",
             post(create_file_system).get(list_file_systems),
         )
-        .route("/storage/filesystems/by-name", put(ensure_file_system_by_name))
+        .route(
+            "/storage/filesystems/by-name",
+            put(ensure_file_system_by_name),
+        )
         .route(
             "/storage/filesystems/{filesystem_id}",
             get(get_file_system).delete(delete_file_system),
@@ -987,12 +965,6 @@ pub async fn delete_file_system(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
     authorize_response(&state, &headers, &scope, "storage:filesystems", true).await?;
     if deleted {
-        state.readiness.clear(
-            &access.owner.user_sub,
-            access.owner.application_id,
-            kind,
-            filesystem_id.as_uuid(),
-        );
         Ok(StatusCode::NO_CONTENT)
     } else {
         Err(StatusCode::NOT_FOUND)

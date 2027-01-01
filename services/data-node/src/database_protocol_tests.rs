@@ -10,7 +10,7 @@ use std::{
 use ofdb_sql::history::SyncTransport;
 
 use super::{AuthorizedTransport, PeerSync};
-use crate::local_replication_authorizer::Access;
+use crate::replica_access::Access;
 
 #[derive(Default)]
 struct MemorySyncTransport {

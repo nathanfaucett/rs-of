@@ -28,7 +28,13 @@ The Node keeps its key, group, catalogs and replica files in the directory. Set 
 
 A Node without a Sync Rule gets every Resource. It fetches the bytes of every File System file from its peers, not only the metadata.
 
-A Node with a Sync Rule learns the group and its changes, but gets no Resources. Sync Rules do not filter Resources yet.
+An administrator can limit a Node with a Sync Rule, when adding it or later. The rule names Applications, Users, or both. An empty list does not limit. If the rule names both, a Resource must match both. A User in a rule is the owner of the Resource, so a Resource Grant does not change what a Node gets.
+
+- Both Nodes check the rules of both before they send or apply data. A Node learns no identifier of a Resource outside its rule from the other Nodes.
+- A rule change stops exchanges that are no longer allowed, including one in progress. The Node that the administrator uses applies it at once. Other Nodes apply it when they learn of it.
+- A Node with a rule learns the group, but never sends group changes, and other Nodes refuse them.
+- After a rule becomes narrower, the Node keeps the data that it already has.
+- Two Nodes that both have a rule do not sync with each other. Each needs a Node without a rule.
 
 The Node checks both keys locally, reconciles group history and checks membership before it exchanges Resource identities or data. After a removal, members that learn it stop exchanges with the removed Node, including an exchange in progress. A disconnected Node can still trust a removed key until it learns the removal. Removal leaves existing copies on disk.
 

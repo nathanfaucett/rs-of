@@ -23,7 +23,7 @@ Preserve each server's retained data and TLS/setup state across restart. Do not 
 
 ## Separate service state
 
-Management and Device need `SERVER_IDP_OAUTH_CLIENT_ID`, `SERVER_IDP_OAUTH_CLIENT_SECRET`, and `SERVER_IDP_SERVICE_AUDIENCE`. `SERVER_IDP_PERMISSION_EVALUATOR_CLIENT_ID` is optional. Storage needs `STORAGE_IDP_OAUTH_CLIENT_ID`, `STORAGE_IDP_OAUTH_CLIENT_SECRET`, `STORAGE_IDP_SERVICE_AUDIENCE`, `STORAGE_DEVICE_OAUTH_CLIENT_ID`, `STORAGE_DEVICE_OAUTH_CLIENT_SECRET`, `STORAGE_DEVICE_SERVICE_AUDIENCE`, and `STORAGE_DEVICE_ENDPOINT_ID`. A fresh Storage data volume must contain `data/replicas`.
+Management and Device need `SERVER_IDP_OAUTH_CLIENT_ID`, `SERVER_IDP_OAUTH_CLIENT_SECRET`, and `SERVER_IDP_SERVICE_AUDIENCE`. `SERVER_IDP_PERMISSION_EVALUATOR_CLIENT_ID` is optional. Storage needs `STORAGE_IDP_OAUTH_CLIENT_ID`, `STORAGE_IDP_OAUTH_CLIENT_SECRET`, `STORAGE_IDP_SERVICE_AUDIENCE`, and `STORAGE_DEVICE_ENDPOINT_ID`. A fresh Storage data volume must contain `data/replicas`.
 
 See [container deployment](../docs/deployment.md#separate-services) for startup and the Compose variable names. These samples use the domain SQL owner for `identity.redb`. Device runs a Node in `node` under its data directory. Device and Storage share the Replica root.
 

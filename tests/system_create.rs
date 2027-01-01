@@ -34,12 +34,6 @@ async fn independent_permission_resource_denial() {
 
 #[tokio::test]
 #[ignore = "requires built service launcher; see tests/system/README.md"]
-async fn independent_selection_unavailable() {
-    create::selection_unavailable_scenario().await;
-}
-
-#[tokio::test]
-#[ignore = "requires built service launcher; see tests/system/README.md"]
 async fn independent_shared_sql_member_access() {
     create::shared_sql_scenario().await;
 }
