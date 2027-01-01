@@ -17,12 +17,12 @@ const INVALID_IDENTITY =
 const MISSING_IDENTITY =
   "Could not find your master password data on this device. Reload the page, then try again.";
 
+export const WRONG_MASTER_PASSWORD =
+  "Wrong master password. Try again. If you are sure that it is correct, the data on this device can be damaged.";
+
 export class IdentityPasswordError extends Error {
   constructor(cause: unknown) {
-    super(
-      "Wrong master password. Try again. If you are sure that it is correct, the data on this device can be damaged.",
-      { cause }
-    );
+    super(WRONG_MASTER_PASSWORD, { cause });
   }
 }
 

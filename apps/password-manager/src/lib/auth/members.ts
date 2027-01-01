@@ -10,6 +10,11 @@ import type {
 const SQL_GRANTS: ResourceKind = "sql";
 const EMPTY_KEY = "";
 
+export const roleLabels: Record<ResourceMemberRole, string> = {
+  "read-only": "Read only",
+  "read-write": "Read and write",
+};
+
 /** One member of a vault, as the owner's application shows it. */
 export type MemberView = {
   subject: string;

@@ -2,6 +2,7 @@ import type { RowParser } from "@ofsdk/sql";
 import * as v from "valibot";
 import { changeUserIdentityPassword, openUserIdentity, type UserIdentity } from "../user-identity";
 import {
+  DAMAGED_VAULT_DATA,
   type Folder,
   FolderSchema,
   type ItemMutation,
@@ -12,7 +13,7 @@ import {
 import { type LockSettings, loadLockPolicy, saveLockPolicy } from "./lock";
 import { type Secret, SecretSchema } from "./secrets/secret";
 import { decrypt, encrypt, normalizeVaultName, toBase64 } from "./storage/crypto";
-import { LOCAL_IDENTITY_SUBJECT } from "./storage/local-shared-vaults";
+import { LOCAL_IDENTITY_SUBJECT, OTHER_ACCOUNT_VAULT } from "./storage/local-shared-vaults";
 import { invalidateAutofill } from "./storage/mobile";
 import {
   createVaultKey,
@@ -29,6 +30,8 @@ import {
   type VaultRow,
 } from "./storage/vault-format";
 import type { VaultHandleLike } from "./types";
+
+const VAULT_LOCKED = "Vault is locked. Unlock it to continue.";
 
 interface VaultWrite {
   sql: string;
@@ -140,7 +143,7 @@ export class VaultHandle implements VaultHandleLike {
   get name(): string {
     this.assertUnlocked();
     const name = this.unlockedName;
-    if (!name) throw new Error("Vault is locked. Unlock it to continue.");
+    if (!name) throw new Error(VAULT_LOCKED);
     return name;
   }
 
@@ -160,7 +163,7 @@ export class VaultHandle implements VaultHandleLike {
   async wrapVaultKey(memberPublicKey: string): Promise<string> {
     this.assertUnlocked();
     const vaultKey = this.unlockedVaultKeyBytes;
-    if (!vaultKey) throw new Error("Vault is locked. Unlock it to continue.");
+    if (!vaultKey) throw new Error(VAULT_LOCKED);
     const generation = this.lockGeneration;
     const wrapped = await wrapVaultKeyToMember(
       { id: this.vaultId, createdAt: this.vaultCreatedAt },
@@ -174,7 +177,7 @@ export class VaultHandle implements VaultHandleLike {
   /** Key material for trusted extension session storage only. */
   exportResumeKey(): string {
     this.assertUnlocked();
-    if (!this.unlockedVaultKeyBytes) throw new Error("Vault is locked. Unlock it to continue.");
+    if (!this.unlockedVaultKeyBytes) throw new Error(VAULT_LOCKED);
     return toBase64(this.unlockedVaultKeyBytes);
   }
 
@@ -203,7 +206,7 @@ export class VaultHandle implements VaultHandleLike {
       this.unlockedVaultKey === undefined ||
       (generation !== undefined && generation !== this.lockGeneration)
     ) {
-      throw new Error("Vault is locked. Unlock it to continue.");
+      throw new Error(VAULT_LOCKED);
     }
   }
 
@@ -215,7 +218,7 @@ export class VaultHandle implements VaultHandleLike {
   private get key(): CryptoKey {
     this.assertUnlocked();
     const key = this.unlockedVaultKey;
-    if (!key) throw new Error("Vault is locked. Unlock it to continue.");
+    if (!key) throw new Error(VAULT_LOCKED);
     return key;
   }
 
@@ -252,9 +255,7 @@ export class VaultHandle implements VaultHandleLike {
         this.assertUnlocked(generation);
         const parsed = v.parse(SecretSchema, JSON.parse(plaintext));
         if (parsed.id !== secret.id) {
-          throw new Error(
-            "Some vault data is damaged, so no items or folders were opened. Do not clear browser data. Lock and open the vault to try again."
-          );
+          throw new Error(DAMAGED_VAULT_DATA);
         }
         return parsed;
       })
@@ -283,9 +284,7 @@ export class VaultHandle implements VaultHandleLike {
         this.assertUnlocked(generation);
         const folder = v.parse(FolderSchema, JSON.parse(plaintext));
         if (folder.id !== folderRow.id) {
-          throw new Error(
-            "Some vault data is damaged, so no items or folders were opened. Do not clear browser data. Lock and open the vault to try again."
-          );
+          throw new Error(DAMAGED_VAULT_DATA);
         }
         return folder;
       })
@@ -625,8 +624,7 @@ export async function unlockEncryptedVault(
     typeof credential === "string"
       ? await openUserIdentity(subject, credential, false)
       : credential;
-  if (identity.record.subject !== subject)
-    throw new Error("This vault belongs to another account.");
+  if (identity.record.subject !== subject) throw new Error(OTHER_ACCOUNT_VAULT);
   const { privateKey } = identity;
   const protectedKeys = await readVaultProtectedKeys(database, id);
   for (const { ciphertext } of protectedKeys) {

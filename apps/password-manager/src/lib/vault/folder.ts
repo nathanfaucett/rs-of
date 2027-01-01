@@ -1,6 +1,9 @@
 import * as v from "valibot";
 import { type Secret, SecretSchema } from "./secrets/secret";
 
+export const DAMAGED_VAULT_DATA =
+  "Some vault data is damaged, so no items or folders were opened. Do not clear browser data. Lock and open the vault to try again.";
+
 export const FolderSchema = v.strictObject({
   id: v.pipe(v.string(), v.uuid()),
   name: v.pipe(
@@ -43,8 +46,6 @@ export function validateItemSnapshot(input: ItemSnapshot): ItemSnapshot {
       throw new Error("Invalid identity or membership");
     return { items, folders };
   } catch {
-    throw new Error(
-      "Some vault data is damaged, so no items or folders were opened. Do not clear browser data. Lock and open the vault to try again."
-    );
+    throw new Error(DAMAGED_VAULT_DATA);
   }
 }

@@ -8,6 +8,7 @@ interface VaultContext {
 const RSA = { name: "RSA-OAEP" };
 const RSA_KEY = { name: "RSA-OAEP", hash: "SHA-256" };
 const KEY_BYTES = 32;
+const DAMAGED_INVITE = "This invite is damaged. Revoke it, then invite the person again.";
 const CONTEXT_LABEL = "password-manager/vault-key";
 
 function prefix({ id, createdAt }: VaultContext) {
@@ -89,10 +90,10 @@ async function importMemberPublicKey(memberPublicKey: string): Promise<CryptoKey
       "encrypt",
     ]);
   } catch (cause) {
-    throw new Error("This invite is damaged. Revoke it, then invite the person again.", { cause });
+    throw new Error(DAMAGED_INVITE, { cause });
   }
   if ((key.algorithm as RsaHashedKeyAlgorithm).modulusLength !== 2048) {
-    throw new Error("This invite is damaged. Revoke it, then invite the person again.");
+    throw new Error(DAMAGED_INVITE);
   }
   return key;
 }

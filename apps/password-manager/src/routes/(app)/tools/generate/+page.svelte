@@ -2,6 +2,7 @@
 	import { KeyRound, RefreshCw } from "@lucide/svelte";
 	import { Button, Card, Checkbox, FormField, Input, Page, PageHeader } from "@ofsdk/ui";
 	import { onDestroy } from "svelte";
+	import { errorMessage } from "$lib/shared/messages";
 	import { isExtension } from "$lib/shared/runtime";
 	import PasswordInput from "$lib/vault/secrets/components/PasswordInput.svelte";
 	import {
@@ -52,7 +53,7 @@
 			failure = "";
 		} catch (cause) {
 			password = "";
-			failure = cause instanceof Error ? cause.message : "Could not generate a password.";
+			failure = errorMessage(cause, "Could not generate a password.");
 		}
 	}
 

@@ -3,6 +3,9 @@ import { app } from "$lib/app";
 /** The identity a vault this User owns opens with, when no shared binding records another. */
 export const LOCAL_IDENTITY_SUBJECT = "local";
 
+export const OTHER_ACCOUNT_VAULT = "This vault belongs to another account.";
+export const VAULT_ALREADY_BOUND = "This vault already belongs to another account or shared vault.";
+
 /**
  * One shared vault this device joined. The binding is a device-local choice and it never
  * syncs: the shared vault synchronizes with its owner's Resource by Resource ID, because the
@@ -31,7 +34,7 @@ export function recordSharedVault(
       existing.subject !== binding.subject ||
       existing.vaultId !== binding.vaultId
     )
-      throw new Error("This vault already belongs to another account or shared vault.");
+      throw new Error(VAULT_ALREADY_BOUND);
   });
 }
 

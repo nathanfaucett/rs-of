@@ -1,5 +1,6 @@
 import type { LocalSettingsTransaction } from "@ofsdk/sdk";
 import { app } from "$lib/app";
+import { VAULT_ALREADY_BOUND } from "./local-shared-vaults";
 import { vaultDatabaseName } from "./vault-format";
 
 export type AccountVault = {
@@ -26,7 +27,7 @@ async function claim(
       existing.remoteName !== binding.remoteName ||
       (existing.resourceId && existing.resourceId !== binding.resourceId))
   ) {
-    throw new Error("This vault already belongs to another account or shared vault.");
+    throw new Error(VAULT_ALREADY_BOUND);
   }
   await settings.set(settingKey(databaseName), binding);
 }
