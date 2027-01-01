@@ -1,6 +1,6 @@
-# 10: Explain two intermittent direct sync failures
+# 10: Explain the intermittent direct sync failures
 
-Status: needs-triage
+Status: ready-for-agent
 
 Work status: open
 
@@ -27,3 +27,15 @@ Both tests failed once, in the same CI run, on `b2ac15825` (job 164638076475):
 Not reproduced: 30 repeats of each test pass on the same commit, and 30 more with the CPU limited to 120%. Both tests passed in the 12 earlier CI runs that finished this job. The branch changes no code that they use.
 
 ## Comments
+
+### Causes
+
+The CI job failed again on the same commit, in a third test: "cancels an obsolete open on room loss" counted two connections. A loop of connections between two fresh pages showed these faults in the handshake of `peer-transport.ts`. All are older than this branch.
+
+- **Lost first message** (15 of 2,600 connections), fixed: the responder sent its proof when its channel opened. Chromium sometimes loses a message that arrives while the opener's channel opens. The opener then read "ready" as the proof and closed a good connection. The responder now answers the opener's proof.
+- **Proof before the answer is applied** (1 of 8,000), fixed: the opener's channel opened before the browser reported the remote description, so the proof had no fingerprint. Proofs now wait for it.
+- **Dead channel** (about 1 in 5,000), not fixed: Chromium opens the responder's channel, then reports it as "connecting" and never opens it again. The attempt fails at once, and the session tries again. Waiting for the channel does not help.
+
+`peer.pw.mjs` has a test for each fix. Both tests failed before their fix.
+
+Open: a lost connection explains the missing and the second connection. It was not shown to cause the store that stayed on "syncing".
