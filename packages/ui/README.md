@@ -23,7 +23,7 @@ Run `pnpm --filter @ofsdk/ui build` from the repository root. Render this in a S
 Presentational (styled markup over the shared tokens):
 
 - **Alert** — Info, success, warning, danger tones with appropriate ARIA roles
-- **Notification** / **Notifications** — Toast notifications; `Notifications` renders a fixed top-center stack from any store shaped like `createNotifications()` from `@ofsdk/svelte-headless`
+- **Notification** / **Notifications** — Toast notifications; `Notifications` renders a fixed stack at the bottom of the window, above a mobile bottom bar, and adds scroll room to `#main-content` so that it does not trap a control. It accepts any store shaped like `createNotifications()` from `@ofsdk/svelte-headless`
 - **Card** — Titled content sections with default, subtle, and danger tones
 - **Page** — Page container with wide (72rem) and narrow (34rem) width variants
 - **PageHeader** — Page title, optional description, and action area

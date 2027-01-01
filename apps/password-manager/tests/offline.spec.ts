@@ -1,4 +1,4 @@
-import { expect, type Page, test } from "@playwright/test";
+import { expect, type Locator, type Page, test } from "@playwright/test";
 import { retryFailedCallback } from "../../../tests/callback.js";
 import { failNextSave } from "../../../tests/local-save-fault.js";
 import { checkDamagedShell, checkOfflineRoutes } from "./offline-routes.js";
@@ -15,6 +15,70 @@ test("signed-out startup reports readiness, not a reconnect", async ({ page, con
   await expect(page.getByText("Network offline", { exact: true })).toBeVisible();
   await context.setOffline(false);
   await expect(reconnect).toBeVisible();
+});
+
+/** Reloads and waits until the page has asked the worker about its cache and had time to report it. */
+async function reloadAndCheckOffline(page: Page) {
+  await page.reload();
+  await page.waitForFunction(() => document.documentElement.dataset["offlineChecked"] === "true");
+}
+
+/** Marks the page when the worker answers its offline check. */
+function markOfflineCheck() {
+  const postMessage = ServiceWorker.prototype.postMessage;
+  ServiceWorker.prototype.postMessage = function (
+    this: ServiceWorker,
+    message: unknown,
+    options?: StructuredSerializeOptions
+  ) {
+    const { port1, port2 } = new MessageChannel();
+    postMessage.call(this, message, options);
+    port1.onmessage = () =>
+      setTimeout(() => {
+        document.documentElement.dataset["offlineChecked"] = "true";
+      }, 500);
+    postMessage.call(this, message, { transfer: [port2] });
+  } as typeof postMessage;
+}
+
+test("offline readiness is announced once, and problems are announced each time", async ({
+  page,
+}) => {
+  const ready = page.getByText("Ready for offline use", { exact: true });
+  await page.addInitScript(markOfflineCheck);
+  await page.goto("/");
+  await expect(ready).toBeVisible();
+
+  await reloadAndCheckOffline(page);
+  // Check at once: a retried check would pass after the message expires.
+  expect(await ready.count()).toBe(0);
+
+  await page.evaluate(async () => {
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const asset of await cache.keys()) {
+        if (asset.url.endsWith(".png")) await cache.delete(asset);
+      }
+    }
+  });
+  for (let load = 0; load < 2; load += 1) {
+    await reloadAndCheckOffline(page);
+    await expect(page.getByText("Offline assets missing", { exact: true })).toBeVisible();
+    expect(await ready.count()).toBe(0);
+  }
+
+  await page.addInitScript(() => {
+    const register = ServiceWorkerContainer.prototype.register;
+    ServiceWorkerContainer.prototype.register = async function (...args) {
+      const registration = await register.apply(this, args);
+      Object.defineProperty(registration, "waiting", { value: registration.active });
+      return registration;
+    };
+  });
+  for (let load = 0; load < 2; load += 1) {
+    await page.reload();
+    await expect(page.getByText("Offline update ready", { exact: true })).toBeVisible();
+  }
 });
 
 test("every app route opens and reloads offline", async ({ page, context }) => {
@@ -42,6 +106,8 @@ test("offline setup failure keeps local data and explains how to retry", async (
   await expect(
     page.getByText(/^Local storage is denied.*reload to retry.*Do not clear existing vault data/)
   ).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Offline setup failed", { exact: true })).toBeVisible();
   await expect(page.getByText("Back online", { exact: true })).toHaveCount(0);
   await unlockProfile(page, password);
   await expect(page.getByRole("button", { name: "Recovered vault" })).toBeVisible();
@@ -748,6 +814,49 @@ for (const answer of ["refused", "error", "unsupported", "pending"] as const) {
     expect(errors).toEqual([]);
   });
 }
+
+test("notifications leave the main action and search usable", async ({ page, context }) => {
+  const notice = page.getByRole("status").filter({ hasText: "Network offline" });
+  /** Shows a notification, then checks that a pointer can reach each control under it. */
+  async function expectReachable(...controls: Locator[]) {
+    await context.setOffline(true);
+    await expect(notice).toBeVisible();
+    for (const control of controls) await control.click({ trial: true, timeout: 2_000 });
+    await expect(notice).toBeVisible();
+    await notice.getByRole("button", { name: "Dismiss notification" }).click();
+    await expect(notice).toHaveCount(0);
+    await context.setOffline(false);
+  }
+  const sizes = [
+    { width: 1280, height: 720 },
+    { width: 390, height: 664 },
+  ];
+
+  await page.goto("/");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  for (const size of sizes) {
+    await page.setViewportSize(size);
+    await expectReachable(
+      page.getByLabel("Master password", { exact: true }),
+      page.getByRole("button", { name: "Create master password", exact: true })
+    );
+  }
+  await setUpMasterPassword(page, "synthetic-notice-master");
+  await createNamedVault(page, "Notice vault");
+  for (const size of sizes) {
+    await page.setViewportSize(size);
+    await expectReachable(
+      page.getByRole("searchbox", { name: "Search items" }),
+      page.getByRole("button", { name: "New item", exact: true })
+    );
+  }
+  await page.getByRole("button", { name: "New item", exact: true }).click();
+  await page.getByRole("menuitem", { name: "New login" }).click();
+  for (const size of sizes) {
+    await page.setViewportSize(size);
+    await expectReachable(page.getByRole("button", { name: "Create item", exact: true }));
+  }
+});
 
 test("setup refuses a weak master password and generates a passphrase offline", async ({
   page,
