@@ -1391,14 +1391,11 @@ dependencies = [
  "iroh-chain",
  "log",
  "of-db",
- "of-device-client",
- "of-idp-client",
  "of-model",
  "ofdb-kv",
  "ofdb-sql",
  "ofdb-sync",
  "postcard",
- "reqwest 0.12.28",
  "serde",
  "serde_json",
  "storage-service",
@@ -4577,19 +4574,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "of-device-client"
-version = "0.1.0"
-dependencies = [
- "of-model",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "serde_repr",
- "serde_with",
- "url",
-]
-
-[[package]]
 name = "of-idp-client"
 version = "0.1.0"
 dependencies = [
@@ -6681,7 +6665,6 @@ dependencies = [
  "http",
  "idp-service",
  "iroh",
- "iroh-chain",
  "key",
  "log",
  "management-service",
