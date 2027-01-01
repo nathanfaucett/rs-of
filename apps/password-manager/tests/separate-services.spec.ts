@@ -34,9 +34,9 @@ test("an open page syncs again after each part of a separate deployment was down
   );
   await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
   await linkLocalVault(page, passwordManagerOrigin);
-  const status = (value: "error" | "synced") =>
-    page.locator(`[data-channel="Cloud sync"][data-status="${value}"]`).first();
-  await expect(status("synced")).toBeVisible({ timeout: 60_000 });
+  const status = (text: "Synced" | "Needs attention") =>
+    page.getByRole("link", { name: `Sync status: ${text}`, exact: true });
+  await expect(status("Synced")).toBeVisible({ timeout: 60_000 });
   const client = storageClient(page.context(), nodeOrigin, identity);
   const resource = await client.findSqlDatabaseByCreationKey("password-manager.vault");
   if (!resource) throw new Error("Expected the linked Resource");
@@ -62,7 +62,7 @@ test("an open page syncs again after each part of a separate deployment was down
       name: "storage",
       begin: async () => {
         await before("storage");
-        await expect(status("error")).toBeVisible({ timeout: 60_000 });
+        await expect(status("Needs attention")).toBeVisible({ timeout: 60_000 });
         await page.waitForTimeout(90_000);
       },
     },
@@ -76,10 +76,10 @@ test("an open page syncs again after each part of a separate deployment was down
   ] as const;
   for (const [index, { name, begin }] of outages.entries()) {
     await begin();
-    await expect(status("error")).toBeVisible({ timeout: 60_000 });
+    await expect(status("Needs attention")).toBeVisible({ timeout: 60_000 });
     await services.start(name);
     // The page gets no browser event. Its own retry or freshness check finds the service.
-    await expect(status("synced"), `sync after outage ${index} (${name})`).toBeVisible({
+    await expect(status("Synced"), `sync after outage ${index} (${name})`).toBeVisible({
       timeout: 150_000,
     });
     const last = remote;

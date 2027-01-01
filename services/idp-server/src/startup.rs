@@ -2,7 +2,7 @@ use std::{io, net::SocketAddr, path::Path};
 
 use setup::independent_setup::IndependentSetupHost;
 
-use crate::config::{AppConfig, environment};
+use crate::config::{AppConfig, app_config::environment};
 
 #[allow(clippy::redundant_pub_crate, reason = "used by CLI")]
 pub(crate) fn load_config(path: &Path) -> io::Result<AppConfig> {

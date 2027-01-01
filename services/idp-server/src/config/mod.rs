@@ -1,3 +1,3 @@
 pub mod app_config;
 
-pub use app_config::{AppConfig, environment};
+pub use app_config::AppConfig;
