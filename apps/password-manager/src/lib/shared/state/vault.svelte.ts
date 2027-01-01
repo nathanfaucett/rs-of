@@ -30,6 +30,7 @@ let lockRequest: Promise<void> | undefined;
 let initialization: Promise<void> | undefined;
 let stopSessionCommits: (() => void) | undefined;
 let refreshRevision = 0;
+let storageRequested = false;
 const commitListeners = new Set<() => void>();
 const vaultRetirementListeners = new Set<(vault: VaultHandleLike) => void>();
 const inactivity = createInactivityLock(() => void lockVault());
@@ -60,6 +61,17 @@ function showSelection(status: VaultSessionStatus) {
   else vaultState = { status: status.hasMasterPassword ? "locked" : "setup" };
 }
 
+/** Asks the browser to keep the vaults. The answer never blocks a vault action. */
+async function requestPersistentStorage() {
+  if (storageRequested) return;
+  storageRequested = true;
+  try {
+    if (!(await navigator.storage.persisted())) await navigator.storage.persist();
+  } catch {
+    // An unsupported browser keeps its default storage policy.
+  }
+}
+
 function activate(status: VaultSessionStatus) {
   const vault = transport.handle();
   if (!status.unlocked || !vault || transport.status().generation !== status.generation) {
@@ -75,6 +87,7 @@ function activate(status: VaultSessionStatus) {
     subject: status.unlocked.subject ?? LOCAL_IDENTITY_SUBJECT,
     lockSettings: status.lockSettings ?? DEFAULT_LOCK_SETTINGS,
   };
+  void requestPersistentStorage();
 }
 
 function canOpenVault(identity: Pick<VaultIdentity, "subject">) {

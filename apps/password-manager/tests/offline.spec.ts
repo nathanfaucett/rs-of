@@ -762,6 +762,89 @@ test("master password mismatch focuses the confirmation field", async ({ page })
   await expect(page.getByRole("main")).toBeFocused();
 });
 
+type StorageAnswer = "granted" | "refused" | "error" | "unsupported" | "pending";
+
+/** Controls the browser's answer. The request count survives a reload. */
+async function answerStorageRequests(page: Page, answer: StorageAnswer) {
+  await page.addInitScript((value) => {
+    if (value === "unsupported") {
+      Object.defineProperty(Navigator.prototype, "storage", { value: undefined });
+      return;
+    }
+    const requests = () => Number(localStorage.getItem("test-storage-requests"));
+    StorageManager.prototype.persisted = async () => value === "granted" && requests() > 0;
+    StorageManager.prototype.persist = async () => {
+      localStorage.setItem("test-storage-requests", String(requests() + 1));
+      if (value === "error") throw new TypeError("Storage request failed");
+      if (value === "pending") return new Promise<boolean>(() => {});
+      return value === "granted";
+    };
+  }, answer);
+}
+
+const storageRequests = (page: Page) =>
+  page.evaluate(() => Number(localStorage.getItem("test-storage-requests")));
+
+for (const { answer, afterReload } of [
+  { answer: "granted", afterReload: 1 },
+  { answer: "refused", afterReload: 2 },
+] as const) {
+  test(`a ${answer} persistent storage request is made once in each page session`, async ({
+    page,
+  }) => {
+    const password = "synthetic-storage-master";
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await answerStorageRequests(page, answer);
+    await page.goto("/");
+    await setUpMasterPassword(page, password);
+    await expect(button("Create new vault")).toBeVisible();
+    expect(await storageRequests(page)).toBe(0);
+
+    await createNamedVault(page, "First vault");
+    await expect(button("New item")).toBeVisible();
+    await expect.poll(() => storageRequests(page)).toBe(1);
+    await button("Switch vault").click();
+    await createNamedVault(page, "Second vault");
+    await expect(button("New item")).toBeVisible();
+    expect(await storageRequests(page)).toBe(1);
+
+    await page.reload();
+    await unlockProfile(page, password);
+    await button("First vault").click();
+    await expect(button("New item")).toBeVisible();
+    await expect.poll(() => storageRequests(page)).toBe(afterReload);
+    await button("Switch vault").click();
+    await button("Second vault").click();
+    await expect(button("New item")).toBeVisible();
+    expect(await storageRequests(page)).toBe(afterReload);
+  });
+}
+
+for (const answer of ["refused", "error", "unsupported", "pending"] as const) {
+  test(`vault actions work when the persistent storage answer is ${answer}`, async ({ page }) => {
+    const errors: Error[] = [];
+    page.on("pageerror", (error) => errors.push(error));
+    const password = "synthetic-storage-master";
+    const button = (name: string) => page.getByRole("button", { name, exact: true });
+    await answerStorageRequests(page, answer);
+    await page.goto("/");
+    await setUpMasterPassword(page, password);
+    await createNamedVault(page, "Local vault");
+    await button("New item").click();
+    await page.getByRole("menuitem", { name: "New secure note" }).click();
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill("Kept note");
+    await button("Create item").click();
+    await expect(button("Kept note")).toBeVisible();
+    expect(await storageRequests(page)).toBe(answer === "unsupported" ? 0 : 1);
+
+    await page.reload();
+    await unlockProfile(page, password);
+    await button("Local vault").click();
+    await expect(button("Kept note")).toBeVisible();
+    expect(errors).toEqual([]);
+  });
+}
+
 test("setup refuses a weak master password and generates a passphrase offline", async ({
   page,
   context,
