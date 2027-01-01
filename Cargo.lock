@@ -3322,6 +3322,7 @@ dependencies = [
  "serde",
  "serde_json",
  "server-common",
+ "setup",
  "storage-server",
  "storage-service",
  "tempfile",

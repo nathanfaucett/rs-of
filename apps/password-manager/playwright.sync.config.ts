@@ -16,7 +16,7 @@ const extension = OF_EXTENSION_SYNC === "1";
 
 export default defineConfig({
   testDir: "tests",
-  testMatch: extension ? "extension-sync.spec.ts" : "sync.spec.ts",
+  testMatch: extension ? "extension-sync.spec.ts" : ["sync.spec.ts", "separate-services.spec.ts"],
   outputDir: "../../.tmp/password-manager-real-sync-results",
 
   fullyParallel: false,

@@ -60,6 +60,10 @@ fn main() -> io::Result<()> {
         println!("test services_keep_their_data_on_a_node ... ok");
         return Ok(());
     };
+    if process == "deployment" {
+        node::on_large_stack(scenario::serve_a_browser());
+        return Ok(());
+    }
     Builder::new_multi_thread()
         .worker_threads(2)
         .thread_stack_size(STACK)

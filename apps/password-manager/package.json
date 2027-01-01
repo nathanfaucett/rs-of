@@ -24,7 +24,7 @@
     "test:devices": "export PUBLIC_SIGNALING_URL=ws://127.0.0.1:4182 PUBLIC_STUN_SERVERS=none && vite build && pnpm build:chrome-extension && playwright test --config playwright.devices.config.ts",
     "test:offline": "PUBLIC_SIGNALING_URL=ws://127.0.0.1:9 PUBLIC_STUN_SERVERS=none vite build && playwright test --config playwright.offline.config.ts",
     "test:extension": "PUBLIC_SIGNALING_URL=ws://127.0.0.1:9 PUBLIC_STUN_SERVERS=none BUILD_TARGET=chrome-extension vite build && playwright test --config playwright.extension.config.ts",
-    "test:sync": "cargo build --locked -p unified-server && node tests/sync-https.mjs",
+    "test:sync": "cargo build --locked -p unified-server && cargo test --locked -p idp-unified --test services_on_a_node --no-run && node tests/sync-https.mjs",
     "test:extension-sync": "cargo build --locked -p unified-server && pnpm build:chrome-extension && OF_EXTENSION_SYNC=1 node tests/sync-https.mjs",
     "test:share": "cargo build --locked -p unified-server && playwright test --config playwright.share.config.ts"
   },

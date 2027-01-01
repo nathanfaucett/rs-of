@@ -82,7 +82,14 @@ async fn authorize_bearer_with_principal(
         .oauth2_service
         .verify_access_token_claims(authorization_string)
         .await
-        .map_err(|_| ErrorResponse::new(ErrorCode::NotAuthorized))?;
+        .map_err(|error| match error.error {
+            // A caller must not drop a valid session because the accounts are unreachable.
+            ErrorCode::ServerError => {
+                log::error!("Access token verification failed: {error:?}");
+                ErrorResponse::new(ErrorCode::TemporarilyUnavailable)
+            }
+            _ => ErrorResponse::new(ErrorCode::NotAuthorized),
+        })?;
     let claims = access.standard_claims;
     if expected_principal.is_some_and(|expected| expected != claims.principal_type) {
         return Err(ErrorResponse::new(ErrorCode::NotAuthorized));

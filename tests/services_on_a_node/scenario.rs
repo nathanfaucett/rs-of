@@ -1,6 +1,7 @@
 use std::{
     collections::BTreeMap,
     env, fs,
+    io::stdin,
     net::{SocketAddr, TcpListener},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -12,8 +13,8 @@ use std::{
 use db::Database;
 use idp_server::{AppConfig, SIGNING_SECRET, SigningDeployment, rewrap_signing_keys};
 use idp_service::{
-    ofdb::{DbClientRepo, DbKeyRepo},
-    repo::{ClientRepo, KeyService},
+    ofdb::{DbApplicationRepo, DbClientRepo, DbKeyRepo},
+    repo::{ApplicationRepo, ClientRepo, KeyService},
 };
 use iroh::SecretKey;
 use ofdb_sql::Value as SqlValue;
@@ -28,9 +29,11 @@ use super::{
     support::identity::{PermissionFixture, seed_idp_with_config, seed_permissions_at, user_token},
 };
 use of_model::{id::Id, idp::contract::TokenEndpointAuthMethod};
+use setup::operator_login_registration;
 
 const SERVICES: [&str; 4] = ["idp", "management", "device", "storage"];
 const AUDIENCES: [&str; 3] = ["storage:databases", "storage:filesystems", "storage:sync"];
+const LOGIN_CLIENT: Id = Id::from_u128(7);
 const BYTES: &[u8] = b"kept on the Node";
 
 struct Service(Child);
@@ -42,9 +45,16 @@ impl Drop for Service {
     }
 }
 
+/// The origins that a real browser uses. An ingress forwards them to the services.
+struct Public {
+    services: String,
+    ui: String,
+}
+
 /// The services of one Installation. Nothing in here belongs to a Node.
 struct Deployment {
     root: PathBuf,
+    public: Option<Public>,
     credentials: Credentials,
     addresses: BTreeMap<&'static str, SocketAddr>,
     http: reqwest::Client,
@@ -52,7 +62,7 @@ struct Deployment {
 }
 
 impl Deployment {
-    fn new(root: &Path) -> Self {
+    fn new(root: &Path, public: Option<Public>) -> Self {
         let directory = |name: &str| {
             let path = root.join(name);
             fs::create_dir(&path).expect("directory");
@@ -64,6 +74,7 @@ impl Deployment {
         directory("empty");
         Self {
             root: root.to_owned(),
+            public,
             credentials,
             addresses: SERVICES.map(|name| (name, free())).into(),
             http: reqwest::Client::builder()
@@ -78,12 +89,30 @@ impl Deployment {
         format!("http://{}", self.addresses[service])
     }
 
+    /// The address of one API as its callers outside the deployment see it.
+    fn api(&self, service: &str) -> String {
+        let origin = self.public.as_ref().map(|public| public.services.clone());
+        format!(
+            "{}/{service}",
+            origin.unwrap_or_else(|| self.origin(service))
+        )
+    }
+
     fn issuer(&self) -> String {
-        format!("{}/idp", self.origin("idp"))
+        self.api("idp")
     }
 
     fn device_api(&self) -> String {
-        format!("{}/device", self.origin("device"))
+        self.api("device")
+    }
+
+    /// The sign-in page asks for the public address of the `IdP`.
+    fn idp_audience(&self) -> String {
+        if self.public.is_some() {
+            self.issuer()
+        } else {
+            "idp-services".into()
+        }
     }
 
     fn secret(&self) -> PathBuf {
@@ -100,13 +129,16 @@ impl Deployment {
     /// Writes the configuration of every service. Only `node` says where the data is.
     fn use_node(&self, node: SocketAddr) {
         let (issuer, management) = (self.issuer(), self.origin("management"));
+        let idp = format!("{}/idp", self.origin("idp"));
+        let ui = self.public.as_ref().map_or(&issuer, |public| &public.ui);
         for (service, mut config) in [
             (
                 "idp",
                 json!({
                     "api_public_uri": issuer,
+                    "ui_public_uri": ui,
                     "oauth2": { "issuer": issuer },
-                    "service_audience": "idp-services",
+                    "service_audience": self.idp_audience(),
                     "signing_secret": self.secret(),
                     "management_permissions": {
                         "api_base_uri": format!("{management}/management"),
@@ -118,8 +150,8 @@ impl Deployment {
             (
                 "management",
                 json!({
-                    "api_public_uri": format!("{management}/management"),
-                    "idp_api_base": issuer,
+                    "api_public_uri": self.api("management"),
+                    "idp_api_base": idp,
                     "expected_issuer": issuer,
                     "idp_permission_evaluator_client_id": "idp-evaluator",
                     "device_permission_evaluator_client_id": "device-evaluator",
@@ -129,7 +161,7 @@ impl Deployment {
                 "device",
                 json!({
                     "api_public_uri": self.device_api(),
-                    "idp_api_base": issuer,
+                    "idp_api_base": idp,
                     "expected_issuer": issuer,
                     "storage_api_base": self.origin("storage"),
                     "storage_audience": "storage-service",
@@ -143,22 +175,19 @@ impl Deployment {
                 "storage",
                 json!({
                     "api_public_uri": self.origin("storage"),
-                    "idp_api_base_uri": issuer,
+                    "idp_api_base_uri": idp,
                     "idp_issuer_uri": issuer,
-                    "idp_service_audience": "idp-services",
+                    "idp_service_audience": self.idp_audience(),
                     "idp_oauth_client_id": "storage-idp",
                     "idp_oauth_client_secret": "storage-idp-secret",
                 }),
             ),
         ] {
-            let mut server = json!({
+            config["server"] = json!({
                 "host": "127.0.0.1",
                 "port": self.addresses[service].port(),
+                "prefix": format!("/{service}"),
             });
-            if service != "storage" {
-                server["prefix"] = json!(format!("/{service}"));
-            }
-            config["server"] = server;
             config["data_dir"] = json!(self.root.join("empty/data"));
             config["node"] = serde_json::to_value(self.credentials.connection(service, node))
                 .expect("Node connection");
@@ -191,7 +220,7 @@ impl Deployment {
             .env(PROCESS, service)
             .env("SERVER_IDP_OAUTH_CLIENT_ID", "management-idp")
             .env("SERVER_IDP_OAUTH_CLIENT_SECRET", "management-idp-secret")
-            .env("SERVER_IDP_SERVICE_AUDIENCE", "idp-services")
+            .env("SERVER_IDP_SERVICE_AUDIENCE", self.idp_audience())
             .env(
                 "SERVER_MANAGEMENT_PERMISSIONS__CLIENT_SECRET",
                 "device-evaluator-secret",
@@ -398,7 +427,8 @@ async fn move_to_node(deployment: &Deployment, node: &Path) -> PermissionFixture
     let mut fixture =
         seed_idp_with_config(&config, &SecretKey::generate().public().to_string()).await;
     let accounts = source.join("idp/idp.redb");
-    allow_audiences(&accounts, &config, deployment.device_api()).await;
+    allow_audiences(deployment, &accounts, &config).await;
+    add_login_client(deployment, &accounts, &config).await;
     seed_permissions_at(&accounts, &mut fixture).await;
     let services = node.join("services");
     fs::create_dir(&services).expect("service stores");
@@ -417,14 +447,37 @@ async fn move_to_node(deployment: &Deployment, node: &Path) -> PermissionFixture
     fixture
 }
 
-async fn allow_audiences(accounts: &Path, config: &AppConfig, device_api: String) {
+/// Adds the Client of the sign-in page, which setup creates in a real deployment.
+async fn add_login_client(deployment: &Deployment, accounts: &Path, config: &AppConfig) {
     let database = Database::open(accounts).expect("accounts");
-    let keys = Arc::new(KeyService::new(
+    let login = operator_login_registration(
+        LOGIN_CLIENT,
+        &deployment.issuer(),
+        &deployment.device_api(),
+        &deployment.api("storage"),
+    );
+    DbApplicationRepo::new(database.client())
+        .create_application("Management".into(), login.application.uri.clone(), None)
+        .await
+        .expect("Management Application");
+    clients(&database, config)
+        .create_client(login)
+        .await
+        .expect("login Client");
+}
+
+fn clients(database: &Database, config: &AppConfig) -> DbClientRepo {
+    let keys = KeyService::new(
         DbKeyRepo::new(database.client()),
         idp_server::private_key_repo(config).expect("issuer keys"),
         config.key_namespace.clone(),
-    ));
-    let clients = DbClientRepo::new(database.client(), keys);
+    );
+    DbClientRepo::new(database.client(), Arc::new(keys))
+}
+
+async fn allow_audiences(deployment: &Deployment, accounts: &Path, config: &AppConfig) {
+    let database = Database::open(accounts).expect("accounts");
+    let clients = clients(&database, config);
     for name in [
         "human-client",
         "storage-idp",
@@ -440,14 +493,14 @@ async fn allow_audiences(accounts: &Path, config: &AppConfig, device_api: String
             "idp-evaluator" => {
                 client.token_endpoint_auth_method = TokenEndpointAuthMethod::ClientSecretBasic;
             }
-            "management-idp" => client.allowed_audiences.push(device_api.clone()),
-            _ => {
-                client
-                    .allowed_audiences
-                    .extend(AUDIENCES.map(str::to_owned));
-                client.allowed_audiences.push(device_api.clone());
-            }
+            "management-idp" => {}
+            _ => client
+                .allowed_audiences
+                .extend(AUDIENCES.map(str::to_owned)),
         }
+        client
+            .allowed_audiences
+            .extend([deployment.issuer(), deployment.device_api()]);
         clients
             .update_client(client, None)
             .await
@@ -501,7 +554,7 @@ async fn replica(name: &str) -> Database {
 pub async fn services_keep_their_data_on_a_node() {
     let directory = tempfile::tempdir().expect("test root");
     let root = directory.path();
-    let mut deployment = Deployment::new(root);
+    let mut deployment = Deployment::new(root, None);
     let first = root.join("node");
     let address = provision(&first, &deployment.credentials).await;
     let fixture = move_to_node(&deployment, &first).await;
@@ -575,7 +628,21 @@ pub async fn services_keep_their_data_on_a_node() {
 
     // Without its Node, a service denies. It has no other copy. A browser can retry later.
     let open = owner.attach(database, true).await.expect("open sync");
+    let session = user_token(
+        &deployment.http,
+        &deployment.origin("idp"),
+        "administrator",
+        "idp-services",
+    )
+    .await;
+    let user_info = async |token: &str| {
+        let url = format!("{}/userinfo", deployment.issuer());
+        deployment.admin("GET", &url, token, &Value::Null).await.0
+    };
+    assert_eq!(user_info(&session).await, StatusCode::OK);
+    assert_eq!(user_info("forged").await, StatusCode::UNAUTHORIZED);
     node.stop();
+    assert_eq!(user_info(&session).await, StatusCode::SERVICE_UNAVAILABLE);
     assert_outage(open).await;
     for secret in [&old, &new] {
         assert!(!contains(&first, secret), "signing secret on the Node");
@@ -620,6 +687,44 @@ pub async fn services_keep_their_data_on_a_node() {
     );
     deployment.stop();
     node.stop();
+}
+
+/// Runs the services and their Node for a browser test. Each line on standard input is
+/// `stop SERVICE`, `start SERVICE` or the same for `node`. The end of the input ends the run.
+pub async fn serve_a_browser() {
+    let origin = |name| env::var(name).expect("browser origin");
+    let public = Public {
+        services: origin("OF_PUBLIC_ORIGIN"),
+        ui: origin("OF_UI_ORIGIN"),
+    };
+    let directory = tempfile::tempdir().expect("deployment root");
+    let mut deployment = Deployment::new(directory.path(), Some(public));
+    let root = directory.path().join("node");
+    let address = provision(&root, &deployment.credentials).await;
+    move_to_node(&deployment, &root).await;
+    let mut node = Some(Node::start(&root));
+    deployment.use_node(address);
+    deployment.start().await;
+    println!(
+        "ready {}",
+        json!({ "addresses": deployment.addresses, "loginClient": LOGIN_CLIENT })
+    );
+    let mut line = String::new();
+    while stdin().read_line(&mut line).expect("command") > 0 {
+        let command = line.trim_end();
+        let (action, name) = command.split_once(' ').expect("action and name");
+        let service = SERVICES.into_iter().find(|service| *service == name);
+        match (action, service) {
+            ("stop", Some(service)) => drop(deployment.running.remove(service)),
+            ("start", Some(service)) => deployment.start_service(service).await,
+            ("stop", None) => node.take().expect("running Node").stop(),
+            ("start", None) => node = Some(Node::start(&root)),
+            _ => panic!("unknown command: {command}"),
+        }
+        println!("done {command}");
+        line.clear();
+    }
+    deployment.stop();
 }
 
 /// The rows after every allowed write.
