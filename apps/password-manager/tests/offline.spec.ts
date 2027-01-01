@@ -768,14 +768,14 @@ test("a vault with 1,000 items renders only the rows near the view", async ({ pa
 
     // Search while the details are open removes the item. Focus then returns to it after a clear.
     if (width === 1280) {
-      await item("Login 1000").press("Enter");
+      await item("Login 0016").press("Enter");
       await search.fill("user-0002");
       await expect(rows).toHaveCount(1);
       await search.fill("");
-      await results.evaluate((region) => region.scrollTo(0, 0));
+      await results.evaluate((region) => region.scrollTo(0, region.scrollHeight));
       await page.getByRole("button", { name: "Close details", exact: true }).click();
-      await expect(item("Login 1000")).toBeFocused();
-      await expect(item("Login 1000")).toBeInViewport({ ratio: 1 });
+      await expect(item("Login 0016")).toBeFocused();
+      await expect(item("Login 0016")).toBeInViewport({ ratio: 1 });
     }
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
@@ -790,7 +790,6 @@ test("a vault with 1,000 items renders only the rows near the view", async ({ pa
     await expect(page.getByRole("heading", { name: "Login 0700", exact: true })).toBeFocused();
     await page.reload();
     await unlockProfile(page, "synthetic-large-vault");
-    await item("Large vault").click();
     await expect(page.getByRole("heading", { name: "Login 0700", exact: true })).toBeFocused();
     await page.goBack();
     await expect(count).toHaveText("1000 items found.");
