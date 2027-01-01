@@ -123,15 +123,28 @@ impl AutomergeRowCodec {
         Uuid::from_slice(id).map_err(EngineError::custom)
     }
 
-    fn catalog_states<'a, T>(
+    fn catalog_states<'a, T: ReadTransaction>(
         &'a self,
         transaction: &'a T,
         table: &'a str,
-    ) -> impl Stream<Item = EngineResult<(Uuid, Row, bool)>> + MaybeSend + 'a
+    ) -> impl Stream<Item = EngineResult<(Uuid, Row, bool)>> + MaybeSend + 'a {
+        self.catalog_definitions(transaction, table)
+            .map(|state| state.map(|(id, row, deleted, _)| (id, row, deleted)))
+    }
+
+    fn catalog_definitions<'a, T>(
+        &'a self,
+        transaction: &'a T,
+        table: &'a str,
+    ) -> impl Stream<Item = EngineResult<(Uuid, Row, bool, bool)>> + MaybeSend + 'a
     where
         T: ReadTransaction,
     {
         stream! {
+            if let Some(rows) = transaction.catalog_rows(table) {
+                for (id,row) in rows { yield Ok((*id,row.clone(),false,transaction.definition_dropped(id).unwrap_or(false))); }
+                return;
+            }
             let entries = transaction.scan_bytes(table);
             pin_mut!(entries);
             let mut source = Vec::new();
@@ -172,7 +185,7 @@ impl AutomergeRowCodec {
         &self,
         table: &str,
         history: Vec<(DocumentChangeKey, Vec<u8>)>,
-    ) -> EngineResult<Option<(Uuid, Row, bool)>> {
+    ) -> EngineResult<Option<(Uuid, Row, bool, bool)>> {
         let Some(first) = history.first() else {
             return Ok(None);
         };
@@ -185,6 +198,9 @@ impl AutomergeRowCodec {
             .map(|(_, bytes)| RowSummary::from_bytes(bytes))
             .transpose()?;
         let deleted = summary.as_ref().is_some_and(|s| s.metadata.deleted);
+        let dropped = summary
+            .as_ref()
+            .is_some_and(|s| !s.metadata.drop_events.is_empty());
         let has_chunks = history.iter().any(|(key, _)| !key.r#type().is_summary());
         let columns = catalog_table_for_storage(table)
             .ok_or_else(|| EngineError::custom("Invalid catalog storage"))?
@@ -206,10 +222,10 @@ impl AutomergeRowCodec {
                 return Ok(None);
             };
             let value = Self::decode_row_from_tombstone(tombstone, &columns);
-            return Ok(Some((row, value, true)));
+            return Ok(Some((row, value, true, dropped)));
         }
         if let Some(value) = self.catalog.get(table, &id, &history) {
-            return Ok(Some((row, value, deleted)));
+            return Ok(Some((row, value, deleted, dropped)));
         }
         let (doc_id, value) = {
             let source = history
@@ -227,7 +243,7 @@ impl AutomergeRowCodec {
             (doc_id, Self::decode_row(&document, &columns)?)
         };
         self.catalog.insert(table, doc_id, history, value.clone());
-        Ok(Some((row, value, deleted)))
+        Ok(Some((row, value, deleted, dropped)))
     }
 
     fn columns<'a, T>(
@@ -698,6 +714,7 @@ impl AutomergeRowCodec {
     }
 
     async fn document_has_dropped_definition<T>(
+        &self,
         transaction: &T,
         document: &AutoCommit,
     ) -> EngineResult<bool>
@@ -705,10 +722,9 @@ impl AutomergeRowCodec {
         T: ReadTransaction,
     {
         for schema_id in Self::document_schema_ids(document)? {
-            if !Self::row_metadata(transaction, engine::ENGINE_TABLES_STORAGE, &schema_id)
+            if self
+                .table_definition_was_dropped(transaction, &schema_id)
                 .await?
-                .drop_events
-                .is_empty()
             {
                 return Ok(true);
             }
@@ -728,7 +744,10 @@ impl AutomergeRowCodec {
         if catalog_table_for_storage(table).is_some() {
             return Ok(false);
         }
-        if Self::document_has_dropped_definition(transaction, document).await? {
+        if self
+            .document_has_dropped_definition(transaction, document)
+            .await?
+        {
             return Ok(true);
         }
         if !Self::document_schema_ids(document)?.is_empty() {
@@ -1526,6 +1545,12 @@ impl RowCodec for AutomergeRowCodec {
         table: &str,
         row: &Uuid,
     ) -> EngineResult<Option<Row>> {
+        if let Some(rows) = transaction.catalog_rows(table) {
+            return Ok(rows
+                .iter()
+                .find(|(id, _)| id == row)
+                .map(|(_, row)| row.clone()));
+        }
         let id = Self::document_id(row);
         let loaded = Self::load_row_state(transaction, table, &id, true).await?;
         if loaded.summary.as_ref().is_some_and(|s| s.metadata.deleted) {
@@ -1584,6 +1609,10 @@ impl RowCodec for AutomergeRowCodec {
         catalog: Option<RowCatalog<'a>>,
     ) -> impl Stream<Item = EngineResult<(Uuid, Row)>> + MaybeSend + 'a {
         stream! {
+            if let Some(rows) = transaction.catalog_rows(table) {
+                for row in rows { yield Ok(row.clone()); }
+                return;
+            }
             let records = Self::scan_row_records(transaction, table, true);
             pin_mut!(records);
             let mut columns = None;
@@ -1607,6 +1636,13 @@ impl RowCodec for AutomergeRowCodec {
                 yield Self::decode_row(&document, &columns).map(|value| (row, value));
             }
         }
+    }
+
+    fn scan_table_definitions<'a, T: ReadTransaction>(
+        &'a self,
+        transaction: &'a T,
+    ) -> impl Stream<Item = EngineResult<(Uuid, Row, bool, bool)>> + MaybeSend + 'a {
+        self.catalog_definitions(transaction, ENGINE_TABLES_STORAGE)
     }
 
     fn scan_row_states<'a, T: ReadTransaction>(
@@ -2000,10 +2036,9 @@ impl RowCodec for AutomergeRowCodec {
                 .map_or_default(|t| t.schema_ids.clone()),
         };
         for schema_id in schema_ids {
-            if !Self::row_metadata(transaction, engine::ENGINE_TABLES_STORAGE, &schema_id)
+            if self
+                .table_definition_was_dropped(transaction, &schema_id)
                 .await?
-                .drop_events
-                .is_empty()
             {
                 return Ok(true);
             }
@@ -2016,6 +2051,9 @@ impl RowCodec for AutomergeRowCodec {
         transaction: &T,
         row: &Uuid,
     ) -> EngineResult<bool> {
+        if let Some(dropped) = transaction.definition_dropped(row) {
+            return Ok(dropped);
+        }
         Ok(
             !Self::row_metadata(transaction, engine::ENGINE_TABLES_STORAGE, row)
                 .await?

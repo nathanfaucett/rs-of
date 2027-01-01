@@ -770,6 +770,8 @@ pub async fn observe_schema<T: ReadTransaction, R: RowCodec>(
         }
     }
     let catalog = CatalogSnapshot {
+        writes: None,
+        dropped: Vec::new(),
         tables: states
             .iter()
             .filter(|(storage, _, _, deleted)| *storage == ENGINE_TABLES_STORAGE && !deleted)
@@ -897,12 +899,57 @@ pub async fn observe_schema<T: ReadTransaction, R: RowCodec>(
     ))
 }
 
+struct WriteCatalog {
+    indices: Vec<(Uuid, Row)>,
+    index_fields: Vec<(Uuid, Row)>,
+}
+
 pub struct CatalogSnapshot {
+    writes: Option<WriteCatalog>,
+    dropped: Vec<Uuid>,
     pub tables: Vec<(Uuid, Row)>,
     pub fields: Vec<(Uuid, Row)>,
 }
 
 impl CatalogSnapshot {
+    pub fn rows(&self, table: &str) -> Option<&[(Uuid, Row)]> {
+        let writes = self.writes.as_ref()?;
+        match table {
+            ENGINE_TABLES_STORAGE => Some(&self.tables),
+            ENGINE_TABLE_FIELDS_STORAGE => Some(&self.fields),
+            ENGINE_INDICES_STORAGE => Some(&writes.indices),
+            ENGINE_INDEX_FIELDS_STORAGE => Some(&writes.index_fields),
+            _ => None,
+        }
+    }
+
+    pub fn dropped(&self, id: &Uuid) -> bool {
+        self.dropped.contains(id)
+    }
+
+    pub async fn prepare_write<T: ReadTransaction, R: RowCodec>(
+        &mut self,
+        transaction: &T,
+        codec: &R,
+    ) -> EngineResult<()> {
+        if self.writes.is_none() {
+            use futures::TryStreamExt;
+            let indices = codec
+                .scan_rows(transaction, ENGINE_INDICES_STORAGE, None)
+                .try_collect()
+                .await?;
+            let index_fields = codec
+                .scan_rows(transaction, ENGINE_INDEX_FIELDS_STORAGE, None)
+                .try_collect()
+                .await?;
+            self.writes = Some(WriteCatalog {
+                indices,
+                index_fields,
+            });
+        }
+        Ok(())
+    }
+
     fn table_id(&self, name: &str) -> EngineResult<Uuid> {
         let mut selected = None;
         for (id, row) in &self.tables {
@@ -948,9 +995,27 @@ pub async fn cached_table_schema<'a, T: ReadTransaction, R: RowCodec>(
     let schema = if let Some(catalog) = catalog.as_ref() {
         catalog.user_table_schema(name)?
     } else {
-        let (table_id, tables) = lookup_table_id_with_rows(transaction, codec, name).await?;
+        let mut snapshot = CatalogSnapshot {
+            tables: Vec::new(),
+            fields: Vec::new(),
+            dropped: Vec::new(),
+            writes: None,
+        };
+        let definitions = codec.scan_table_definitions(transaction);
+        pin_mut!(definitions);
+        while let Some(state) = definitions.next().await {
+            let (id, row, deleted, dropped) = state?;
+            if dropped {
+                snapshot.dropped.push(id);
+            }
+            if !deleted {
+                snapshot.tables.push((id, row));
+            }
+        }
+        let table_id = snapshot.table_id(name)?;
         let (schema, fields) = table_schema_with_fields(transaction, codec, name, table_id).await?;
-        *catalog = Some(CatalogSnapshot { tables, fields });
+        snapshot.fields = fields;
+        *catalog = Some(snapshot);
         schema
     };
     Ok((

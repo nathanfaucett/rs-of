@@ -20,6 +20,7 @@ mod overlay;
 
 mod row_table;
 mod schema;
+mod sql_transaction;
 mod state_transfer;
 
 pub use btree::CommitOrigin;

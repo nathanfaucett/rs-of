@@ -1241,3 +1241,40 @@ fn tombstone_merge_is_commutative_for_concurrent_edit_and_delete() {
         );
     });
 }
+
+#[test]
+fn writes_reuse_all_four_catalog_tables() {
+    block_on(async {
+        let kernel = CountingKernel::default();
+        let engine = Engine::new(kernel.clone(), AutomergeRowCodec::new());
+        engine.translate_and_execute(
+            "CREATE TABLE items (id UUID PRIMARY KEY, label TEXT); CREATE INDEX labels ON items (label)",
+            &SqlTranslator,
+        ).await.expect("indexed table");
+        let mut tx = engine.transaction().await.expect("write transaction");
+        for (expected, sql) in [
+            (1, "INSERT INTO items (label) VALUES ('one')"),
+            (0, "INSERT INTO items (label) VALUES ('two'), ('three')"),
+            (
+                0,
+                "INSERT INTO items (label) VALUES ('four'); INSERT INTO items (label) VALUES ('five')",
+            ),
+            (0, "UPDATE items SET label = 'changed'"),
+            (0, "DELETE FROM items"),
+        ] {
+            kernel.reset();
+            tx.translate_and_execute(sql, &SqlTranslator)
+                .await
+                .expect("write");
+            let counts = kernel.counts.lock().expect("counts lock");
+            for table in ["tables", "table_fields", "indices", "index_fields"] {
+                let reads: usize = [&counts.get_bytes, &counts.scan_bytes, &counts.scan_ranges]
+                    .into_iter()
+                    .filter_map(|map| map.get(table))
+                    .sum();
+                assert_eq!(reads, expected, "{sql} reads {table}");
+            }
+        }
+        tx.commit().await.expect("commit");
+    });
+}

@@ -33,7 +33,8 @@ use crate::{
     },
     index::lookup as index_lookup,
     kernel::{Kernel, ReadTransaction, WriteTransaction},
-    schema::{CatalogSnapshot, index_schema, observe_schema},
+    schema::{index_schema, observe_schema},
+    sql_transaction::SqlTransaction,
 };
 #[cfg(feature = "std")]
 use crate::{index::update_row, schema::active_user_row};
@@ -230,9 +231,8 @@ where
     R: RowCodec + MaybeSend + MaybeSync,
 {
     engine: Engine<K, R>,
-    transaction: Option<K::WriteTransaction>,
+    transaction: Option<SqlTransaction<K::WriteTransaction>>,
     changes: Vec<crate::Change>,
-    catalog: Option<CatalogSnapshot>,
     failed: bool,
 }
 
@@ -267,14 +267,14 @@ where
         }
         let transaction = self
             .transaction
-            .as_ref()
+            .as_mut()
             .ok_or(EngineError::InvalidQuery("Transaction is closed"))?;
         conflicted_row_columns(
-            transaction,
+            &transaction.inner,
             self.engine.reconciler.as_ref(),
             table,
             key,
-            &mut self.catalog,
+            &mut transaction.catalog,
         )
         .await
     }
@@ -317,7 +317,6 @@ where
             transaction,
             statements,
             &mut self.changes,
-            &mut self.catalog,
         ))
         .await;
         // Codec adapters may erase storage error categories; the transaction owns budget exhaustion.
@@ -438,9 +437,11 @@ where
     pub async fn transaction(&self) -> EngineResult<EngineTransaction<K, R>> {
         Ok(EngineTransaction {
             engine: self.clone(),
-            transaction: Some(self.kernel.write_transaction().await?),
+            transaction: Some(SqlTransaction {
+                inner: self.kernel.write_transaction().await?,
+                catalog: None,
+            }),
             changes: Vec::new(),
-            catalog: None,
             failed: false,
         })
     }

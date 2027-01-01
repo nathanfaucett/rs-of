@@ -141,10 +141,9 @@ where
 
 pub async fn execute_in_transaction<K, R>(
     engine: &Engine<K, R>,
-    transaction: &mut K::WriteTransaction,
+    transaction: &mut crate::sql_transaction::SqlTransaction<K::WriteTransaction>,
     statements: Vec<query::Statement>,
     changes: &mut Vec<Change>,
-    catalog: &mut Option<CatalogSnapshot>,
 ) -> EngineResult<Vec<QueryResult>>
 where
     K: Kernel,
@@ -152,14 +151,10 @@ where
 {
     let read_only = is_read_only(&statements);
     if !read_only {
-        *catalog = None;
-        ensure_schema(transaction, engine.reconciler.as_ref()).await?;
+        ensure_schema(&mut transaction.inner, engine.reconciler.as_ref()).await?;
     }
     let mut results = Vec::with_capacity(statements.len());
     for statement in statements {
-        if !read_only {
-            *catalog = None;
-        }
         let result = match statement {
             query::Statement::Query(query) => {
                 execute_query(
@@ -169,13 +164,13 @@ where
                     engine.row_write_limits(),
                     changes,
                     query,
-                    catalog,
                 )
                 .await
             }
             query::Statement::DataDefinition(ddl) => {
+                transaction.catalog = None;
                 execute_ddl(
-                    transaction,
+                    &mut transaction.inner,
                     engine.reconciler.as_ref(),
                     engine.timestamp_provider,
                     changes,
@@ -190,13 +185,12 @@ where
 }
 
 async fn execute_query<T, R>(
-    transaction: &mut T,
+    transaction: &mut crate::sql_transaction::SqlTransaction<T>,
     reconciler: &R,
     timestamp_provider: TimestampProvider,
     write_limits: RowWriteLimits,
     changes: &mut Vec<Change>,
     query: Query,
-    catalog: &mut Option<CatalogSnapshot>,
 ) -> EngineResult<QueryResult>
 where
     T: WriteTransaction,
@@ -209,8 +203,25 @@ where
         Query::Delete(delete) => Some(&delete.from.table),
         Query::Select(_) => None,
     };
-    if target.is_some_and(|table| catalog_table_for_storage(table).is_some()) {
-        return Err(EngineError::InvalidQuery("Catalog tables are read-only"));
+    if let Some(table) = target {
+        if catalog_table_for_storage(table).is_some() {
+            return Err(EngineError::InvalidQuery("Catalog tables are read-only"));
+        }
+        if transaction.catalog.is_none() {
+            cached_table_schema(
+                &transaction.inner,
+                reconciler,
+                table,
+                &mut transaction.catalog,
+            )
+            .await?;
+        }
+        transaction
+            .catalog
+            .as_mut()
+            .expect("loaded catalog")
+            .prepare_write(&transaction.inner, reconciler)
+            .await?;
     }
     match query {
         Query::Insert(insert) => {
@@ -240,7 +251,15 @@ where
             .await
         }
         Query::Select(select) => {
-            execution_stage(|| select_rows(transaction, reconciler, select, catalog)).await
+            execution_stage(|| {
+                select_rows(
+                    &transaction.inner,
+                    reconciler,
+                    select,
+                    &mut transaction.catalog,
+                )
+            })
+            .await
         }
         Query::Update(update) => {
             execution_stage(|| {

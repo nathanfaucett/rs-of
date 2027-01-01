@@ -64,6 +64,22 @@ pub trait RowCodec: MaybeSend + MaybeSync {
         }
     }
 
+    /// Table definitions with deletion and explicit drop flags from the same snapshot.
+    fn scan_table_definitions<'a, T: ReadTransaction>(
+        &'a self,
+        transaction: &'a T,
+    ) -> impl Stream<Item = EngineResult<(Uuid, Row, bool, bool)>> + MaybeSend + 'a {
+        stream! {
+            let states = self.scan_row_states(transaction,crate::ENGINE_TABLES_STORAGE);
+            pin_mut!(states);
+            while let Some(state) = states.next().await {
+                let (id,row,deleted) = state?;
+                let dropped = self.table_definition_was_dropped(transaction,&id).await?;
+                yield Ok((id,row,deleted,dropped));
+            }
+        }
+    }
+
     fn put_row<T: WriteTransaction>(
         &self,
         transaction: &mut T,
