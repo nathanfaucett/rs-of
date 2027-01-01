@@ -142,7 +142,8 @@ impl Client {
         tables: &[&str],
         indices: Option<&[&str]>,
     ) -> Result<schema::SchemaSnapshot, QueryError> {
-        let response = self.service()
+        let response = self
+            .service()
             .schema(proto::SchemaRequest {
                 tables: tables.iter().map(|name| (*name).into()).collect(),
                 indices: indices
@@ -177,7 +178,8 @@ impl Client {
         table: &str,
         keys: &[Row],
     ) -> Result<Vec<Vec<String>>, QueryError> {
-        let response = self.service()
+        let response = self
+            .service()
             .row_conflicts(conflict_request(table, keys))
             .await
             .map_err(status_error)?
@@ -213,7 +215,8 @@ impl Client {
         table: &str,
         key: &Row,
     ) -> Result<Vec<(String, Vec<Value>)>, QueryError> {
-        let response = self.service()
+        let response = self
+            .service()
             .row_conflict_values(conflict_request(table, from_ref(key)))
             .await
             .map_err(status_error)?

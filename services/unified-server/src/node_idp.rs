@@ -10,7 +10,7 @@ use std::{collections::HashSet, fmt, io};
 
 use axum::Router;
 
-use idp_service::repo::EncryptedKeys;
+use idp_service::repo::{EncryptedKeys, local_signing_database};
 use iroh::EndpointId;
 use management_service::LocalPermissions;
 use of_model::id::Id;
@@ -91,7 +91,8 @@ pub async fn build_node_idp(
     {
         idp_server::setup_signing_secret(config)?;
     }
-    let keys = EncryptedKeys::open(&storage, idp_server::signing_secret(config)?)
+    let signing = local_signing_database(&storage).map_err(io::Error::other)?;
+    let keys = EncryptedKeys::open(signing, idp_server::signing_secret(config)?)
         .map_err(io::Error::other)?;
     if provision {
         ensure_initial_signer(
@@ -153,7 +154,7 @@ pub async fn build_node_idp(
 fn validate_spec(config: &AppConfig, spec: &NodeIdp<'_>) -> io::Result<()> {
     config.validate_installation_settings()?;
     config.validate_service_audience()?;
-    if config.identity_database.is_some()
+    if config.node.is_some()
         || config.oauth2.trusted_issuer_jwks.is_some()
         || spec.user_id.is_nil()
         || spec.login_id.is_nil()

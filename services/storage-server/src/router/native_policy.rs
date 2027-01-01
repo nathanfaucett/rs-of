@@ -14,11 +14,12 @@ use of_model::{
     },
     server::storage::selection::Selection,
 };
+use storage_service::ResourceOwner;
 use tokio::sync::Mutex;
 
 use data_node::replica_catalog_state;
 
-use super::resources::{ResourceState, StorageNamespace};
+use super::resources::ResourceState;
 
 const CHALLENGE_TTL: Duration = Duration::from_mins(5);
 const MAX_CHALLENGES: usize = 128;
@@ -157,7 +158,7 @@ pub async fn native_replication_policy(
     let mut resources = Vec::new();
     let mut local_resource_keys = BTreeSet::new();
     for selection in &selections {
-        let scope = StorageNamespace {
+        let scope = ResourceOwner {
             user_sub: selection.user_id.to_string(),
             application_id: selection.application_id,
         };

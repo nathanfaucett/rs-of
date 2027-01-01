@@ -92,6 +92,10 @@ bip32 = { version = "0.5", default-features = false, features = [] }
 
 # Database
 
+ofdb-kv = { path = "../../db/kv", default-features = false, features = [
+    "redb",
+    "remote",
+] }
 ofdb-sql = { package = "ofdb-sql", path = "../../db/sql", default-features = false, features = [
     "redb",
 ] }

@@ -775,9 +775,12 @@ async fn lost_secret_recovery_keeps_accounts_and_rejects_earlier_tokens() {
     drop(server);
 
     fs::remove_file(root.path().join(idp_server::SIGNING_SECRET)).expect("lose secret");
-    idp_server::replace_lost_signing_secret(root.path(), None, "of:local")
-        .await
-        .expect("recover signing");
+    idp_server::replace_lost_signing_secret(
+        &idp_server::SigningDeployment::local(root.path(), None).expect("signing deployment"),
+        "of:local",
+    )
+    .await
+    .expect("recover signing");
 
     // This start has no seed, so only the retained account can sign in.
     let (server, client, _) = start_seeded(root.path(), port, &base, None).await;

@@ -7,8 +7,12 @@ use axum::{
     http::{HeaderMap, StatusCode, header::AUTHORIZATION},
     routing::{delete, get, post, put},
 };
+use data_node::resources::{
+    ResourceStore, Resources,
+    api::{Create, Delete, Ensure, FindByCreationKey, GrantsToMember, List, Resolved, Watermark},
+};
+use db::Service;
 use file_system::resource::FileSystemId;
-use file_system::resource::FileSystemResource;
 use iroh::EndpointId;
 use of_model::contract::{
     principal_type::PrincipalType, token_type::TokenType, token_use::TokenUse,
@@ -23,12 +27,11 @@ use of_model::server::storage::resources::{
     ResourceMemberRole, ResourceSummary, StorageInventoryEntry, StorageInventoryQuery,
     StorageInventoryResponse,
 };
-use of_model::storage::database_resource::DatabaseId;
-use of_model::storage::namespace::StorageNamespace as ModelStorageNamespace;
+use of_model::storage::database_resource::{DatabaseId, DatabaseResource};
 use of_model::storage::resource_catalog::ResourceKind;
-use storage_service::MemberRole;
 use storage_service::database_runtime::DatabaseRuntime;
 use storage_service::scoped_file_system::ScopedFileSystemRuntime;
+use storage_service::{MemberRole, ResourceOwner};
 
 use crate::router::{
     resource_access::{
@@ -54,9 +57,9 @@ pub mod sql;
 #[derive(Clone)]
 pub struct ResourceState {
     pub router: RouterState,
+    pub resources: Resources,
     pub databases: Option<Arc<DatabaseRuntime>>,
     pub file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
-    pub metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints,
     pub native_policy: super::native_policy::NativePolicyState,
     #[cfg(feature = "network")]
     pub(crate) joined_policy: Option<(EndpointId, data_node::LocalReplicationAuthorizer)>,
@@ -66,15 +69,16 @@ pub struct ResourceState {
 impl ResourceState {
     pub(crate) fn new(
         router: RouterState,
+        resources: Resources,
         databases: Option<Arc<DatabaseRuntime>>,
         file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
         readiness: crate::replica_readiness::ExchangeTracker,
     ) -> Self {
         Self {
             router,
+            resources,
             databases,
             file_systems,
-            metadata_checkpoints: super::filesystem_sync::MetadataCheckpoints::default(),
             native_policy: super::native_policy::NativePolicyState::default(),
             #[cfg(feature = "network")]
             joined_policy: None,
@@ -83,20 +87,13 @@ impl ResourceState {
     }
 }
 
-#[derive(Debug, Eq, PartialEq)]
-pub struct StorageNamespace {
-    pub(super) user_sub: String,
-    pub(super) application_id: Id,
-}
-
-impl ModelStorageNamespace for StorageNamespace {
-    fn user_sub(&self) -> &str {
-        &self.user_sub
-    }
-
-    fn application_id(&self) -> Id {
-        self.application_id
-    }
+/// Uses Resources that this process holds, through the interface of a remote Node.
+pub fn local_resources(
+    databases: Option<Arc<DatabaseRuntime>>,
+    file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
+) -> Resources {
+    let store = Arc::new(ResourceStore::new(databases, file_systems));
+    Resources::local(Service::Storage, store).expect("Storage owns the Resource store")
 }
 
 #[utoipa::path(put, path = "/storage/databases/ensure", request_body = EnsureDatabaseRequest,
@@ -134,10 +131,14 @@ pub async fn ensure_database(
     }
     let Json(request) = request.map_err(|error| sql::status(error.status()))?;
     let resource = state
-        .databases
-        .as_ref()
-        .ok_or_else(|| sql::status(StatusCode::SERVICE_UNAVAILABLE))?
-        .ensure(&scope, &request.creation_key, request.name)
+        .resources
+        .call(Ensure {
+            owner: scope.clone(),
+            kind: ResourceKind::Sql,
+            key: request.creation_key,
+            name: request.name,
+        })
+        .await
         .map_err(|error| {
             sql::status(match error.kind() {
                 ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
@@ -159,19 +160,22 @@ pub fn resource_router(
 ) -> Router {
     resource_router_with_readiness(
         router,
+        local_resources(databases.clone(), file_systems.clone()),
         databases,
         file_systems,
         crate::replica_readiness::ExchangeTracker::default(),
     )
 }
 
+/// `databases` and `file_systems` serve native replication policy only.
 pub(crate) fn resource_router_with_readiness(
     router: RouterState,
+    resources: Resources,
     databases: Option<Arc<DatabaseRuntime>>,
     file_systems: Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
     readiness: crate::replica_readiness::ExchangeTracker,
 ) -> Router {
-    let state = ResourceState::new(router, databases, file_systems, readiness);
+    let state = ResourceState::new(router, resources, databases, file_systems, readiness);
     let mut router = Router::new()
         .merge(super::grants::router())
         .route("/storage/catalog/resources", get(list_storage_inventory))
@@ -235,11 +239,10 @@ pub(crate) fn resource_router_with_readiness(
             get(super::filesystem_sync::upgrade_file_system_sync),
         )
         .with_state(state.clone());
-    if let (Some(idp_client), Some(file_systems)) = (state.router.idp_client, state.file_systems) {
+    if let Some(idp_client) = state.router.idp_client {
         router = router.merge(scoped_file_system_socket_router(
             idp_client,
-            file_systems,
-            state.databases,
+            state.resources,
         ));
     }
     router
@@ -291,7 +294,7 @@ async fn resource_authorization(
 pub fn namespace(
     authorization: StorageAuthorization,
     resource: &str,
-) -> Result<(StorageNamespace, bool, bool), StatusCode> {
+) -> Result<(ResourceOwner, bool, bool), StatusCode> {
     if authorization.resource != resource {
         return Err(StatusCode::UNAUTHORIZED);
     }
@@ -300,7 +303,7 @@ pub fn namespace(
         .parse::<Id>()
         .map_err(|_| StatusCode::UNAUTHORIZED)?;
     Ok((
-        StorageNamespace {
+        ResourceOwner {
             user_sub: authorization.subject,
             application_id,
         },
@@ -312,7 +315,7 @@ pub fn namespace(
 pub async fn authorize_response(
     state: &ResourceState,
     headers: &HeaderMap,
-    scope: &StorageNamespace,
+    scope: &ResourceOwner,
     resource: &str,
     write: bool,
 ) -> Result<(), StatusCode> {
@@ -352,15 +355,7 @@ pub async fn create_database(
     if !can_write {
         return Err(StatusCode::FORBIDDEN);
     }
-    let (resource, _) = state
-        .databases
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .create(&scope, request.name)
-        .map_err(|error| {
-            log::error!("Storage database creation failed: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
+    let resource = create(&state, &scope, ResourceKind::Sql, request.name).await?;
     authorize_response(&state, &headers, &scope, "storage:databases", true).await?;
     Ok((StatusCode::CREATED, Json(resource.into())))
 }
@@ -449,7 +444,7 @@ pub async fn list_storage_inventory(
     if !allowed {
         return Err(StatusCode::FORBIDDEN);
     }
-    let scope = StorageNamespace {
+    let scope = ResourceOwner {
         user_sub: query.user_id.to_string(),
         application_id: query.application_id,
     };
@@ -510,64 +505,51 @@ pub async fn list_storage_inventory(
 
 async fn list_resources(
     state: &ResourceState,
-    scope: &StorageNamespace,
+    scope: &ResourceOwner,
     kind: ResourceKind,
 ) -> Result<Vec<ResourceListEntry>, StatusCode> {
-    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
-    let databases = state.databases.as_deref();
-    let filesystems = state.file_systems.as_deref();
-    let local_entries = match kind {
-        ResourceKind::Sql | ResourceKind::Kv => {
-            let databases = databases.ok_or(unavailable)?;
-            let entries = if kind == ResourceKind::Sql {
-                databases.list(scope)
-            } else {
-                databases.list_kv(scope)
-            };
-            entries
-                .map_err(|_| unavailable)?
-                .into_iter()
-                .map(|entry| (entry.id, entry.name))
-                .collect::<Vec<_>>()
-        }
-        ResourceKind::FileSystem => filesystems
-            .ok_or(unavailable)?
-            .list_registered_resources(scope)
-            .await
-            .map_err(|_| unavailable)?
-            .into_iter()
-            .map(|entry| (entry.id.as_uuid(), entry.name))
-            .collect(),
-    };
-    let mut resources = local_entries
+    let unavailable = |_| StatusCode::SERVICE_UNAVAILABLE;
+    let mut resources = state
+        .resources
+        .call(List {
+            owner: scope.clone(),
+            kind,
+        })
+        .await
+        .map_err(unavailable)?
         .into_iter()
-        .map(|(id, name)| ResourceListEntry {
-            id: id.to_string(),
-            name,
+        .map(|resource| ResourceListEntry {
+            id: resource.id.to_string(),
+            name: resource.name,
             owner_subject: None,
             member_role: None,
         })
         .collect::<Vec<_>>();
-    if let Some(databases) = databases {
-        for (id, _) in databases
-            .catalog()
-            .grants()
-            .for_member(scope.application_id, kind, &scope.user_sub)
-            .map_err(|_| unavailable)?
+    let shared = state
+        .resources
+        .call(GrantsToMember {
+            application_id: scope.application_id,
+            kind,
+            member: scope.user_sub.clone(),
+        })
+        .await
+        .map_err(unavailable)?;
+    for (id, _) in shared {
+        if let Some(Resolved {
+            owner,
+            role: Some(role),
+            name,
+        }) = resolve_catalog_resource(&state.resources, scope, kind, id).await?
         {
-            match resolve_catalog_resource(Some(databases), filesystems, scope, kind, id).await {
-                Ok((owner, Some(role), name)) => resources.push(ResourceListEntry {
-                    id: id.to_string(),
-                    name,
-                    owner_subject: Some(owner.user_sub),
-                    member_role: Some(match role {
-                        MemberRole::ReadOnly => ResourceMemberRole::ReadOnly,
-                        MemberRole::ReadWrite => ResourceMemberRole::ReadWrite,
-                    }),
+            resources.push(ResourceListEntry {
+                id: id.to_string(),
+                name,
+                owner_subject: Some(owner.user_sub),
+                member_role: Some(match role {
+                    MemberRole::ReadOnly => ResourceMemberRole::ReadOnly,
+                    MemberRole::ReadWrite => ResourceMemberRole::ReadWrite,
                 }),
-                Ok(_) | Err(StatusCode::NOT_FOUND) => {}
-                Err(error) => return Err(error),
-            }
+            });
         }
     }
     Ok(resources)
@@ -634,10 +616,12 @@ pub async fn get_database_by_creation_key(
         return Err(StatusCode::FORBIDDEN);
     }
     let resource = state
-        .databases
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .get_by_creation_key(&scope, &query.creation_key)
+        .resources
+        .call(FindByCreationKey {
+            owner: scope.clone(),
+            key: query.creation_key,
+        })
+        .await
         .map_err(|error| {
             if error.kind() == ErrorKind::InvalidInput {
                 StatusCode::BAD_REQUEST
@@ -651,14 +635,8 @@ pub async fn get_database_by_creation_key(
         return Err(StatusCode::FORBIDDEN);
     }
     let resource = resource.ok_or(StatusCode::NOT_FOUND)?;
-    let access = resolve_resource_access(
-        state.databases.as_deref(),
-        None,
-        &auth,
-        ResourceKind::Sql,
-        resource.id,
-    )
-    .await?;
+    let access =
+        resolve_resource_access(&state.resources, &auth, ResourceKind::Sql, resource.id).await?;
     if access.member_role.is_some() {
         return Err(StatusCode::NOT_FOUND);
     }
@@ -689,31 +667,22 @@ pub async fn get_database(
     if !namespace(auth.clone(), "storage:databases")?.1 {
         return Err(StatusCode::FORBIDDEN);
     }
-    let databases = state.databases.as_deref();
-    let access =
-        resolve_resource_access(databases, None, &auth, ResourceKind::Sql, database_id).await?;
-    let resource = databases
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .get(&access.owner, database_id)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let resources = &state.resources;
+    let access = resolve_resource_access(resources, &auth, ResourceKind::Sql, database_id).await?;
     let current = authorization(&state, &headers, "storage:databases").await?;
     if current.subject != auth.subject || current.application_id != auth.application_id {
         return Err(StatusCode::UNAUTHORIZED);
     }
     let current =
-        resolve_resource_access(databases, None, &current, ResourceKind::Sql, database_id).await?;
+        resolve_resource_access(resources, &current, ResourceKind::Sql, database_id).await?;
     if !current.can_read || current.owner != access.owner {
         return Err(StatusCode::FORBIDDEN);
     }
-    resource
-        .map(|resource| {
-            Json(ResourceDetail {
-                id: resource.id.to_string(),
-                name: resource.name,
-                application_id: access.owner.application_id.to_string(),
-            })
-        })
-        .ok_or(StatusCode::NOT_FOUND)
+    Ok(Json(ResourceDetail {
+        id: database_id.to_string(),
+        name: current.name,
+        application_id: access.owner.application_id.to_string(),
+    }))
 }
 
 #[utoipa::path(
@@ -741,13 +710,10 @@ pub async fn delete_database(
     if !can_write {
         return Err(StatusCode::FORBIDDEN);
     }
-    let databases = state.databases.as_deref();
-    match resolve_resource_access(databases, None, &auth, ResourceKind::Sql, database_id).await {
+    let kind = ResourceKind::Sql;
+    match resolve_resource_access(&state.resources, &auth, kind, database_id).await {
         Ok(access) if access.member_role.is_none() => {
-            databases
-                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-                .delete(&access.owner, database_id)
-                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+            remove(&state, access.owner, kind, database_id).await?;
         }
         Ok(_) => return Err(StatusCode::FORBIDDEN),
         // DELETE has always been a no-op for missing or foreign identities.
@@ -783,18 +749,9 @@ pub async fn create_file_system(
     if !can_write {
         return Err(StatusCode::FORBIDDEN);
     }
-    let resource = state
-        .file_systems
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .create_resource(&scope, request.name)
-        .await
-        .map_err(|error| {
-            log::error!("Storage filesystem creation failed: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
+    let resource = create(&state, &scope, ResourceKind::FileSystem, request.name).await?;
     authorize_response(&state, &headers, &scope, "storage:filesystems", true).await?;
-    Ok((StatusCode::CREATED, Json(file_system_response(resource))))
+    Ok((StatusCode::CREATED, Json(resource.into())))
 }
 
 #[utoipa::path(
@@ -825,10 +782,13 @@ pub async fn ensure_file_system_by_name(
     }
     let name = request.name.ok_or(StatusCode::BAD_REQUEST)?;
     let filesystem = state
-        .file_systems
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .ensure_resource_by_name(&scope, name)
+        .resources
+        .call(Ensure {
+            owner: scope.clone(),
+            kind: ResourceKind::FileSystem,
+            key: name,
+            name: None,
+        })
         .await
         .map_err(|error| match error.kind() {
             ErrorKind::InvalidInput => StatusCode::BAD_REQUEST,
@@ -836,7 +796,7 @@ pub async fn ensure_file_system_by_name(
             _ => StatusCode::SERVICE_UNAVAILABLE,
         })?;
     authorize_response(&state, &headers, &scope, resource, true).await?;
-    Ok(Json(file_system_response(filesystem)))
+    Ok(Json(filesystem.into()))
 }
 
 #[utoipa::path(
@@ -893,28 +853,13 @@ pub async fn get_file_system(
     }
     let filesystem_id = FileSystemId::parse(&id).map_err(|_| StatusCode::NOT_FOUND)?;
     let id = filesystem_id.as_uuid();
-    let scope = authorize_resource_action(&state, &auth, kind, id, false)
-        .await?
-        .owner;
-    let resource = state
-        .file_systems
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .catalog_entry(&scope, filesystem_id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-        .filter(|entry| !entry.deleted)
-        .map(|entry| entry.resource);
-    recheck_resource_action(&state, &headers, &auth, &scope, kind, id, false).await?;
-    resource
-        .map(|resource| {
-            Json(ResourceDetail {
-                id: resource.id.as_uuid().to_string(),
-                name: resource.name,
-                application_id: scope.application_id.to_string(),
-            })
-        })
-        .ok_or(StatusCode::NOT_FOUND)
+    let access = authorize_resource_action(&state, &auth, kind, id, false).await?;
+    recheck_resource_action(&state, &headers, &auth, &access.owner, kind, id, false).await?;
+    Ok(Json(ResourceDetail {
+        id: id.to_string(),
+        name: access.name,
+        application_id: access.owner.application_id.to_string(),
+    }))
 }
 
 #[utoipa::path(
@@ -947,16 +892,18 @@ pub async fn get_file_system_watermark(
         .await?
         .owner;
     let unavailable = StatusCode::SERVICE_UNAVAILABLE;
-    let file_systems = state.file_systems.as_ref().ok_or(unavailable)?;
-    let fs = file_systems
-        .open_resource(&scope, id)
+    let watermark = state
+        .resources
+        .call(Watermark {
+            owner: scope.clone(),
+            kind,
+            id: id.as_uuid(),
+        })
         .await
-        .map_err(|_| unavailable)?;
-    let watermark = fs.change_watermark().await.map_err(|_| unavailable)?;
+        .ok()
+        .flatten()
+        .ok_or(unavailable)?;
     recheck_resource_action(&state, &headers, &auth, &scope, kind, id.as_uuid(), true).await?;
-    file_systems
-        .require_local_copy(&scope, id)
-        .map_err(|_| unavailable)?;
     Ok(watermark)
 }
 
@@ -992,13 +939,8 @@ pub async fn delete_file_system(
     if access.member_role.is_some() {
         return Err(StatusCode::FORBIDDEN);
     }
-    let deleted = state
-        .file_systems
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .delete_resource(&access.owner, filesystem_id)
-        .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let id = filesystem_id.as_uuid();
+    let deleted = remove(&state, access.owner.clone(), kind, id).await?;
     authorize_response(&state, &headers, &scope, "storage:filesystems", true).await?;
     if deleted {
         state.readiness.clear(
@@ -1024,11 +966,38 @@ fn unix_time_seconds() -> i64 {
                 .unwrap_or(i64::MAX)
         })
 }
-fn file_system_response(resource: FileSystemResource) -> ResourceSummary {
-    ResourceSummary {
-        id: resource.id.as_uuid().to_string(),
-        name: resource.name,
-    }
+
+async fn create(
+    state: &ResourceState,
+    owner: &ResourceOwner,
+    kind: ResourceKind,
+    name: Option<String>,
+) -> Result<DatabaseResource, StatusCode> {
+    state
+        .resources
+        .call(Create {
+            owner: owner.clone(),
+            kind,
+            name,
+        })
+        .await
+        .map_err(|error| {
+            log::error!("Storage could not create a {kind:?} Resource: {error}");
+            StatusCode::INTERNAL_SERVER_ERROR
+        })
+}
+
+async fn remove(
+    state: &ResourceState,
+    owner: ResourceOwner,
+    kind: ResourceKind,
+    id: Id,
+) -> Result<bool, StatusCode> {
+    state
+        .resources
+        .call(Delete { owner, kind, id })
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)
 }
 
 #[cfg(test)]

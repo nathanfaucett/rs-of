@@ -574,9 +574,7 @@ impl Database {
             #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
             Storage::IndexedDb(_) => Err(io::ErrorKind::Unsupported.into()),
             #[cfg(feature = "in-memory")]
-            Storage::Memory(store) => {
-                Ok(kv_server::KvService::new(store.clone()).into_routes())
-            }
+            Storage::Memory(store) => Ok(kv_server::KvService::new(store.clone()).into_routes()),
             #[cfg(feature = "redb")]
             Storage::Redb(store) => {
                 store

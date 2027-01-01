@@ -21,6 +21,8 @@ message ToNode {
     bytes frame = 2;
     // Answers the `check` with this number. Storage closes the stream instead if access is withdrawn.
     uint64 allowed = 3;
+    // The browser sends no more frames. The Node can still use those that it has.
+    google.protobuf.Empty end = 4;
   }
 }
 

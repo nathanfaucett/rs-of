@@ -25,13 +25,20 @@ impl fmt::Debug for EncryptedKeys {
     }
 }
 
+/// Opens the signing database in a local storage file.
+///
+/// # Errors
+/// Returns an error if the database cannot be opened.
+pub fn local_signing_database(storage: &SharedHost) -> RepoResult<Client> {
+    Ok(Database::open_shared(storage, "idp-private-keys")
+        .map_err(error)?
+        .client())
+}
+
 impl EncryptedKeys {
     /// # Errors
     /// Returns an error if the signing database cannot be opened or authenticated.
-    pub fn open(storage: &SharedHost, secret: [u8; 32]) -> RepoResult<Self> {
-        let client = Database::open_shared(storage, "idp-private-keys")
-            .map_err(error)?
-            .client();
+    pub fn open(client: Client, secret: [u8; 32]) -> RepoResult<Self> {
         let repo = Self { client, secret };
         run(async {
             for (id, value) in repo.client.scan_all().await.map_err(error)? {
@@ -109,15 +116,12 @@ impl EncryptedKeys {
     /// # Errors
     /// Changes nothing and returns an error if the database has no key for `lost`.
     pub fn replace_lost(
-        storage: &SharedHost,
+        client: Client,
         secret: [u8; 32],
         lost: &str,
         replacement: &str,
     ) -> RepoResult<Self> {
         let path = DerivationPath::default();
-        let client = Database::open_shared(storage, "idp-private-keys")
-            .map_err(error)?
-            .client();
         let key = DerivedKey::from(MasterKey::from_entropy_with_passphrase(
             MasterKey::entropy()?,
             "",
@@ -193,6 +197,7 @@ fn run<T: Send>(future: impl Future<Output = RepoResult<T>> + Send) -> RepoResul
         scope
             .spawn(|| {
                 Builder::new_current_thread()
+                    .enable_all()
                     .build()
                     .map_err(error)?
                     .block_on(future)

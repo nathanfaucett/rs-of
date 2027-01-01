@@ -1026,7 +1026,8 @@ impl Database {
                     .hosting(async {
                         let engine = engine.hosting_backend().await?.clone();
                         Ok::<_, io::Error>(
-                            sql_server::QueryService::new(EngineExecutor::new(engine)).into_routes(),
+                            sql_server::QueryService::new(EngineExecutor::new(engine))
+                                .into_routes(),
                         )
                     })
                     .await??

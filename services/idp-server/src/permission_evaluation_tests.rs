@@ -50,7 +50,7 @@ fn config(uri: &str) -> ManagementPermissionConfig {
 }
 
 #[test]
-fn permission_evaluator_configuration_requires_https_and_credentials() {
+fn permission_evaluator_configuration_requires_https_except_on_loopback_and_credentials() {
     for uri in [
         "http://management.test",
         "https://user:secret@management.test",
@@ -62,6 +62,8 @@ fn permission_evaluator_configuration_requires_https_and_credentials() {
     }
     ManagementPermissionClient::validate(&config("https://management.test/management/"))
         .expect("valid HTTPS evaluator configuration");
+    ManagementPermissionClient::validate(&config("http://127.0.0.1:3001/management"))
+        .expect("plain HTTP on the same host");
     let mut invalid = config("https://management.test");
     invalid.client_id.clear();
     assert!(ManagementPermissionClient::validate(&invalid).is_err());

@@ -1,4 +1,5 @@
-//! A Node process and the certificates of its services.
+//! A Node process and the certificates of its services. The including test supplies
+//! `node_command`.
 
 use std::{
     collections::BTreeMap,
@@ -19,12 +20,14 @@ use ofdb_sql::{Database, Migration};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
 use tokio::runtime::Builder;
 
+use super::node_command;
+
 pub struct Node(Child);
 
 impl Node {
     pub fn start(root: &Path) -> Self {
         let mut node = Self(
-            Command::new(env!("CARGO_BIN_EXE_data-node"))
+            node_command()
                 .arg("run")
                 .arg(root)
                 .env_remove("RUST_MIN_STACK")
@@ -145,7 +148,7 @@ pub async fn provision_with_peer(
     credentials: &Credentials,
     peer: Option<&str>,
 ) -> (EndpointAddr, SocketAddr) {
-    let output = Command::new(env!("CARGO_BIN_EXE_data-node"))
+    let output = node_command()
         .arg("identity")
         .arg(root)
         .output()

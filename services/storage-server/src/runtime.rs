@@ -1,7 +1,7 @@
 use std::{fmt, io, path::Path, sync::Arc, thread};
 
 use axum::Router;
-use data_node::{LocalReplicationAuthorizer, StorageReplicationRuntime};
+use data_node::{LocalReplicationAuthorizer, StorageReplicationRuntime, resources::Resources};
 use db::adapters::EmbeddedDatabase;
 use iroh::{EndpointId, SecretKey};
 use iroh_chain::Server;
@@ -23,7 +23,8 @@ use crate::{
     idp_client::IdpClient,
     replica_readiness::ExchangeTracker,
     router::{
-        openapi_router::openapi_router, resources::resource_router_with_readiness,
+        openapi_router::openapi_router,
+        resources::{local_resources, resource_router_with_readiness},
         state::RouterState,
     },
 };
@@ -418,9 +419,56 @@ fn build_runtime_inner(
         _ => None,
     };
 
+    let resources = local_resources(Some(Arc::clone(&databases)), file_systems.clone());
+    let router = storage_router(
+        state,
+        resources,
+        (Some(databases), file_systems),
+        api_prefix,
+        resource_prefix,
+        readiness,
+    );
+    Ok(StorageRuntime {
+        router,
+        replication,
+        cancellation_token,
+    })
+}
+
+/// Builds Storage without local data. Resources stay on the Node.
+#[must_use]
+pub fn build_node_runtime(
+    state: RouterState,
+    resources: Resources,
+    api_prefix: &str,
+    cancellation_token: CancellationToken,
+) -> StorageRuntime {
+    let readiness = ExchangeTracker::default();
+    StorageRuntime {
+        router: storage_router(state, resources, (None, None), api_prefix, "", readiness),
+        replication: None,
+        cancellation_token,
+    }
+}
+
+/// The runtimes of a process that holds Resources itself.
+type LocalStores = (
+    Option<Arc<DatabaseRuntime>>,
+    Option<Arc<ScopedFileSystemRuntime<EndpointId>>>,
+);
+
+fn storage_router(
+    state: RouterState,
+    resources: Resources,
+    (databases, file_systems): LocalStores,
+    api_prefix: &str,
+    resource_prefix: &str,
+    readiness: ExchangeTracker,
+) -> Router {
     let resource_routes = resource_router_with_readiness(
         state.clone(),
-        Some(Arc::clone(&databases)),
+        resources.clone(),
+        databases,
         file_systems,
         readiness,
     );
@@ -429,23 +477,13 @@ fn build_runtime_inner(
     } else {
         Router::new().nest(resource_prefix, resource_routes)
     };
-    #[cfg(feature = "sync")]
-    let router_state = state.clone();
-    #[cfg(not(feature = "sync"))]
-    let router_state = state;
-    let router = openapi_router(router_state, api_prefix)
+    let router = openapi_router(state.clone(), api_prefix)
         .split_for_parts()
         .0
         .merge(resource_routes);
-
     #[cfg(feature = "sync")]
-    let router = router.merge(sync_router(state, Arc::clone(&databases)));
-
-    Ok(StorageRuntime {
-        router,
-        replication,
-        cancellation_token,
-    })
+    let router = router.merge(sync_router(state, resources));
+    router
 }
 
 #[cfg(test)]

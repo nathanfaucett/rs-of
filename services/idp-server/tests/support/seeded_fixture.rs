@@ -115,8 +115,11 @@ pub async fn build_seeded_router_with_management_application(
     {
         crate::setup_signing_secret(&config)?;
     }
-    let keys =
-        EncryptedKeys::open(&storage, crate::signing_secret(&config)?).map_err(io::Error::other)?;
+    let keys = EncryptedKeys::open(
+        idp_service::repo::local_signing_database(&storage).map_err(io::Error::other)?,
+        crate::signing_secret(&config)?,
+    )
+    .map_err(io::Error::other)?;
     signer(engine.clone(), keys.clone(), &config.key_namespace, base).await?;
     let permissions = LocalPermissions::new(engine.clone());
     let fixture_keys = KeyService::new(

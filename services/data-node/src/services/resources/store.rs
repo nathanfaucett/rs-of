@@ -183,11 +183,14 @@ impl ResourceStore {
             ResourceKind::Sql | ResourceKind::Kv => {
                 self.databases()?.catalog().owner_scope(kind, id)?
             }
-            ResourceKind::FileSystem => self
-                .files()?
-                .owner_scope(file_system_id(id)?)
-                .await
-                .map_err(io::Error::other)?,
+            ResourceKind::FileSystem => match file_system_id(id) {
+                Ok(id) => self
+                    .files()?
+                    .owner_scope(id)
+                    .await
+                    .map_err(io::Error::other)?,
+                Err(_) => None,
+            },
         };
         let Some(owner) = owner.filter(|owner| owner.application_id == application) else {
             return Ok(None);

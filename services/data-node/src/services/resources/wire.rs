@@ -46,9 +46,13 @@ impl NodeWire {
             to_storage,
         };
         let split = async move {
+            let mut frames = Some(frames);
             while let Some(Ok(message)) = inbound.next().await {
                 let accepted = match message.kind {
-                    Some(to_node::Kind::Frame(frame)) => frames.try_send(frame).is_ok(),
+                    Some(to_node::Kind::Frame(frame)) => frames
+                        .as_ref()
+                        .is_some_and(|frames| frames.try_send(frame).is_ok()),
+                    Some(to_node::Kind::End(())) => frames.take().is_some(),
                     Some(to_node::Kind::Allowed(check)) => allowed.try_send(check).is_ok(),
                     // A second `open`, or a message kind that this Node does not know.
                     _ => false,
@@ -160,6 +164,14 @@ impl Exchange {
     pub async fn send(&mut self, frame: Vec<u8>) -> Result<(), Failure> {
         self.credits = self.credits.checked_sub(1).ok_or(Failure::Malformed)?;
         self.message(to_node::Kind::Frame(frame)).await
+    }
+
+    /// Tells the Node that no more frames follow.
+    ///
+    /// # Errors
+    /// Returns `Unavailable` if the stream closed.
+    pub async fn end(&mut self) -> Result<(), Failure> {
+        self.message(to_node::Kind::End(())).await
     }
 
     /// Answers an [`Event::Check`] after Storage checked the User's access again.

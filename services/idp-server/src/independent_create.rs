@@ -158,7 +158,7 @@ async fn run(
                     .await?;
             }
             let application = management_application(opened, record.login).await?;
-            public(&config, &control, &intent, &record, Some(application)).await?;
+            public(&control, &intent, &record, Some(application)).await?;
             runtime = Some(build(&runtime_config(&config, &intent), opened)?);
             observe(&control, opened.clone(), &intent, &record)?;
             control
@@ -220,9 +220,7 @@ async fn open(
     opened: &mut Option<Arc<OwnerProvisioner>>,
 ) -> io::Result<()> {
     if opened.is_none() {
-        if config.identity_database.is_none()
-            && !Path::new(&config.data_dir).join("idp.redb").is_file()
-        {
+        if !Path::new(&config.data_dir).join("idp.redb").is_file() {
             return Err(io::Error::other("attempted IdP store is missing"));
         }
         *opened = Some(Arc::new(
@@ -325,7 +323,6 @@ async fn management_application(owner: &OwnerProvisioner, login: Id) -> io::Resu
 }
 
 async fn public(
-    config: &AppConfig,
     control: &IndependentCreateControl,
     intent: &IndependentCreateIntent,
     record: &Record,
@@ -339,11 +336,7 @@ async fn public(
     );
     let scope = service(control);
     let id = record.client.to_string();
-    let identity_socket = if config.identity_database.is_none() {
-        Some(crate::independent_identity::socket_path(control)?)
-    } else {
-        None
-    };
+    let identity_socket = crate::independent_identity::socket_path(control)?;
     control.set_public(IndependentOwnerPublic { operation: intent.clone(), owner: "idp".into(), clients: vec![serde_json::to_value(registration)?], facts: serde_json::json!({"identity_socket":identity_socket, "user":record.user, "login_client":record.login, "management_application":management_application, "endpoint":record.endpoint, "evaluator":record.client}), registered: Vec::new() }, Arc::new(move |requested| {
         if requested != id { return Err(io::Error::other("unknown consumer Client")); }
         load_setup_secret(&scope, requested)
@@ -385,7 +378,7 @@ async fn provision(
         intent.purpose,
         protected.elapsed().as_millis()
     );
-    public(config, control, intent, &record, None).await?;
+    public(control, intent, &record, None).await?;
     let device = control
         .wait_peer(intent, "device", &command.cancellation)
         .await?;
@@ -546,7 +539,7 @@ async fn provision(
         clients_at.elapsed().as_millis()
     );
     let application = management_application(owner, record.login).await?;
-    public(config, control, intent, &record, Some(application)).await?;
+    public(control, intent, &record, Some(application)).await?;
     let registrar = Arc::clone(owner);
     control
         .set_registrar(Arc::new(move |registration| {

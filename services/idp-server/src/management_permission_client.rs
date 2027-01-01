@@ -13,7 +13,7 @@ use of_model::idp::contract::permission_evaluation::PermissionEvaluationRequest;
 use of_model::idp::contract::permission_evaluation::PermissionEvaluationResponse;
 use of_model::idp::contract::permission_evaluation::PermissionSubject;
 use reqwest::{Client, Url};
-use server_common::http_client::verification_client;
+use server_common::http_client::{is_loopback, verification_client};
 
 use crate::config::management_permission_config::ManagementPermissionConfig;
 
@@ -51,10 +51,10 @@ impl ManagementPermissionClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if the configuration is invalid (non-HTTPS URI, missing credentials, etc.).
+    /// Returns an error if the configuration is invalid (plain HTTP to another host, missing credentials, etc.).
     pub fn validate(config: &ManagementPermissionConfig) -> io::Result<()> {
         let base = Url::parse(&config.api_base_uri).map_err(|_err| invalid_configuration())?;
-        if base.scheme() != "https"
+        if !(base.scheme() == "https" || base.scheme() == "http" && is_loopback(&base))
             || base.host().is_none()
             || !base.username().is_empty()
             || base.password().is_some()
@@ -72,7 +72,7 @@ impl ManagementPermissionClient {
     ///
     /// # Errors
     ///
-    /// Returns an error if the configuration is invalid (non-HTTPS URI, missing credentials, etc.).
+    /// Returns an error if the configuration is invalid (plain HTTP to another host, missing credentials, etc.).
     pub fn new(
         config: &ManagementPermissionConfig,
         issuer: Arc<dyn PermissionTokenIssuer>,

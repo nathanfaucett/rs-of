@@ -312,7 +312,7 @@ async fn require_device(
 
 async fn has_resource(
     state: &ResourceState,
-    scope: &super::resources::StorageNamespace,
+    scope: &storage_service::ResourceOwner,
     resource_kind: ResourceKind,
     resource_id: Id,
 ) -> Result<bool, StatusCode> {
@@ -371,14 +371,11 @@ const fn validate_query(query: &SelectionQuery) -> Result<(), StatusCode> {
     Ok(())
 }
 
-fn scope(
-    user_id: Id,
-    application_id: Id,
-) -> Result<super::resources::StorageNamespace, StatusCode> {
+fn scope(user_id: Id, application_id: Id) -> Result<storage_service::ResourceOwner, StatusCode> {
     if user_id.is_nil() || application_id.is_nil() {
         return Err(StatusCode::BAD_REQUEST);
     }
-    Ok(super::resources::StorageNamespace {
+    Ok(storage_service::ResourceOwner {
         user_sub: user_id.to_string(),
         application_id,
     })

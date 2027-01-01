@@ -1,6 +1,9 @@
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
-use db::remote::RemoteDatabaseConfig;
+use db::NodeConnection;
 use of_model::config::environment::Environment;
 
 use idp_service::{oauth2::config::OAuth2Config, password_config::PasswordConfig};
@@ -16,7 +19,10 @@ pub struct AppConfig {
     #[serde(skip)]
     pub setup_http_client: Option<reqwest::Client>,
     pub data_dir: String,
-    pub identity_database: Option<RemoteDatabaseConfig>,
+    /// The Node that holds accounts and encrypted issuer keys. `data_dir` is then unused.
+    pub node: Option<NodeConnection>,
+    /// The deployment secret that decrypts the issuer keys. Required with `node`.
+    pub signing_secret: Option<PathBuf>,
     pub oauth2: OAuth2Config,
     pub password: PasswordConfig,
     pub key_namespace: String,
@@ -77,7 +83,8 @@ impl Default for AppConfig {
             server: ServerConfig::default(),
             setup_http_client: None,
             data_dir: "data".to_string(),
-            identity_database: None,
+            node: None,
+            signing_secret: None,
             oauth2: OAuth2Config::default(),
             password: PasswordConfig::default(),
             key_namespace: "lidp".to_string(),

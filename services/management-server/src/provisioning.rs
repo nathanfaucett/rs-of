@@ -17,21 +17,17 @@ use of_model::idp::contract::permission_evaluation::IdentityAction;
 use ofdb_sql::Database;
 
 /// # Errors
-/// Returns an error if the identity connection validation fails, the remote database cannot
-/// be connected, or identity validation fails.
+/// Returns an error if the configuration does not select one policy store, or if that store does
+/// not answer in time.
 ///
 /// # Panics
-/// Panics if the identity connection validation fails or the remote database cannot be connected.
-pub async fn identity_client(
+/// Panics if a validated configuration has no socket.
+pub async fn policy_client(
     config: &crate::config::app_config::AppConfig,
 ) -> io::Result<ofdb_sql::Client> {
-    config.validate_identity_connection()?;
-    if let Some(remote) = &config.identity_database {
-        let client = remote.connect().await?;
-        idp_service::ofdb::validators::validate_identity(&client)
-            .await
-            .map_err(|_err| io::Error::other("identity validation failed"))?;
-        return Ok(client);
+    config.validate_policy_connection()?;
+    if let Some(node) = &config.node {
+        return node.sql(db::Store::Policy).await;
     }
     #[cfg(unix)]
     {
@@ -118,7 +114,7 @@ mod tests {
             identity_socket_deadline_ms: 1000,
             ..Default::default()
         };
-        let client = crate::provisioning::identity_client(&config)
+        let client = crate::provisioning::policy_client(&config)
             .await
             .expect("explicit socket identity connection");
         idp_service::ofdb::validators::validate_identity(&client)
@@ -154,12 +150,12 @@ mod tests {
             identity_socket_deadline_ms: 50,
             ..Default::default()
         };
-        crate::provisioning::identity_client(&config)
+        crate::provisioning::policy_client(&config)
             .await
             .unwrap_err();
         std::fs::write(root.join("not-a-socket"), b"retained evidence").expect("ordinary file");
         config.identity_socket = Some(root.join("not-a-socket"));
-        crate::provisioning::identity_client(&config)
+        crate::provisioning::policy_client(&config)
             .await
             .unwrap_err();
         assert_eq!(
@@ -171,7 +167,7 @@ mod tests {
             tokio::net::UnixListener::bind(config.identity_socket.as_ref().expect("socket"))
                 .expect("stalled listener");
         let started = Instant::now();
-        crate::provisioning::identity_client(&config)
+        crate::provisioning::policy_client(&config)
             .await
             .unwrap_err();
         assert!(
@@ -179,25 +175,25 @@ mod tests {
             "stalled socket must be bounded"
         );
         drop(listener);
-        config.identity_database = Some(db::remote::RemoteDatabaseConfig {
-            endpoint: "http://127.0.0.1:50051".into(),
-            ca_certificate: None,
-            client_certificate: None,
-            client_key: None,
+        config.node = Some(db::NodeConnection {
+            endpoint: "https://127.0.0.1:50051".into(),
+            ca_certificate: "ca.pem".into(),
+            client_certificate: "management.pem".into(),
+            client_key: "management.key".into(),
             deadline_ms: 100,
         });
         assert_eq!(
-            crate::provisioning::identity_client(&config)
+            crate::provisioning::policy_client(&config)
                 .await
                 .expect_err("ambiguous selectors")
                 .kind(),
             std::io::ErrorKind::InvalidInput
         );
-        config.identity_database = None;
+        config.node = None;
         for deadline in [0, 300_001] {
             config.identity_socket_deadline_ms = deadline;
             assert_eq!(
-                crate::provisioning::identity_client(&config)
+                crate::provisioning::policy_client(&config)
                     .await
                     .expect_err("invalid deadline")
                     .kind(),
@@ -207,7 +203,7 @@ mod tests {
         config.identity_socket_deadline_ms = 1000;
         config.identity_socket = Some("relative.sock".into());
         assert_eq!(
-            crate::provisioning::identity_client(&config)
+            crate::provisioning::policy_client(&config)
                 .await
                 .expect_err("relative socket")
                 .kind(),
@@ -236,7 +232,7 @@ mod tests {
         .expect("SQL listener");
         config.identity_socket = Some(socket);
         assert!(
-            crate::provisioning::identity_client(&config).await.is_err(),
+            crate::provisioning::policy_client(&config).await.is_err(),
             "socket transport must not bypass identity schema validation"
         );
         assert!(!root.join("consumer").exists());
@@ -247,24 +243,24 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn standalone_identity_requires_remote_without_local_fallback() {
+    async fn standalone_policy_requires_a_secure_node_without_local_fallback() {
         let root =
             std::env::temp_dir().join(format!("management-client-{}", of_model::id::Id::now_v7()));
         let mut config = crate::config::app_config::AppConfig {
             data_dir: root.to_string_lossy().into_owned(),
             ..Default::default()
         };
-        crate::provisioning::identity_client(&config)
+        crate::provisioning::policy_client(&config)
             .await
             .unwrap_err();
-        config.identity_database = Some(db::remote::RemoteDatabaseConfig {
+        config.node = Some(db::NodeConnection {
             endpoint: "http://sql.example:50051".into(),
-            ca_certificate: None,
-            client_certificate: None,
-            client_key: None,
+            ca_certificate: "ca.pem".into(),
+            client_certificate: "management.pem".into(),
+            client_key: "management.key".into(),
             deadline_ms: 100,
         });
-        crate::provisioning::identity_client(&config)
+        crate::provisioning::policy_client(&config)
             .await
             .unwrap_err();
         assert!(!root.exists());

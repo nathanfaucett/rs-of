@@ -34,6 +34,7 @@ use super::{
 use crate::{
     execution_test_support::{TestDirectory, sql},
     idp_client::IdpClient,
+    router::resources::local_resources,
 };
 
 #[test]
@@ -200,7 +201,10 @@ impl Fixture {
             }
         });
         let state = RouterState::new("http://localhost", "test-endpoint").with_idp_client(idp);
-        let router = sync_router(state.clone(), databases.clone());
+        let router = sync_router(
+            state.clone(),
+            local_resources(Some(databases.clone()), None),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("WS listener");
@@ -662,8 +666,9 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
         .expect("target")
         .expect("selected");
     let idp = fixture.state.idp_client.as_ref().expect("IdP client");
+    let resources = local_resources(Some(fixture.databases.clone()), None);
     let auth = authorize_session(
-        &fixture.databases,
+        &resources,
         idp,
         "user-token",
         &fixture.identity,
@@ -673,12 +678,13 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
     .await
     .expect("initial authorization");
     let authorization = SessionAuthorization {
-        databases: &fixture.databases,
+        resources: &resources,
         idp,
         token: "user-token",
         identity: &fixture.identity,
         expected: &auth,
         selected_owner: None,
+        renew: true,
     };
     let gate = Gate::default();
     let (left, right_receive) = tokio::sync::mpsc::channel(16);
@@ -717,7 +723,7 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
                         authorization
                             .check()
                             .await
-                            .map_err(|error| error.to_string())
+                            .map_err(|reason| format!("{reason:?}"))
                     })
                     .await
             },
@@ -1852,8 +1858,9 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
         .expect("open Resource")
         .expect("existing Resource");
     let idp = fixture.state.idp_client.as_ref().expect("IdP client");
+    let resources = local_resources(Some(fixture.databases.clone()), None);
     let expected = super::authorize_session(
-        &fixture.databases,
+        &resources,
         idp,
         "user-token",
         &fixture.identity,
@@ -1863,12 +1870,13 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
     .await
     .expect("bidirectional capability");
     let authorization = super::SessionAuthorization {
-        databases: &fixture.databases,
+        resources: &resources,
         idp,
         token: "user-token",
         identity: &fixture.identity,
         expected: &expected,
         selected_owner: None,
+        renew: false,
     };
     let baseline = fixture
         .authorization_details
@@ -1876,7 +1884,7 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
         .expect("authorization details lock")
         .clone();
     authorization
-        .check_publish()
+        .check()
         .await
         .expect("initial publish authorization");
     for details in insufficient_storage_details() {
@@ -1903,11 +1911,10 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
         );
         assert_eq!(
             authorization
-                .check_publish()
+                .check()
                 .await
-                .expect_err("publish requires both actions")
-                .kind(),
-            io::ErrorKind::PermissionDenied
+                .expect_err("publish requires both actions"),
+            AbortReason::Unauthorized
         );
     }
 }

@@ -5,14 +5,19 @@
 )]
 
 use bip32::DerivationPath;
-use idp_service::repo::{EncryptedKeys, private_key_repo::PrivateKeyRepo};
+use idp_service::repo::{EncryptedKeys, local_signing_database, private_key_repo::PrivateKeyRepo};
+
+fn signing(host: &ofdb_kv::SharedHost) -> ofdb_kv::Client {
+    local_signing_database(host).expect("signing database")
+}
 
 #[test]
 fn encrypted_keys_persist_without_revealing_or_losing_key_material() {
     let root = std::env::temp_dir().join(format!("local-private-{}", of_model::id::Id::now_v7()));
     std::fs::create_dir(&root).expect("database directory");
     let database = ofdb_kv::SharedHost::create(root.join("unified.redb")).expect("database");
-    let repo = EncryptedKeys::open(&database, [1; 32]).expect("database-backed local keys");
+    let repo =
+        EncryptedKeys::open(signing(&database), [1; 32]).expect("database-backed local keys");
     let key = repo.ensure_master_key("local").expect("create local key");
     drop(repo);
     drop(database);
@@ -26,12 +31,12 @@ fn encrypted_keys_persist_without_revealing_or_losing_key_material() {
     std::fs::remove_dir(root).expect("remove original path");
     let root = restored;
     let database = ofdb_kv::SharedHost::create(root.join("unified.redb")).expect("reopen database");
-    EncryptedKeys::open(&database, [2; 32]).unwrap_err();
-    let mut reopened = EncryptedKeys::open(&database, [1; 32]).expect("reopen local keys");
+    EncryptedKeys::open(signing(&database), [2; 32]).unwrap_err();
+    let mut reopened = EncryptedKeys::open(signing(&database), [1; 32]).expect("reopen local keys");
     reopened.rewrap([2; 32]).expect("change deployment secret");
     drop(reopened);
-    EncryptedKeys::open(&database, [1; 32]).unwrap_err();
-    let reopened = EncryptedKeys::open(&database, [2; 32]).expect("reopen rewrapped keys");
+    EncryptedKeys::open(signing(&database), [1; 32]).unwrap_err();
+    let reopened = EncryptedKeys::open(signing(&database), [2; 32]).expect("reopen rewrapped keys");
     assert_eq!(
         reopened
             .load("local", &DerivationPath::default())
@@ -59,7 +64,7 @@ fn encrypted_keys_persist_without_revealing_or_losing_key_material() {
     drop(database);
     let database =
         ofdb_kv::SharedHost::create(root.join("unified.redb")).expect("reopen after delete");
-    let reopened = EncryptedKeys::open(&database, [2; 32]).expect("retained key deletion");
+    let reopened = EncryptedKeys::open(signing(&database), [2; 32]).expect("retained key deletion");
     assert!(
         reopened
             .load("local", &DerivationPath::default())
@@ -84,7 +89,7 @@ async fn signing_record_authentication_rejects_swaps_and_bit_changes() {
     use ofdb_kv::{Database, SharedHost, Value};
 
     let host = SharedHost::in_memory().expect("shared database");
-    let keys = EncryptedKeys::open(&host, [9; 32]).expect("open signing keys");
+    let keys = EncryptedKeys::open(signing(&host), [9; 32]).expect("open signing keys");
     keys.ensure_master_key("first").expect("first");
     keys.ensure_master_key("second").expect("second");
     let kv = Database::open_shared(&host, "idp-private-keys")
@@ -98,11 +103,11 @@ async fn signing_record_authentication_rejects_swaps_and_bit_changes() {
     kv.set(id, rows[1].1.clone(), None)
         .await
         .expect("swap ciphertext");
-    EncryptedKeys::open(&host, [9; 32]).unwrap_err();
+    EncryptedKeys::open(signing(&host), [9; 32]).unwrap_err();
     let mut changed = bytes.clone();
     changed[0] ^= 1;
     kv.set(id, Value::Blob(changed), None)
         .await
         .expect("change nonce");
-    EncryptedKeys::open(&host, [9; 32]).unwrap_err();
+    EncryptedKeys::open(signing(&host), [9; 32]).unwrap_err();
 }

@@ -306,7 +306,8 @@ impl Client {
                 Backend::Embedded(database) => database.query_get(key).await,
                 #[cfg(feature = "remote")]
                 Backend::Remote(store) => {
-                    let response = store.service()
+                    let response = store
+                        .service()
                         .get(GetRequest {
                             key: key.to_owned(),
                         })
@@ -341,7 +342,8 @@ impl Client {
                 Backend::Embedded(database) => database.query_set(key, value, expires_at).await,
                 #[cfg(feature = "remote")]
                 Backend::Remote(store) => {
-                    store.service()
+                    store
+                        .service()
                         .set(SetRequest {
                             key: key.to_owned(),
                             value: Some(kv_proto::value_to_proto(value)),
@@ -372,7 +374,8 @@ impl Client {
                 Backend::Embedded(database) => database.query_delete(key).await,
                 #[cfg(feature = "remote")]
                 Backend::Remote(store) => {
-                    store.service()
+                    store
+                        .service()
                         .delete(DeleteRequest {
                             key: key.to_owned(),
                         })
@@ -401,7 +404,8 @@ impl Client {
                 Backend::Embedded(database) => database.query_scan(start, end).await,
                 #[cfg(feature = "remote")]
                 Backend::Remote(store) => {
-                    let response = store.service()
+                    let response = store
+                        .service()
                         .scan(ScanRequest {
                             start: start.to_owned(),
                             end: end.to_owned(),
@@ -431,7 +435,8 @@ impl Client {
                 Backend::Embedded(database) => database.query_scan_prefix(prefix).await,
                 #[cfg(feature = "remote")]
                 Backend::Remote(store) => {
-                    let response = store.service()
+                    let response = store
+                        .service()
                         .scan_prefix(ScanPrefixRequest {
                             prefix: prefix.to_owned(),
                         })
@@ -460,7 +465,8 @@ impl Client {
                 Backend::Embedded(database) => database.query_scan_all().await,
                 #[cfg(feature = "remote")]
                 Backend::Remote(store) => {
-                    let response = store.service()
+                    let response = store
+                        .service()
                         .scan_all(ScanAllRequest {})
                         .await
                         .map_err(map_status)?;

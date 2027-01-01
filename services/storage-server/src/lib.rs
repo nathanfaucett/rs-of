@@ -121,7 +121,7 @@ pub use independent_reset::reset_independent;
 
 pub use router::{
     RouterState, StorageSocketAccess, StorageSocketAuthorizationError, StorageSocketAuthorizer,
-    resource_router, storage_router,
+    local_resources, resource_router, storage_router,
 };
 pub use router::{
     StorageAuthorization, StorageAuthorizationError, authorize_storage_token,
@@ -131,7 +131,8 @@ pub use router::{health_routes, openapi_document, openapi_router, public_metadat
 #[cfg(feature = "network")]
 pub use runtime::{
     StorageRuntime, build_http_runtime, build_local_runtime, build_local_runtime_with_management,
-    build_runtime, build_shared_http_runtime, build_shared_http_runtime_with_server,
+    build_node_runtime, build_runtime, build_shared_http_runtime,
+    build_shared_http_runtime_with_server,
 };
 #[cfg(all(unix, feature = "independent"))]
 pub use startup::prepare_setup;

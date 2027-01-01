@@ -13,9 +13,7 @@ use protocol::{
 use query::QueryErrorKind;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
-use tonic::{
-    Request, Response, Status, Streaming, async_trait, codegen::Bytes, service::Routes,
-};
+use tonic::{Request, Response, Status, Streaming, async_trait, codegen::Bytes, service::Routes};
 
 #[derive(Debug)]
 pub struct QueryService<E> {

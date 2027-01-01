@@ -1,5 +1,6 @@
-use std::{fs, io, path::PathBuf, time::Duration};
+use std::{error::Error, fs, io, path::PathBuf, time::Duration};
 
+use ofdb_kv::Client as KvClient;
 use ofdb_sql::Client;
 use serde::{Deserialize, Serialize};
 use tokio::time::timeout;
@@ -145,14 +146,41 @@ impl NodeConnection {
             tls.certificate,
             tls.key,
         );
-        Ok(timeout(self.deadline(), connect)
-            .await
-            .map_err(|_elapsed| {
-                io::Error::new(io::ErrorKind::TimedOut, "Node connection deadline exceeded")
-            })?
-            .map_err(io::Error::other)?
+        Ok(connected(self.deadline(), connect)
+            .await?
             .with_deadline(self.deadline()))
     }
+
+    /// Opens the encrypted issuer keys. The Node accepts only the `IdP`.
+    ///
+    /// # Errors
+    /// Returns an error if the configuration is invalid or the Node does not answer in time.
+    pub async fn keys(&self) -> io::Result<KvClient> {
+        self.validate()?;
+        let tls = self.tls()?;
+        let connect = KvClient::connect_with_identity(
+            self.store_endpoint(Store::SigningKeys),
+            tls.ca,
+            tls.certificate,
+            tls.key,
+        );
+        Ok(connected(self.deadline(), connect)
+            .await?
+            .with_deadline(self.deadline()))
+    }
+}
+
+/// Runs one connection attempt within `deadline`.
+async fn connected<C, E: Error + Send + Sync + 'static>(
+    deadline: Duration,
+    connect: impl Future<Output = Result<C, E>>,
+) -> io::Result<C> {
+    timeout(deadline, connect)
+        .await
+        .map_err(|_elapsed| {
+            io::Error::new(io::ErrorKind::TimedOut, "Node connection deadline exceeded")
+        })?
+        .map_err(io::Error::other)
 }
 
 #[cfg(test)]

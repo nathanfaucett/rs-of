@@ -393,7 +393,7 @@ fn remote_identity_child() {
                     ..Default::default()
                 };
                 assert!(!Path::new(&config.data_dir).exists());
-                let client = management_server::identity_client(&config)
+                let client = management_server::policy_client(&config)
                     .await
                     .expect("configured remote Management startup without migrations");
                 let control = device_service::HostedControlPlane::new_with_issuer(

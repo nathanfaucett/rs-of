@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use axum::{Router, http::StatusCode};
-use iroh::EndpointId;
+use data_node::resources::{Resources, api::Files};
 use of_model::contract::{
     authorization_details::{AuthorizationDetail, StorageAuthorizationAction},
     principal_type::PrincipalType,
@@ -21,11 +21,18 @@ use crate::{
     },
 };
 use file_system::resource::FileSystemId;
-use of_model::storage::resource_catalog::ResourceKind;
-use storage_service::service::ScopedStorageService;
-use storage_service::{
-    ResourceOwner, database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
+use of_model::{
+    id::Id,
+    storage::{
+        contract::{
+            request::StorageRequest,
+            response::{StorageErrorCode, StorageResponse},
+        },
+        resource_catalog::ResourceKind,
+        session::StorageSession,
+    },
 };
+use storage_service::ResourceOwner;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StorageAuthorizationError {
@@ -79,38 +86,52 @@ pub fn authorize_inspected_token(
     storage_authorization(response)
 }
 
-pub fn scoped_file_system_socket_router(
-    idp_client: IdpClient,
-    file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
-    databases: Option<Arc<DatabaseRuntime>>,
-) -> Router {
+pub fn scoped_file_system_socket_router(idp_client: IdpClient, resources: Resources) -> Router {
     storage_router(Arc::new(scoped_file_system_socket_authorizer(
-        idp_client,
-        file_systems,
-        databases,
+        idp_client, resources,
     )))
 }
 
-pub fn scoped_file_system_socket_authorizer(
+pub const fn scoped_file_system_socket_authorizer(
     idp_client: IdpClient,
-    file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
-    databases: Option<Arc<DatabaseRuntime>>,
+    resources: Resources,
 ) -> impl StorageSocketAuthorizer {
     ScopedFileSystemSocketAuthorizer {
         idp_client,
-        file_systems,
-        databases,
+        resources,
     }
 }
 
 struct ScopedFileSystemSocketAuthorizer {
     idp_client: IdpClient,
-    file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
-    databases: Option<Arc<DatabaseRuntime>>,
+    resources: Resources,
+}
+
+/// The files of one authorized Resource on the Node.
+struct ResourceFiles {
+    resources: Resources,
+    owner: ResourceOwner,
+    id: Id,
+}
+
+impl StorageSession for ResourceFiles {
+    async fn execute_session(&self, request: StorageRequest) -> StorageResponse {
+        let files = Files {
+            owner: self.owner.clone(),
+            id: self.id,
+            request,
+        };
+        self.resources.call(files).await.unwrap_or_else(|error| {
+            log::warn!("Storage file operation failed: {error}");
+            StorageResponse::Error {
+                code: StorageErrorCode::OperationFailed,
+            }
+        })
+    }
 }
 
 impl StorageSocketAuthorizer for ScopedFileSystemSocketAuthorizer {
-    type Session = ScopedStorageService<EndpointId, ResourceOwner>;
+    type Session = ResourceFiles;
 
     async fn authorize(
         &self,
@@ -130,8 +151,7 @@ impl StorageSocketAuthorizer for ScopedFileSystemSocketAuthorizer {
                 }
             })?;
         let access = resolve_resource_access(
-            self.databases.as_deref(),
-            Some(&self.file_systems),
+            &self.resources,
             &authorization,
             ResourceKind::FileSystem,
             resource_id.as_uuid(),
@@ -144,17 +164,17 @@ impl StorageSocketAuthorizer for ScopedFileSystemSocketAuthorizer {
         if !(access.can_read || access.can_write) {
             return Err(StorageSocketAuthorizationError::InvalidToken);
         }
-        let session =
-            ScopedStorageService::open_resource(&self.file_systems, access.owner, resource_id)
-                .await
-                .map_err(|_| StorageSocketAuthorizationError::InvalidToken)?;
         Ok(StorageSocketAccess {
             subject: authorization.subject,
             application_id: authorization.application_id,
             read: access.can_read,
             write: access.can_write,
             expires_at: authorization.expires_at,
-            session,
+            session: ResourceFiles {
+                resources: self.resources.clone(),
+                owner: access.owner,
+                id: resource_id.as_uuid(),
+            },
         })
     }
 }

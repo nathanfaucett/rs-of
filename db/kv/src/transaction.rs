@@ -6,8 +6,8 @@ use std::time::Duration;
 #[cfg(feature = "remote")]
 use kv_proto::kvdb::{
     DeleteRequest, GetRequest, ScanAllRequest, ScanPrefixRequest, ScanRequest, SetRequest,
-    TransactionRequest, TransactionResponse,
-    transaction_request::Command, transaction_response::Outcome,
+    TransactionRequest, TransactionResponse, transaction_request::Command,
+    transaction_response::Outcome,
 };
 #[cfg(any(
     feature = "in-memory",

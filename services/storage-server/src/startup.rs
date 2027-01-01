@@ -30,6 +30,9 @@ pub fn prepare_setup(
     config: &AppConfig,
     address: SocketAddr,
 ) -> io::Result<Option<IndependentSetupHost>> {
+    if config.node.is_some() {
+        return Ok(None);
+    }
     IndependentSetupHost::prepare(
         "storage",
         Path::new(&config.data_dir),

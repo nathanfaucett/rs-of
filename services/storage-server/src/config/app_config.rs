@@ -5,6 +5,7 @@
 )]
 use std::path::{Path, PathBuf};
 
+use db::NodeConnection;
 use device_service::ReplicaStorage;
 use of_model::config::environment::Environment;
 
@@ -18,6 +19,8 @@ pub struct AppConfig {
     pub log_level: String,
     pub api_public_uri: String,
     pub data_dir: String,
+    /// The Node that holds the Resources. Without it, Storage keeps them in `data_dir`.
+    pub node: Option<NodeConnection>,
     #[serde(skip)]
     pub replica_storage: ReplicaStorage,
     pub idp_api_base_uri: String,
@@ -39,6 +42,7 @@ impl Default for AppConfig {
             server: ServerConfig::default(),
             api_public_uri: "https://storage-api.localhost:1355".to_string(),
             data_dir: "storage-data".to_string(),
+            node: None,
             replica_storage: ReplicaStorage::default(),
             idp_api_base_uri: String::new(),
             idp_issuer_uri: String::new(),

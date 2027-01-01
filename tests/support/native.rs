@@ -50,7 +50,8 @@ use tokio_util::sync::CancellationToken;
 
 use storage_server::{
     IdpClient, RouterState, StorageSocketAccess, StorageSocketAuthorizationError,
-    StorageSocketAuthorizer, resource_router, scoped_file_system_socket_authorizer, storage_router,
+    StorageSocketAuthorizer, local_resources, resource_router,
+    scoped_file_system_socket_authorizer, storage_router,
 };
 
 pub struct StorageNamespace {
@@ -433,8 +434,7 @@ impl Fixture {
             .id;
         let actual = scoped_file_system_socket_authorizer(
             client.clone(),
-            files.clone(),
-            Some(databases.clone()),
+            local_resources(Some(databases.clone()), Some(files.clone())),
         );
         let gated = storage_router(Arc::new(GatedAuthorizer { actual, gate }));
         let router = resource_router(

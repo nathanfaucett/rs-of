@@ -26,7 +26,8 @@ pub(crate) fn load_config(path: &Path) -> io::Result<AppConfig> {
     Ok(config)
 }
 
-/// Prepares the independent setup host if needed.
+/// Prepares the independent setup host if needed. An `IdP` that uses a Node never runs setup: it
+/// serves the accounts and issuer keys that the Node holds, or reports that it is not ready.
 ///
 /// # Errors
 ///
@@ -35,21 +36,8 @@ pub fn prepare_setup(
     config: &AppConfig,
     address: SocketAddr,
 ) -> io::Result<Option<IndependentSetupHost>> {
-    if let Some(remote) = &config.identity_database {
-        remote.validate()?;
-        if Path::new(&config.data_dir).join("idp.redb").try_exists()? {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "remote identity consumer cannot also own idp.redb",
-            ));
-        }
-        if Path::new(&config.data_dir)
-            .join("idp-keys.redb")
-            .try_exists()?
-        {
-            crate::signing_secret(config)?;
-            return Ok(None);
-        }
+    if config.node.is_some() {
+        return Ok(None);
     }
     IndependentSetupHost::prepare(
         "idp",

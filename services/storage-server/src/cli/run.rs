@@ -44,6 +44,7 @@ use clap_complete::Shell;
 #[cfg(feature = "completions")]
 use cli::run_completions;
 use cli::{CliArgs, shutdown_signal};
+use data_node::resources::Resources;
 use env_logger::Env;
 
 use tokio::{select, spawn, time::sleep};
@@ -54,9 +55,10 @@ use tower_http::{
     trace::{DefaultMakeSpan, MakeSpan, TraceLayer},
 };
 
-#[cfg(not(unix))]
-use crate::AppConfig;
-use crate::{DeviceClient, IdpClient, RouterState, build_http_runtime, build_runtime};
+use crate::{
+    AppConfig, DeviceClient, IdpClient, RouterState, build_http_runtime, build_node_runtime,
+    build_runtime,
+};
 
 #[derive(clap::Parser, Debug)]
 enum StorageCommand {
@@ -265,29 +267,30 @@ pub async fn run() -> io::Result<()> {
     }
 
     let prefix = app_config.server.prefix();
-    let data_dir = Path::new(&app_config.data_dir);
-    let replica_root = app_config
-        .replica_storage
-        .prepare(!data_dir.try_exists()?)?;
-    let mut storage_runtime = if router_state.device_client.is_some() {
+    let mut storage_runtime = if let Some(node) = &app_config.node {
+        let resources = Resources::connect(node).await?;
+        build_node_runtime(router_state, resources, prefix, cancellation_token.clone())
+    } else if router_state.device_client.is_some() {
         let endpoint = app_config.device_endpoint_id.as_deref()
             .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput,
                 "STORAGE_DEVICE_ENDPOINT_ID must identify the current approved Device endpoint; Storage does not create transport identity"))?
             .parse().map_err(|_| io::Error::new(io::ErrorKind::InvalidInput,
                 "invalid STORAGE_DEVICE_ENDPOINT_ID"))?;
+        let data_dir = Path::new(&app_config.data_dir);
         build_http_runtime(
             router_state,
             data_dir,
-            replica_root,
+            prepare_replicas(&app_config, data_dir)?,
             prefix,
             endpoint,
             cancellation_token.clone(),
         )?
     } else {
+        let data_dir = Path::new(&app_config.data_dir);
         build_runtime(
             router_state,
             data_dir,
-            replica_root,
+            prepare_replicas(&app_config, data_dir)?,
             prefix,
             prefix,
             None,
@@ -357,6 +360,10 @@ pub async fn run() -> io::Result<()> {
     }
 
     Ok(())
+}
+
+fn prepare_replicas<'a>(config: &'a AppConfig, data_dir: &Path) -> io::Result<&'a Path> {
+    config.replica_storage.prepare(!data_dir.try_exists()?)
 }
 
 #[cfg(test)]

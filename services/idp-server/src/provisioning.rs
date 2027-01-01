@@ -92,10 +92,10 @@ pub struct OwnerProvisioner<P: PrivateKeyRepo + Send + Sync = EncryptedKeys> {
 
 impl OwnerProvisioner {
     pub fn from_database(config: &AppConfig, engine: Arc<Database>) -> io::Result<Self> {
-        if config.identity_database.is_some() {
+        if config.node.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "injected identity owner and remote SQL are mutually exclusive",
+                "an injected identity owner and a Node connection are mutually exclusive",
             ));
         }
         let keys = private_key_repo(config)?;
@@ -115,9 +115,8 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
     }
 
     pub async fn open_with_private_keys(config: &AppConfig, private_keys: P) -> io::Result<Self> {
-        if config.identity_database.is_some() {
+        if config.node.is_some() {
             let client = identity_client(config).await?;
-            fs::create_dir_all(&config.data_dir)?;
             return Ok(Self::with_client(config, client, None, private_keys));
         }
         let engine = open_local_identity_database(Path::new(&config.data_dir)).await?;

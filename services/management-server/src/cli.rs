@@ -10,7 +10,7 @@ use device_service::hosted_control_plane::HostedControlPlane;
 use server_common::{port_override, public_base_url};
 use tokio_util::sync::CancellationToken;
 
-use crate::{config::app_config::AppConfig, provisioning::identity_client, runtime::build_router};
+use crate::{config::app_config::AppConfig, provisioning::policy_client, runtime::build_router};
 
 #[derive(Debug, Parser)]
 enum ManagementCommand {
@@ -76,7 +76,7 @@ pub async fn run() -> io::Result<()> {
     }
 
     let router = build_router(
-        identity_client(&config).await?,
+        policy_client(&config).await?,
         &config.api_public_uri,
         config.server.prefix(),
         Arc::new(control),

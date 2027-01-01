@@ -3248,6 +3248,7 @@ dependencies = [
  "of-idp-client",
  "of-management-client",
  "of-model",
+ "ofdb-kv",
  "ofdb-sql",
  "reqwest 0.12.28",
  "rust-argon2",
@@ -5068,6 +5069,7 @@ name = "of-db"
 version = "0.1.0"
 dependencies = [
  "iroh",
+ "ofdb-kv",
  "ofdb-sql",
  "serde",
  "serde_json",

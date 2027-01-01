@@ -3,7 +3,7 @@
 mod resources;
 mod support;
 
-use std::time::Duration;
+use std::{process::Command, time::Duration};
 
 use db::Store;
 use iroh::{Endpoint, EndpointAddr, SecretKey, endpoint::presets};
@@ -12,6 +12,10 @@ use support::{
     Credentials, Node, configure_services, on_large_stack, provision, provision_with_peer,
 };
 use tokio::time::timeout;
+
+fn node_command() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_data-node"))
+}
 
 const SQL: [(&str, Store); 3] = [
     ("idp", Store::Identity),

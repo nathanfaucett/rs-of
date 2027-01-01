@@ -14,7 +14,7 @@ use idp_server::{
 use idp_service::{
     NodeSignerBinding,
     ofdb::{DbIssuerKeyRepo, DbKeyRepo, up},
-    repo::{EncryptedKeys, KeyService, PrivateKeyRepo},
+    repo::{EncryptedKeys, KeyService, PrivateKeyRepo, local_signing_database},
 };
 use of_model::id::Id;
 
@@ -119,8 +119,11 @@ fn rewrap_command_replaces_the_secret_and_finishes_an_interrupted_run() {
     assert_eq!(stored(&config), key);
 
     let storage = db::open_private_storage(&root.join("idp-keys.redb")).expect("database");
-    EncryptedKeys::open(&storage, read_signing_secret(&secret).expect("secret"))
-        .expect("replacement opens the database");
+    EncryptedKeys::open(
+        local_signing_database(&storage).expect("signing database"),
+        read_signing_secret(&secret).expect("secret"),
+    )
+    .expect("replacement opens the database");
     drop(storage);
     fs::remove_dir_all(root).expect("remove fixture");
 }

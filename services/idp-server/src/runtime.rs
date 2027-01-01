@@ -1,7 +1,7 @@
 use std::{io, path::Path, sync::Arc};
 
 use axum::Router;
-use db::EmbeddedDatabase;
+use db::{EmbeddedDatabase, Store};
 use device_service::{DeviceIdentity, HostedControlPlane, ofdb::DbDeviceRepo};
 use idp_service::{
     oauth2::service::OAuth2Service,
@@ -66,10 +66,10 @@ pub async fn build_runtime(
     server: Server,
     local_permissions: Option<LocalPermissions>,
 ) -> io::Result<IdpRuntime> {
-    if config.identity_database.is_some() {
+    if config.node.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "injected identity owner and remote SQL are mutually exclusive",
+            "an injected identity owner and a Node connection are mutually exclusive",
         ));
     }
     if device_identity.endpoint_id() != server.endpoint().id() {
@@ -90,20 +90,9 @@ pub async fn build_runtime(
 }
 
 pub async fn identity_client(config: &AppConfig) -> io::Result<ofdb_sql::Client> {
-    if let Some(remote) = &config.identity_database {
-        if Path::new(&config.data_dir).join("idp.redb").try_exists()? {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "remote identity consumer cannot also own idp.redb",
-            ));
-        }
-        if config.management_data_dir.is_some() || config.management_permissions.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "remote Management evaluation and a local Management data directory are mutually exclusive",
-            ));
-        }
-        let client = remote.connect().await?;
+    if let Some(node) = &config.node {
+        let client = node.sql(Store::Identity).await?;
+        up(&client).await.map_err(io::Error::other)?;
         validate_identity(&client).await.map_err(io::Error::other)?;
         return Ok(client);
     }
@@ -119,11 +108,13 @@ pub async fn build_oauth_runtime(
     config: &AppConfig,
     engine: ofdb_sql::Client,
 ) -> io::Result<IdpRuntime> {
-    let permissions = config
-        .identity_database
-        .as_ref()
-        .map(|_| LocalPermissions::new(engine.clone()));
-    let state = build_state(config, engine, None, None, permissions).await?;
+    if config.node.is_some() && config.management_permissions.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an IdP that uses a Node requires management_permissions, because Management owns the policy",
+        ));
+    }
+    let state = build_state(config, engine, None, None, None).await?;
     Ok(runtime_from_state(config, state))
 }
 
@@ -290,34 +281,33 @@ pub fn runtime_from_state(config: &AppConfig, router_state: RouterState) -> IdpR
 mod tests {
 
     #[tokio::test]
-    async fn remote_identity_startup_never_falls_back_to_a_private_database() {
-        let root = std::env::temp_dir().join(format!(
-            "remote-identity-startup-{}",
-            of_model::id::Id::now_v7()
-        ));
+    async fn an_unreachable_or_insecure_node_never_falls_back_to_local_data() {
+        let root =
+            std::env::temp_dir().join(format!("node-startup-{}", of_model::id::Id::now_v7()));
         let listener =
-            std::net::TcpListener::bind("127.0.0.1:0").expect("reserve unavailable SQL endpoint");
-        let address = listener.local_addr().expect("SQL endpoint");
+            std::net::TcpListener::bind("127.0.0.1:0").expect("reserve unavailable Node endpoint");
+        let address = listener.local_addr().expect("Node endpoint");
         drop(listener);
-        let mut config = crate::config::app_config::AppConfig {
-            data_dir: root.to_string_lossy().into_owned(),
-            identity_database: Some(db::RemoteDatabaseConfig {
-                endpoint: format!("http://{address}"),
-                ca_certificate: None,
-                client_certificate: None,
-                client_key: None,
-                deadline_ms: 100,
-            }),
-            ..Default::default()
-        };
-        crate::runtime::identity_client(&config).await.unwrap_err();
-        assert!(!root.exists());
-        config
-            .identity_database
-            .as_mut()
-            .expect("remote config")
-            .endpoint = "http://sql.example:50051".into();
-        crate::runtime::identity_client(&config).await.unwrap_err();
-        assert!(!root.exists());
+        for endpoint in [format!("https://{address}"), format!("http://{address}")] {
+            let config = crate::config::app_config::AppConfig {
+                data_dir: root.to_string_lossy().into_owned(),
+                node: Some(db::NodeConnection {
+                    endpoint,
+                    ca_certificate: "ca.pem".into(),
+                    client_certificate: "idp.pem".into(),
+                    client_key: "idp.key".into(),
+                    deadline_ms: 100,
+                }),
+                ..Default::default()
+            };
+            crate::runtime::identity_client(&config).await.unwrap_err();
+            assert_eq!(
+                crate::private_key_repo(&config)
+                    .expect_err("a Node needs an explicit secret path")
+                    .kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+            assert!(!root.exists());
+        }
     }
 }

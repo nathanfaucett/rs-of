@@ -29,7 +29,7 @@ pub use oauth2_refresh_token_repo::{OAuth2RefreshToken, OAuth2RefreshTokenRepo};
 pub use oauth2_user_consent_repo::OAuth2UserConsentRepo;
 
 #[cfg(feature = "ofdb")]
-pub use encrypted_keys::EncryptedKeys;
+pub use encrypted_keys::{EncryptedKeys, local_signing_database};
 pub use private_key_repo::PrivateKeyRepo;
 #[cfg(feature = "std")]
 pub use raw_keyring_repo::RawKeyringRepo;

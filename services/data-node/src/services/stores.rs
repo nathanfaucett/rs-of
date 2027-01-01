@@ -1,6 +1,6 @@
 use std::{fs, io, path::Path, sync::Arc};
 
-use db::{Service, Store};
+use db::{Service, Store, open_private_storage};
 use ofdb_kv::Database as KvDatabase;
 use ofdb_sql::Database as SqlDatabase;
 
@@ -17,24 +17,26 @@ pub struct NodeStores {
 }
 
 impl NodeStores {
-    /// Opens the service stores of a standalone Node.
+    /// Opens the service stores of a standalone Node. Each file has the layout that the service
+    /// uses without a Node, so a stopped deployment moves to a Node with a file copy.
     ///
     /// # Errors
     /// Returns an error if a store cannot be opened.
     pub fn open(root: &Path, resources: Arc<ResourceStore>) -> io::Result<Self> {
         let directory = root.join("services");
         fs::create_dir_all(&directory)?;
+        let host =
+            |store: Store| open_private_storage(&directory.join(store.name()).with_extension("redb"));
         let sql = |store: Store| {
-            SqlDatabase::open(directory.join(store.name()).with_extension("redb"))
-                .map_err(io::Error::other)
+            SqlDatabase::open_shared(&host(store)?, "control").map_err(io::Error::other)
         };
         Ok(Self {
             identity: sql(Store::Identity)?,
-            signing_keys: KvDatabase::open(directory.join("signing-keys.redb"))
+            signing_keys: KvDatabase::open_shared(&host(Store::SigningKeys)?, "idp-private-keys")
                 .map(Arc::new)
                 .map_err(io::Error::other)?,
             policy: sql(Store::Policy)?,
-            devices: sql(Store::Devices)?,
+            devices: SqlDatabase::open(directory.join("devices.redb")).map_err(io::Error::other)?,
             resources,
         })
     }

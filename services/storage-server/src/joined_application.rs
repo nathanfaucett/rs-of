@@ -32,6 +32,7 @@ use crate::{
     idp_client::{IdpClient, IdpIntrospectionError},
     router::{
         health_routes,
+        resources::local_resources,
         state::RouterState,
         storage_authorization::{StorageAuthorizationError, authorize_storage_token},
     },
@@ -98,7 +99,11 @@ pub fn router(
         .route("/storage/databases/by-creation-key", get(owner_lookup))
         .with_state(lookup)
         .nest("/storage", health_routes(true).split_for_parts().0)
-        .merge(sql_sync_router(sync, databases, Some(selected)));
+        .merge(sql_sync_router(
+            sync,
+            local_resources(Some(databases), None),
+            Some(selected),
+        ));
     Ok((router, retained))
 }
 
@@ -125,6 +130,10 @@ pub fn storage_routes(
     let mut resources = ResourceState::new(
         RouterState::new("", local.to_string())
             .with_idp_client(issuer_verifier(config, "storage:filesystems")),
+        local_resources(
+            Some(Arc::clone(&databases)),
+            Some(Arc::clone(&file_systems)),
+        ),
         Some(databases),
         Some(file_systems),
         readiness,

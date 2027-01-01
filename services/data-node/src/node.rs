@@ -332,7 +332,7 @@ pub async fn run(root: &Path, key: SecretKey, shutdown: CancellationToken) -> io
     fs::create_dir_all(&replicas)?;
     let db = Arc::new(DatabaseRuntime::new(&root.join("databases"), &replicas)?);
     let files = Arc::new(ScopedFileSystemRuntime::new(
-        root.join("files"),
+        root.join("filesystems"),
         &replicas,
         local,
     )?);

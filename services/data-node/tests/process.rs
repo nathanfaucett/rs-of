@@ -68,7 +68,7 @@ fn stores(root: &Path, key: &str) -> (DatabaseRuntime, ScopedFileSystemRuntime<E
     fs::create_dir_all(&replicas).expect("replicas");
     (
         DatabaseRuntime::new(&root.join("databases"), &replicas).expect("databases"),
-        ScopedFileSystemRuntime::new(root.join("files"), &replicas, key.parse().expect("key"))
+        ScopedFileSystemRuntime::new(root.join("filesystems"), &replicas, key.parse().expect("key"))
             .expect("files"),
     )
 }
