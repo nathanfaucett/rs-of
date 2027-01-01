@@ -488,6 +488,9 @@ importers:
       '@scure/bip39':
         specifier: ^2.5.0
         version: 2.5.0
+      '@tauri-apps/api':
+        specifier: ^2.13.0
+        version: 2.13.0
       '@tauri-apps/plugin-clipboard-manager':
         specifier: ^2.5.0
         version: 2.5.0

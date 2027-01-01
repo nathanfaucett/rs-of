@@ -192,7 +192,7 @@ async function openLoginDetails(page: Page) {
   };
 }
 
-const cleared = "Copied. Clears after 60 seconds or on lock.";
+const cleared = "Copied. Clears in 60 s if page is in focus.";
 const kept = "Copied. Not cleared automatically.";
 
 test("clears only its own copied password after 60 seconds or on lock", async ({

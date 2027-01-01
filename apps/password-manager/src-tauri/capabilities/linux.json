@@ -1,7 +1,0 @@
-{
-  "identifier": "linux-clipboard",
-  "description": "Check and clear copied secrets from the local Password Manager window on Linux.",
-  "platforms": ["linux"],
-  "windows": ["main"],
-  "permissions": ["clipboard-manager:allow-read-text", "clipboard-manager:allow-write-text"]
-}

@@ -39,14 +39,14 @@ Use test secrets only. Do not infer production cryptographic, browser, or remote
 
 Where the platform permits it, the app clears a copied password or other protected value after 60 seconds or on lock. It first checks that the clipboard still holds that value. It never asks for permission to do this, and it does not clear a username or other visible value.
 
-| Platform         | Result                                                                                                                              |
-| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------- |
-| Web, Chrome      | Cleared only if you already permit this site to read the clipboard. If another window has focus, the app clears it when you return. |
-| Linux            | Cleared, also while another window has focus.                                                                                       |
-| Chrome extension | Not cleared. A check needs a new permission, and the popup closes too early.                                                        |
-| Android          | Not cleared. Android refuses a check while another app has focus.                                                                   |
+| Platform         | Result                                                                                                                                                                        |
+| ---------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Web, Chrome      | Cleared only if you already permit this site to read the clipboard, and while this page is open and in focus. If another window has focus, the app clears it when you return. |
+| Linux            | Cleared, also while another window has focus. The page cannot read the clipboard: native code compares a digest.                                                              |
+| Chrome extension | Not cleared. A check needs a new permission, and the popup closes too early.                                                                                                  |
+| Android          | Not cleared. Android refuses a check while another app has focus.                                                                                                             |
 
-The app cannot clear the clipboard after you close or reload it. Clipboard managers can keep their own copy. Linux was tested on X11 and GNOME Wayland. If a check does not work, the copy message says that the value is not cleared.
+The app cannot clear the clipboard after you close or reload it. Clipboard managers can keep their own copy. Linux was tested on X11 only. If a check does not work, the copy message says that the value is not cleared.
 
 ## Bitwarden transfer
 

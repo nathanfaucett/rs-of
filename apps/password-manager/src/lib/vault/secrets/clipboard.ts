@@ -19,20 +19,26 @@ async function writeClipboard(value: string) {
   }
 }
 
-/** The clipboard, only where the app can read it without a prompt or a new permission. */
-async function readableClipboard(): Promise<Pick<Clipboard, "readText" | "writeText"> | undefined> {
+/**
+ * Tells if the clipboard holds the value with this digest, and clears it if `clear` then returns
+ * true. It checks only where the app can do that without a prompt or a new permission.
+ */
+async function checkClipboard(expected: string, clear: () => boolean): Promise<boolean> {
   // An extension popup closes before the delay ends.
-  if (isExtension) return undefined;
+  if (isExtension) return false;
   if (import.meta.env["TAURI"]) {
     // Android refuses a read while another app has focus, which is where the User pastes.
-    return import.meta.env["TAURI_ANDROID"]
-      ? undefined
-      : await import("@tauri-apps/plugin-clipboard-manager");
+    if (import.meta.env["TAURI_ANDROID"]) return false;
+    const { invoke } = await import("@tauri-apps/api/core");
+    return invoke<boolean>("check_clipboard", { digest: expected, clear: clear() });
   }
   const { state } = await navigator.permissions.query({
     name: "clipboard-read" as PermissionName,
   });
-  return state === "granted" ? navigator.clipboard : undefined;
+  if (state !== "granted") return false;
+  const held = digest(await navigator.clipboard.readText()) === expected;
+  if (held && clear()) await navigator.clipboard.writeText("");
+  return held;
 }
 
 function cancelClear() {
@@ -49,15 +55,15 @@ export async function copyValue(value: string, secret: boolean): Promise<CopyRes
   }
   cancelClear();
   if (!secret) return "kept";
+  const copied = digest(value);
   try {
-    const clipboard = await readableClipboard();
-    if ((await clipboard?.readText()) !== value) return "kept";
+    if (!(await checkClipboard(copied, () => false))) return "kept";
   } catch {
     return "kept";
   }
   cancelClear();
   pending = {
-    digest: digest(value),
+    digest: copied,
     timer: setTimeout(() => void clearCopiedSecret(), clearDelay),
   };
   return "clears";
@@ -69,10 +75,7 @@ export async function clearCopiedSecret(): Promise<void> {
   if (!current) return;
   clearTimeout(current.timer);
   try {
-    const clipboard = await readableClipboard();
-    const held = clipboard && digest(await clipboard.readText()) === current.digest;
-    if (pending !== current) return;
-    if (held) await clipboard.writeText("");
+    await checkClipboard(current.digest, () => pending === current);
     if (pending === current) cancelClear();
   } catch {
     // Browsers refuse a check while the page has no focus.
@@ -83,7 +86,10 @@ export async function clearCopiedSecret(): Promise<void> {
 const feedback: Record<CopyResult, string> = {
   failed: "Copy failed. Clipboard access is unavailable or denied.",
   kept: "Copied. Not cleared automatically.",
-  clears: "Copied. Clears after 60 seconds or on lock.",
+  // A browser refuses a check after the page closes or while it has no focus.
+  clears: import.meta.env["TAURI"]
+    ? "Copied. Clears after 60 seconds or on lock."
+    : "Copied. Clears in 60 s if page is in focus.",
 };
 
 export function clipboardFeedback(result: CopyResult): string {
