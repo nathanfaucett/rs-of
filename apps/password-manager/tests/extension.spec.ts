@@ -173,6 +173,7 @@ test("an unpacked extension update preserves vault items and the lock setting", 
     await previous.popup.getByRole("button", { name: "Create item" }).click();
     await expect(previous.popup.getByText("Retained login", { exact: true }).first()).toBeVisible();
     await previous.popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await previous.popup.getByRole("link", { name: "Security", exact: true }).click();
     await previous.popup.getByLabel("Lock after inactivity").selectOption("0");
     await previous.popup.getByRole("button", { name: "Save lock settings" }).click();
     await expect(previous.popup.getByText("Lock settings saved.")).toBeVisible();
@@ -195,6 +196,7 @@ test("an unpacked extension update preserves vault items and the lock setting", 
     await updated.popup.getByText("Retained login", { exact: true }).first().click();
     await expect(updated.popup.getByText("retained-user", { exact: true }).last()).toBeVisible();
     await updated.popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await updated.popup.getByRole("link", { name: "Security", exact: true }).click();
     await expect(updated.popup.getByLabel("Lock after inactivity")).toHaveValue("0");
   } finally {
     await updated.context.close();
@@ -361,6 +363,9 @@ test("a vault can be created, used, and unlocked in the extension", async ({
     // Client-side routing works from the extension page.
     await popup.getByRole("link", { name: "Settings", exact: true }).click();
     await expect(popup).toHaveURL(/\/settings$/);
+    // Shared vaults are managed in the web app only.
+    const sections = popup.getByRole("navigation", { name: "Settings sections" });
+    await expect(sections.getByRole("link")).toHaveText(["Sync and devices", "Security"]);
 
     // The vault persists in extension IndexedDB and can be unlocked again.
     await popup.getByRole("complementary").getByRole("button", { name: "Lock vault" }).click();
@@ -1157,6 +1162,7 @@ test("the worker locks at the inactivity deadline and the fill menu asks to unlo
     const version = await cdp.send("Browser.getVersion");
     console.log(`Extension lock acceptance: ${version.product}`);
     await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup.getByRole("link", { name: "Security", exact: true }).click();
     await popup.getByLabel("Lock after inactivity").selectOption("1");
     await popup.getByRole("button", { name: "Save lock settings" }).click();
     await expect(popup.getByText("Lock settings saved.")).toBeVisible();
@@ -1295,6 +1301,7 @@ test("browser-session unlock survives popup closure and real worker stop", async
     await expect(popup.getByText("Resume account", { exact: true }).first()).toBeVisible();
     const stale = await sessionBinding(popup);
     await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup.getByRole("link", { name: "Security", exact: true }).click();
     await popup.getByLabel("Lock after inactivity").selectOption("0");
     await popup.getByRole("button", { name: "Save lock settings" }).click();
     await expect(popup.getByText("Lock settings saved.")).toBeVisible();
@@ -1366,6 +1373,7 @@ test("timed unlock resumes before the deadline but expires with the worker stopp
   try {
     await createVaultInPopup(popup, "Timed restart vault");
     await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup.getByRole("link", { name: "Security", exact: true }).click();
     await popup.getByLabel("Lock after inactivity").selectOption("1");
     await popup.getByRole("button", { name: "Save lock settings" }).click();
     await expect(popup.getByText("Lock settings saved.")).toBeVisible();
