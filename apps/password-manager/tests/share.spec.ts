@@ -340,7 +340,7 @@ test("two Users share one vault and sync it directly and through Storage", async
       log("clean owner signed in", restored.page.url());
       await unlockExistingVault(restored.page, passwordManagerOrigin, vaultName, masterPassword);
       await expect(
-        restored.page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+        restored.page.getByRole("link", { name: "Sync status: Synced", exact: true })
       ).toBeVisible({ timeout: 25_000 });
       await verifySecureNote(restored.page, noteName, ownerNoteMarker);
     } catch (cause) {

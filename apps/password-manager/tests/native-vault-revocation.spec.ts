@@ -123,7 +123,9 @@ test("Deselection and learned revocation stop vault exchange without erasing the
 
     const syncToken = await storage.getStorageToken("storage:sync", ["read"]);
     const beforeStop = await publishFromReceiver(vault, receiver);
-    await expect(receiver.getByLabel("Cloud sync: Synced", { exact: true })).toBeVisible();
+    await expect(
+      receiver.getByRole("link", { name: "Sync status: Synced", exact: true })
+    ).toBeVisible();
     await syncNode.stop();
     const joinedSocket = `${joinedNodeOrigin.replace(/^https/, "wss")}/storage/sync/ws`;
     const pushed = receiver.waitForEvent("websocket", {
@@ -131,7 +133,9 @@ test("Deselection and learned revocation stop vault exchange without erasing the
     });
     await editReceiverNote(receiver, vault.noteName, `staged-B-${randomUUID()}`);
     await pushed;
-    await expect(receiver.getByLabel("Cloud sync: Synced", { exact: true })).toBeVisible();
+    await expect(
+      receiver.getByRole("link", { name: "Sync status: Synced", exact: true })
+    ).toBeVisible();
     const baseline = new Map(
       beforeStop.secrets.map((row) => [text(row, "id"), text(row, "ciphertext")])
     );
@@ -161,7 +165,7 @@ test("Deselection and learned revocation stop vault exchange without erasing the
     const receiverEdit = `revoked-B-${randomUUID()}`;
     await editReceiverNote(receiver, vault.noteName, receiverEdit);
     await expect(
-      receiver.getByRole("status", { name: "Cloud sync: Needs attention", exact: true }).first()
+      receiver.getByRole("link", { name: "Sync status: Needs attention", exact: true })
     ).toBeVisible({ timeout: 30_000 });
     expect(await lookupStatus("password-manager.vault")).toBe(404);
     const after = await readRemote(storage, resourceId);

@@ -135,7 +135,7 @@ test("a user can create a Log and Entries fully offline and reload from the serv
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await expect(
-    page.getByRole("status", { name: "Cloud sync: Local only", exact: true }).first()
+    page.getByRole("link", { name: "Sync status: Only on this device", exact: true })
   ).toBeVisible();
 
   // Create a Log from a built-in template while offline.

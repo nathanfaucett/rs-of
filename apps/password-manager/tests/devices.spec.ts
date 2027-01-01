@@ -647,6 +647,9 @@ devices(
     await openVault(first, "Direct vault", password);
     await expect(first.getByRole("button", { name: "Original note", exact: true })).toBeVisible();
     await expect(localOnly).toHaveCount(0);
+    await expect(
+      first.getByRole("link", { name: "Sync status: Synced 1 approved device", exact: true })
+    ).toBeVisible({ timeout: 40_000 });
     // Keep the real signaling path, but hide the roster's unverified presence hint.
     await first.routeWebSocket(`${server}/v1/ws`, (client) => {
       const endpoint = client.connectToServer();
@@ -689,6 +692,11 @@ devices(
       await page.goto("/");
       await expect(page.getByRole("link", { name: "Sign in to sync" })).toBeHidden();
     }
+    await second.routeWebSocket(`${server}/v1/ws`, (socket) => socket.close());
+    await openVault(second, "Direct vault", password);
+    await expect(
+      second.getByRole("link", { name: "Sync status: Needs attention 1 approved device" })
+    ).toBeVisible({ timeout: 20_000 });
   }
 );
 
