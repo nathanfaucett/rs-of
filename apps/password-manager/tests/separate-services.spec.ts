@@ -62,12 +62,12 @@ test("an open page syncs again after each part of a separate deployment was down
       name: "idp",
       begin: () => Promise.all([services.stopDuringSync("idp"), edit()]),
     },
-    { name: "storage", begin: () => before("storage") },
+    { name: "node", begin: () => before("node") },
     {
-      // Longer than all the retries of the page together.
-      name: "node",
+      // Each retry fails at once, so the page uses them all before Storage returns.
+      name: "storage",
       begin: async () => {
-        await before("node");
+        await before("storage");
         await expect(status("error")).toBeVisible({ timeout: 60_000 });
         await page.waitForTimeout(90_000);
       },
