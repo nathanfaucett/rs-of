@@ -231,7 +231,7 @@ where
     R: RowCodec + MaybeSend + MaybeSync,
 {
     engine: Engine<K, R>,
-    transaction: Option<SqlTransaction<K::WriteTransaction>>,
+    transaction: Option<Box<SqlTransaction<K::WriteTransaction>>>,
     changes: Vec<crate::Change>,
     failed: bool,
 }
@@ -294,7 +294,7 @@ where
         }
         let transaction = self
             .transaction
-            .as_ref()
+            .as_deref()
             .ok_or(EngineError::InvalidQuery("Transaction is closed"))?;
         conflicted_row_values(transaction, self.engine.reconciler.as_ref(), table, key).await
     }
@@ -437,10 +437,10 @@ where
     pub async fn transaction(&self) -> EngineResult<EngineTransaction<K, R>> {
         Ok(EngineTransaction {
             engine: self.clone(),
-            transaction: Some(SqlTransaction {
+            transaction: Some(Box::new(SqlTransaction {
                 inner: self.kernel.write_transaction().await?,
                 catalog: None,
-            }),
+            })),
             changes: Vec::new(),
             failed: false,
         })

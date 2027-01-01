@@ -1266,7 +1266,7 @@ fn writes_reuse_all_four_catalog_tables() {
             tx.translate_and_execute(sql, &SqlTranslator)
                 .await
                 .expect("write");
-            let counts = kernel.counts.lock().expect("counts lock");
+            let counts = kernel.counts.lock().expect("counts lock").clone();
             for table in ["tables", "table_fields", "indices", "index_fields"] {
                 let reads: usize = [&counts.get_bytes, &counts.scan_bytes, &counts.scan_ranges]
                     .into_iter()

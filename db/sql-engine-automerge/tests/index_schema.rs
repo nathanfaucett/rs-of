@@ -5,8 +5,8 @@ use std::sync::{
 
 use engine::{
     ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE, ENGINE_TABLE_FIELDS_STORAGE, Engine,
-    EngineError, EngineResult, InMemoryKernel, Kernel, ReadTransaction, RowCatalog, RowCodec,
-    WriteTransaction,
+    EngineError, EngineResult, InMemoryKernel, Kernel, MutationMode, ReadTransaction, RowCatalog,
+    RowCodec, WriteTransaction,
 };
 use engine_automerge::AutomergeRowCodec;
 use futures::{Stream, StreamExt, executor::block_on, pin_mut};
@@ -46,7 +46,7 @@ impl RowCodec for CountingCodec {
         conflict_values<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> Vec<(usize, Vec<Value>)>;
         encode_resolution<ReadTransaction>(transaction: &T, table: &str, row: &Uuid, value: &Row, columns: &[usize]) -> Vec<u8>;
         merge_row<WriteTransaction>(transaction: &mut T, table: &str, row: Uuid, value: &[u8]) -> (Option<Row>, Option<Row>);
-        mutate_row<WriteTransaction>(transaction: &mut T, table: &str, row: Uuid, value: &Row, changed_columns: &[usize], allow_conflicts: bool, max_history_bytes: Option<usize>) -> (Option<Row>, Option<Row>, Vec<u8>);
+        mutate_row<WriteTransaction>(transaction: &mut T, table: &str, row: Uuid, value: &Row, changed_columns: &[usize], mode: MutationMode, max_history_bytes: Option<usize>) -> (Option<Row>, Option<Row>, Vec<u8>);
         delete_row<WriteTransaction>(transaction: &mut T, table: &str, row: &Uuid) -> (Option<Row>, Option<Row>);
         row_is_deleted<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> bool;
         row_has_dropped_definition<ReadTransaction>(transaction: &T, table: &str, row: &Uuid) -> bool;
