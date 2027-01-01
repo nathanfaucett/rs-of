@@ -3,7 +3,8 @@ import { constructSecret, createSecretDraft } from "$lib/vault/secrets/secret-dr
 import { VaultSession, type VaultSessionStatus } from "$lib/vault/session";
 import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 import type { ItemSnapshot, VaultHandleLike } from "$lib/vault/types";
-import { matchAutofillItems, webUrl } from "./autofill-match";
+import { webUrl } from "$lib/vault/secrets/web-url";
+import { matchAutofillItems } from "./autofill-match";
 import {
   decodeRequest,
   decodeResponse,

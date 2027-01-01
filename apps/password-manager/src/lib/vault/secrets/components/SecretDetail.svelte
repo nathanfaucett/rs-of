@@ -5,6 +5,7 @@ import type { Snippet } from "svelte";
 import { formatTimestamp } from "$lib/shared/util/timestamp";
 import { type Secret, secretKindLabels, uriMatchLabels } from "../secret";
 import { typedFields } from "../typed-fields";
+import { webUrl } from "../web-url";
 import ProtectedValue from "./ProtectedValue.svelte";
 
 let { record, canEdit, onedit, onclose, ondelete, folderAssignment }: {
@@ -19,14 +20,11 @@ let { record, canEdit, onedit, onclose, ondelete, folderAssignment }: {
 const headingId = $props.id();
 const typed = $derived(typedFields(record));
 
-const webScheme = /^https?:\/\/[^/?#]/i;
 // A name with a port needs a dot or "localhost", because `tel:911` also looks like a host and a port.
 const bareHost = /^(?:(?:[\p{L}\p{M}\d-]+\.)+[\p{L}\p{M}\d-]+(?::\d+)?|localhost(?::\d+)?|[\p{L}\p{M}\d-]+)(?:[/?#]|$)/iu;
 
 function websiteHref(value: string): string | undefined {
-    if (/[\s\\\p{Cc}]/u.test(value)) return undefined;
-    if (webScheme.test(value)) return URL.parse(value)?.href;
-    return bareHost.test(value) ? URL.parse(`https://${value}`)?.href : undefined;
+    return webUrl(bareHost.test(value) ? `https://${value}` : value)?.href;
 }
 </script>
 
