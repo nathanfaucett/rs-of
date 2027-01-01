@@ -35,6 +35,10 @@
       "Device": {
         "description": "A trusted Node of the Installation.",
         "properties": {
+          "holdsDataOutsideRule": {
+            "description": "Whether the Node still holds data that its Sync Rule does not include. It frees the data\nwhen another Node holds a copy. Absent until the Node reports for its current rule.",
+            "type": "boolean"
+          },
           "id": {
             "type": "string"
           },

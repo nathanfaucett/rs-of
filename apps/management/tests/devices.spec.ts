@@ -107,7 +107,7 @@ test("an administrator invites, confirms and removes a Node", async ({ page, bas
   await expect(warning).toHaveCount(0);
   const report = (holdsDataOutsideRule: boolean) => {
     state.devices = state.devices.map((device) =>
-      device.id === invitationId ? { ...device, holdsDataOutsideRule } : device,
+      device.id === invitationId ? { ...device, holdsDataOutsideRule } : device
     );
   };
   report(true);

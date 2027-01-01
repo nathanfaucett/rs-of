@@ -28,6 +28,11 @@ import {
  */
 export interface Device {
     /**
+     * Whether the Node still holds data that its Sync Rule does not include. It frees the data
+     * when another Node holds a copy. Absent until the Node reports for its current rule.
+     */
+    holdsDataOutsideRule?: boolean;
+    /**
      * 
      */
     id: string;
@@ -71,6 +76,7 @@ export function DeviceFromJSONTyped(json: any, ignoreDiscriminator: boolean): De
     }
     return {
         
+        'holdsDataOutsideRule': json['holdsDataOutsideRule'] == null ? undefined : json['holdsDataOutsideRule'],
         'id': json['id'],
         'name': json['name'],
         'publicKey': json['publicKey'],
@@ -90,6 +96,7 @@ export function DeviceToJSONTyped(value?: Device | null, ignoreDiscriminator: bo
 
     return {
         
+        'holdsDataOutsideRule': value['holdsDataOutsideRule'],
         'id': value['id'],
         'name': value['name'],
         'publicKey': value['publicKey'],
