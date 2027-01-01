@@ -735,6 +735,7 @@ test("a vault that is only on this device says so until the User dismisses it", 
     await page.getByRole("menuitem", { name: "New secure note" }).click();
     await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
     await button("Create item").click();
+    await button("Close details").click();
     await expect(button(name)).toBeVisible();
   }
 
@@ -748,6 +749,11 @@ test("a vault that is only on this device says so until the User dismisses it", 
   await expect(page.getByText("No items yet.")).toBeVisible();
   await expect(notice).toHaveCount(0);
   await addNote("First note");
+  await expect(notice).toBeVisible();
+  const search = page.getByRole("searchbox", { name: "Search items" });
+  await search.fill("First");
+  await expect(notice).toHaveCount(0);
+  await search.fill("");
   await expect(notice).toBeVisible();
 
   for (const [link, path] of [

@@ -240,9 +240,6 @@ function navigate(action: () => void) {
 
     <div class={["col-start-1 row-start-2 grid min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[minmax(0,1fr)] gap-4 overflow-hidden lg:col-start-2", filtersOpen && "max-lg:hidden", detail && "lg:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]"]}>
     <section aria-label="Vault results" class={["min-h-0 min-w-0 overflow-y-auto overscroll-contain rounded-xl border bg-card p-3", detail && "max-lg:hidden"]}>
-            {#if workflow.hasItems}
-                <LocalOnlyNotice vaultId={vault.id} ondismiss={() => document.getElementById(`${searchId}-text`)?.focus()} />
-            {/if}
             {#if suggestions.length}
                 <section class="mb-4" aria-labelledby={`${uid}-autofill`}>
                     <h2 id={`${uid}-autofill`} class="text-sm font-semibold">Autofill</h2>
@@ -258,6 +255,9 @@ function navigate(action: () => void) {
                         {/each}
                     </ul>
                 </section>
+            {/if}
+            {#if workflow.hasItems && !filters.searchText.trim()}
+                <LocalOnlyNotice vaultId={vault.id} ondismiss={() => document.getElementById(`${searchId}-text`)?.focus()} />
             {/if}
         {#if workflow.refreshing}
             <p role="status">Refreshing items…</p>
