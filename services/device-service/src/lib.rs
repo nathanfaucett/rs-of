@@ -17,7 +17,12 @@
 )]
 
 mod hosted_control_plane;
+mod management_permission_client;
 mod replica_storage;
 
 pub use hosted_control_plane::HostedControlPlane;
+pub use management_permission_client::{
+    ManagementPermissionClient, ManagementPermissionConfig, PermissionToken, PermissionTokenFuture,
+    PermissionTokenIssuer,
+};
 pub use replica_storage::ReplicaStorage;

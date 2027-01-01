@@ -132,38 +132,30 @@ const ISSUER: &str = "https://idp.test";
 
 enum Identity {
     Runtime,
-    Separate,
+    Setup,
 }
 
 impl Identity {
-    fn path(&self, root: &Path) -> PathBuf {
-        root.join(match self {
-            Self::Runtime => "idp.redb",
-            Self::Separate => "identity.redb",
-        })
+    fn path(root: &Path) -> PathBuf {
+        root.join("idp.redb")
     }
 
     async fn client(&self, root: &Path) -> ofdb_sql::Client {
-        let path = self.path(root);
+        let path = Self::path(root);
         match self {
             Self::Runtime => db::EmbeddedDatabase::open_file(path)
                 .await
                 .expect("runtime identity database")
                 .client(),
-            Self::Separate => ofdb_sql::Database::open(path)
-                .expect("separate identity database")
+            Self::Setup => ofdb_sql::Database::open(path)
+                .expect("setup identity database")
                 .client(),
         }
     }
 
-    fn recover(&self, root: &Path) -> Output {
+    fn recover(root: &Path) -> Output {
         let root_text = root.to_str().expect("UTF-8 fixture path");
-        let path = self.path(root);
-        let mut arguments = vec!["--replace-lost-secret", root_text];
-        if matches!(self, Self::Separate) {
-            arguments.extend(["--identity-database", path.to_str().expect("UTF-8 path")]);
-        }
-        command(&arguments)
+        command(&["--replace-lost-secret", root_text])
     }
 
     /// Returns the ID of the key that the `IdP` would sign with, as its startup check does.
@@ -230,16 +222,16 @@ fn assert_refused(output: &Output, reason: &str) {
 
 #[tokio::test]
 async fn lost_secret_recovery_replaces_the_issuer_key_and_finishes_an_interrupted_run() {
-    for identity in [Identity::Runtime, Identity::Separate] {
+    for identity in [Identity::Runtime, Identity::Setup] {
         let (root, config, original) = identity.setup().await;
         let secret = root.join(SIGNING_SECRET);
         let staged = root.join("idp-signing.next");
         let signing = root.join("idp-keys.redb");
-        let sql = identity.path(&root);
+        let sql = Identity::path(&root);
         let old_sql = root.join("before-recovery.sql");
         let old_signing = root.join("before-recovery.keys");
 
-        assert_refused(&identity.recover(&root), "still works");
+        assert_refused(&Identity::recover(&root), "still works");
         assert_eq!(
             identity.active_key(&root, &config).await.expect("same key"),
             original
@@ -252,15 +244,15 @@ async fn lost_secret_recovery_replaces_the_issuer_key_and_finishes_an_interrupte
         // The run stopped while it wrote the replacement secret.
         fs::copy(&signing, &staged).expect("private staged file");
         fs::write(&staged, "ab").expect("incomplete staged secret");
-        assert_recovered(&identity.recover(&root));
+        assert_recovered(&Identity::recover(&root));
         let recovered = identity.active_key(&root, &config).await.expect("new key");
         assert_ne!(recovered, original);
         assert!(!staged.exists());
-        assert_refused(&identity.recover(&root), "still works");
+        assert_refused(&Identity::recover(&root), "still works");
 
         // The run stopped after it published the key, before it replaced the current secret.
         fs::rename(&secret, &staged).expect("stage secret");
-        assert_recovered(&identity.recover(&root));
+        assert_recovered(&Identity::recover(&root));
         assert_eq!(
             identity.active_key(&root, &config).await.expect("same key"),
             recovered
@@ -269,7 +261,7 @@ async fn lost_secret_recovery_replaces_the_issuer_key_and_finishes_an_interrupte
         // The run stopped after it stored the new key, before it published it.
         fs::rename(&secret, &staged).expect("stage secret");
         fs::copy(&old_sql, &sql).expect("restore identity database");
-        assert_recovered(&identity.recover(&root));
+        assert_recovered(&Identity::recover(&root));
         assert_eq!(
             identity.active_key(&root, &config).await.expect("same key"),
             recovered
@@ -281,7 +273,7 @@ async fn lost_secret_recovery_replaces_the_issuer_key_and_finishes_an_interrupte
             .active_key(&root, &config)
             .await
             .expect_err("the new key is not published");
-        assert_recovered(&identity.recover(&root));
+        assert_recovered(&Identity::recover(&root));
         assert_eq!(
             identity.active_key(&root, &config).await.expect("same key"),
             recovered
@@ -292,7 +284,7 @@ async fn lost_secret_recovery_replaces_the_issuer_key_and_finishes_an_interrupte
         fs::copy(&old_sql, &sql).expect("restore identity database");
         fs::copy(&old_signing, &signing).expect("restore signing database");
         let staged_secret = fs::read(&staged).expect("staged secret");
-        assert_recovered(&identity.recover(&root));
+        assert_recovered(&Identity::recover(&root));
         assert_eq!(fs::read(&secret).expect("published secret"), staged_secret);
         assert_eq!(
             identity.active_key(&root, &config).await.expect("same ID"),
@@ -310,7 +302,7 @@ async fn lost_secret_recovery_changes_nothing_with_a_wrong_namespace_or_unreadab
     let bytes = fs::read(&secret).expect("secret");
 
     fs::write(&secret, "damaged").expect("damage secret");
-    assert_refused(&identity.recover(&root), "invalid IdP signing secret");
+    assert_refused(&Identity::recover(&root), "invalid IdP signing secret");
 
     fs::remove_file(&secret).expect("lose secret");
     let output = command(&[

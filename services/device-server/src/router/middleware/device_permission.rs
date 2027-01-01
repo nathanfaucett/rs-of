@@ -28,15 +28,14 @@ pub async fn require_identity_permission(
         .await
         .map_err(|_| ErrorResponse::new(ErrorCode::AccessDenied))?;
     let allowed = state
-        .management_service
-        .evaluate_permission(&PermissionEvaluationRequest {
+        .permissions
+        .evaluate(&PermissionEvaluationRequest {
             request_id: Id::now_v7(),
             subject: PermissionSubject::User { id: actor.subject },
             action,
             target,
         })
-        .await
-        .map_err(ErrorResponse::from)?;
+        .await?;
     if !allowed {
         return Err(ErrorResponse::new(ErrorCode::AccessDenied));
     }

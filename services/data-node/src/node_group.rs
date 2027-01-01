@@ -118,7 +118,7 @@ impl NodeEndpoint {
 }
 
 /// A trusted device of the Node group.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Eq, Serialize)]
 pub struct Member {
     pub id: String,
     pub public_key: String,

@@ -48,6 +48,10 @@ pub fn prepare_setup(
     config: &AppConfig,
     address: SocketAddr,
 ) -> io::Result<Option<IndependentSetupHost>> {
+    // A service that uses a Node has no data directory. The operator provides its credentials.
+    if config.node.is_some() {
+        return Ok(None);
+    }
     IndependentSetupHost::prepare(
         "device",
         Path::new(&config.data_dir),
@@ -58,13 +62,12 @@ pub fn prepare_setup(
             .as_deref()
             .unwrap_or("https://lidp.localhost:1355"),
         config.server.prefix(),
-        config.idp_permission_evaluator_client_id.is_some()
-            || [
-                "SERVER_IDP_OAUTH_CLIENT_ID",
-                "SERVER_IDP_OAUTH_CLIENT_SECRET",
-            ]
-            .iter()
-            .any(|name| std::env::var_os(name).is_some()),
+        [
+            "SERVER_IDP_OAUTH_CLIENT_ID",
+            "SERVER_IDP_OAUTH_CLIENT_SECRET",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some()),
     )
 }
 

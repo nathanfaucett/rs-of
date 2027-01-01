@@ -4,27 +4,26 @@ use db::{NodeConnection, Service, Store};
 use futures::{Stream, StreamExt};
 use tokio::{sync::mpsc, time::timeout};
 use tokio_stream::wrappers::ReceiverStream;
-use tonic::{
-    Code, Request, Response, Status, Streaming,
-    transport::{Certificate, Channel, ClientTlsConfig, Identity, Uri},
-};
+use tonic::{Code, Request, Response, Status, Streaming, transport::Channel};
 
 use super::{
     api::{Call, Failure, Open, Operation},
+    session,
+    store::ResourceStore,
+    wire::{Exchange, Inbound, QUEUE},
+};
+use crate::services::{
+    channel::connect,
     proto::{
         Body, FromNode, ToNode,
         resources_client::ResourcesClient,
         resources_server::{Resources as Protocol, ResourcesServer},
     },
-    session,
-    store::ResourceStore,
-    wire::{Exchange, Inbound, QUEUE},
+    stores::check,
 };
-use crate::services::stores::check;
 
 /// Covers the largest file that Storage accepts, encoded as JSON.
 const MAX_MESSAGE: usize = 64 * 1024 * 1024;
-const KEEPALIVE: Duration = Duration::from_secs(20);
 
 /// A service's handle to the Resources of its Node, in this process or another.
 #[derive(Clone)]
@@ -52,26 +51,7 @@ impl Resources {
     /// # Errors
     /// Returns an error if the configuration is invalid or the Node does not answer in time.
     pub async fn connect(node: &NodeConnection) -> io::Result<Self> {
-        node.validate()?;
-        let tls = node.tls()?;
-        let origin: Uri = node
-            .store_endpoint(Store::Resources)
-            .parse()
-            .map_err(io::Error::other)?;
-        let endpoint = Channel::builder(origin.clone())
-            .tls_config(
-                ClientTlsConfig::new()
-                    .ca_certificate(Certificate::from_pem(tls.ca))
-                    .identity(Identity::from_pem(tls.certificate, tls.key)),
-            )
-            .map_err(io::Error::other)?
-            .http2_keep_alive_interval(KEEPALIVE);
-        let channel = timeout(node.deadline(), endpoint.connect())
-            .await
-            .map_err(|_elapsed| {
-                io::Error::new(io::ErrorKind::TimedOut, "Node connection deadline exceeded")
-            })?
-            .map_err(io::Error::other)?;
+        let (channel, origin) = connect(node, Store::Resources).await?;
         Ok(Self(Backend::Remote {
             client: ResourcesClient::with_origin(channel, origin)
                 .max_decoding_message_size(MAX_MESSAGE)

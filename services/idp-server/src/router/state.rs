@@ -3,8 +3,8 @@ use std::sync::Arc;
 use device_service::HostedControlPlane;
 use management_service::LocalPermissions;
 
-use crate::management_permission_client::ManagementPermissionClient;
 use crate::native_oauth2_service::NativeOAuth2Service;
+use device_service::ManagementPermissionClient;
 
 #[derive(Clone)]
 pub struct RouterState {

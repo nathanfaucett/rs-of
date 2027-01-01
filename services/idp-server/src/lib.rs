@@ -95,7 +95,6 @@ mod startup;
 pub use startup::prepare_setup;
 
 mod management_owner;
-mod management_permission_client;
 mod native_oauth2_service;
 mod private_keys;
 pub use private_keys::{
@@ -130,16 +129,17 @@ mod independent_reset;
 
 #[cfg(feature = "cli")]
 pub use cli::run;
-pub use config::{AppConfig, ManagementPermissionConfig};
+pub use config::AppConfig;
 
+pub use device_service::{
+    ManagementPermissionClient, ManagementPermissionConfig, PermissionToken, PermissionTokenFuture,
+    PermissionTokenIssuer,
+};
 #[cfg(all(unix, feature = "independent"))]
 pub use independent_create::{run_owner_setup, serve_independent_create};
 #[cfg(all(unix, feature = "independent"))]
 pub use independent_reset::reset_independent;
 pub use management_owner::{active_management_user, authorize_management_bearer};
-pub use management_permission_client::{
-    ManagementPermissionClient, PermissionToken, PermissionTokenFuture, PermissionTokenIssuer,
-};
 
 pub use provisioning::{OwnerProvisioner, ensure_initial_signer, open_local_identity_database};
 pub use router::{

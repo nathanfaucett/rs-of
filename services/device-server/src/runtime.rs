@@ -11,16 +11,17 @@ use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
-use data_node::NodeGroup;
 #[cfg(feature = "cli")]
 use data_node::device_key;
+use data_node::{NodeGroup, NodeGroupClient};
+use db::Service;
 use device_service::HostedControlPlane;
-use management_service::ManagementService;
-use management_service::ofdb::DbPermissionRepo;
-use management_service::ofdb::DbRoleRepo;
+#[cfg(feature = "cli")]
+use device_service::ManagementPermissionClient;
+use management_service::LocalPermissions;
 use ofdb_sql::Client;
 
-use crate::router::{openapi_router::openapi_router, state::RouterState};
+use crate::router::{Permissions, openapi_router::openapi_router, state::RouterState};
 #[cfg(feature = "cli")]
 use crate::{AppConfig, database_client::identity_client, services_node::ServicesNode};
 
@@ -46,8 +47,8 @@ pub fn build_local_router(
         None => control,
     };
     Ok(build_router(
-        identity,
-        nodes,
+        Permissions::Local(LocalPermissions::new(identity)),
+        NodeGroupClient::local(Service::Device, nodes)?,
         &format!("{base}/device"),
         "/device",
         &format!("{base}/storage"),
@@ -55,22 +56,47 @@ pub fn build_local_router(
     ))
 }
 
-/// Builds the serving router and the Node of this service from the configuration.
+/// Builds the serving router from the configuration, and the Node of this service if the
+/// services do not use a separate one.
 ///
 /// # Errors
-/// Returns an error when the identity database or the Node is unavailable.
+/// Returns an error when the configuration is incomplete, or the Node or the identity database is
+/// unavailable.
 #[cfg(feature = "cli")]
 pub async fn build_configured_router(
     config: &AppConfig,
     control_plane: Arc<HostedControlPlane>,
-) -> std::io::Result<(Router, ServicesNode)> {
-    let identity = identity_client(config).await?;
-    let data_dir = Path::new(&config.data_dir);
-    let key = device_key(&data_dir.join("node"), true)?;
-    let node = ServicesNode::open(data_dir, key, "Server").await?;
+) -> std::io::Result<(Router, Option<ServicesNode>)> {
+    let (permissions, group, node) = match (&config.node, &config.management_permissions) {
+        (Some(node), Some(management)) => (
+            Permissions::Management(Arc::new(ManagementPermissionClient::new(
+                management,
+                control_plane.clone(),
+            )?)),
+            NodeGroupClient::connect(node).await?,
+            None,
+        ),
+        (None, None) => {
+            let data_dir = Path::new(&config.data_dir);
+            let permissions = LocalPermissions::new(identity_client(config).await?);
+            let key = device_key(&data_dir.join("node"), true)?;
+            let node = ServicesNode::open(data_dir, key, "Server").await?;
+            (
+                Permissions::Local(permissions),
+                NodeGroupClient::local(Service::Device, Arc::clone(&node.group))?,
+                Some(node),
+            )
+        }
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "set node and management_permissions together, because Management owns the policy",
+            ));
+        }
+    };
     let router = build_router(
-        identity,
-        Arc::clone(&node.group),
+        permissions,
+        group,
         &config.api_public_uri,
         config.server.prefix(),
         &config.storage_audience,
@@ -79,22 +105,18 @@ pub async fn build_configured_router(
     Ok((router, node))
 }
 
-/// Composes serving from an initialized identity database and an open Node group.
+/// Composes serving from Management's permission decisions and the group of a Node.
 pub fn build_router(
-    identity: Client,
-    nodes: Arc<NodeGroup>,
+    permissions: Permissions,
+    nodes: NodeGroupClient,
     api_base_uri: &str,
     prefix: &str,
     storage_audience: &str,
     control_plane: Arc<HostedControlPlane>,
 ) -> Router {
-    let management_service = Arc::new(ManagementService::new(
-        DbPermissionRepo::new(identity.clone()),
-        DbRoleRepo::new(identity),
-    ));
     let router_state = RouterState {
         api_base_uri: api_base_uri.to_owned(),
-        management_service,
+        permissions,
         control_plane,
         nodes,
         storage_audience: storage_audience.to_owned(),
@@ -160,7 +182,10 @@ mod tests {
 
         assert_eq!(response.status(), StatusCode::OK);
         assert!(data_dir.join("node/group.redb").is_file());
-        node.shutdown().await.expect("stop Node");
+        node.expect("its own Node")
+            .shutdown()
+            .await
+            .expect("stop Node");
         assert!(PathBuf::from(&root).join("identity.redb").is_file());
         assert!(!root.join("unified.redb").exists());
         fs::remove_dir_all(&root).expect("clean test root");

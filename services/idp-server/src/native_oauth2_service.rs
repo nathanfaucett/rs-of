@@ -17,9 +17,7 @@ use of_model::idp::contract::permission_evaluation::MANAGEMENT_PERMISSION_EVALUA
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 use of_model::idp::contract::token_request::TokenRequest;
 
-use crate::management_permission_client::{
-    PermissionToken, PermissionTokenFuture, PermissionTokenIssuer,
-};
+use device_service::{PermissionToken, PermissionTokenFuture, PermissionTokenIssuer};
 
 pub type NativeOAuth2Service = OAuth2Service<
     DbApplicationRepo,

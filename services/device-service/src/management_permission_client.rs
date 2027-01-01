@@ -1,21 +1,43 @@
-use std::{io, pin::Pin, sync::Arc};
+use std::{fmt, io, pin::Pin, sync::Arc};
 
+use management_service::service::MANAGEMENT_APPLICATION_URI;
 use of_management_client::apis::{
     configuration::Configuration,
     default_api::{EvaluatePermissionParams, evaluate_permission},
     support::Error,
 };
-use of_model::contract::access_token::AccessToken;
+use of_model::contract::{access_token::AccessToken, principal_type::PrincipalType};
 use of_model::id::Id;
 use of_model::idp::contract::error_code::ErrorCode;
 use of_model::idp::contract::error_response::ErrorResponse;
+use of_model::idp::contract::permission_evaluation::MANAGEMENT_PERMISSION_EVALUATE_SCOPE;
 use of_model::idp::contract::permission_evaluation::PermissionEvaluationRequest;
 use of_model::idp::contract::permission_evaluation::PermissionEvaluationResponse;
 use of_model::idp::contract::permission_evaluation::PermissionSubject;
 use reqwest::{Client, Url};
+use serde::{Deserialize, Serialize};
 use server_common::http_client::{is_loopback, verification_client};
 
-use crate::config::management_permission_config::ManagementPermissionConfig;
+use crate::HostedControlPlane;
+
+/// How a service asks Management for a permission decision.
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct ManagementPermissionConfig {
+    pub api_base_uri: String,
+    pub client_id: String,
+    #[serde(skip_serializing)]
+    pub client_secret: String,
+}
+
+impl fmt::Debug for ManagementPermissionConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ManagementPermissionConfig")
+            .field("api_base_uri", &self.api_base_uri)
+            .field("client_id", &self.client_id)
+            .finish_non_exhaustive()
+    }
+}
 
 /// Issues a service bearer for the exact Management permission-evaluation audience and scope.
 ///
@@ -147,19 +169,48 @@ impl ManagementPermissionClient {
         Ok(decision.allowed)
     }
 
-    #[cfg(test)]
-    pub(crate) fn with_test_root(mut self, pem: &[u8]) -> io::Result<Self> {
-        self.client = Client::builder()
-            .use_rustls_tls()
-            .tls_built_in_root_certs(false)
-            .add_root_certificate(reqwest::Certificate::from_pem(pem).map_err(io::Error::other)?)
-            .redirect(reqwest::redirect::Policy::none())
-            .no_proxy()
-            .connect_timeout(std::time::Duration::from_secs(1))
-            .timeout(std::time::Duration::from_secs(5))
-            .build()
-            .map_err(io::Error::other)?;
-        Ok(self)
+    /// Replaces the HTTP client, for example to trust a deployment authority.
+    #[must_use]
+    pub fn with_http_client(mut self, client: Client) -> Self {
+        self.client = client;
+        self
+    }
+}
+
+impl PermissionTokenIssuer for HostedControlPlane {
+    fn issue<'a>(
+        &'a self,
+        client_id: &'a str,
+        client_secret: &'a str,
+    ) -> PermissionTokenFuture<'a> {
+        Box::pin(async move {
+            let token = self
+                .client_credentials(
+                    client_id,
+                    client_secret,
+                    MANAGEMENT_PERMISSION_EVALUATE_SCOPE,
+                    MANAGEMENT_APPLICATION_URI,
+                )
+                .await
+                .map_err(|_err| unavailable())?;
+            let (claims, _application) = self
+                .validate_actor_token(&token.access_token.0)
+                .await
+                .map_err(|_err| unavailable())?;
+            let service_subject = claims.sub.parse::<Id>().map_err(|_err| unavailable())?;
+            if claims.principal_type != PrincipalType::Client
+                || claims.client_id != client_id
+                || claims.aud != MANAGEMENT_APPLICATION_URI
+                || claims.scope != [MANAGEMENT_PERMISSION_EVALUATE_SCOPE]
+                || service_subject.is_nil()
+            {
+                return Err(unavailable());
+            }
+            Ok(PermissionToken {
+                access_token: token.access_token,
+                service_subject,
+            })
+        })
     }
 }
 

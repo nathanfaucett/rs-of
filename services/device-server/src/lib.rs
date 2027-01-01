@@ -27,7 +27,8 @@ pub use independent_create::{run_owner_setup, serve_independent_create};
 pub use independent_reset::reset_independent;
 pub use management_service::MANAGEMENT_APPLICATION_URI;
 pub use router::{
-    RouterState, health_routes, openapi_document, openapi_router, public_metadata_router,
+    Permissions, RouterState, health_routes, openapi_document, openapi_router,
+    public_metadata_router,
 };
 pub use runtime::{build_local_router, build_router};
 #[cfg(all(unix, feature = "independent"))]

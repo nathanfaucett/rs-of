@@ -101,6 +101,12 @@ pub async fn seed_idp_with_config(
             vec![MANAGEMENT_PERMISSION_EVALUATE_SCOPE],
         ),
         (
+            "device-evaluator",
+            "device-evaluator-secret",
+            vec!["idp-management"],
+            vec![MANAGEMENT_PERMISSION_EVALUATE_SCOPE],
+        ),
+        (
             "untrusted-evaluator",
             "untrusted-evaluator-secret",
             vec!["idp-management"],
@@ -346,6 +352,7 @@ pub async fn seed_permissions_on(engine: db::Client, fixture: &mut PermissionFix
         IdentityAction::KeysRevoke,
         IdentityAction::UsersDelete,
         IdentityAction::DevicesRead,
+        IdentityAction::DevicesEnroll,
     ] {
         let permission = service
             .create_permission(INSTALLATION_POLICY_ID, action.permission(), None)

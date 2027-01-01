@@ -27,7 +27,7 @@ use tonic::{
     },
 };
 
-use super::{NodeStores, resources::service, stores::check};
+use super::{NodeStores, group, resources::service, stores::check};
 
 const CONFIG: &str = "services.json";
 const KEEPALIVE: Duration = Duration::from_secs(20);
@@ -92,6 +92,12 @@ async fn authorize(State(pins): State<Pins>, request: Request, next: Next) -> Re
     }
 }
 
+/// # Errors
+/// Returns an error if the Node directory cannot be read.
+pub fn configured(root: &Path) -> io::Result<bool> {
+    root.join(CONFIG).try_exists()
+}
+
 /// Accepts the services in `services.json` until shutdown. Without that file, the Node accepts
 /// no service. A change to the file takes effect at the next start.
 ///
@@ -102,11 +108,10 @@ pub async fn serve(
     stores: impl FnOnce() -> io::Result<NodeStores>,
     shutdown: CancellationToken,
 ) -> io::Result<()> {
-    let path = root.join(CONFIG);
-    if !path.try_exists()? {
+    if !configured(root)? {
         return Ok(());
     }
-    let config: Config = serde_json::from_slice(&fs::read(path)?)?;
+    let config: Config = serde_json::from_slice(&fs::read(root.join(CONFIG))?)?;
     let pins = pins(root, &config.services)?;
     let read = |path: &PathBuf| fs::read(root.join(path));
     let tls = ServerTlsConfig::new()
@@ -120,7 +125,7 @@ pub async fn serve(
     for (store, routes) in [
         (Store::Identity, stores.identity.service_routes().await?),
         (Store::Policy, stores.policy.service_routes().await?),
-        (Store::Devices, stores.devices.service_routes().await?),
+        (Store::Devices, Routes::new(group::service(stores.group))),
         (
             Store::SigningKeys,
             stores.signing_keys.service_routes().await?,

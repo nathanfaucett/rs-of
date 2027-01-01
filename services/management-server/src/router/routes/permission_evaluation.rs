@@ -53,7 +53,7 @@ pub async fn evaluate_permission(
     let audit = bind_actor(
         &claims,
         caller_application,
-        state.control_plane.permission_evaluator_client_id(),
+        state.control_plane.permission_evaluators(),
         &request,
     )?;
 
@@ -83,7 +83,7 @@ pub async fn evaluate_permission(
 fn bind_actor(
     claims: &StandardClaims,
     caller_application: Id,
-    evaluator_client_id: Option<&str>,
+    evaluators: &[String],
     request: &PermissionEvaluationRequest,
 ) -> Result<PermissionAuditIdentity, ErrorResponse> {
     let caller = claims.sub.parse::<Id>().map_err(|_err| denied())?;
@@ -98,7 +98,7 @@ fn bind_actor(
     }
     match claims.principal_type {
         PrincipalType::Client => {
-            if evaluator_client_id != Some(claims.client_id.as_str())
+            if !evaluators.contains(&claims.client_id)
                 || claims.scope.len() != 1
                 || claims.scope[0] != MANAGEMENT_PERMISSION_EVALUATE_SCOPE
             {
@@ -170,19 +170,19 @@ mod tests {
             authorization_details: None,
             scope: vec![MANAGEMENT_PERMISSION_EVALUATE_SCOPE.into()],
         };
-        bind_actor(&claims, app, None, &request).unwrap_err();
-        bind_actor(&claims, app, Some("storage-client"), &request).unwrap_err();
-        bind_actor(&claims, app, Some("idp-evaluator"), &request).unwrap();
+        bind_actor(&claims, app, &[], &request).unwrap_err();
+        bind_actor(&claims, app, &["storage-client".into()], &request).unwrap_err();
+        bind_actor(&claims, app, &["idp-evaluator".into()], &request).unwrap();
         claims.principal_type = PrincipalType::User;
-        bind_actor(&claims, app, Some("idp-evaluator"), &request).unwrap_err();
+        bind_actor(&claims, app, &["idp-evaluator".into()], &request).unwrap_err();
         claims.sub = actor.to_string();
-        bind_actor(&claims, app, None, &request).unwrap();
-        bind_actor(&claims, Id::now_v7(), None, &request).unwrap_err();
+        bind_actor(&claims, app, &[], &request).unwrap();
+        bind_actor(&claims, Id::now_v7(), &[], &request).unwrap_err();
         request.target = PermissionTarget::Installation {
             resource: IdentityResource::Client {
                 client_id: Some("client".into()),
             },
         };
-        bind_actor(&claims, app, None, &request).unwrap_err();
+        bind_actor(&claims, app, &[], &request).unwrap_err();
     }
 }

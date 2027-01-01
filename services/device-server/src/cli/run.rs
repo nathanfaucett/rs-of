@@ -165,16 +165,6 @@ pub async fn run() -> io::Result<()> {
         )
     })
     .map_err(std::io::Error::other)?;
-    let control = match app_config
-        .idp_permission_evaluator_client_id
-        .as_deref()
-        .filter(|client| !client.trim().is_empty())
-    {
-        Some(client) => control
-            .with_permission_evaluator(client)
-            .map_err(std::io::Error::other)?,
-        None => control,
-    };
     let (router, node) = Box::pin(build_configured_router(&app_config, Arc::new(control))).await?;
     let router = router
         .layer(CorsLayer::very_permissive().allow_private_network(true))
@@ -222,7 +212,10 @@ pub async fn run() -> io::Result<()> {
       }
     }
 
-    node.shutdown().await
+    match node {
+        Some(node) => node.shutdown().await,
+        None => Ok(()),
+    }
 }
 
 #[cfg(test)]

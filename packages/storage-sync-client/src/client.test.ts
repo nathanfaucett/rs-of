@@ -174,6 +174,37 @@ test("does not expose token provider errors", async () => {
   });
 });
 
+const rejected = (status: number) => Object.assign(new Error("secret-token"), { status });
+test.each([
+  ["a fetch failure", new TypeError("fetch failed"), "unavailable"],
+  ["a timeout", new DOMException("slow", "TimeoutError"), "unavailable"],
+  ["an OIDC network error", Object.assign(new Error(), { code: "NETWORK_ERROR" }), "unavailable"],
+  ["a wrapped failure", new Error("down", { cause: new TypeError("fetch failed") }), "unavailable"],
+  ["an OIDC outage", Object.assign(new Error(), { details: { status: 502 } }), "unavailable"],
+  ["status 408", rejected(408), "unavailable"],
+  ["status 429", rejected(429), "unavailable"],
+  ["status 503", rejected(503), "unavailable"],
+  ["status 400", rejected(400), "auth"],
+  ["status 401", rejected(401), "auth"],
+  [
+    "a rejection with a network cause",
+    Object.assign(new Error("no", { cause: new TypeError("fetch failed") }), { status: 403 }),
+    "auth",
+  ],
+])("reports %s of the token request as its own kind", async (_, failure, code) => {
+  const factory = vi.fn();
+  vi.stubGlobal("WebSocket", factory);
+  const error = await new SyncClient({
+    storageApiUrl: "https://node.test/storage",
+    tokenProvider: () => Promise.reject(failure),
+  })
+    .attach({ identity, direction: "Push" })
+    .catch((cause: unknown) => cause);
+  expect(error).toMatchObject({ code, message: "Could not obtain sync access token" });
+  expect((error as Error).cause).toBeUndefined();
+  expect(factory).not.toHaveBeenCalled();
+});
+
 test("cancels while the token provider is pending and never opens a socket later", async () => {
   const controller = new AbortController();
   const factory = vi.fn();

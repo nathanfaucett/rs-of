@@ -15,11 +15,13 @@ use axum::{
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode},
 };
-use data_node::{Node, NodeGroup, device_key};
+use data_node::{Node, NodeGroup, NodeGroupClient, device_key};
+use db::Service;
+use device_server::Permissions;
 use device_service::HostedControlPlane;
 use iroh::SecretKey;
 use management_service::{
-    ManagementService,
+    LocalPermissions, ManagementService,
     ofdb::{DbPermissionRepo, DbRoleRepo, provision_initial_operator, up},
 };
 use of_model::{
@@ -133,8 +135,8 @@ impl Services {
                 |_user| async { Ok(()) },
             );
         let router = device_server::build_router(
-            identity.clone(),
-            group,
+            Permissions::Local(LocalPermissions::new(identity.clone())),
+            NodeGroupClient::local(Service::Device, group).expect("Device service"),
             API,
             "/device",
             STORAGE,

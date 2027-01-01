@@ -7,6 +7,7 @@ use ofdb_kv::Database as KvDatabase;
 use ofdb_sql::Database as SqlDatabase;
 
 use super::resources::ResourceStore;
+use crate::NodeGroup;
 
 /// The stores that a Node opens for services. Each store belongs to one service.
 #[derive(Clone)]
@@ -14,7 +15,7 @@ pub struct NodeStores {
     pub(super) identity: SqlDatabase,
     pub(super) signing_keys: Arc<KvDatabase>,
     pub(super) policy: SqlDatabase,
-    pub(super) devices: SqlDatabase,
+    pub(super) group: Arc<NodeGroup>,
     pub(super) resources: Arc<ResourceStore>,
 }
 
@@ -24,7 +25,11 @@ impl NodeStores {
     ///
     /// # Errors
     /// Returns an error if a store cannot be opened.
-    pub fn open(root: &Path, resources: Arc<ResourceStore>) -> io::Result<Self> {
+    pub fn open(
+        root: &Path,
+        group: Arc<NodeGroup>,
+        resources: Arc<ResourceStore>,
+    ) -> io::Result<Self> {
         let directory = root.join("services");
         fs::create_dir_all(&directory)?;
         #[cfg(unix)]
@@ -40,7 +45,7 @@ impl NodeStores {
             .map(Arc::new)
             .map_err(io::Error::other)?,
             policy: sql(Store::Policy)?,
-            devices: sql(Store::Devices)?,
+            group,
             resources,
         })
     }

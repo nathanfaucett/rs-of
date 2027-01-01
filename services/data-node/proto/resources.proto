@@ -11,6 +11,12 @@ service Resources {
   rpc Exchange(stream ToNode) returns (stream FromNode);
 }
 
+// The Device service's access to the group of its Node.
+service Group {
+  // One operation. The request body is JSON, and the reply is the JSON of its result.
+  rpc Call(Body) returns (Body);
+}
+
 message Body { bytes json = 1; }
 
 message ToNode {

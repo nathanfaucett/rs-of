@@ -380,6 +380,67 @@ test("Password Manager restores encrypted vault history after a production Node 
   }
 });
 
+test("an open page syncs edits from an outage after the server returns", async ({
+  page,
+  syncNode,
+}) => {
+  const user = "outage-owner";
+  const login = `login-${randomUUID()}`;
+  const master = `master-${randomUUID()}`;
+  const identity = captureStorageIdentity(page, nodeOrigin, []);
+  await setUpInstallation(page, managementOrigin, syncNode.dataRoot, user, login);
+  const { vaultName, loginName } = await createVaultAndRecords(
+    page,
+    passwordManagerOrigin,
+    master,
+    [`secret-${randomUUID()}`, `note-${randomUUID()}`]
+  );
+  await signInFromPasswordManager(page, passwordManagerOrigin, user, login);
+  await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
+  await linkLocalVault(page, passwordManagerOrigin);
+  const synced = page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first();
+  await expect(synced).toBeVisible({ timeout: 60_000 });
+  const client = storageClient(page.context(), nodeOrigin, identity);
+  const resource = await client.findSqlDatabaseByCreationKey("password-manager.vault");
+  if (!resource) throw new Error("Expected the linked Resource");
+  let remote = await waitForRemote(
+    client,
+    resource.id,
+    (snapshot) => snapshot.secrets.length === 2,
+    "Expected the linked vault history"
+  );
+  // A reload would start a new sync and hide one that stopped for good.
+  await page.evaluate(() => Object.assign(window, { openedBeforeOutage: true }));
+
+  const idp = (url: URL) => url.origin === nodeOrigin && url.pathname.startsWith("/idp/");
+  const outages = [
+    { stop: () => syncNode.stop(), start: () => syncNode.start("ready") },
+    // Only the IdP is down for the browser. Storage still answers.
+    {
+      stop: () => page.route(idp, (route) => route.fulfill({ status: 502 })),
+      start: () => page.unroute(idp),
+    },
+  ];
+  for (const outage of outages) {
+    await outage.stop();
+    await editLoginPassword(page, passwordManagerOrigin, loginName, `offline-${randomUUID()}`);
+    await page.getByRole("button", { name: "Lock vault", exact: true }).last().click();
+    await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
+    await expect(synced).toHaveCount(0);
+    await outage.start();
+    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await expect(synced).toBeVisible({ timeout: 90_000 });
+    const before = remote;
+    remote = await waitForRemote(
+      client,
+      resource.id,
+      (snapshot) => changedSecretCiphertext(before, snapshot),
+      "The edit made during the outage did not reach the server"
+    );
+  }
+  expect(await page.evaluate(() => "openedBeforeOutage" in window)).toBe(true);
+});
+
 test("one owned vault exchanges locked history over both direct sync and Storage", async ({
   browser,
   page: owner,

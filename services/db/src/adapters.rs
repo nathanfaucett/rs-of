@@ -9,8 +9,6 @@ use thiserror::Error;
 
 #[cfg(feature = "native")]
 use crate::local::open_private_storage;
-#[cfg(feature = "remote")]
-use crate::remote::RemoteDatabaseConfig;
 
 /// Error type for adapter operations.
 #[derive(Debug, Error)]
@@ -128,39 +126,6 @@ impl MemoryDatabase {
     #[must_use]
     pub fn database(&self) -> SqlDatabase {
         self.database.clone()
-    }
-}
-
-/// Remote ofdb SQL service database (network transport).
-#[cfg(feature = "remote")]
-#[derive(Clone, Debug)]
-pub struct RemoteDatabase {
-    client: Client,
-}
-
-#[cfg(feature = "remote")]
-impl RemoteDatabase {
-    /// Connects to the existing ofdb SQL service without initializing owner schemas.
-    ///
-    /// # Errors
-    ///
-    /// Returns `AdapterError` if configuration validation, certificate loading, or connection fails.
-    pub async fn connect(config: &RemoteDatabaseConfig) -> Result<Self, AdapterError> {
-        let client = config.connect().await.map_err(|error| {
-            let kind = match error.kind() {
-                io::ErrorKind::InvalidInput => QueryErrorKind::Validation,
-                io::ErrorKind::TimedOut => QueryErrorKind::Timeout,
-                _ => QueryErrorKind::Transport,
-            };
-            AdapterError::sql_error(kind, error.to_string())
-        })?;
-        Ok(Self { client })
-    }
-
-    /// Returns the SQL client for query access.
-    #[must_use]
-    pub fn client(&self) -> Client {
-        self.client.clone()
     }
 }
 

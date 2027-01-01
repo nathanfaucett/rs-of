@@ -1656,10 +1656,14 @@ dependencies = [
 name = "device-service"
 version = "0.1.0"
 dependencies = [
+ "management-service",
  "of-idp-client",
+ "of-management-client",
  "of-model",
  "reqwest 0.12.28",
+ "serde",
  "serde_json",
+ "server-common",
  "tokio",
 ]
 
@@ -3237,7 +3241,6 @@ dependencies = [
  "management-service",
  "of-db",
  "of-idp-client",
- "of-management-client",
  "of-model",
  "ofdb-kv",
  "ofdb-sql",

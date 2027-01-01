@@ -670,19 +670,19 @@ jobs:
           cache-from: type=gha,scope=runtime-images
           cache-to: type=gha,scope=runtime-images,mode=max
 
-      - name: Build identity-database image
+      - name: Build data Node image
         uses: docker/build-push-action@v7
         with:
           context: .
           file: Dockerfile
-          target: identity-database
+          target: data-node
           push: ${{ env.PUBLISH == 'true' }}
           build-args: REVISION=${{ github.sha }}
           tags: |
-            ${{ env.IMAGE_ROOT }}/identity-database:${{ env.SHA_TAG }}
-            ${{ env.IMAGE_ROOT }}/identity-database:main
-          cache-from: type=gha,scope=database-images
-          cache-to: type=gha,scope=database-images,mode=max
+            ${{ env.IMAGE_ROOT }}/data-node:${{ env.SHA_TAG }}
+            ${{ env.IMAGE_ROOT }}/data-node:main
+          cache-from: type=gha,scope=runtime-images
+          cache-to: type=gha,scope=runtime-images,mode=max
 
       - name: Build ofdb-sql-server image
         uses: docker/build-push-action@v7

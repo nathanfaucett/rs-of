@@ -29,7 +29,7 @@ const REJECTION_RENEWAL: Duration = Duration::from_secs(5);
 pub struct HostedControlPlane {
     idp_base_url: Url,
     expected_issuer: String,
-    permission_evaluator_client_id: Option<String>,
+    permission_evaluators: Vec<String>,
     service_token_client: Option<Arc<ServiceTokenClient>>,
     client: Client,
     local_idp: Option<LocalIdp>,
@@ -89,7 +89,7 @@ impl HostedControlPlane {
         Ok(Self {
             idp_base_url,
             expected_issuer: expected_issuer.to_owned(),
-            permission_evaluator_client_id: None,
+            permission_evaluators: Vec::new(),
             service_token_client: None,
             client: Client::builder()
                 .tls_built_in_native_certs(true)
@@ -141,6 +141,8 @@ impl HostedControlPlane {
         .map_err(|_error| "IdP User is not currently active or lookup is unavailable".to_owned())
     }
 
+    /// Lets one more service Client ask Management for permission decisions.
+    ///
     /// # Errors
     ///
     /// Returns an error when the client ID is empty or duplicates the service client.
@@ -151,15 +153,15 @@ impl HostedControlPlane {
                 .as_ref()
                 .is_some_and(|client| client.client_id == client_id)
         {
-            return Err("IdP permission evaluator must use a distinct client ID".to_owned());
+            return Err("a permission evaluator must use a distinct client ID".to_owned());
         }
-        self.permission_evaluator_client_id = Some(client_id.to_owned());
+        self.permission_evaluators.push(client_id.to_owned());
         Ok(self)
     }
 
     #[must_use]
-    pub fn permission_evaluator_client_id(&self) -> Option<&str> {
-        self.permission_evaluator_client_id.as_deref()
+    pub fn permission_evaluators(&self) -> &[String] {
+        &self.permission_evaluators
     }
 
     #[must_use]
@@ -198,7 +200,7 @@ impl HostedControlPlane {
         if client_id.trim().is_empty()
             || client_secret.is_empty()
             || audience.trim().is_empty()
-            || self.permission_evaluator_client_id.as_deref() == Some(client_id.as_str())
+            || self.permission_evaluators.contains(&client_id)
         {
             return Err("IdP service client ID, secret and audience are required".to_owned());
         }
@@ -238,39 +240,14 @@ impl HostedControlPlane {
             return Ok(token);
         }
 
-        let configuration = self.idp_configuration(None);
-        let response = token(
-            &configuration,
-            TokenParams {
-                grant_type: Some("client_credentials".to_owned()),
-                client_id: Some(token_client.client_id.clone()),
-                client_secret: Some(token_client.client_secret.clone()),
-                scope: Some(token_client.scope.to_owned()),
-                audience: Some(token_client.audience.clone()),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|_error| {
-            "IdP token endpoint is unavailable or rejected the Storage service client".to_owned()
-        })?;
-        let token: TokenResponse = serde_json::from_value(
-            serde_json::to_value(response)
-                .map_err(|_error| "invalid IdP token response".to_owned())?,
-        )
-        .map_err(|_error| "invalid IdP token response".to_owned())?;
-        if token.token_type != TokenType::Bearer
-            || token.issuer.as_deref() != Some(self.expected_issuer.as_str())
-            || !token.scope.as_deref().is_some_and(|scope| {
-                let granted = scope.split_ascii_whitespace().collect::<Vec<_>>();
-                token_client
-                    .scope
-                    .split_ascii_whitespace()
-                    .all(|required| granted.contains(&required))
-            })
-        {
-            return Err("IdP returned an unauthorized service token".to_owned());
-        }
+        let token = self
+            .client_credentials(
+                &token_client.client_id,
+                &token_client.client_secret,
+                token_client.scope,
+                &token_client.audience,
+            )
+            .await?;
         let expires_in = token
             .expires_in
             .ok_or_else(|| "IdP service token has no expiry".to_owned())?;
@@ -288,6 +265,48 @@ impl HostedControlPlane {
                 issued_at: Instant::now(),
             });
         Ok(value)
+    }
+
+    /// Requests a service token with exactly this scope and audience.
+    pub(crate) async fn client_credentials(
+        &self,
+        client_id: &str,
+        client_secret: &str,
+        scope: &str,
+        audience: &str,
+    ) -> Result<TokenResponse, String> {
+        let response = token(
+            &self.idp_configuration(None),
+            TokenParams {
+                grant_type: Some("client_credentials".to_owned()),
+                client_id: Some(client_id.to_owned()),
+                client_secret: Some(client_secret.to_owned()),
+                scope: Some(scope.to_owned()),
+                audience: Some(audience.to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_error| {
+            "IdP token endpoint is unavailable or rejected the service client".to_owned()
+        })?;
+        let token: TokenResponse = serde_json::from_value(
+            serde_json::to_value(response)
+                .map_err(|_error| "invalid IdP token response".to_owned())?,
+        )
+        .map_err(|_error| "invalid IdP token response".to_owned())?;
+        if token.token_type != TokenType::Bearer
+            || token.issuer.as_deref() != Some(self.expected_issuer.as_str())
+            || !token.scope.as_deref().is_some_and(|granted| {
+                let granted = granted.split_ascii_whitespace().collect::<Vec<_>>();
+                scope
+                    .split_ascii_whitespace()
+                    .all(|required| granted.contains(&required))
+            })
+        {
+            return Err("IdP returned an unauthorized service token".to_owned());
+        }
+        Ok(token)
     }
 
     /// Forgets a rejected service token so an issuer key rotation does not outlast it.

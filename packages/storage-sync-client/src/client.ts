@@ -1,4 +1,4 @@
-import { SyncError, serverAbort } from "./error.js";
+import { SyncError, serverAbort, tokenFailure } from "./error.js";
 import {
   type AttachTag,
   attach,
@@ -293,9 +293,9 @@ export class SyncClient {
           requireActive();
           try {
             token = await this.options.tokenProvider(options.signal);
-          } catch {
+          } catch (cause) {
             requireActive();
-            throw new SyncError("auth", "Could not obtain sync access token");
+            throw tokenFailure(cause);
           }
           requireActive();
         } catch (error) {

@@ -34,12 +34,25 @@ use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod
 use tower::ServiceExt;
 
 use crate::{
-    config::{app_config::AppConfig, management_permission_config::ManagementPermissionConfig},
-    management_permission_client::ManagementPermissionClient,
+    config::app_config::AppConfig,
     native_oauth2_service::NativeOAuth2Service,
     owner_test_fixture::{owner_fixture, user_token},
     router::state::RouterState,
 };
+
+/// An HTTP client that trusts only this authority.
+fn client_trusting(pem: &[u8]) -> reqwest::Client {
+    reqwest::Client::builder()
+        .use_rustls_tls()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(pem).expect("authority"))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(std::time::Duration::from_secs(1))
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .expect("HTTP client")
+}
 
 fn config(uri: &str) -> ManagementPermissionConfig {
     ManagementPermissionConfig {
@@ -342,11 +355,7 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         let ca = std::fs::read(fixture.root.join("evaluator-tls/ca.pem")).expect("isolated CA");
-        state = state.with_management_permissions(
-            remote
-                .with_test_root(&ca)
-                .expect("test-only isolated trust"),
-        );
+        state = state.with_management_permissions(remote.with_http_client(client_trusting(&ca)));
         assert_eq!(applications(state.clone(), &user).await, StatusCode::OK);
         let mut local = state.clone();
         local.local_permissions = fixture.state.local_permissions.clone();
@@ -393,8 +402,7 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
         let bad_state = state.clone().with_management_permissions(
             ManagementPermissionClient::new(&bad_credential, state.oauth2_service.clone())
                 .expect("valid transport config")
-                .with_test_root(&ca)
-                .expect("isolated trust"),
+                .with_http_client(client_trusting(&ca)),
         );
         assert_eq!(
             applications(bad_state, &user).await,

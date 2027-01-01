@@ -24,7 +24,7 @@ pub enum Store {
     SigningKeys,
     /// SQL: roles, permissions and assignments.
     Policy,
-    /// SQL: the Device service's records.
+    /// The Node group: invitations, members and their Sync Rules.
     Devices,
     /// Resource catalogs, Resource Grants and Resources.
     Resources,

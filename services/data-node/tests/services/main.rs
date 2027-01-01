@@ -5,6 +5,7 @@ mod support;
 
 use std::{process::Command, time::Duration};
 
+use data_node::{NodeGroupClient, PairingError};
 use db::Store;
 use iroh::{Endpoint, EndpointAddr, SecretKey, endpoint::presets};
 use ofdb_kv::{Client as KvClient, Value};
@@ -17,11 +18,7 @@ fn node_command() -> Command {
     Command::new(env!("CARGO_BIN_EXE_data-node"))
 }
 
-const SQL: [(&str, Store); 3] = [
-    ("idp", Store::Identity),
-    ("management", Store::Policy),
-    ("device", Store::Devices),
-];
+const SQL: [(&str, Store); 2] = [("idp", Store::Identity), ("management", Store::Policy)];
 
 #[test]
 fn each_service_reaches_only_its_own_stores() {
@@ -71,6 +68,59 @@ fn each_service_reaches_only_its_own_stores() {
             .await
             .expect("read");
         assert_eq!(key, Some(Value::Blob(vec![7])));
+        node.stop();
+    });
+}
+
+#[test]
+fn only_the_device_service_reaches_the_group() {
+    on_large_stack(async {
+        let root = tempfile::tempdir().expect("Node root");
+        let keys = tempfile::tempdir().expect("credentials");
+        let credentials = Credentials::issue(keys.path());
+        let address = provision(root.path(), &credentials).await;
+        let node = Node::start(root.path());
+        for service in support::SERVICES {
+            let group = NodeGroupClient::connect(&credentials.connection(service, address))
+                .await
+                .expect("TLS connection");
+            let listed = group.members().await;
+            let invited = group.invite().await;
+            assert_eq!(listed.is_ok(), service == "device", "{service}: {listed:?}");
+            assert_eq!(invited.is_ok(), service == "device", "{service}");
+        }
+        let device = credentials.connection("device", address);
+        for store in [Store::Identity, Store::Policy] {
+            let client = device.sql(store).await.expect("TLS connection");
+            client
+                .schema(&[], None)
+                .await
+                .expect_err("the Device service owns no SQL store");
+        }
+
+        // The group is on the Node, so a new Node process has the same one.
+        let group = NodeGroupClient::connect(&device).await.expect("connect");
+        let before = group.members().await.expect("members").remove(0);
+        assert!(before.local);
+        group
+            .rename(before.id.clone(), "Cellar".into())
+            .await
+            .expect("rename");
+        let refused = group.remove(before.id.clone()).await;
+        assert!(
+            matches!(refused, Err(PairingError::ServicesNode)),
+            "{refused:?}"
+        );
+        node.stop();
+        let stopped = group.members().await;
+        assert!(
+            matches!(stopped, Err(PairingError::Unavailable(_))),
+            "{stopped:?}"
+        );
+        let node = Node::start(root.path());
+        let group = NodeGroupClient::connect(&device).await.expect("reconnect");
+        let after = group.members().await.expect("members").remove(0);
+        assert_eq!((after.id, after.name.as_str()), (before.id, "Cellar"));
         node.stop();
     });
 }

@@ -248,6 +248,8 @@ pub struct SyncAuth {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyncAuthError {
     Unauthorized,
+    /// The caller has no such Resource, or its grant was withdrawn.
+    NotFound,
     BackendUnavailable,
     UnsupportedDirection,
 }
@@ -283,8 +285,8 @@ async fn authorize_session(
     let access = resolve_sql_sync_access(resources, &authorization, identity.store_id)
         .await
         .map_err(|status| match status {
-            StatusCode::UNAUTHORIZED => SyncAuthError::Unauthorized,
-            // Preserve the reply for a store that cannot be opened in the caller's namespace.
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => SyncAuthError::Unauthorized,
+            StatusCode::NOT_FOUND => SyncAuthError::NotFound,
             _ => SyncAuthError::BackendUnavailable,
         })?;
     match direction {
@@ -351,7 +353,13 @@ struct SessionAuthorization<'a> {
 }
 
 impl SessionAuthorization<'_> {
+    /// Allows nothing unless the access is unchanged. Only an outage is reported as retryable.
     async fn check(&self) -> Result<(), AbortReason> {
+        self.require_selected_owner()
+            .map_err(|_| AbortReason::Unauthorized)?;
+        if self.expected.expires_at <= unix_time_seconds() {
+            return Err(AbortReason::Unauthorized);
+        }
         let current = authorize_session(
             self.resources,
             self.idp,
@@ -360,27 +368,15 @@ impl SessionAuthorization<'_> {
             self.expected.direction,
             self.renew,
         );
-        let current = timeout(CHECK_TIMEOUT, current)
-            .await
-            .unwrap_or(Err(SyncAuthError::BackendUnavailable));
-        self.require_current(current)
-            .map_err(|_| AbortReason::Unauthorized)
-    }
-
-    fn require_current(&self, result: Result<SyncAuth, SyncAuthError>) -> io::Result<()> {
-        self.require_selected_owner()?;
-        match result {
-            Ok(current)
-                if &current == self.expected && current.expires_at > unix_time_seconds() =>
-            {
-                Ok(())
+        match timeout(CHECK_TIMEOUT, current).await {
+            Err(_) | Ok(Err(SyncAuthError::BackendUnavailable)) => {
+                Err(AbortReason::BackendUnavailable)
             }
-            _ => Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "sync authorization unavailable or revoked",
-            )),
+            Ok(Ok(current)) if &current == self.expected => Ok(()),
+            Ok(_) => Err(AbortReason::Unauthorized),
         }
     }
+
     fn require_selected_owner(&self) -> io::Result<()> {
         if let Some(selected) = self.selected_owner
             && (self.expected.owner.user_sub != self.expected.subject
@@ -570,7 +566,9 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
     .await
     .map_err(|error| match error {
         SyncAuthError::Unauthorized => AbortReason::Unauthorized,
-        SyncAuthError::BackendUnavailable => AbortReason::BackendUnavailable,
+        SyncAuthError::NotFound | SyncAuthError::BackendUnavailable => {
+            AbortReason::BackendUnavailable
+        }
         SyncAuthError::UnsupportedDirection => AbortReason::MalformedMessage,
     })?;
     let authorization = SessionAuthorization {

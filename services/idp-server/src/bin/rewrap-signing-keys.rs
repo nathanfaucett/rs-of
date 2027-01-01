@@ -3,7 +3,7 @@ use std::{env, ffi::OsString, io, path::PathBuf};
 use idp_server::{AppConfig, SigningDeployment, replace_lost_signing_secret, rewrap_signing_keys};
 
 const USAGE: &str = "usage: rewrap-signing-keys DATA_DIRECTORY
-       rewrap-signing-keys --replace-lost-secret DATA_DIRECTORY [--identity-database PATH] [--key-namespace NAME]
+       rewrap-signing-keys --replace-lost-secret DATA_DIRECTORY [--key-namespace NAME]
        rewrap-signing-keys [--replace-lost-secret] --config IDP_CONFIG (for an IdP that uses a Node)";
 
 #[tokio::main]
@@ -35,19 +35,17 @@ async fn main() -> io::Result<()> {
         if args.next().is_some() {
             return Err(usage());
         }
-        return rewrap(&SigningDeployment::local(&directory, None)?);
+        return rewrap(&SigningDeployment::local(&directory)?);
     }
-    let mut identity = None;
     let mut namespace = AppConfig::default().key_namespace;
     while let Some(option) = args.next() {
         let value: OsString = args.next().ok_or_else(usage)?;
         match option.to_str() {
-            Some("--identity-database") => identity = Some(PathBuf::from(value)),
             Some("--key-namespace") => namespace = value.into_string().map_err(|_value| usage())?,
             _ => return Err(usage()),
         }
     }
-    let deployment = SigningDeployment::local(&directory, identity.as_deref())?;
+    let deployment = SigningDeployment::local(&directory)?;
     replace_lost(&deployment, &namespace).await
 }
 

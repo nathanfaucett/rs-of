@@ -8,10 +8,12 @@
 use std::{io, path::Path, sync::Arc};
 
 use axum::Router;
-use data_node::NodeGroup;
-use db::EmbeddedDatabase;
+use data_node::{NodeGroup, NodeGroupClient};
+use db::{EmbeddedDatabase, Service};
+use device_server::Permissions;
 use device_service::{HostedControlPlane, ReplicaStorage};
 use idp_service::setup_credentials::SetupRelationship;
+use management_service::LocalPermissions;
 use of_model::id::Id;
 use serde::{Deserialize, Serialize};
 use server_common::{ServerConfig, random_capability};
@@ -189,8 +191,8 @@ impl NodeRuntime {
                 .with_http_client(self.client.clone()),
         );
         let device = device_server::build_router(
-            engine.clone(),
-            Arc::clone(&nodes),
+            Permissions::Local(LocalPermissions::new(engine.clone())),
+            NodeGroupClient::local(Service::Device, Arc::clone(&nodes))?,
             &device_base,
             "/device",
             &storage_base,

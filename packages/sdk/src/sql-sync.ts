@@ -63,7 +63,7 @@ export function storageSqlPeer(
     } catch (cause) {
       attempt.throwIfAborted();
       if (cause instanceof SyncError && cause.code === "auth") cachedTokens.delete(readOnly);
-      if (tokenFailure && cause instanceof SyncError && cause.code === "auth")
+      if (tokenFailure && cause instanceof SyncError && cause.code !== "cancelled")
         throw tokenFailure.cause;
       throw cause;
     }

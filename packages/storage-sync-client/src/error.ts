@@ -32,3 +32,39 @@ export function serverAbort(reason: number): SyncError {
         : "Sync server rejected the protocol"
   );
 }
+
+/**
+ * Classifies a failed token request. Only an outage is retryable, and an HTTP status decides
+ * before its causes. The error omits the cause, which can contain credentials.
+ */
+export function tokenFailure(cause: unknown): SyncError {
+  let code: SyncErrorCode = "auth";
+  for (let current = cause; current instanceof Error; current = current.cause) {
+    const {
+      status,
+      response,
+      details,
+      code: reason,
+    } = current as Error & {
+      status?: unknown;
+      response?: { status?: unknown };
+      details?: { status?: unknown };
+      code?: unknown;
+    };
+    const http = status ?? response?.status ?? details?.status;
+    if (typeof http === "number") {
+      if (http >= 500 || http === 408 || http === 429) code = "unavailable";
+      break;
+    }
+    if (
+      current instanceof TypeError ||
+      current.name === "TimeoutError" ||
+      reason === "NETWORK_ERROR" ||
+      reason === "NETWORK_TIMEOUT"
+    ) {
+      code = "unavailable";
+      break;
+    }
+  }
+  return new SyncError(code, "Could not obtain sync access token");
+}

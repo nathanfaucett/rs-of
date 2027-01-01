@@ -47,7 +47,7 @@ const MAX_RULE_IDS: usize = 256;
 pub async fn list_devices(
     State(state): State<RouterState>,
     headers: HeaderMap,
-) -> Result<Json<DeviceList>, ErrorResponse> {
+) -> Result<Json<DeviceList>, ApiError> {
     let claims = validate_token(&state, &headers).await?;
     let service = claims.principal_type == PrincipalType::Client
         && claims.aud == state.storage_audience
@@ -62,7 +62,7 @@ pub async fn list_devices(
     let devices = state
         .nodes
         .members()
-        .await
+        .await?
         .into_iter()
         .map(device)
         .collect::<Result<_, _>>()?;
@@ -72,6 +72,7 @@ pub async fn list_devices(
         state
             .nodes
             .invitations()
+            .await?
             .into_iter()
             .map(invitation)
             .collect::<Result<_, _>>()?
@@ -99,7 +100,7 @@ pub async fn invite_device(
     actor: DeviceAuthorization,
 ) -> Result<Json<InviteDeviceResponse>, ApiError> {
     authorize(&state, &actor, IdentityAction::DevicesEnroll, None).await?;
-    let invite = state.nodes.invite()?;
+    let invite = state.nodes.invite().await?;
     Ok(Json(InviteDeviceResponse {
         id: parse_id(&invite.id)?,
         invitation: invite.code,
@@ -133,7 +134,7 @@ pub async fn confirm_device(
     let (applications, users) = rule_ids(&request.rule)?;
     state
         .nodes
-        .confirm(&id.to_string(), &request.public_key, applications, users)
+        .confirm(id.to_string(), request.public_key, applications, users)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -166,7 +167,7 @@ pub async fn rename_device(
             invalid("Device name must be 1 to 512 bytes without control characters").into(),
         );
     }
-    state.nodes.rename(&id.to_string(), name.to_owned()).await?;
+    state.nodes.rename(id.to_string(), name.to_owned()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -196,7 +197,7 @@ pub async fn set_device_rule(
     let (applications, users) = rule_ids(&rule)?;
     state
         .nodes
-        .set_rule(&id.to_string(), applications, users)
+        .set_rule(id.to_string(), applications, users)
         .await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -221,7 +222,7 @@ pub async fn remove_device(
     actor: DeviceAuthorization,
 ) -> Result<StatusCode, ApiError> {
     authorize(&state, &actor, IdentityAction::DevicesRevoke, Some(id)).await?;
-    state.nodes.remove(&id.to_string()).await?;
+    state.nodes.remove(id.to_string()).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 

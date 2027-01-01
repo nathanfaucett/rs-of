@@ -6,7 +6,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
     },
     time::Duration,
 };
@@ -33,7 +33,7 @@ use super::{
 };
 use crate::{
     execution_test_support::{TestDirectory, sql},
-    idp_client::IdpClient,
+    idp_client::{IdpClient, IdpIntrospectionError},
     router::resources::local_resources,
 };
 
@@ -125,6 +125,7 @@ struct Fixture {
     namespace: ResourceOwner,
     other_application: Id,
 
+    idp_online: Arc<AtomicBool>,
     expires_at: Arc<AtomicI64>,
     authorization_details: Arc<Mutex<Option<Value>>>,
 
@@ -171,6 +172,8 @@ impl Fixture {
             .expect("server databases")
         };
         let databases = Arc::new(databases);
+        let idp_online = Arc::new(AtomicBool::new(true));
+        let online = idp_online.clone();
         let expires_at = Arc::new(AtomicI64::new(i64::MAX));
         let expiry = expires_at.clone();
         let authorization_details = Arc::new(Mutex::new(Some(json!([
@@ -187,7 +190,11 @@ impl Fixture {
             };
             let exp = expiry.load(Ordering::Relaxed);
             let details = details.lock().expect("authorization details lock").clone();
+            let online = online.load(Ordering::Relaxed);
             async move {
+                if !online {
+                    return Err(IdpIntrospectionError::ServiceUnavailable);
+                }
                 let mut response = json!({
                     "claims": { "type": "Bearer", "use": "Access", "exp": exp, "iat": 0, "nbf": 0,
                         "iss": "https://idp.example", "aud": "storage:sync", "resource": "storage:sync",
@@ -224,6 +231,7 @@ impl Fixture {
             },
             other_application,
 
+            idp_online,
             expires_at,
             authorization_details,
 
@@ -453,6 +461,72 @@ async fn ws_member_loses_access_after_revocation_or_deletion() {
     );
     let (_, deleted) = request_member(&fixture, AttachDirection::Bidirectional).await;
     assert_eq!(deleted, missing);
+}
+
+#[tokio::test]
+async fn ws_idp_outage_during_a_session_is_retryable_and_applies_nothing() {
+    let fixture = Fixture::new().await;
+    let source = ofdb_sql::Database::in_memory();
+    sql(
+        &source,
+        "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('offline')",
+    )
+    .await;
+    let target = fixture
+        .databases
+        .open_selected(&fixture.namespace, fixture.identity.store_id)
+        .expect("target")
+        .expect("selected");
+    let before = revision_of(&target).await;
+    let exchange = async |socket| {
+        source
+            .history_session()
+            .exchange(
+                &mut ClientTransport(socket),
+                &SessionConfig::default(),
+                SyncRole::Initiator,
+                || async { Ok(()) },
+            )
+            .await
+    };
+
+    let socket = fixture.attach().await;
+    fixture.idp_online.store(false, Ordering::Relaxed);
+    let stopped = exchange(socket)
+        .await
+        .expect_err("no exchange without the IdP");
+    assert!(
+        format!("{stopped:?}").contains("BackendUnavailable"),
+        "an outage is not a rejection: {stopped:?}"
+    );
+    assert_eq!(revision_of(&target).await, before);
+    assert_eq!(
+        fixture.request_attach().await.1,
+        SyncMessage::Abort(AbortReason::BackendUnavailable)
+    );
+
+    fixture.idp_online.store(true, Ordering::Relaxed);
+    exchange(fixture.attach().await)
+        .await
+        .expect("the same token works after the outage");
+
+    // A token that expires during an outage is rejected without the IdP.
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs(),
+    )
+    .expect("time");
+    fixture.expires_at.store(now + 2, Ordering::Relaxed);
+    let mut socket = fixture.attach().await;
+    fixture.idp_online.store(false, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    send(&mut socket, SyncMessage::Ping).await;
+    assert_eq!(
+        receive(&mut socket).await,
+        SyncMessage::Abort(AbortReason::Unauthorized)
+    );
 }
 
 fn grant_member(fixture: &Fixture, role: MemberRole) {

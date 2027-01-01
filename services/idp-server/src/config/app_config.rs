@@ -10,7 +10,7 @@ use idp_service::{oauth2::config::OAuth2Config, password_config::PasswordConfig}
 use of_model::config::server::ServerConfig;
 use serde::{Deserialize, Serialize};
 
-use crate::config::management_permission_config::ManagementPermissionConfig;
+use device_service::ManagementPermissionConfig;
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]

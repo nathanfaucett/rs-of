@@ -43,6 +43,7 @@ struct Request {
 }
 
 /// A new invitation. The code is shown once.
+#[derive(Deserialize, Serialize)]
 pub struct Invite {
     pub id: String,
     pub code: String,
@@ -50,13 +51,14 @@ pub struct Invite {
 }
 
 /// An open invitation, and the Node that used it.
+#[derive(Deserialize, Serialize)]
 pub struct PendingInvite {
     pub id: String,
     pub expires_at: SystemTime,
     pub request: Option<(EndpointId, String)>,
 }
 
-#[derive(Debug)]
+#[derive(Debug, Deserialize, Serialize)]
 pub enum PairingError {
     NotFound,
     /// The key that asks to join is already a member.
@@ -67,6 +69,8 @@ pub enum PairingError {
     /// The new Node disconnected or did not save the group, so it was not added.
     Incomplete,
     Storage(String),
+    /// The Node could not be reached.
+    Unavailable(String),
 }
 
 pub struct JoinRequest {

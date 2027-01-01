@@ -30,9 +30,11 @@ use std::{
     time::Instant,
 };
 
-use data_node::NodeGroup;
+use data_node::{NodeGroup, NodeGroupClient};
+use db::Service;
 use device_service::HostedControlPlane;
 use idp_service::setup_credentials::{SetupRelationship, create_setup_secret, load_setup_secret};
+use management_service::LocalPermissions;
 use of_model::id::Id;
 use serde::{Deserialize, Serialize};
 use setup::{
@@ -42,7 +44,7 @@ use setup::{
 use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 
-use crate::{AppConfig, services_node::ServicesNode};
+use crate::{AppConfig, router::Permissions, services_node::ServicesNode};
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -312,21 +314,13 @@ async fn build(
                 &intent.idp,
             )
         })
-        .and_then(|p| {
-            p.with_permission_evaluator(
-                &record
-                    .evaluator
-                    .ok_or("permission evaluator binding missing")?
-                    .to_string(),
-            )
-        })
         .map_err(io::Error::other)?
         .with_http_client(control.http_client());
     let identity = identity_client(config, control, intent).await?;
     let plane = Arc::new(plane);
     let router = crate::runtime::build_router(
-        identity.clone(),
-        group,
+        Permissions::Local(LocalPermissions::new(identity.clone())),
+        NodeGroupClient::local(Service::Device, group)?,
         &intent.device,
         config.server.prefix(),
         &intent.storage,
@@ -505,12 +499,12 @@ async fn identity_client(
     control: &IndependentCreateControl,
     intent: &IndependentCreateIntent,
 ) -> io::Result<ofdb_sql::Client> {
-    if config.identity_database.is_some() || config.identity_database_path.is_some() {
+    if config.identity_database_path.is_some() {
         return crate::database_client::identity_client(config).await;
     }
     let shutdown = control.shutdown_token();
     let idp = control.wait_peer(intent, "idp", &shutdown).await?;
-    let path = idp.facts["identity_socket"].as_str().ok_or_else(|| io::Error::other("local independent Device requires the IdP-owned identity socket or explicit remote identity SQL"))?;
+    let path = idp.facts["identity_socket"].as_str().ok_or_else(|| io::Error::other("local independent Device requires the IdP-owned identity socket or identity_database_path"))?;
     #[cfg(unix)]
     {
         let operation = async {
@@ -540,7 +534,7 @@ async fn identity_client(
         let _ = path;
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "configure remote identity SQL on this platform",
+            "configure identity_database_path on this platform",
         ))
     }
 }

@@ -24,12 +24,12 @@ use tokio::{net::TcpStream, time::sleep};
 use super::{
     PROCESS, executable,
     node::{Credentials, Node, provision},
-    signed_in::{Browser, exchange, file_replica},
+    signed_in::{Browser, SqlSocket, exchange, file_replica},
     support::identity::{PermissionFixture, seed_idp_with_config, seed_permissions_at, user_token},
 };
 use of_model::{id::Id, idp::contract::TokenEndpointAuthMethod};
 
-const SERVICES: [&str; 3] = ["idp", "management", "storage"];
+const SERVICES: [&str; 4] = ["idp", "management", "device", "storage"];
 const AUDIENCES: [&str; 3] = ["storage:databases", "storage:filesystems", "storage:sync"];
 const BYTES: &[u8] = b"kept on the Node";
 
@@ -118,6 +118,22 @@ impl Deployment {
                     "idp_api_base": issuer,
                     "expected_issuer": issuer,
                     "idp_permission_evaluator_client_id": "idp-evaluator",
+                    "device_permission_evaluator_client_id": "device-evaluator",
+                }),
+            ),
+            (
+                "device",
+                json!({
+                    "api_public_uri": format!("{}/device", self.origin("device")),
+                    "idp_api_base": issuer,
+                    "expected_issuer": issuer,
+                    "storage_api_base": self.origin("storage"),
+                    "storage_audience": "storage-service",
+                    "management_permissions": {
+                        "api_base_uri": format!("{management}/management"),
+                        "client_id": "device-evaluator",
+                        "client_secret": "device-evaluator-secret",
+                    },
                 }),
             ),
             (
@@ -150,34 +166,38 @@ impl Deployment {
     /// Starts new processes. They find no state of earlier ones on disk.
     async fn start(&mut self) {
         for service in SERVICES {
-            let log = fs::File::create(self.root.join(format!("{service}.log"))).expect("log");
-            let mut command = Command::new(executable());
-            for (key, _) in env::vars_os() {
-                if ["SERVER_", "LIDP_", "STORAGE_"]
-                    .iter()
-                    .any(|prefix| key.to_string_lossy().starts_with(prefix))
-                {
-                    command.env_remove(key);
-                }
-            }
-            command
-                .arg("--config")
-                .arg(self.config_file(service))
-                .arg("serve")
-                .env(PROCESS, service)
-                .env("SERVER_IDP_OAUTH_CLIENT_ID", "management-idp")
-                .env("SERVER_IDP_OAUTH_CLIENT_SECRET", "management-idp-secret")
-                .env("SERVER_IDP_SERVICE_AUDIENCE", "idp-services")
-                .env_remove("PORT")
-                .env_remove("PUBLIC_BASE_URL")
-                .current_dir(self.root.join("empty"))
-                .stdin(Stdio::null())
-                .stdout(log.try_clone().expect("log"))
-                .stderr(log);
-            let process = Service(command.spawn().expect("start service"));
-            self.running.insert(service, process);
-            self.ready(service).await;
+            self.start_service(service).await;
         }
+    }
+
+    async fn start_service(&mut self, service: &'static str) {
+        let log = fs::File::create(self.root.join(format!("{service}.log"))).expect("log");
+        let mut command = Command::new(executable());
+        for (key, _) in env::vars_os() {
+            if ["SERVER_", "LIDP_", "STORAGE_"]
+                .iter()
+                .any(|prefix| key.to_string_lossy().starts_with(prefix))
+            {
+                command.env_remove(key);
+            }
+        }
+        command
+            .arg("--config")
+            .arg(self.config_file(service))
+            .arg("serve")
+            .env(PROCESS, service)
+            .env("SERVER_IDP_OAUTH_CLIENT_ID", "management-idp")
+            .env("SERVER_IDP_OAUTH_CLIENT_SECRET", "management-idp-secret")
+            .env("SERVER_IDP_SERVICE_AUDIENCE", "idp-services")
+            .env_remove("PORT")
+            .env_remove("PUBLIC_BASE_URL")
+            .current_dir(self.root.join("empty"))
+            .stdin(Stdio::null())
+            .stdout(log.try_clone().expect("log"))
+            .stderr(log);
+        let process = Service(command.spawn().expect("start service"));
+        self.running.insert(service, process);
+        self.ready(service).await;
     }
 
     async fn ready(&mut self, service: &'static str) {
@@ -271,6 +291,51 @@ impl Deployment {
         )
     }
 
+    /// Storage still answers while only the IdP is down.
+    async fn check_idp_outage(&mut self, owner: &Browser, database: Id) {
+        let open = owner.attach(database, true).await.expect("open sync");
+        self.running.remove("idp");
+        assert_outage(open).await;
+        let (status, _) = owner.sql(database, "SELECT name FROM notes").await;
+        assert_eq!(status, StatusCode::SERVICE_UNAVAILABLE);
+        self.start_service("idp").await;
+        assert_eq!(owner.names(database).await, NAMES);
+        let laptop = replica("laptop").await;
+        owner
+            .sync_database(database, &laptop)
+            .await
+            .expect("the same sign-in works after the outage");
+    }
+
+    /// Returns the ID of the Node that holds the group.
+    async fn check_group(&self) -> Value {
+        let base = self.origin("idp");
+        let management = management_service::MANAGEMENT_APPLICATION_URI;
+        let devices = format!("{}/device/devices", self.origin("device"));
+        let administrator = user_token(&self.http, &base, "administrator", management).await;
+        let other = user_token(&self.http, &base, "unassigned", management).await;
+        for method in ["GET", "POST"] {
+            let (status, _) = self.admin(method, &devices, &other, &Value::Null).await;
+            assert_eq!(status, StatusCode::FORBIDDEN);
+        }
+        let (status, invitation) = self
+            .admin("POST", &devices, &administrator, &Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{invitation}");
+        let (status, mut list) = self
+            .admin("GET", &devices, &administrator, &Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{list}");
+        assert_eq!(list["devices"].as_array().map(Vec::len), Some(1));
+        assert_eq!(list["devices"][0]["services_node"], true);
+        assert!(
+            list["invitations"]
+                .as_array()
+                .is_some_and(|open| open.iter().any(|open| open["id"] == invitation["id"]))
+        );
+        list["devices"][0]["id"].take()
+    }
+
     /// Management changes its policy store. The `IdP` must enforce the change at once.
     async fn check_policy(&self, fixture: &PermissionFixture) {
         let base = self.origin("idp");
@@ -297,6 +362,15 @@ impl Deployment {
         assert_eq!(status, StatusCode::OK, "{body}");
         assert_eq!(read().await.0, StatusCode::FORBIDDEN);
     }
+}
+
+/// Storage must apply nothing and must not call an outage a rejection.
+async fn assert_outage(open: SqlSocket) {
+    let stopped = exchange(&replica("outage").await, open)
+        .await
+        .expect_err("no sync during an outage");
+    // Public v1 tags: Abort=4, BackendUnavailable=1.
+    assert!(stopped.contains("[4, 1]"), "{stopped}");
 }
 
 fn free() -> SocketAddr {
@@ -344,13 +418,18 @@ async fn allow_storage_audiences(accounts: &Path, config: &AppConfig) {
         config.key_namespace.clone(),
     ));
     let clients = DbClientRepo::new(database.client(), keys);
-    for name in ["human-client", "storage-idp", "idp-evaluator"] {
+    for name in [
+        "human-client",
+        "storage-idp",
+        "idp-evaluator",
+        "device-evaluator",
+    ] {
         let mut client = clients
             .find_client_by_client_id(name)
             .await
             .expect("read Client")
             .expect("fixture Client");
-        if name == "idp-evaluator" {
+        if name.ends_with("-evaluator") {
             client.token_endpoint_auth_method = TokenEndpointAuthMethod::ClientSecretBasic;
         } else {
             client
@@ -419,6 +498,7 @@ pub async fn services_keep_their_data_on_a_node() {
     deployment.start().await;
 
     deployment.check_policy(&fixture).await;
+    let member_id = deployment.check_group().await;
     let owner = deployment.sign_in("administrator").await;
     let member = deployment.sign_in("unassigned").await;
 
@@ -441,6 +521,8 @@ pub async fn services_keep_their_data_on_a_node() {
     assert_eq!(local_names(&laptop).await, ["api", "laptop"]);
 
     check_grants(&owner, &member, database, &fixture).await;
+
+    deployment.check_idp_outage(&owner, database).await;
 
     // File System: one Replica uploads, and an empty one restores the bytes.
     let files = owner.create_file_system("Pictures").await;
@@ -479,8 +561,10 @@ pub async fn services_keep_their_data_on_a_node() {
     deployment.start().await;
     assert_eq!(owner.names(database).await, NAMES);
 
-    // Without its Node, a service denies. It has no other copy.
+    // Without its Node, a service denies. It has no other copy. A browser can retry later.
+    let open = owner.attach(database, true).await.expect("open sync");
     node.stop();
+    assert_outage(open).await;
     for secret in [&old, &new] {
         assert!(!contains(&first, secret), "signing secret on the Node");
     }
@@ -507,6 +591,7 @@ pub async fn services_keep_their_data_on_a_node() {
     deployment.start().await;
     assert_eq!(owner.names(database).await, NAMES);
     deployment.check_policy(&fixture).await;
+    assert_eq!(deployment.check_group().await, member_id);
     let owner = deployment.sign_in("administrator").await;
     owner
         .sync_database(database, &laptop)

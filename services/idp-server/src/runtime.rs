@@ -18,7 +18,6 @@ use of_model::{
     idp::contract::{error_response::ErrorResponse, introspection_response::IntrospectionResponse},
 };
 
-use crate::management_permission_client::ManagementPermissionClient;
 use crate::router::openapi_router::openapi_router;
 use crate::router::state::RouterState;
 use crate::{
@@ -27,6 +26,7 @@ use crate::{
     provisioning::open_local_identity_database,
     storage_owner::authorize_storage_bearer,
 };
+use device_service::ManagementPermissionClient;
 
 pub struct IdpRuntime {
     pub(crate) router: Router,

@@ -74,6 +74,7 @@ struct Fixture {
     root: PathBuf,
     endpoint: EndpointId,
     owner_allowed: Arc<AtomicBool>,
+    idp_online: Arc<AtomicBool>,
     file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
     application: Id,
 }
@@ -90,11 +91,17 @@ impl Fixture {
         let application = Id::now_v7();
         let other_application = Id::now_v7();
         let owner_allowed = Arc::new(AtomicBool::new(true));
+        let idp_online = Arc::new(AtomicBool::new(true));
         let idp = IdpClient::local({
             let owner_allowed = Arc::clone(&owner_allowed);
+            let idp_online = Arc::clone(&idp_online);
             move |token| {
                 let allowed = owner_allowed.load(Ordering::SeqCst);
+                let online = idp_online.load(Ordering::SeqCst);
                 async move {
+                    if !online {
+                        return Err(IdpIntrospectionError::ServiceUnavailable);
+                    }
                     let (subject, application, actions) = match token.as_str() {
                         "owner" if !allowed => return Err(IdpIntrospectionError::InvalidToken),
                         "owner" | "wrong-audience" | "wrong-resource" => (
@@ -175,6 +182,7 @@ impl Fixture {
             root,
             endpoint,
             owner_allowed,
+            idp_online,
             file_systems,
             application,
         }
@@ -714,8 +722,8 @@ async fn websocket_reports_malformed_and_oversized_metadata_frames() {
     server.abort();
 }
 
-#[tokio::test]
-async fn websocket_rechecks_token_after_waiting_for_metadata() {
+/// Loses access after the first frame and returns how Storage ends the socket.
+async fn close_after_first_frame(lose_access: impl Fn(&Fixture)) -> Option<Message> {
     let fixture = Fixture::new();
     let id = fixture.ensure_pictures().await;
     let (base, server) = fixture.websocket_server().await;
@@ -723,7 +731,6 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
         "{base}/storage/filesystems/{id}/sync?access_token=owner&mode=metadata"
     ))
     .await;
-    // Revoke the member after scope selection and before discovery.
     let config = ofdb_kv::SyncConfig::default();
     let hello = encode_frame(
         &KvMessage::Selection {
@@ -738,7 +745,7 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
         client.receive(hello.len()).await.expect("server hello"),
         hello
     );
-    fixture.owner_allowed.store(false, Ordering::SeqCst);
+    lose_access(&fixture);
     client
         .send(
             encode_frame(
@@ -751,18 +758,30 @@ async fn websocket_rechecks_token_after_waiting_for_metadata() {
             .expect("encode manifest"),
         )
         .await
-        .expect("send after revocation");
+        .expect("send after the change");
     let message = timeout(Duration::from_secs(5), client.next_message())
         .await
-        .expect("denial deadline");
-    assert!(
-        matches!(
-            message,
-            Some(Ok(Message::Close(Some(ref frame)))) if frame.code == CloseCode::Policy
-        ),
-        "expected policy close, got: {message:?}"
-    );
+        .expect("close deadline");
     server.abort();
+    message.and_then(Result::ok)
+}
+
+#[tokio::test]
+async fn websocket_closes_as_denied_only_after_a_rejection() {
+    let rejected =
+        close_after_first_frame(|fixture| fixture.owner_allowed.store(false, Ordering::SeqCst))
+            .await;
+    assert!(
+        matches!(rejected, Some(Message::Close(Some(ref frame))) if frame.code == CloseCode::Policy),
+        "expected policy close, got: {rejected:?}"
+    );
+    // The browser retries a socket that closes without a code.
+    let unreachable =
+        close_after_first_frame(|fixture| fixture.idp_online.store(false, Ordering::SeqCst)).await;
+    assert!(
+        matches!(unreachable, None | Some(Message::Close(None))),
+        "an IdP outage is not a denial: {unreachable:?}"
+    );
 }
 
 #[tokio::test]

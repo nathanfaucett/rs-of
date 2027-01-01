@@ -105,4 +105,4 @@ pub use node_group::{Member, NodeGroup};
 pub use pairing::{Invite, PairingError, PendingInvite, join};
 pub use replica_readiness::ExchangeTracker;
 pub use replication_runtime::StorageReplicationRuntime;
-pub use services::{NodeStores, resources};
+pub use services::{NodeGroupClient, NodeStores, resources};

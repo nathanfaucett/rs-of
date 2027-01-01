@@ -15,7 +15,17 @@ name = "device_service"
 [dependencies]
 # Internal
 of-idp-client = { path = "../idp-client", default-features = false }
+of-management-client = { path = "../management-client", default-features = false }
 of-model = { path = "../model", default-features = false, features = ["std"] }
+management-service = { path = "../management-service", default-features = false, features = [
+    "std",
+] }
+server-common = { path = "../server-common", default-features = false }
+
+serde = { version = "1.0", default-features = false, features = [
+    "derive",
+    "std",
+] }
 
 # Serialization
 serde_json = { version = "1.0", default-features = false, features = ["std"] }

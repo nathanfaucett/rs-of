@@ -8,17 +8,7 @@ mod statements;
 mod store;
 mod wire;
 
-#[allow(
-    clippy::all,
-    clippy::nursery,
-    clippy::pedantic,
-    clippy::allow_attributes_without_reason,
-    missing_docs,
-    reason = "generated code"
-)]
-mod proto {
-    tonic::include_proto!("node");
-}
+use super::proto;
 
 pub use client::Resources;
 pub(super) use client::service;

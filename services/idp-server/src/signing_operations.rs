@@ -33,18 +33,17 @@ pub struct SigningDeployment {
 }
 
 impl SigningDeployment {
-    /// Opens the data directory of a deployment without a Node. `identity` is the path of an
-    /// identity database outside that directory.
+    /// Opens the data directory of a deployment without a Node.
     ///
     /// # Errors
     /// Returns an error if the directory does not hold exactly one signing database.
-    pub fn local(directory: &Path, identity: Option<&Path>) -> io::Result<Self> {
+    pub fn local(directory: &Path) -> io::Result<Self> {
         let path = signing_database(directory)?;
         let host = open_private_storage(&path)?;
         Ok(Self {
             secret: directory.join(SIGNING_SECRET),
             signing: local_signing_database(&host).map_err(io::Error::other)?,
-            identity: identity_database(directory, &path, &host, identity)?
+            identity: identity_database(directory, &path, &host)?
                 .map(|database| database.client()),
         })
     }
@@ -132,7 +131,7 @@ pub async fn replace_lost_signing_secret(
     key_namespace: &str,
 ) -> io::Result<()> {
     let client = deployment.identity.clone().ok_or_else(|| {
-        io::Error::other("no identity database, pass its path for a separate deployment")
+        io::Error::other("the data directory has no identity database")
     })?;
     let issuers = DbIssuerKeyRepo::new(client.clone());
     let issuer = issuers.active_issuer().await.map_err(io::Error::other)?;
@@ -251,21 +250,15 @@ fn identity_database(
     directory: &Path,
     signing: &Path,
     host: &SharedHost,
-    identity: Option<&Path>,
 ) -> io::Result<Option<Database>> {
     if signing.ends_with("unified.redb") {
-        if identity.is_some() {
-            return Err(io::Error::other(
-                "a unified deployment keeps identity data in unified.redb",
-            ));
-        }
         return Database::open_shared_existing(host, "control").map_err(io::Error::other);
     }
-    let path = identity.map_or_else(|| directory.join("idp.redb"), Path::to_path_buf);
+    let path = directory.join("idp.redb");
     if !path.is_file() {
         return Ok(None);
     }
-    // The standalone runtime shares its file. The SQL server and setup own the whole file.
+    // The standalone runtime shares its file. Setup owns the whole file.
     let shared = SharedHost::create(&path)?;
     if let Some(database) =
         Database::open_shared_existing(&shared, "control").map_err(io::Error::other)?

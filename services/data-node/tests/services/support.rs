@@ -5,7 +5,6 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{BufRead, BufReader},
-    iter,
     net::{SocketAddr, UdpSocket},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -138,7 +137,7 @@ impl Credentials {
     }
 }
 
-/// Prepares a Node that is the only member of its group and accepts all four services.
+/// Prepares a Node that starts its own group and accepts all four services.
 pub async fn provision(root: &Path, credentials: &Credentials) -> SocketAddr {
     provision_with_peer(root, credentials, None).await.1
 }
@@ -156,19 +155,8 @@ pub async fn provision_with_peer(
         .expect("start Node");
     let key = String::from_utf8(output.stdout).expect("key");
     let key = key.trim();
-    let group = Database::open(root.join("group.redb")).expect("group");
-    let migrations = Migration::from_files(protocol().migrations).expect("migrations");
-    group.client().migrate(&migrations).await.expect("schema");
-    for member in iter::once(key).chain(peer) {
-        let device = Device {
-            key: member.to_owned(),
-            name: member.to_owned(),
-            applications: Vec::new(),
-            users: Vec::new(),
-        };
-        Group::change(&group, key, member, Change::Add(device))
-            .await
-            .expect("approve");
+    if let Some(peer) = peer {
+        trust(root, [key, peer]).await;
     }
     let free = || {
         UdpSocket::bind("127.0.0.1:0")
@@ -187,6 +175,23 @@ pub async fn provision_with_peer(
         node,
         configure_services(root, credentials, free(), &SERVICES),
     )
+}
+
+async fn trust(root: &Path, members: [&str; 2]) {
+    let group = Database::open(root.join("group.redb")).expect("group");
+    let migrations = Migration::from_files(protocol().migrations).expect("migrations");
+    group.client().migrate(&migrations).await.expect("schema");
+    for member in members {
+        let device = Device {
+            key: member.to_owned(),
+            name: member.to_owned(),
+            applications: Vec::new(),
+            users: Vec::new(),
+        };
+        Group::change(&group, members[0], member, Change::Add(device))
+            .await
+            .expect("approve");
+    }
 }
 
 pub fn configure_services(

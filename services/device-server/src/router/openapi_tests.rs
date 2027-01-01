@@ -5,9 +5,11 @@
 use std::sync::Arc;
 
 use axum::{body::Body, http::Request};
-use data_node::NodeGroup;
+use data_node::{NodeGroup, NodeGroupClient};
+use db::Service;
 use device_service::HostedControlPlane;
 use iroh::SecretKey;
+use management_service::LocalPermissions;
 use of_model::id::Id;
 use serde_json::Value;
 use tower::ServiceExt;
@@ -21,8 +23,8 @@ async fn served_contract_matches_the_export() {
         .await
         .expect("Node group");
     let response = crate::build_router(
-        engine.client(),
-        nodes,
+        crate::Permissions::Local(LocalPermissions::new(engine.client())),
+        NodeGroupClient::local(Service::Device, nodes).expect("Device service"),
         "https://device.example/device",
         "/device",
         "storage-api",

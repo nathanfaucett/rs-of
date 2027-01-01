@@ -71,13 +71,23 @@ impl Node {
 /// # Errors
 /// Returns an error if the identity, network, group or local stores cannot be opened.
 pub async fn run(root: &Path, key: SecretKey, shutdown: CancellationToken) -> io::Result<()> {
-    let group = NodeGroup::open(root, key).await?;
+    // A Node that serves the services can be the first member of its group.
+    let group = if services::configured(root)? {
+        NodeGroup::create(root, key, "Server").await?
+    } else {
+        NodeGroup::open(root, key).await?
+    };
     let node = Node::start(root, &group, shutdown.clone())?;
     let resources = Arc::new(ResourceStore::new(
         Some(Arc::clone(&node.databases)),
         Some(Arc::clone(&node.files)),
     ));
-    services::serve(root, || NodeStores::open(root, resources), shutdown.clone()).await?;
+    services::serve(
+        root,
+        || NodeStores::open(root, Arc::clone(&group), resources),
+        shutdown.clone(),
+    )
+    .await?;
     println!("Ready {}", group.endpoint_id());
     shutdown.cancelled().await;
     node.shutdown().await

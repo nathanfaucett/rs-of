@@ -29,6 +29,7 @@ use std::{
     process::{self, Command},
 };
 
+use device_server::cli::run as device;
 use idp_server::cli::run as idp;
 use iroh::SecretKey;
 use management_server::cli as management;
@@ -71,6 +72,7 @@ async fn run(process: String) -> io::Result<()> {
     match process.as_str() {
         "idp" => idp::run().await,
         "management" => management::run().await,
+        "device" => device::run().await,
         "storage" => storage::run().await,
         "node" => run_node().await,
         _ => process::exit(2),

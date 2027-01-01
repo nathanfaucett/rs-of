@@ -17,11 +17,6 @@ name = "idp-server"
 path = "src/main.rs"
 required-features = ["cli"]
 
-[[bin]]
-name = "identity-database"
-path = "src/identity_database_main.rs"
-required-features = ["cli"]
-
 [features]
 test-fixtures = []
 default = ["cli", "completions"]
@@ -34,7 +29,6 @@ completions = ["cli?/completions", "dep:clap_complete"]
 device-service = { path = "../device-service", default-features = false }
 # Generated HTTP operations
 of-idp-client = { path = "../idp-client", default-features = false }
-of-management-client = { path = "../management-client", default-features = false }
 
 # CLI
 dotenvy = { version = "0.15", default-features = false, features = [

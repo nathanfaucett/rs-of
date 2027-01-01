@@ -28,6 +28,7 @@ pub struct AppConfig {
     pub expected_issuer: String,
     pub storage_audience: String,
     pub idp_permission_evaluator_client_id: Option<String>,
+    pub device_permission_evaluator_client_id: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -45,6 +46,7 @@ impl Default for AppConfig {
             expected_issuer: String::new(),
             storage_audience: String::new(),
             idp_permission_evaluator_client_id: None,
+            device_permission_evaluator_client_id: None,
         }
     }
 }

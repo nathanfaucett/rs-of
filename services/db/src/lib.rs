@@ -2,10 +2,6 @@
 pub mod node;
 #[cfg(feature = "remote")]
 pub use node::{NodeConnection, NodeTls, Service, Store};
-#[cfg(feature = "remote")]
-pub mod remote;
-#[cfg(feature = "remote")]
-pub use remote::RemoteDatabaseConfig;
 
 #[cfg(feature = "native")]
 pub use ofdb_sql::Database;
@@ -26,10 +22,10 @@ pub use database_transport::{DatabaseTransport, SyncTransport};
 #[cfg(feature = "ofdb")]
 pub mod ofdb;
 
-#[cfg(any(feature = "native", feature = "postgres", feature = "remote"))]
+#[cfg(any(feature = "native", feature = "postgres"))]
 pub mod adapters;
 
-#[cfg(any(feature = "native", feature = "postgres", feature = "remote"))]
+#[cfg(any(feature = "native", feature = "postgres"))]
 pub use adapters::AdapterError;
 
 #[cfg(feature = "native")]
@@ -37,9 +33,6 @@ pub use adapters::{EmbeddedDatabase, MemoryDatabase};
 
 #[cfg(feature = "postgres")]
 pub use adapters::NetworkDatabase;
-
-#[cfg(feature = "remote")]
-pub use adapters::RemoteDatabase;
 
 #[cfg(feature = "native")]
 pub mod local;

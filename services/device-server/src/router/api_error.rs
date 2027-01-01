@@ -52,6 +52,10 @@ impl IntoResponse for ApiError {
                 ErrorCode::InvalidRequest,
                 "Pairing incomplete. Create a new invitation.",
             ),
+            Self::Nodes(PairingError::Unavailable(error)) => {
+                log::warn!("The Node is unavailable: {error}");
+                return ErrorResponse::new(ErrorCode::TemporarilyUnavailable).into_response();
+            }
             Self::Nodes(PairingError::Storage(error)) => {
                 log::error!("Node group change failed: {error}");
                 return ErrorResponse::new(ErrorCode::ServerError).into_response();
