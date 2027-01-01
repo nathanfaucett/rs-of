@@ -144,15 +144,14 @@ pub async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
         .expect("device schema");
     let devices = device_service::ofdb::DbDeviceRepo::new(management.client());
     let device = devices
-        .create(
+        .create_first(
             owner.to_string(),
             "first-device-key".into(),
             peer_binding.endpoint_id,
-            Vec::new(),
-            0,
         )
         .await
-        .expect("first fixture Device");
+        .expect("first fixture Device")
+        .expect("no Device exists");
     assert_eq!(device.state, device_service::DeviceState::Approved);
     let engine = provisioner.engine.clone();
     let state = crate::router::state::RouterState::new(

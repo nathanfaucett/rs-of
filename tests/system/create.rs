@@ -64,7 +64,6 @@ impl Drop for Process {
 struct Node {
     processes: Vec<Process>,
     commands: Vec<(String, Command)>,
-    sql: Option<SocketAddr>,
     root: tempfile::TempDir,
     http: reqwest::Client,
     idp: String,
@@ -103,10 +102,7 @@ fn binaries() -> PathBuf {
     std::env::current_exe()
         .expect("test executable")
         .ancestors()
-        .find(|path| {
-            path.join("identity-database").is_file()
-                && path.join("examples/system-test-service").is_file()
-        })
+        .find(|path| path.join("examples/system-test-service").is_file())
         .expect("shared Cargo target profile with built system-test binaries")
         .to_owned()
 }
@@ -151,7 +147,6 @@ impl Node {
         Self {
             processes: Vec::new(),
             commands: Vec::new(),
-            sql: None,
             root,
             http: client(None),
             idp: String::new(),
@@ -251,7 +246,7 @@ impl Node {
             drop(process);
         }
         for i in 0..self.commands.len() {
-            if self.commands[i].0 == "management" && self.sql.is_none() {
+            if self.commands[i].0 == "management" {
                 let deadline = Instant::now() + Duration::from_secs(60);
                 loop {
                     self.alive();
@@ -284,19 +279,6 @@ impl Node {
             let (name, command) = &mut self.commands[i];
             self.processes
                 .push(Self::spawn(name, command, self.root.path()));
-            if name == "identity-database" {
-                let deadline = Instant::now() + Duration::from_secs(30);
-                while tokio::net::TcpStream::connect(self.sql.expect("SQL address"))
-                    .await
-                    .is_err()
-                {
-                    assert!(
-                        Instant::now() < deadline,
-                        "retained SQL-owner startup timeout"
-                    );
-                    tokio::time::sleep(Duration::from_millis(100)).await;
-                }
-            }
         }
         let deadline = Instant::now() + Duration::from_secs(60);
         loop {
@@ -360,9 +342,7 @@ impl Node {
         file.to_string_lossy().into_owned()
     }
 
-    async fn start_independent(&mut self, local: bool, source_roots: &[u8]) -> Vec<ApiKey> {
-        let sql = address();
-        self.sql = (!local).then_some(sql);
+    async fn start_independent(&mut self, source_roots: &[u8]) -> Vec<ApiKey> {
         let addrs = [address(), address(), address()];
         self.idp = format!("https://{}", addrs[0]);
         self.device = format!("https://{}/device", addrs[1]);
@@ -389,29 +369,6 @@ impl Node {
         }
         fs::write(self.root.path().join("roots.pem"), &roots).expect("isolated native CA bundle");
         self.http = client(Some(&roots));
-        if !local {
-            self.start(
-                "identity-database",
-                &binaries().join("identity-database"),
-                &[
-                    "--database".into(),
-                    self.root
-                        .path()
-                        .join("identity.redb")
-                        .to_string_lossy()
-                        .into_owned(),
-                    "--listen".into(),
-                    sql.to_string(),
-                ],
-                &[],
-            );
-            let deadline = Instant::now() + Duration::from_secs(30);
-            while tokio::net::TcpStream::connect(sql).await.is_err() {
-                self.alive();
-                assert!(Instant::now() < deadline, "SQL-owner startup timeout");
-                tokio::time::sleep(Duration::from_millis(100)).await;
-            }
-        }
         for (i, (owner, prefix, base)) in [
             ("idp", "", self.idp.clone()),
             ("device", "/device", self.device.clone()),
@@ -421,10 +378,6 @@ impl Node {
         .enumerate()
         {
             let mut value = json!({"data_dir":self.root.path().join(owner), "log_level":"warn", "server":{"host":"127.0.0.1", "port":addrs[i].port(), "prefix":prefix, "setup_ui_origin":"https://localhost:5173"}, "api_public_uri":base});
-            if owner != "storage" && !local {
-                value["identity_database"] =
-                    json!({"endpoint":format!("http://{sql}"), "deadline_ms":20000});
-            }
             if owner == "idp" {
                 value["ui_public_uri"] = json!("https://localhost:5173");
                 value["password"] = json!({"memory_mib":1, "iterations":1});
@@ -441,15 +394,7 @@ impl Node {
     }
 
     async fn independent(&mut self) {
-        self.independent_create(false).await;
-    }
-
-    async fn independent_create(&mut self, local: bool) {
-        self.owner_create(local).await;
-    }
-
-    async fn owner_create(&mut self, local: bool) {
-        let capabilities = self.start_independent(local, &[]).await;
+        let capabilities = self.start_independent(&[]).await;
         let request = models::IndependentCreateRequest::new(
             "operator".into(),
             self.device.clone(),
@@ -607,24 +552,19 @@ impl Node {
         let addr = address();
         self.management = format!("http://{addr}/policy");
         let mut value = json!({"data_dir":self.root.path().join("management"), "server":{"host":"127.0.0.1", "port":addr.port(), "prefix":"/policy"}, "api_public_uri":self.management, "idp_api_base":self.idp, "expected_issuer":self.issuer});
-        if let Some(sql) = self.sql {
-            value["identity_database"] =
-                json!({"endpoint":format!("http://{sql}"), "deadline_ms":20000});
-        } else {
-            let public = owner_setup::owner_setup_owner_public(&self.config(&self.idp))
-                .await
-                .expect("local IdP public connection evidence");
-            assert_eq!(public.owner, "idp");
-            assert_eq!(public.operation.issuer, self.issuer);
-            assert_eq!(public.operation.idp, self.idp);
-            let facts = public.facts.expect("local IdP facts");
-            value["identity_socket"] = json!(
-                facts["identity_socket"]
-                    .as_str()
-                    .expect("explicit local-owner socket")
-            );
-            value["identity_socket_deadline_ms"] = json!(20000);
-        }
+        let public = owner_setup::owner_setup_owner_public(&self.config(&self.idp))
+            .await
+            .expect("local IdP public connection evidence");
+        assert_eq!(public.owner, "idp");
+        assert_eq!(public.operation.issuer, self.issuer);
+        assert_eq!(public.operation.idp, self.idp);
+        let facts = public.facts.expect("local IdP facts");
+        value["identity_socket"] = json!(
+            facts["identity_socket"]
+                .as_str()
+                .expect("explicit local-owner socket")
+        );
+        value["identity_socket_deadline_ms"] = json!(20000);
         let file = self.write_config("management", &value);
         self.start(
             "management",
@@ -753,15 +693,11 @@ fn client(roots: Option<&[u8]>) -> reqwest::Client {
 }
 
 pub async fn scenario() {
-    create_node(false, false).await;
+    create_node(false).await;
 }
 
 pub async fn restart_scenario() {
-    create_node(true, false).await;
-}
-
-pub async fn local_restart_scenario() {
-    create_node(true, true).await;
+    create_node(true).await;
 }
 
 pub async fn shared_device_selection_blocker_scenario() {
@@ -892,13 +828,9 @@ async fn assert_selection_path_unavailable(
     );
 }
 
-async fn create_node(restart: bool, local: bool) {
+async fn create_node(restart: bool) {
     let mut node = Node::new();
-    if local {
-        node.independent_create(true).await;
-    } else {
-        node.independent().await;
-    }
+    node.independent().await;
     let resource = use_node(&mut node, None, None).await;
     if restart {
         let endpoint = of_device_client::apis::default_api::device(&device_config(&node))

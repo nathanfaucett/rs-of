@@ -65,9 +65,6 @@
       },
       "DeviceEnrollment": {
         "properties": {
-          "approvalCode": {
-            "type": ["string", "null"]
-          },
           "id": {
             "description": "Device record ID, not an endpoint public key.",
             "type": "string"
@@ -572,40 +569,6 @@
               }
             },
             "description": "Device enrollment"
-          }
-        },
-        "security": [
-          {
-            "authorization": []
-          }
-        ]
-      }
-    },
-    "/devices/enrollments/{device_id}/approve": {
-      "post": {
-        "description": "Approve a legacy pending enrollment, not a pairing. Pairing approval requires proof of possession of the new endpoint key.",
-        "operationId": "approve_enrollment",
-        "parameters": [
-          {
-            "description": "Device record ID",
-            "in": "path",
-            "name": "device_id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/DeviceEnrollment"
-                }
-              }
-            },
-            "description": "Approved enrollment"
           }
         },
         "security": [

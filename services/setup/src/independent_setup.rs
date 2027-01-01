@@ -188,7 +188,7 @@ impl IndependentSetupHost {
         }
 
         let settings = HostSettings {
-            version: if proxy_origin.is_some() { 2 } else { 1 },
+            version: 1,
             owner: owner.into(),
             domain,
             address,

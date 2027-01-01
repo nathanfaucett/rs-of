@@ -12,8 +12,6 @@
 		| "secondary"
 		| "ghost"
 		| "link"
-		| "primary"
-		| "danger"
 		| "warning";
 	export type ButtonSize = "default" | "sm" | "md" | "lg" | "xl" | "icon";
 

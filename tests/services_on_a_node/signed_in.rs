@@ -63,9 +63,14 @@ impl Browser {
     }
 
     pub async fn create_database(&self, name: &str) -> Id {
-        let path = "/storage/databases/by-name";
+        let path = "/storage/databases/ensure";
         let database = self
-            .json("PUT", path, &self.databases, &json!({ "name": name }))
+            .json(
+                "PUT",
+                path,
+                &self.databases,
+                &json!({ "creationKey": name }),
+            )
             .await;
         id(&database)
     }
@@ -83,7 +88,7 @@ impl Browser {
             "POST",
             &format!("/storage/databases/{database}/sql"),
             &self.databases,
-            &json!({ "statements": [{ "sql": sql }] }),
+            &json!({ "statements": [{ "sql": sql, "params": [] }] }),
         )
         .await
     }
@@ -100,23 +105,20 @@ impl Browser {
     }
 
     pub async fn share(&self, database: Id, member: Id, role: &str) {
-        let path = format!("/storage/resources/sql/{database}/grants/{member}");
-        self.json("PUT", &path, &self.databases, &json!({ "role": role }))
-            .await;
+        let path = format!("/storage/grants/sql/{database}");
+        let grant = json!({ "memberSubject": member, "role": role });
+        self.json("PUT", &path, &self.databases, &grant).await;
     }
 
     pub async fn withdraw(&self, database: Id, member: Id) {
-        let path = format!("/storage/resources/sql/{database}/grants/{member}");
+        let path = format!("/storage/grants/sql/{database}/members/{member}");
         self.json("DELETE", &path, &self.databases, &Value::Null)
             .await;
     }
 
     /// Attaches one SQL Replica. `None` means that Storage refused it.
     pub async fn attach(&self, database: Id, write: bool) -> Option<SqlSocket> {
-        let url = format!(
-            "{}/storage/sync/ws",
-            self.storage.replacen("http", "ws", 1)
-        );
+        let url = format!("{}/storage/sync/ws", self.storage.replacen("http", "ws", 1));
         let (socket, _) = connect_async(url).await.expect("SQL socket");
         let mut socket = SqlSocket(socket);
         // Public v1 Postcard message tags: Hello=0, AttachRequest=1, OwnerMessage=3.
@@ -169,9 +171,15 @@ impl Browser {
         self.metadata(files, replica).await;
         let url = self.files_url(files, &format!("upload&path={path}"));
         let frames = FileSocket::connect(&url).await.expect("upload socket");
-        serve_ordered_file(replica, path, files.to_string(), frames.clone(), allow_all())
-            .await
-            .expect("upload");
+        serve_ordered_file(
+            replica,
+            path,
+            files.to_string(),
+            frames.clone(),
+            allow_all(),
+        )
+        .await
+        .expect("upload");
         assert_eq!(frames.receive(1).await.expect("published"), [0]);
     }
 
@@ -184,7 +192,9 @@ impl Browser {
     ) -> Result<Vec<u8>, Error> {
         self.metadata(files, replica).await;
         let url = self.files_url(files, &format!("download&path={path}"));
-        let frames = FileSocket::connect(&url).await.map_err(|_| Error::Offline)?;
+        let frames = FileSocket::connect(&url)
+            .await
+            .map_err(|_| Error::Offline)?;
         fetch_ordered_file(
             replica,
             path,

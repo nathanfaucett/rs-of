@@ -164,47 +164,43 @@ fn explicit_uuid_primary_keys_are_rejected_in_all_insert_forms() {
             .execute_sql("CREATE TABLE generated (id UUID PRIMARY KEY)", None)
             .await
             .expect("create table");
-        for id in [
-            "018f0f8e-7b6d-5c4a-8f12-123456789abc",
-            "018f0f8e-7b6d-7c4a-8f12-123456789abc",
+        let id = "018f0f8e-7b6d-7c4a-8f12-123456789abc";
+        let literal = format!("INSERT INTO generated VALUES (CAST('{id}' AS UUID))");
+        assert_generated_only(
+            &client
+                .execute_sql(&literal, None)
+                .await
+                .expect_err("literal key"),
+        );
+        let value = Value::Uuid(Uuid::parse_str(id).expect("valid UUID"));
+        let params = QueryParams::Positional(vec![value.clone()]);
+        assert_generated_only(
+            &client
+                .execute_sql("INSERT INTO generated VALUES ($1)", Some(&params))
+                .await
+                .expect_err("bound key"),
+        );
+        for query in [
+            Query::Insert(QueryInsert {
+                table: "generated".into(),
+                row: Row::new(vec![value.clone()]),
+                returning: None,
+            }),
+            Query::InsertValues(QueryInsertValues {
+                table: "generated".into(),
+                columns: vec!["id".into()],
+                rows: vec![vec![QueryInsertValue::Value(value)]],
+                returning: None,
+                on_conflict_do_nothing: None,
+                on_conflict_do_update: None,
+            }),
         ] {
-            let literal = format!("INSERT INTO generated VALUES (CAST('{id}' AS UUID))");
             assert_generated_only(
                 &client
-                    .execute_sql(&literal, None)
+                    .execute(vec![Statement::Query(query)])
                     .await
-                    .expect_err("literal key"),
+                    .expect_err("typed key"),
             );
-            let value = Value::Uuid(Uuid::parse_str(id).expect("valid UUID"));
-            let params = QueryParams::Positional(vec![value.clone()]);
-            assert_generated_only(
-                &client
-                    .execute_sql("INSERT INTO generated VALUES ($1)", Some(&params))
-                    .await
-                    .expect_err("bound key"),
-            );
-            for query in [
-                Query::Insert(QueryInsert {
-                    table: "generated".into(),
-                    row: Row::new(vec![value.clone()]),
-                    returning: None,
-                }),
-                Query::InsertValues(QueryInsertValues {
-                    table: "generated".into(),
-                    columns: vec!["id".into()],
-                    rows: vec![vec![QueryInsertValue::Value(value)]],
-                    returning: None,
-                    on_conflict_do_nothing: None,
-                    on_conflict_do_update: None,
-                }),
-            ] {
-                assert_generated_only(
-                    &client
-                        .execute(vec![Statement::Query(query)])
-                        .await
-                        .expect_err("typed key"),
-                );
-            }
         }
     });
 }
@@ -225,8 +221,8 @@ fn generated_keys_are_returned_and_ordinary_uuids_still_work() {
         let client = Database::in_memory().client();
         let results = client.execute_sql(
             "CREATE TABLE generated (reference UUID, id UUID PRIMARY KEY); \
-             INSERT INTO generated (reference) VALUES (CAST('018f0f8e-7b6d-5c4a-8f12-123456789abc' AS UUID)) RETURNING id; \
-             INSERT INTO generated (reference, id) VALUES (CAST('018f0f8e-7b6d-5c4a-8f12-123456789abc' AS UUID), DEFAULT) RETURNING id",
+             INSERT INTO generated (reference) VALUES (CAST('018f0f8e-7b6d-7c4a-8f12-123456789abc' AS UUID)) RETURNING id; \
+             INSERT INTO generated (reference, id) VALUES (CAST('018f0f8e-7b6d-7c4a-8f12-123456789abc' AS UUID), DEFAULT) RETURNING id",
             None,
         ).await.expect("omission and DEFAULT generate keys");
         let keys = [&results[1], &results[2]].map(|result| {
@@ -236,7 +232,7 @@ fn generated_keys_are_returned_and_ordinary_uuids_still_work() {
             result.rows[0].clone()
         });
         assert_ne!(keys[0], keys[1]);
-        let rows = client.execute_sql("SELECT id FROM generated WHERE reference = CAST('018f0f8e-7b6d-5c4a-8f12-123456789abc' AS UUID)", None).await.expect("UUID predicate");
+        let rows = client.execute_sql("SELECT id FROM generated WHERE reference = CAST('018f0f8e-7b6d-7c4a-8f12-123456789abc' AS UUID)", None).await.expect("UUID predicate");
         assert_eq!(rows[0].rows.len(), 2);
         assert!(keys.iter().all(|key| rows[0].rows.contains(key)));
     });
@@ -1732,7 +1728,7 @@ async fn publication_receipt_persists_across_reopen_without_entering_sql_history
 #[tokio::test]
 #[allow(
     clippy::too_many_lines,
-    reason = "verifies v9 rejection, interrupted stream, ordering, duplicate, frame, and budget errors"
+    reason = "verifies version rejection, interrupted stream, ordering, duplicate, frame, and budget errors"
 )]
 async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
     use core::future::ready;
@@ -1786,7 +1782,7 @@ async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
     let before = target.history_revision().await.expect("local revision");
 
     for case in [
-        "old",
+        "version",
         "interrupted",
         "ordering",
         "duplicate",
@@ -1795,8 +1791,8 @@ async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
     ] {
         let (inject, recv) = unbounded_channel();
         let (send, _responses) = unbounded_channel();
-        if case == "old" {
-            inject.send(hello(9)).expect("old Hello");
+        if case == "version" {
+            inject.send(hello(PROTOCOL_VERSION + 1)).expect("Hello");
         } else {
             inject.send(hello(PROTOCOL_VERSION)).expect("Hello");
             inject.send(dict.clone()).expect("table dictionary");
@@ -1832,7 +1828,8 @@ async fn peer_session_rejects_incomplete_or_invalid_manifest_before_apply() {
             .await;
         assert!(
             match case {
-                "old" => matches!(result, Err(SyncError::IncompatibleProtocol(9))),
+                "version" =>
+                    matches!(result, Err(SyncError::IncompatibleProtocol(version)) if version == PROTOCOL_VERSION + 1),
                 "interrupted" => matches!(result, Err(SyncError::Transport("peer closed"))),
                 "ordering" | "duplicate" =>
                     matches!(&result, Err(SyncError::Protocol(message)) if message.contains("manifest keys")),

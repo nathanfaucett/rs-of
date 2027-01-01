@@ -217,7 +217,7 @@
                             {/snippet}
                         </FormField>
                     {/each}
-                    <Button variant="primary" size="md" type="submit" disabled={busy}>Prepare join</Button>
+                    <Button variant="default" size="md" type="submit" disabled={busy}>Prepare join</Button>
                 {:else}
                     <p>Selected Installation: <strong class="break-all">{view.intent.installation ?? view.intent.issuer}</strong></p>
                     {#if view.stage === "pending"}
@@ -232,9 +232,9 @@
                     {#if signedIn}
                         <p>Signed in to the Installation.</p>
                         {#if view.stage === "prepared"}
-                            <Button variant="primary" size="md" type="button" disabled={busy} onclick={() => pair("request")}>Request pairing</Button>
+                            <Button variant="default" size="md" type="button" disabled={busy} onclick={() => pair("request")}>Request pairing</Button>
                         {:else}
-                            <Button variant="primary" size="md" type="button" disabled={busy} onclick={() => pair("approve")}>Approve this Device</Button>
+                            <Button variant="default" size="md" type="button" disabled={busy} onclick={() => pair("approve")}>Approve this Device</Button>
                         {/if}
                     {:else}
                         {#if view.intent.installation}
@@ -253,7 +253,7 @@
                                 </FormField>
                             {/if}
                         {/if}
-                        <Button variant="primary" size="md" type="button" disabled={busy || Boolean(view.intent.installation && (!trusted || !username || !password))} onclick={signIn}>Sign in to Installation</Button>
+                        <Button variant="default" size="md" type="button" disabled={busy || Boolean(view.intent.installation && (!trusted || !username || !password))} onclick={signIn}>Sign in to Installation</Button>
                     {/if}
                 {/if}
                 <Button variant="secondary" size="md" type="button" disabled={busy || !helper} onclick={resume}>Resume join</Button>

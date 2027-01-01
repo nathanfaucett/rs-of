@@ -210,7 +210,7 @@ fn choice_intent(choice: Choice, binding: &str) -> String {
         Choice::Create => "create",
         Choice::Join => "join",
     };
-    format!("node-v2:{mode} {binding}")
+    format!("node-v1:{mode} {binding}")
 }
 
 #[utoipa::path(post, path = "/setup/node/choice", operation_id = "select_node_setup", request_body = Choice,

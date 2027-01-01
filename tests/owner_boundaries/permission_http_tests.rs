@@ -6,9 +6,6 @@
     reason = "integration scenarios exercise generated client APIs end to end"
 )]
 #[cfg(unix)]
-#[path = "permission_http_tests/remote_identity_process_tests.rs"]
-mod remote_identity_process_tests;
-
 use std::sync::Arc;
 
 use db::Database;

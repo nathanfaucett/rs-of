@@ -36,7 +36,7 @@ function websiteHref(value: string): string | undefined {
     <div class="flex min-w-0 flex-col gap-4 wrap-anywhere">
         <h2 class="text-xl font-semibold tracking-tight" tabindex="-1" {@attach (element) => { element.focus(); }}>{record.name}</h2>
         <div class="flex flex-wrap gap-2">
-            <Button variant="primary" size="md" type="button" disabled={!canEdit} onclick={onedit}>Edit</Button>
+            <Button variant="default" size="md" type="button" disabled={!canEdit} onclick={onedit}>Edit</Button>
             <Button variant="secondary" size="md" type="button" disabled={!canEdit} onclick={onclose}>Close details</Button>
         </div>
         {@render folderAssignment()}

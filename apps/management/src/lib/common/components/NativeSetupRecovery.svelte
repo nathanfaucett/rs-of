@@ -184,7 +184,7 @@
                 />
             {/snippet}
         </FormField>
-        <Button variant="danger" size="md" type="button" onclick={revoke} disabled={busy || !member || !peer}>Revoke on surviving peer</Button>
+        <Button variant="destructive" size="md" type="button" onclick={revoke} disabled={busy || !member || !peer}>Revoke on surviving peer</Button>
     {:else}<p>
             No retained remote revocation targets loaded. This is not proof of
             remote erasure.
@@ -207,6 +207,6 @@
             />
         {/snippet}
     </FormField>
-    <Button variant="danger" size="md" type="button" onclick={reset} disabled={busy || confirmation !== "RESET"}>Reset bundled Node explicitly</Button>
+    <Button variant="destructive" size="md" type="button" onclick={reset} disabled={busy || confirmation !== "RESET"}>Reset bundled Node explicitly</Button>
     {#if message}<Alert tone="info">{message}</Alert>{/if}
 </section>

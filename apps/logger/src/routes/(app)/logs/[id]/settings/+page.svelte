@@ -130,7 +130,7 @@ async function saveSchedule(schedule: ReminderSchedule | null) {
             </FormField>
           </div>
           <div class="flex justify-end border-t pt-4">
-            <Button variant="primary" size="md" type="submit" disabled={busy}>{busy ? "Saving…" : "Save Settings"}</Button>
+            <Button variant="default" size="md" type="submit" disabled={busy}>{busy ? "Saving…" : "Save Settings"}</Button>
           </div>
         </form>
       </Card>

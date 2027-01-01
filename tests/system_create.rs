@@ -9,21 +9,15 @@
 mod create;
 
 #[tokio::test]
-#[ignore = "requires built service launcher and identity-database; see tests/system/README.md"]
+#[ignore = "requires built service launcher; see tests/system/README.md"]
 async fn independent_create_and_use() {
     create::scenario().await;
 }
 
 #[tokio::test]
-#[ignore = "requires built service launcher and identity-database; see tests/system/README.md"]
+#[ignore = "requires built service launcher; see tests/system/README.md"]
 async fn independent_retained_restart() {
     create::restart_scenario().await;
-}
-
-#[tokio::test]
-#[ignore = "requires built service launcher; see tests/system/README.md"]
-async fn independent_local_owner_create_and_restart() {
-    create::local_restart_scenario().await;
 }
 
 #[tokio::test]

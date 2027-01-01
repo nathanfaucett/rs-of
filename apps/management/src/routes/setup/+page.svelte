@@ -196,7 +196,7 @@
                             {/snippet}
                         </FormField>
                         <Button
-                            variant="primary"
+                            variant="default"
                             size="md"
                             type="submit"
                             disabled={busy || !code}

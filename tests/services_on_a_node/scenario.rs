@@ -1,0 +1,579 @@
+use std::{
+    collections::BTreeMap,
+    env, fs,
+    net::{SocketAddr, TcpListener},
+    os::unix::fs::PermissionsExt,
+    path::{Path, PathBuf},
+    process::{Child, Command, Stdio},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use db::Database;
+use idp_server::{AppConfig, SIGNING_SECRET, SigningDeployment, rewrap_signing_keys};
+use idp_service::{
+    ofdb::{DbClientRepo, DbKeyRepo},
+    repo::{ClientRepo, KeyService},
+};
+use iroh::SecretKey;
+use ofdb_sql::Value as SqlValue;
+use reqwest::StatusCode;
+use serde_json::{Value, json};
+use tokio::{net::TcpStream, time::sleep};
+
+use super::{
+    PROCESS, executable,
+    node::{Credentials, Node, provision},
+    signed_in::{Browser, exchange, file_replica},
+    support::identity::{PermissionFixture, seed_idp_with_config, seed_permissions_at, user_token},
+};
+use of_model::idp::contract::TokenEndpointAuthMethod;
+
+const SERVICES: [&str; 3] = ["idp", "management", "storage"];
+const AUDIENCES: [&str; 3] = ["storage:databases", "storage:filesystems", "storage:sync"];
+const BYTES: &[u8] = b"kept on the Node";
+
+struct Service(Child);
+
+impl Drop for Service {
+    fn drop(&mut self) {
+        let _ = self.0.kill();
+        let _ = self.0.wait();
+    }
+}
+
+/// The services of one Installation. Nothing in here belongs to a Node.
+struct Deployment {
+    root: PathBuf,
+    credentials: Credentials,
+    addresses: BTreeMap<&'static str, SocketAddr>,
+    http: reqwest::Client,
+    running: BTreeMap<&'static str, Service>,
+}
+
+impl Deployment {
+    fn new(root: &Path) -> Self {
+        let directory = |name: &str| {
+            let path = root.join(name);
+            fs::create_dir(&path).expect("directory");
+            path
+        };
+        let credentials = Credentials::issue(&directory("credentials"));
+        directory("config");
+        // The services start here. Anything that they write to disk shows up.
+        directory("empty");
+        Self {
+            root: root.to_owned(),
+            credentials,
+            addresses: SERVICES.map(|name| (name, free())).into(),
+            http: reqwest::Client::builder()
+                .timeout(Duration::from_secs(60))
+                .build()
+                .expect("HTTP client"),
+            running: BTreeMap::new(),
+        }
+    }
+
+    fn origin(&self, service: &str) -> String {
+        format!("http://{}", self.addresses[service])
+    }
+
+    fn issuer(&self) -> String {
+        format!("{}/idp", self.origin("idp"))
+    }
+
+    fn secret(&self) -> PathBuf {
+        self.root.join("credentials").join(SIGNING_SECRET)
+    }
+
+    fn config_file(&self, service: &str) -> PathBuf {
+        self.root
+            .join("config")
+            .join(service)
+            .with_extension("yaml")
+    }
+
+    /// Writes the configuration of every service. Only `node` says where the data is.
+    fn use_node(&self, node: SocketAddr) {
+        let (issuer, management) = (self.issuer(), self.origin("management"));
+        for (service, mut config) in [
+            (
+                "idp",
+                json!({
+                    "api_public_uri": issuer,
+                    "oauth2": { "issuer": issuer },
+                    "service_audience": "idp-services",
+                    "signing_secret": self.secret(),
+                    "management_permissions": {
+                        "api_base_uri": format!("{management}/management"),
+                        "client_id": "idp-evaluator",
+                        "client_secret": "idp-evaluator-secret",
+                    },
+                }),
+            ),
+            (
+                "management",
+                json!({
+                    "api_public_uri": format!("{management}/management"),
+                    "idp_api_base": issuer,
+                    "expected_issuer": issuer,
+                    "idp_permission_evaluator_client_id": "idp-evaluator",
+                }),
+            ),
+            (
+                "storage",
+                json!({
+                    "api_public_uri": self.origin("storage"),
+                    "idp_api_base_uri": issuer,
+                    "idp_issuer_uri": issuer,
+                    "idp_service_audience": "idp-services",
+                    "idp_oauth_client_id": "storage-idp",
+                    "idp_oauth_client_secret": "storage-idp-secret",
+                }),
+            ),
+        ] {
+            let mut server = json!({
+                "host": "127.0.0.1",
+                "port": self.addresses[service].port(),
+            });
+            if service != "storage" {
+                server["prefix"] = json!(format!("/{service}"));
+            }
+            config["server"] = server;
+            config["data_dir"] = json!(self.root.join("empty/data"));
+            config["node"] = serde_json::to_value(self.credentials.connection(service, node))
+                .expect("Node connection");
+            fs::write(self.config_file(service), config.to_string()).expect("configuration");
+        }
+    }
+
+    /// Starts new processes. They find no state of earlier ones on disk.
+    async fn start(&mut self) {
+        for service in SERVICES {
+            let log = fs::File::create(self.root.join(format!("{service}.log"))).expect("log");
+            let mut command = Command::new(executable());
+            for (key, _) in env::vars_os() {
+                if ["SERVER_", "LIDP_", "STORAGE_"]
+                    .iter()
+                    .any(|prefix| key.to_string_lossy().starts_with(prefix))
+                {
+                    command.env_remove(key);
+                }
+            }
+            command
+                .arg("--config")
+                .arg(self.config_file(service))
+                .arg("serve")
+                .env(PROCESS, service)
+                .env("SERVER_IDP_OAUTH_CLIENT_ID", "management-idp")
+                .env("SERVER_IDP_OAUTH_CLIENT_SECRET", "management-idp-secret")
+                .env("SERVER_IDP_SERVICE_AUDIENCE", "idp-services")
+                .env_remove("PORT")
+                .env_remove("PUBLIC_BASE_URL")
+                .current_dir(self.root.join("empty"))
+                .stdin(Stdio::null())
+                .stdout(log.try_clone().expect("log"))
+                .stderr(log);
+            let process = Service(command.spawn().expect("start service"));
+            self.running.insert(service, process);
+            self.ready(service).await;
+        }
+    }
+
+    async fn ready(&mut self, service: &'static str) {
+        let deadline = Instant::now() + Duration::from_secs(120);
+        while TcpStream::connect(self.addresses[service]).await.is_err() {
+            let process = self.running.get_mut(service).expect("running service");
+            let exited = process.0.try_wait().expect("process status");
+            assert!(
+                exited.is_none() && Instant::now() < deadline,
+                "{service} did not start: {}",
+                fs::read_to_string(self.root.join(format!("{service}.log"))).expect("log")
+            );
+            sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    fn stop(&mut self) {
+        self.running.clear();
+        let written = fs::read_dir(self.root.join("empty"))
+            .expect("working directory")
+            .count();
+        assert_eq!(written, 0, "a service wrote local state");
+    }
+
+    async fn sign_in(&self, user: &str) -> Browser {
+        let form = json!({
+            "grant_type": "password", "client_id": "human-client", "username": user,
+            "password": "user-password", "scope": "openid",
+        });
+        let subject = self.token(&form).await;
+        let mut tokens = Vec::new();
+        for audience in AUDIENCES {
+            let form = json!({
+                "grant_type": "urn:ietf:params:oauth:grant-type:token-exchange",
+                "subject_token": subject,
+                "subject_token_type": "urn:ietf:params:oauth:token-type:access_token",
+                "resource": audience,
+                "authorization_details": r#"[{"type":"storage","actions":["read","write"]}]"#,
+            });
+            tokens.push(self.token(&form).await);
+        }
+        let [databases, files, sync] = tokens.try_into().expect("one token per audience");
+        Browser {
+            http: self.http.clone(),
+            storage: self.origin("storage"),
+            databases,
+            files,
+            sync,
+        }
+    }
+
+    async fn token(&self, form: &Value) -> String {
+        let response = self
+            .http
+            .post(format!("{}/oauth2/token", self.issuer()))
+            .basic_auth("human-client", Some("human-secret"))
+            .form(form)
+            .send()
+            .await
+            .expect("token request");
+        let status = response.status();
+        let body = response.text().await.expect("token response");
+        assert_eq!(status, StatusCode::OK, "{body}");
+        serde_json::from_str::<Value>(&body).expect("token")["access_token"]
+            .as_str()
+            .expect("access token")
+            .to_owned()
+    }
+
+    /// Sends one administration request and returns its status.
+    async fn admin(
+        &self,
+        method: &str,
+        url: &str,
+        token: &str,
+        body: &Value,
+    ) -> (StatusCode, Value) {
+        let response = self
+            .http
+            .request(method.parse().expect("method"), url)
+            .bearer_auth(token)
+            .json(body)
+            .send()
+            .await
+            .expect("administration request");
+        let status = response.status();
+        let body = response.text().await.expect("response");
+        (status, serde_json::from_str(&body).unwrap_or(json!(body)))
+    }
+
+    /// Management changes its policy store. The `IdP` must enforce the change at once.
+    async fn check_policy(&self, fixture: &PermissionFixture) {
+        let base = self.origin("idp");
+        let management = management_service::MANAGEMENT_APPLICATION_URI;
+        let actor = user_token(&self.http, &base, "administrator", management).await;
+        let subject = user_token(&self.http, &base, "unassigned", "idp-services").await;
+        let registration = format!("{}/oauth2/register/human-client", self.issuer());
+        let read = || self.admin("GET", &registration, &subject, &Value::Null);
+        assert_eq!(read().await.0, StatusCode::FORBIDDEN);
+        let assignment = format!(
+            "{}/management/applications/{}/users/{}/roles/{}",
+            self.origin("management"),
+            fixture.application_id,
+            fixture.unassigned_user,
+            fixture.application_role,
+        );
+        let (status, body) = self.admin("POST", &assignment, &actor, &Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = read().await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        let (status, body) = self
+            .admin("DELETE", &assignment, &actor, &Value::Null)
+            .await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(read().await.0, StatusCode::FORBIDDEN);
+    }
+}
+
+fn free() -> SocketAddr {
+    TcpListener::bind("127.0.0.1:0")
+        .and_then(|listener| listener.local_addr())
+        .expect("free address")
+}
+
+/// Sets up accounts and policy without a Node, then moves the stopped deployment to one.
+async fn move_to_node(deployment: &Deployment, node: &Path) -> PermissionFixture {
+    let source = deployment.root.join("source");
+    fs::create_dir(&source).expect("source");
+    let mut config = AppConfig {
+        data_dir: source.join("idp").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
+    config.oauth2.issuer = deployment.issuer();
+    let endpoint = || SecretKey::generate().public().to_string();
+    let mut fixture = seed_idp_with_config(&source, &config, &endpoint(), &endpoint()).await;
+    let accounts = source.join("idp/idp.redb");
+    allow_storage_audiences(&accounts, &config).await;
+    seed_permissions_at(&accounts, &mut fixture).await;
+    let services = node.join("services");
+    fs::create_dir(&services).expect("service stores");
+    for (from, to) in [
+        ("idp.redb", "identity.redb"),
+        ("idp.redb", "policy.redb"),
+        ("idp-keys.redb", "signing-keys.redb"),
+    ] {
+        let to = services.join(to);
+        fs::copy(source.join("idp").join(from), &to).expect("move store");
+        fs::set_permissions(to, fs::Permissions::from_mode(0o600)).expect("private store");
+    }
+    fs::rename(source.join("idp").join(SIGNING_SECRET), deployment.secret())
+        .expect("keep the signing secret with the services");
+    fs::remove_dir_all(source).expect("retire the old deployment");
+    fixture
+}
+
+async fn allow_storage_audiences(accounts: &Path, config: &AppConfig) {
+    let database = Database::open(accounts).expect("accounts");
+    let keys = Arc::new(KeyService::new(
+        DbKeyRepo::new(database.client()),
+        idp_server::private_key_repo(config).expect("issuer keys"),
+        config.key_namespace.clone(),
+    ));
+    let clients = DbClientRepo::new(database.client(), keys);
+    for name in ["human-client", "storage-idp", "idp-evaluator"] {
+        let mut client = clients
+            .find_client_by_client_id(name)
+            .await
+            .expect("read Client")
+            .expect("fixture Client");
+        if name == "idp-evaluator" {
+            client.token_endpoint_auth_method = TokenEndpointAuthMethod::ClientSecretBasic;
+        } else {
+            client
+                .allowed_audiences
+                .extend(AUDIENCES.map(str::to_owned));
+        }
+        clients
+            .update_client(client, None)
+            .await
+            .expect("update Client");
+    }
+}
+
+fn copy(from: &Path, to: &Path) {
+    fs::create_dir(to).expect("copy directory");
+    for entry in fs::read_dir(from).expect("read directory") {
+        let entry = entry.expect("entry");
+        let target = to.join(entry.file_name());
+        if entry.file_type().expect("type").is_dir() {
+            copy(&entry.path(), &target);
+        } else {
+            fs::copy(entry.path(), target).expect("copy file");
+        }
+    }
+}
+
+fn contains(directory: &Path, secret: &[u8]) -> bool {
+    fs::read_dir(directory).expect("directory").any(|entry| {
+        let entry = entry.expect("entry");
+        if entry.file_type().expect("type").is_dir() {
+            return contains(&entry.path(), secret);
+        }
+        fs::read(entry.path())
+            .expect("file")
+            .windows(secret.len())
+            .any(|window| window == secret)
+    })
+}
+
+/// A local SQL Replica with one row, like a browser that wrote while it was offline.
+async fn replica(name: &str) -> Database {
+    let replica = Database::in_memory();
+    for sql in [
+        "CREATE TABLE notes (name TEXT PRIMARY KEY)",
+        &format!("INSERT INTO notes (name) VALUES ('{name}')"),
+    ] {
+        replica
+            .client()
+            .execute_sql(sql, None)
+            .await
+            .expect("local write");
+    }
+    replica
+}
+
+pub async fn services_keep_their_data_on_a_node() {
+    let directory = tempfile::tempdir().expect("test root");
+    let root = directory.path();
+    let mut deployment = Deployment::new(root);
+    let first = root.join("node");
+    let address = provision(&first, &deployment.credentials).await;
+    let fixture = move_to_node(&deployment, &first).await;
+    let node = Node::start(&first);
+    deployment.use_node(address);
+    deployment.start().await;
+
+    deployment.check_policy(&fixture).await;
+    let owner = deployment.sign_in("administrator").await;
+    let member = deployment.sign_in("unassigned").await;
+
+    // SQL: two local Replicas converge through Storage, and the API sees the same rows.
+    let database = owner.create_database("notes").await;
+    let laptop = replica("laptop").await;
+    owner
+        .sync_database(database, &laptop)
+        .await
+        .expect("SQL sync");
+    assert_eq!(owner.names(database).await, ["laptop"]);
+    let (status, body) = owner
+        .sql(database, "INSERT INTO notes (name) VALUES ('api')")
+        .await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    owner
+        .sync_database(database, &laptop)
+        .await
+        .expect("incremental SQL sync");
+    assert_eq!(local_names(&laptop).await, ["api", "laptop"]);
+
+    check_grants(&owner, &member, database, &fixture).await;
+
+    // File System: one Replica uploads, and an empty one restores the bytes.
+    let files = owner.create_file_system("Pictures").await;
+    let desktop = file_replica(root.join("desktop")).await;
+    desktop.write("photo", BYTES).await.expect("local file");
+    owner.upload(files, &desktop, "photo").await;
+    let phone = file_replica(root.join("phone")).await;
+    assert_eq!(
+        owner
+            .download(files, &phone, "photo")
+            .await
+            .expect("restore"),
+        BYTES
+    );
+    owner
+        .download(files, &phone, "missing")
+        .await
+        .expect_err("no such content");
+
+    // New processes with the same configuration keep everything, including open sign-ins.
+    deployment.stop();
+    deployment.start().await;
+    assert_eq!(owner.names(database).await, NAMES);
+
+    // The Node never gets the signing secret. A new secret keeps the issuer key.
+    deployment.stop();
+    let old = fs::read(deployment.secret()).expect("signing secret");
+    let config = AppConfig::try_from(deployment.config_file("idp").as_path()).expect("IdP config");
+    let signing = SigningDeployment::on_node(&config)
+        .await
+        .expect("signing stores");
+    rewrap_signing_keys(&signing).expect("replace the signing secret");
+    drop(signing);
+    let new = fs::read(deployment.secret()).expect("signing secret");
+    assert_ne!(old, new);
+    deployment.start().await;
+    assert_eq!(owner.names(database).await, NAMES);
+
+    // Without its Node, a service denies. It has no other copy.
+    node.stop();
+    for secret in [&old, &new] {
+        assert!(!contains(&first, secret), "signing secret on the Node");
+    }
+    assert!(
+        contains(&first, b"administrator"),
+        "the search finds stored text"
+    );
+    let (status, _) = owner.sql(database, "SELECT name FROM notes").await;
+    assert!(!status.is_success(), "{status}");
+
+    // Another Node with the same data needs only its address in the configuration.
+    deployment.stop();
+    let second = root.join("second-node");
+    copy(&first, &second);
+    fs::remove_dir_all(&first).expect("lose the first Node");
+    let moved = super::node::configure_services(
+        &second,
+        &deployment.credentials,
+        free(),
+        &super::node::SERVICES,
+    );
+    let node = Node::start(&second);
+    deployment.use_node(moved);
+    deployment.start().await;
+    assert_eq!(owner.names(database).await, NAMES);
+    deployment.check_policy(&fixture).await;
+    let owner = deployment.sign_in("administrator").await;
+    owner
+        .sync_database(database, &laptop)
+        .await
+        .expect("SQL sync with the second Node");
+    assert_eq!(local_names(&laptop).await, NAMES);
+    let tablet = file_replica(root.join("tablet")).await;
+    assert_eq!(
+        owner
+            .download(files, &tablet, "photo")
+            .await
+            .expect("restore"),
+        BYTES
+    );
+    deployment.stop();
+    node.stop();
+}
+
+/// The rows after every allowed write.
+const NAMES: [&str; 3] = ["api", "laptop", "member"];
+
+/// Storage decides what another User can do, also while a sync is open.
+async fn check_grants(
+    owner: &Browser,
+    member: &Browser,
+    database: of_model::id::Id,
+    fixture: &PermissionFixture,
+) {
+    let user = fixture.unassigned_user;
+    let read = "SELECT name FROM notes";
+    let write = "INSERT INTO notes (name) VALUES ('denied')";
+    assert_eq!(member.sql(database, read).await.0, StatusCode::NOT_FOUND);
+    assert!(member.attach(database, false).await.is_none());
+
+    owner.share(database, user, "read-only").await;
+    assert_eq!(member.sql(database, read).await.0, StatusCode::OK);
+    assert_eq!(member.sql(database, write).await.0, StatusCode::FORBIDDEN);
+    assert!(member.attach(database, false).await.is_some());
+    assert!(member.attach(database, true).await.is_none());
+
+    owner.share(database, user, "read-write").await;
+    let phone = replica("member").await;
+    member
+        .sync_database(database, &phone)
+        .await
+        .expect("shared SQL sync");
+    assert_eq!(owner.names(database).await, NAMES);
+
+    // The grant ends while an accepted sync is open. Its history must not arrive.
+    let late = replica("withdrawn").await;
+    let open = member.attach(database, true).await.expect("open sync");
+    owner.withdraw(database, user).await;
+    exchange(&late, open)
+        .await
+        .expect_err("a withdrawn grant ends the open sync");
+    assert_eq!(owner.names(database).await, NAMES);
+    assert_eq!(member.sql(database, read).await.0, StatusCode::NOT_FOUND);
+}
+
+async fn local_names(replica: &Database) -> Vec<String> {
+    let result = replica
+        .client()
+        .execute_sql("SELECT name FROM notes ORDER BY name", None)
+        .await
+        .expect("local read");
+    result[0]
+        .rows
+        .iter()
+        .map(|row| match &row.values[0] {
+            SqlValue::Text(name) => name.to_string(),
+            other => panic!("{other:?}"),
+        })
+        .collect()
+}

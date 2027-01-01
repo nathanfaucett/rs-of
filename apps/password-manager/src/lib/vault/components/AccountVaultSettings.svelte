@@ -47,7 +47,7 @@
           <Button variant="secondary" type="button" onclick={() => void application.restoreAccountVaults()}>Retry account restore</Button>
         {/if}
       {/if}
-      <Button variant="primary" type="submit" disabled={busy || application.accountRestore !== "ready" || vaultStateModule.accountConflict}>Link vault to account</Button>
+      <Button variant="default" type="submit" disabled={busy || application.accountRestore !== "ready" || vaultStateModule.accountConflict}>Link vault to account</Button>
     </form>
   </Card>
 {/if}
@@ -71,7 +71,7 @@
           <Input {...control} bind:value={confirmation} type="password" autocomplete="new-password" minlength={8} disabled={busy} />
         {/snippet}
       </FormField>
-      <Button variant="primary" type="submit" disabled={busy}>Change master password</Button>
+      <Button variant="default" type="submit" disabled={busy}>Change master password</Button>
     </form>
   </Card>
 {/if}

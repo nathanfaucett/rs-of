@@ -101,7 +101,7 @@ async function closeForm() {
             {/if}
             <div class="flex flex-wrap justify-end gap-2 border-t pt-3">
                 <Button variant="secondary" size="sm" type="button" disabled={!workflow.canEdit} {@attach (element) => { if (current.action === "delete") element.focus(); }} onclick={() => { void closeForm(); }}>Cancel folder</Button>
-                <Button variant={current.action === "delete" ? "danger" : "primary"} size="sm" type="submit" disabled={!workflow.canEdit}>{current.action === "delete" ? "Confirm folder delete" : "Save folder"}</Button>
+                <Button variant={current.action === "delete" ? "destructive" : "default"} size="sm" type="submit" disabled={!workflow.canEdit}>{current.action === "delete" ? "Confirm folder delete" : "Save folder"}</Button>
             </div>
         </form>
         {/snippet}

@@ -438,7 +438,7 @@ async fn journal_proxy_requires_verified_approval_and_never_reopens_it_for_write
     node_headers.insert(header::AUTHORIZATION, proxy.auth.clone());
     proxy
         .node
-        .bind(&node_headers, "node-v2:join test")
+        .bind(&node_headers, "node-v1:join test")
         .expect("bind Node choice");
     let host = proxy.open().expect("open journal proxy");
     let prepare = json!({"action": "prepare", "intent": join_intent()});

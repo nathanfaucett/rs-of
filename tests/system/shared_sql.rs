@@ -22,7 +22,7 @@ use super::{Node, authorization::second_user, filesystem::socket_connection};
 
 pub async fn scenario() {
     let mut node = Node::new();
-    node.independent_create(true).await;
+    node.independent().await;
     let session = node.login().await;
     let mut admin = node.config(&node.idp);
     admin.bearer_access_token = Some(node.exchange(&session, &node.idp, "").await);
@@ -254,7 +254,7 @@ async fn attach(node: &Node, identity: &Identity, token: &str, direction: Direct
         let (mut socket, _) = connect_async_tls_with_config(url.as_str(), None, false, connector)
             .await
             .expect("verified SQL WebSocket connection");
-        // Public v1 Postcard message tags: Hello=0, AttachRequest=1, OfdbSqlV9=0.
+        // Public v1 Postcard message tags: Hello=0, AttachRequest=1, OfdbSql=0.
         socket
             .send(frame(&(
                 0_u8,

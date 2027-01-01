@@ -137,5 +137,5 @@
             />
         {/snippet}
     </FormField>
-    <Button variant="primary" size="md" class="mt-1" type="submit">{m.sign_in()}</Button>
+    <Button variant="default" size="md" class="mt-1" type="submit">{m.sign_in()}</Button>
 </form>

@@ -315,7 +315,7 @@
                 <Button variant="secondary" size="sm" type="button" onclick={openEditApplication} disabled={saving || deleting}>
                     Edit
                 </Button>
-                <Button variant="danger" size="sm" type="button" onclick={onDeleteApplication} disabled={saving || deleting}>
+                <Button variant="destructive" size="sm" type="button" onclick={onDeleteApplication} disabled={saving || deleting}>
                     {deleting ? "Deleting..." : "Delete"}
                 </Button>
             </div>
@@ -343,7 +343,7 @@
         {/key}
 
         {#snippet clientActions()}
-            <Button variant="primary" size="sm" type="button" onclick={() => createClientModalRef.show()}>
+            <Button variant="default" size="sm" type="button" onclick={() => createClientModalRef.show()}>
                 Add client
             </Button>
         {/snippet}
@@ -442,7 +442,7 @@
                 <Button variant="secondary" size="md" type="button" onclick={() => editApplicationModalRef.close()} disabled={saving}>
                     Cancel
                 </Button>
-                <Button variant="primary" size="md" type="submit" disabled={saving || deleting}>
+                <Button variant="default" size="md" type="submit" disabled={saving || deleting}>
                     {saving ? "Saving..." : "Save"}
                 </Button>
             </div>
@@ -492,7 +492,7 @@
                 <Button variant="secondary" size="md" type="button" onclick={() => createClientModalRef.close()} disabled={creatingClient}>
                     Cancel
                 </Button>
-                <Button variant="primary" size="md" type="submit" disabled={creatingClient}>
+                <Button variant="default" size="md" type="submit" disabled={creatingClient}>
                     {creatingClient ? "Creating..." : "Create client"}
                 </Button>
             </div>

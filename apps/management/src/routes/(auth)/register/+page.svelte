@@ -147,7 +147,7 @@
                     2,
                 )}</pre>
             <div class="flex flex-wrap gap-2">
-                <Button variant="primary" size="md" type="button" onclick={accept} disabled={loading}>{loading
+                <Button variant="default" size="md" type="button" onclick={accept} disabled={loading}>{loading
                         ? "Registering…"
                         : registered
                           ? "Retry callback"

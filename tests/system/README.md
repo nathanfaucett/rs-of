@@ -18,6 +18,12 @@ cargo test --locked -p unified-server --features test-fixtures --test compositio
 
 The composition source starts the actual binary with fresh state. It covers local health/discovery, sign-in and PKCE flows, seeded Users, Resource use, restart, and HTTP/TLS variants. A passing run qualifies only that local composition path, not independent deployment or the target shared-Device model.
 
+Run the services against a separate Node process. The test moves a stopped deployment to a Node and starts the IdP, Management and Storage without local data. It covers policy changes, SQL and File System sync, Resource Grants, a new signing secret, service restart and a second Node with the same data:
+
+```sh
+cargo test --locked -p idp-unified --test services_on_a_node
+```
+
 ## Production Unified Join
 
 Requires the Node.js version in `.nvmrc` and OpenSSL. The test uses two fresh roots, production Unified processes, and a local HTTPS proxy with a test certificate. It checks public Create, protected Join, trust confirmation, pending resume, Device approval, and a receiving Node restart with the authority stopped.
@@ -42,21 +48,20 @@ The test approves B while it is stopped and resumes Join for the same Device. It
 
 ## Ignored independent-process scenarios
 
-`tests/system_create.rs` contains six serial, ignored scenarios:
+`tests/system_create.rs` contains five serial, ignored scenarios:
 
 - independent Create and Resource use;
 - retained restart;
 - permission and Resource denial;
-- current local-owner Create/restart behavior;
 - SQL access for a second User with a Resource Grant; and
 - paired Device approval followed by the currently unavailable independent Storage Selection path.
 
 The test-only `examples/system-test-service.rs` launcher dispatches `OF_SYSTEM_SERVICE` to the existing IdP, Device, Storage, or Management CLI entry point. It does not implement service logic.
 
-Build the launcher and `identity-database`, then run the scenarios:
+Build the launcher, then run the scenarios:
 
 ```sh
-cargo build -j 8 -p idp-unified --example system-test-service -p idp-server --bin identity-database
+cargo build -j 8 -p idp-unified --example system-test-service
 cargo test -j 8 -p idp-unified --test system_create -- --ignored --test-threads=1 --nocapture
 ```
 

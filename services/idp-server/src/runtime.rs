@@ -1,7 +1,7 @@
 use std::{io, path::Path, sync::Arc};
 
 use axum::Router;
-use db::{EmbeddedDatabase, Store};
+use db::Store;
 use device_service::{DeviceIdentity, HostedControlPlane, ofdb::DbDeviceRepo};
 use idp_service::{
     oauth2::service::OAuth2Service,
@@ -25,6 +25,7 @@ use crate::router::state::RouterState;
 use crate::{
     config::app_config::AppConfig,
     management_owner::{active_management_user, authorize_management_bearer},
+    provisioning::open_local_identity_database,
     storage_owner::authorize_storage_bearer,
 };
 
@@ -96,10 +97,7 @@ pub async fn identity_client(config: &AppConfig) -> io::Result<ofdb_sql::Client>
         validate_identity(&client).await.map_err(io::Error::other)?;
         return Ok(client);
     }
-    let database = EmbeddedDatabase::open_file(Path::new(&config.data_dir).join("idp.redb"))
-        .await
-        .map_err(io::Error::other)?;
-    up(&database.client()).await.map_err(io::Error::other)?;
+    let database = open_local_identity_database(Path::new(&config.data_dir)).await?;
     Ok(database.client())
 }
 

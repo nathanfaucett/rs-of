@@ -82,7 +82,7 @@ type Row = Readonly<Record<string, SqlValue>>
 ```
 
 `Database.open` accepts non-empty ASCII URI-safe slugs such as `main-db`, `core`,
-and `password-manager-v2`. Names contain only letters, digits, `.`, `_`, `~`, or
+and `password-manager`. Names contain only letters, digits, `.`, `_`, `~`, or
 `-`, and start and end with a letter or digit. Whitespace, escapes, separators,
 and path-like names are rejected before WASM loads or IndexedDB opens. Names are
 not rewritten.
@@ -107,7 +107,7 @@ UUIDv7. The engine rejects explicit values for this key, even UUIDv7 values.
 Use `TEXT PRIMARY KEY` if the app must supply a text ID, even if that ID is a
 UUID string. The engine uses a separate internal UUIDv7 and a unique index for
 that key. UUID values in ordinary columns and composite keys can still be
-supplied by the app. Use a fresh database if it has legacy UUIDv5 row history.
+supplied by the app.
 
 ## Synchronization
 
@@ -194,7 +194,7 @@ fetch can be retried in the same realm. No Node polyfills are needed.
 ## Rebuild and qualify
 
 Use the Rust version in `rust-toolchain.toml`, Node `26.5.0`, and the pnpm version in the root `package.json`.
-`wasm-pack` `0.13.1` is an exact package dev dependency. `Cargo.lock` pins
+`wasm-pack` `0.15.2` is an exact package dev dependency. `Cargo.lock` pins
 wasm-bindgen `0.2.130`. `pnpm-lock.yaml` pins JS build dependencies. Run from the
 repository root:
 
@@ -219,4 +219,4 @@ It replaces only its generated
 `artifacts/consumer/` directory.
 
 Output: `packages/sql/artifacts/ofdb-sql-0.1.0.tgz`. The raw binary is
-`packages/sql/pkg/ofdb_sql_wasm_bg.wasm`. The browser suite also covers SQL history v10 synchronization between IndexedDB Databases. Application-level remote synchronization is not covered by this package suite. This qualification does not include other browser engines, continuous delivery, or multi-Device convergence.
+`packages/sql/pkg/ofdb_sql_wasm_bg.wasm`. The browser suite also covers SQL history synchronization between IndexedDB Databases. Application-level remote synchronization is not covered by this package suite. This qualification does not include other browser engines, continuous delivery, or multi-Device convergence.

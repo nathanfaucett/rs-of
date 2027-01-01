@@ -479,11 +479,9 @@ async fn failed_reference_recovery_publishes_retry_and_preserves_retained_host()
     let address = host.base_url().to_owned();
     let host = tokio::sync::Mutex::new(Some(host));
     let failure = tokio::sync::Mutex::new(None);
-    fs::write(
-        data.join("setup-reference-backup.json"),
-        "invalid recovery evidence",
-    )
-    .expect("inject failed recovery");
+    let evidence = root.join("storage.setup-host");
+    let moved = data.join("moved-storage.setup-host");
+    fs::rename(&evidence, &moved).expect("inject missing owner evidence");
     let lifecycle = crate::lifecycle::Lifecycle::default();
     assert!(
         lifecycle
@@ -496,6 +494,7 @@ async fn failed_reference_recovery_publishes_retry_and_preserves_retained_host()
         *failure.lock().await,
         Some(crate::onboarding::Failure::Retry)
     ));
+    fs::rename(&moved, &evidence).expect("restore owner evidence");
     assert_eq!(retained_identity(&root), identity);
     let (setup, client) = fixture(&root);
     assert_eq!(fs::read(setup.tls().ca_path()).expect("same CA"), ca);

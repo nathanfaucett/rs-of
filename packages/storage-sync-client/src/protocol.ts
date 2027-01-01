@@ -33,9 +33,9 @@ export function publicationBytes(publication: HistoryPublication): Uint8Array {
 
 export const MAX_FRAME_BYTES = 1024 * 1024 + 8;
 export const MAX_SESSION_BYTES = 64n * 1024n * 1024n;
-// Postcard tag for the SQL v10 owner protocol in the Storage sync envelope.
+// Postcard tag for the SQL owner protocol in the Storage sync envelope.
 const SQL_OWNER_PROTOCOL = 0;
-const PROTOCOL_VERSION = 3;
+const PROTOCOL_VERSION = 1;
 // Operation UUID, expected revision, and candidate revision.
 const PUBLICATION_BYTES = 81;
 const directions: SyncDirection[] = ["Push", "Pull", "Bidirectional"];

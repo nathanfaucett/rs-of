@@ -83,7 +83,7 @@
 				{#if failure}<p role="alert" class="text-sm text-destructive">{failure}</p>{/if}
 				<PasswordInput label="generated password" value={password} />
 				<div class="flex flex-wrap items-center gap-3">
-					<Button variant="primary" size="md" type="button" onclick={regenerate}>
+					<Button variant="default" size="md" type="button" onclick={regenerate}>
 						<RefreshCw class="size-4" aria-hidden="true" />
 						Generate again
 					</Button>

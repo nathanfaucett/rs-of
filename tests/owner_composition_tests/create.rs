@@ -138,13 +138,6 @@ pub(super) async fn start(
         ..Default::default()
     };
     storage.server.prefix = Some("/storage".into());
-    if let Ok(bytes) = fs::read(root.join("shared-sql.json")) {
-        let (identity, devices): (db::RemoteDatabaseConfig, db::RemoteDatabaseConfig) =
-            serde_json::from_slice(&bytes).expect("remote setup endpoints");
-        idp.identity_database = Some(identity.clone());
-        device.identity_database = Some(identity);
-        device.device_database = Some(devices);
-    }
     vec![
         tokio::spawn({
             let task = idp_server::serve_independent_create(

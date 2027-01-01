@@ -79,15 +79,10 @@ mod tests {
             .await
             .expect("declare Device schema");
         let approved = DbDeviceRepo::new(database.client())
-            .create(
-                "approved".into(),
-                "approved-key".into(),
-                "address".into(),
-                Vec::new(),
-                0,
-            )
+            .create_first("approved".into(), "approved-key".into(), "address".into())
             .await
-            .expect("create ownerless approved Device");
+            .expect("create ownerless approved Device")
+            .expect("no Device exists");
         let security = DeviceSecurity::new(Arc::clone(&database));
         let binding = security
             .endpoint_binding(&approved.public_key)
@@ -100,12 +95,11 @@ mod tests {
             .expect("approved endpoint matches its member");
 
         let pending = DbDeviceRepo::new(database.client())
-            .create(
+            .create_pairing(
                 "pending".into(),
                 "pending-key".into(),
                 "address".into(),
-                Vec::new(),
-                0,
+                "approved-key".into(),
             )
             .await
             .expect("create pending Device");

@@ -47,7 +47,7 @@
 					</li>
 				{/each}
 			</ul>
-			<Button variant="primary" size="md" type="button" disabled={busy} onclick={() => void accept()}>
+			<Button variant="default" size="md" type="button" disabled={busy} onclick={() => void accept()}>
 				{busy ? "Working…" : "Accept vault"}
 			</Button>
 		</div>

@@ -40,7 +40,7 @@ Replace the current SQL sync wire protocol, physical row-summary layout, dual br
 
 ### 1. Clean cutover: delete broken formats, dual paths, and legacy shims
 
-- Replace the SQL sync protocol, Storage SQL WebSocket sync protocol, native database stream protocol, direct browser replica protocol, and physical SQL row storage format directly. Keep no protocol version negotiation, legacy wire decoders, data migrations, or compatibility adapters. Reject old stores and incompatible peers explicitly.
+- Replace the SQL sync protocol, Storage SQL WebSocket sync protocol, native database stream protocol, direct browser replica protocol, and physical SQL row storage format directly. Keep every version at 1; change formats in place. Keep no protocol version negotiation, legacy wire decoders, data migrations, or compatibility adapters. Reject old stores and incompatible peers explicitly.
 - Delete `ChangeSubscription::events()` (`EventStream`) from `btree` and `ofdb-sync`; keep only revision-backed `changed()`, `pending()`, and `acknowledge()`.
 - Delete deterministic `DocumentChangeKey::actor_id()` from `btree-automerge`. Delete raw-byte digest computation from `SyncStateUnit`. Delete the unvalidated `established` bypass in `reconcile_replica` so one unified delta-validation pipeline governs initial attach, reload, steady-state sync, and direct peer sync.
 

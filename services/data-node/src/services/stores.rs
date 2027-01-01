@@ -1,3 +1,5 @@
+#[cfg(unix)]
+use std::os::unix::fs::PermissionsExt;
 use std::{fs, io, path::Path, sync::Arc};
 
 use db::{Service, Store, open_private_storage};
@@ -25,18 +27,20 @@ impl NodeStores {
     pub fn open(root: &Path, resources: Arc<ResourceStore>) -> io::Result<Self> {
         let directory = root.join("services");
         fs::create_dir_all(&directory)?;
-        let host =
-            |store: Store| open_private_storage(&directory.join(store.name()).with_extension("redb"));
-        let sql = |store: Store| {
-            SqlDatabase::open_shared(&host(store)?, "control").map_err(io::Error::other)
-        };
+        #[cfg(unix)]
+        fs::set_permissions(&directory, fs::Permissions::from_mode(0o700))?;
+        let file = |store: Store| directory.join(store.name()).with_extension("redb");
+        let sql = |store: Store| SqlDatabase::open(file(store)).map_err(io::Error::other);
         Ok(Self {
             identity: sql(Store::Identity)?,
-            signing_keys: KvDatabase::open_shared(&host(Store::SigningKeys)?, "idp-private-keys")
-                .map(Arc::new)
-                .map_err(io::Error::other)?,
+            signing_keys: KvDatabase::open_shared(
+                &open_private_storage(&file(Store::SigningKeys))?,
+                "idp-private-keys",
+            )
+            .map(Arc::new)
+            .map_err(io::Error::other)?,
             policy: sql(Store::Policy)?,
-            devices: SqlDatabase::open(directory.join("devices.redb")).map_err(io::Error::other)?,
+            devices: sql(Store::Devices)?,
             resources,
         })
     }
