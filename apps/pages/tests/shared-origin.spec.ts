@@ -1,4 +1,5 @@
 import { expect, type Page, test } from "@playwright/test";
+import { checkLoggerOfflineRoutes } from "../../logger/tests/offline-routes.js";
 import {
   checkDamagedShell,
   checkOfflineRoutes,
@@ -49,6 +50,10 @@ async function deviceState(page: Page, app: string, devices: number) {
   };
 }
 
+test("Logger routes start offline under the base path", async ({ page, context }) => {
+  await checkLoggerOfflineRoutes(page, context, logger);
+});
+
 test("every Password Manager route opens offline under its base path", async ({
   page,
   context,
@@ -56,7 +61,11 @@ test("every Password Manager route opens offline under its base path", async ({
   await checkOfflineRoutes(page, context, passwordManager);
 });
 
-test("a damaged offline copy explains recovery under its base path", async ({ page }) => {
+test("a damaged Logger shell explains recovery under its base path", async ({ page }) => {
+  await checkDamagedShell(page, logger);
+});
+
+test("a damaged Password Manager shell explains recovery under its base path", async ({ page }) => {
   await checkDamagedShell(page, passwordManager);
 });
 
