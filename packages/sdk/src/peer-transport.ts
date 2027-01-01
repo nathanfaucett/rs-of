@@ -189,6 +189,8 @@ async function connect(
       remote = "",
       state = opening ? "request" : "listen";
     let pc: RTCPeerConnection | undefined, channel: RTCDataChannel | undefined;
+    // The channel can open before the browser reports the remote description, which a proof needs.
+    let described: Promise<void> | undefined;
     let unreachable = false,
       channelOpened = false;
     const localCandidates: RTCIceCandidateInit[] = [];
@@ -267,10 +269,15 @@ async function connect(
         ]);
       let checking = false,
         verified = false,
-        ready = false,
-        sent = false;
+        ready = false;
+      const prove = async () => {
+        await described;
+        const sig = hex(await identity.sign(proof(local)));
+        fresh();
+        dc.send(sig);
+      };
       const finish = () => {
-        if (!verified || !ready || !sent) return;
+        if (!verified || !ready) return;
         fresh();
         state = "live";
         cleanup();
@@ -278,14 +285,7 @@ async function connect(
       };
       dc.onopen = () => {
         channelOpened = true;
-        void (async () => {
-          const sig = hex(await identity.sign(proof(local)));
-          fresh();
-          dc.send(sig);
-          sent = true;
-          if (verified) dc.send("ready");
-          finish();
-        })().catch(close);
+        if (opening) void prove().catch(close);
       };
       dc.onmessage = ({ data }) => {
         void (async () => {
@@ -297,10 +297,14 @@ async function connect(
           }
           if (checking || typeof data !== "string") throw Error();
           checking = true;
+          await described;
           if (!(await verifyPeerSignature(peer, proof(peer), data))) throw Error();
           fresh();
+          // A browser can lose a message that arrives while its channel opens. The opener's
+          // proof shows that its channel is open, so the responder answers only after it.
+          if (!opening) await prove();
           verified = true;
-          if (sent) dc.send("ready");
+          dc.send("ready");
           finish();
         })().catch(close);
       };
@@ -329,7 +333,8 @@ async function connect(
       }, CANDIDATE_BATCH);
     }
     async function describeRemote(conn: RTCPeerConnection, type: "offer" | "answer", sdp: string) {
-      await conn.setRemoteDescription({ type, sdp });
+      described = conn.setRemoteDescription({ type, sdp });
+      await described;
       for (const candidate of remoteCandidates.splice(0)) addCandidate(conn, candidate);
     }
     function addCandidate(conn: RTCPeerConnection, candidate: RTCIceCandidateInit) {
