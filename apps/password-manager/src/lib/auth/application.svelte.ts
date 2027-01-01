@@ -134,6 +134,8 @@ function configuredOrigin() {
 }
 
 function getSdk() {
+  // A session in progress keeps its server, also after another tab removes the saved one.
+  if (sdkPromise) return sdkPromise;
   const nodeOrigin = configuredOrigin();
   if (!nodeOrigin) {
     return Promise.reject(new Error("Save a Sync Server URL in Settings, then sign in."));
@@ -149,7 +151,7 @@ function getSdk() {
     PUBLIC_OIDC_REDIRECT_URI: redirectUri = new URL(resolve("/callback"), location.origin).href,
     PUBLIC_OIDC_SCOPES: scopes,
   } = env;
-  sdkPromise ??= createBrowserApplicationSdk({
+  sdkPromise = createBrowserApplicationSdk({
     nodeOrigin,
     ...(idpBaseUrl === undefined ? {} : { idpBaseUrl }),
     ...(PUBLIC_STORAGE_URL === undefined ? {} : { storageBaseUrl: PUBLIC_STORAGE_URL }),

@@ -644,3 +644,20 @@ it("fails closed without attaching when an authenticated session is missing veri
     await clearLoggerWorkspaces();
   }
 });
+
+it("signs out after another tab removes the saved server", async () => {
+  const { env } = await import("$env/dynamic/public");
+  const origin = env["PUBLIC_UNIFIED_ORIGIN"];
+  sdk.publishSession?.({ status: "authenticated", generation: 50, identity: defaultIdentity });
+  expect(application.isAuthenticated).toBe(true);
+  delete env["PUBLIC_UNIFIED_ORIGIN"];
+  try {
+    expect(application.nodeOrigin).toBeUndefined();
+    await application.signout();
+    expect(application.logoutError).toBeNull();
+    expect(application.isAuthenticated).toBe(false);
+  } finally {
+    if (origin !== undefined) env["PUBLIC_UNIFIED_ORIGIN"] = origin;
+    await clearLoggerWorkspaces();
+  }
+});
