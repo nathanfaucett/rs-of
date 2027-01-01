@@ -7,6 +7,8 @@
         title?: string;
         description?: string;
         tone?: CardTone;
+        /** The rendered title element, for focus management. */
+        heading?: HTMLHeadingElement | undefined;
         actions?: Snippet;
         children: Snippet;
     }
@@ -28,7 +30,7 @@
         title,
         description,
         tone = "default",
-
+        heading = $bindable(undefined),
         actions,
         children,
     }: CardProps = $props();
@@ -43,7 +45,7 @@
     {#if title || description || actions}
         <header class={cn(cardHeaderVariants())}>
             <div class={cn(cardHeadingVariants())}>
-                {#if title}<h2 id={headingId} class={cn(cardTitleVariants())}>
+                {#if title}<h2 bind:this={heading} id={headingId} tabindex="-1" class={cn(cardTitleVariants())}>
                         {title}
                     </h2>{/if}
                 {#if description}<p class={cn(cardDescriptionVariants())}>

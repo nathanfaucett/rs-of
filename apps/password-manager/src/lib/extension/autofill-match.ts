@@ -2,14 +2,9 @@ import { RE2JS } from "re2js";
 import { getDomain } from "tldts";
 import { searchItems } from "$lib/vault/secrets/search";
 import type { Login, Secret } from "$lib/vault/secrets/secret";
+import { webUrl } from "$lib/vault/secrets/web-url";
 
 export type AutofillItemSummary = { id: string; name: string; username: string | null };
-
-export function webUrl(value: string): URL | null {
-  const authority = /^https?:\/\/([^/\\?#]+)/i.exec(value)?.[1];
-  if (!authority || authority.includes("@") || /[\s\\\p{Cc}]/u.test(value)) return null;
-  return URL.parse(value);
-}
 
 function matchesRegex(page: URL, pattern: string): boolean {
   if (pattern.length > 512 || page.href.length > 8192) return false;
@@ -55,7 +50,13 @@ export function matchAutofillItems(
   const page = webUrl(pageUrl);
   if (!page) return [];
 
-  return searchItems(items, { text: "", kind: "login", favoritesOnly: false, sort: "favorites" })
+  return searchItems(items, {
+    text: "",
+    folder: "all",
+    kind: "login",
+    favoritesOnly: false,
+    sort: "favorites",
+  })
     .flatMap((item) => {
       if (item.kind !== "login") return [];
       const rank = item.uris.reduce(

@@ -221,14 +221,14 @@ export async function signInFromPasswordManager(
 ) {
   if (page.url() !== `${origin}/settings`) {
     await page.goto(origin);
-    await page.getByRole("link", { name: "Sync and device settings" }).click();
+    await page.getByRole("link", { name: "Sync and devices" }).click();
   }
   await page.getByRole("button", { name: "Sign in to sync" }).click();
   await page.waitForURL((url) => url.origin !== origin, { timeout: 60_000 });
 
   await completeAuthorization(page, origin, usernameValue, passwordValue);
   await expect(page).toHaveURL(origin, { timeout: 60_000 });
-  await page.getByRole("link", { name: "Sync and device settings" }).click();
+  await page.getByRole("link", { name: "Sync and devices" }).click();
   await expect(page.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
   await page.goto(origin);
 }
@@ -301,7 +301,6 @@ export async function createVaultAndRecords(
   await page.getByLabel("Name", { exact: true }).fill(loginName);
   await page.getByLabel("Username", { exact: true }).fill(loginUsername);
   await page.getByLabel("Password", { exact: true }).fill(secretMarker);
-  await page.getByLabel("Confirm password", { exact: true }).fill(secretMarker);
   await page.getByRole("button", { name: "Create item", exact: true }).click();
   await expect(page.getByRole("button", { name: loginName, exact: true })).toBeVisible();
 
@@ -345,8 +344,16 @@ export async function unlockExistingVault(
   const unlock = page.getByRole("heading", { name: "Unlock Password Manager" });
   await expect(unlock.or(vault)).toBeVisible({ timeout: 60_000 });
   if (await unlock.isVisible()) await unlockProfile(page, masterPassword);
-  await vault.click({ timeout: 60_000 });
-  await expect(page).toHaveURL(new URL("/vault", origin).href);
+  // The only vault opens by itself. Its button can disappear before the click.
+  const opened = page.getByRole("button", { name: "Switch vault", exact: true });
+  await expect(async () => {
+    if (!(await opened.isVisible())) await vault.click({ timeout: 1_000 });
+    await expect(opened).toBeVisible({ timeout: 5_000 });
+  }).toPass({ timeout: 60_000 });
+  // Unlock returns to the item that was open.
+  await expect(page).toHaveURL(
+    (url) => url.origin === new URL(origin).origin && url.pathname === "/vault"
+  );
 }
 
 export async function editLoginPassword(
@@ -359,9 +366,13 @@ export async function editLoginPassword(
   await page.getByRole("button", { name: "Edit", exact: true }).last().click();
   await expect(page.getByLabel("Password", { exact: true })).toBeVisible();
   await page.getByLabel("Password", { exact: true }).fill(newPassword);
-  await page.getByLabel("Confirm password", { exact: true }).fill(newPassword);
   await page.getByRole("button", { name: "Save changes", exact: true }).click();
-  await expect(page).toHaveURL(new URL("/vault", origin).href);
+  await expect(page).toHaveURL(
+    (url) =>
+      url.origin === new URL(origin).origin &&
+      url.pathname === "/vault" &&
+      url.searchParams.has("item")
+  );
   await expect(page.getByRole("button", { name: loginName, exact: true })).toBeVisible();
 }
 

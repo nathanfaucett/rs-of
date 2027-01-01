@@ -29,7 +29,7 @@ pnpm apps:dev
 
 Portless prints the URLs for Unified, Management, Password Manager, and Logger. Use those URLs, including any worktree prefix. In Management, select **Start a new Installation**. Enter the protected Node code from the private file listed in the Node log. Follow [Unified setup](services/unified-server/README.md#set-up-and-restart) to create the first administrator or join an existing Installation.
 
-In Password Manager, [create and reopen a local vault](apps/password-manager/README.md#create-and-reopen-a-local-vault). Then [link it and restore it in a clean browser profile](apps/password-manager/README.md#signed-in-storage-synchronization). Use test data. Stop both commands with Ctrl+C. Restart with the same data root and URLs to keep the Installation.
+In Password Manager, [create and reopen a local vault](apps/password-manager/README.md#create-and-reopen-a-local-vault). Then [link it and restore it in a clean browser profile](apps/password-manager/README.md#sync-through-a-server). Use test data. Stop both commands with Ctrl+C. Restart with the same data root and URLs to keep the Installation.
 
 ## Current status
 

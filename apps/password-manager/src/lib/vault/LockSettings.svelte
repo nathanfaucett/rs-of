@@ -46,8 +46,8 @@ async function save() {
     <FormField
         label="Lock after inactivity"
         description={isExtension
-            ? "Saving applies the timeout to this profile. Browser session ends when Chrome closes."
-            : "Saving applies the timeout to this identity on this device. Reload requires your master password."}>
+            ? "The timeout applies to Password Manager in this browser. Browser session ends when Chrome closes."
+            : "The timeout applies to Password Manager on this device. After a reload, you need your master password."}>
         {#snippet children({ id, "aria-describedby": describedby, "aria-invalid": invalid })}
             <Select
                 {id}

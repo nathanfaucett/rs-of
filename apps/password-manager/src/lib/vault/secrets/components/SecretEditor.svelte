@@ -3,9 +3,11 @@ import { Alert, Button, Card, Checkbox, FormField, Input, Select, Textarea } fro
 
 import { onDestroy, untrack } from "svelte";
 import { beforeNavigate } from "$app/navigation";
+import { notifications } from "$lib/shared/state/notifications.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { generatePassword } from "../generate-password";
+import { uriMatchLabels } from "../secret";
 import type { EditableKind } from "../secret-draft";
 import { typedFields } from "../typed-fields";
 import { createLocalSecretWorkflow } from "../workflow.svelte";
@@ -15,20 +17,12 @@ interface Props {
     vault: VaultHandleLike;
     kind?: EditableKind;
     recordId?: string | null;
-    onExit: () => void;
+    onSaved: (id: string) => void;
+    onCancel: () => void;
+    onMissing?: () => void;
 }
 
-let { vault, kind = "login", recordId, onExit }: Props = $props();
-
-/** Writes a new password into the draft and mirrors it into the confirmation field. */
-function generateForLogin() {
-    const editor = workflow.editor;
-    if (editor?.draft.kind !== "login") return "";
-    const generated = generatePassword();
-    editor.draft.secret = generated;
-    editor.confirmPassword = generated;
-    return generated;
-}
+let { vault, kind = "login", recordId, onSaved, onCancel, onMissing }: Props = $props();
 
 const sessionVault = untrack(() => vault);
 const workflow = createLocalSecretWorkflow({ vault: sessionVault });
@@ -51,7 +45,6 @@ onDestroy(() => {
     workflow.dispose();
 });
 
-let error = $state("");
 let initialized = false;
 
 $effect(() => {
@@ -59,8 +52,8 @@ $effect(() => {
     initialized = true;
     // Seed the editor once so later commit refreshes do not replace an in-progress draft.
     untrack(() => {
-        const item = recordId ? workflow.records.find((value) => value.id === recordId) : null;
-        if (recordId && !item) error = "Item not found.";
+        const item = recordId ? workflow.item(recordId) : null;
+        if (recordId && !item) onMissing?.();
         else workflow.edit(item ?? null, kind);
     });
 });
@@ -69,14 +62,15 @@ async function handleSave() {
     if (!isCurrentSession() || !workflow.editor || vaultStateModule.vaultData?.inactivity.check()) return;
     const saved = await workflow.save(workflow.editor.draft);
     if (saved && isCurrentSession() && !vaultStateModule.vaultData?.inactivity.check()) {
-        onExit();
+        notifications.add("Item saved", "success");
+        onSaved(saved);
     }
 }
 
 </script>
 
-{#if error || workflow.loadError}
-    <Alert tone="danger">{error || workflow.loadError}</Alert>
+{#if workflow.loadError}
+    <Alert tone="danger">{workflow.loadError}</Alert>
 {:else if workflow.loading}
     <div class="flex items-center justify-center h-64">
         <p class="text-muted-foreground">Loading item...</p>
@@ -102,16 +96,9 @@ async function handleSave() {
                     </FormField>
                     <FormField id="secret" label="Password">
                         {#snippet children(control)}
-                            <PasswordInput {...control} label="Password" bind:value={loginDraft.secret} autocomplete="new-password" disabled={!workflow.canEdit} onGenerate={generateForLogin} />
+                            <PasswordInput {...control} label="Password" bind:value={loginDraft.secret} autocomplete="new-password" disabled={!workflow.canEdit} onGenerate={generatePassword} />
                         {/snippet}
                     </FormField>
-                    {#if loginDraft.secret}
-                        <FormField id="confirm-secret" label="Confirm password" required>
-                            {#snippet children(control)}
-                                <PasswordInput {...control} label="Confirm password" bind:value={editor.confirmPassword} autocomplete="new-password" disabled={!workflow.canEdit} onGenerate={generateForLogin} />
-                            {/snippet}
-                        </FormField>
-                    {/if}
                     <fieldset class="flex min-w-0 flex-col gap-3" disabled={!workflow.canEdit}>
                         <legend class="text-sm font-medium">Websites</legend>
                         {#each draft.uris as uri, i (uri)}
@@ -125,12 +112,9 @@ async function handleSave() {
                                     {#snippet children(control)}
                                         <Select {...control} bind:value={uri.match}>
                                             <option value={null}>No rule</option>
-                                            <option value="domain">Domain</option>
-                                            <option value="host">Host</option>
-                                            <option value="startsWith">Starts with</option>
-                                            <option value="exact">Exact</option>
-                                            <option value="regex">Regex</option>
-                                            <option value="never">Never</option>
+                                            {#each Object.entries(uriMatchLabels) as [match, label] (match)}
+                                                <option value={match}>{label}</option>
+                                            {/each}
                                         </Select>
                                     {/snippet}
                                 </FormField>
@@ -231,11 +215,8 @@ async function handleSave() {
             {#if workflow.error}
                 <Alert tone="danger" title="Error">{workflow.error}</Alert>
             {/if}
-            {#if workflow.notice}
-                <Alert tone="success">{workflow.notice}</Alert>
-            {/if}
             <div class="flex flex-wrap justify-end gap-2 border-t pt-4">
-                <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={onExit}>
+                <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={onCancel}>
                     Cancel
                 </Button>
                 <Button variant="default" size="md" type="submit" disabled={!workflow.canEdit || workflow.busy}>

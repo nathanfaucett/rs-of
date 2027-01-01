@@ -233,21 +233,22 @@ export function watchSqlSync(
           retries = 0;
           if (first || !pending) report({ status: established ? "synced" : "idle" });
         } catch (cause) {
-          report({
-            status: "error",
-            error:
-              cause instanceof Error ? cause : new Error("SQL synchronization failed", { cause }),
-          });
-          const kind =
-            cause instanceof Error && "kind" in cause && cause.kind === "conflict"
-              ? "transient"
-              : syncFailure(cause);
+          const conflict = cause instanceof Error && "kind" in cause && cause.kind === "conflict";
+          const kind = conflict ? "transient" : syncFailure(cause);
+          const wait =
+            kind === "transient" && active() ? waitForSyncRetry(retries++, retrySignal) : undefined;
+          // Another sync changed the data first. The retry includes that change.
+          if (!conflict || wait === undefined) {
+            report({
+              status: "error",
+              error:
+                cause instanceof Error ? cause : new Error("SQL synchronization failed", { cause }),
+            });
+          }
           if (kind === "access") {
             stop();
             break;
           }
-          const wait =
-            kind === "transient" && active() ? waitForSyncRetry(retries++, retrySignal) : undefined;
           if (wait === undefined) {
             retryOnWake = kind === "transient";
             pending = false;

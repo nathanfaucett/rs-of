@@ -68,11 +68,17 @@
     "@ofsdk/sql": "workspace:*",
     "@ofsdk/svelte-headless": "workspace:*",
     "@ofsdk/ui": "workspace:*",
+    "@scure/bip39": "^2.5.0",
+    "@tauri-apps/api": "^2.13.0",
     "@tauri-apps/plugin-clipboard-manager": "^2.5.0",
+    "@zxcvbn-ts/core": "^4.3.0",
+    "@zxcvbn-ts/language-common": "^4.2.0",
+    "@zxcvbn-ts/language-en": "^4.1.2",
     "qr-scanner": "^1.4.2",
     "qrcode": "^1.5.4",
     "re2js": "^2.11.0",
     "tldts": "^7.4.19",
-    "valibot": "^1.4.2"
+    "valibot": "^1.4.2",
+    "virtua": "^0.56.1"
   }
 }

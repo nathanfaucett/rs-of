@@ -51,7 +51,7 @@ test("selected native vault converges after independent edits and a cold restart
     await open(receiver);
     await verifyLoginPassword(receiver, vault.loginName, vault.loginSecret);
     await verifySecureNote(receiver, vault.noteName, vault.noteSecret);
-    const synced = receiver.getByLabel("Cloud sync: Synced", { exact: true });
+    const synced = receiver.getByRole("link", { name: "Sync status: Synced", exact: true });
     await expect(synced).toBeVisible();
     base = await publishFromReceiver(vault, receiver);
     await expect(synced).toBeVisible();
@@ -64,15 +64,19 @@ test("selected native vault converges after independent edits and a cold restart
     const close = receiver.getByRole("button", { name: "Close details", exact: true });
     if (await close.isVisible()) await close.click();
     const note = receiver.getByRole("button", { name: vault.noteName, exact: true });
-    const row = receiver.getByRole("listitem").filter({ has: note });
-    await row
-      .getByRole("button", { name: `Move to Trash: ${vault.noteName}`, exact: true })
+    await note.click();
+    await receiver
+      .getByRole("region", { name: vault.noteName, exact: true })
+      .getByRole("button", { name: "Move to Trash", exact: true })
       .click();
     const pushed = receiver.waitForEvent("websocket", {
       predicate: (socket) => socket.url() === joinedSocket,
       timeout: 30_000,
     });
-    await receiver.getByRole("button", { name: "Confirm delete", exact: true }).click();
+    await receiver
+      .getByRole("dialog")
+      .getByRole("button", { name: "Move to Trash", exact: true })
+      .click();
     await pushed;
     await expect(note).toHaveCount(0);
     // The visible Storage status confirms the browser pushed the edit to B, not just IndexedDB.

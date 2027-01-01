@@ -23,18 +23,20 @@ export async function checkNodeHealth(origin: string): Promise<void> {
     })
   );
   const failed = results.filter((result) => !result.ok);
-  const unanswered = failed.filter((result) => result.status === undefined);
-  const failedStatus = failed.filter((result) => result.status !== undefined);
-  const parts: string[] = [];
-  if (unanswered.length > 0) {
-    parts.push(`did not answer ${unanswered.map((result) => result.path).join(" and ")}`);
-  }
-  for (const result of failedStatus) {
-    parts.push(`answered ${result.status} for ${result.path}`);
-  }
-  if (parts.length === 0) return;
+  if (failed.length === 0) return;
+  // The paths help an operator. The message is for the person who uses the app.
   throw new Error(
-    `The Node at ${origin} ${parts.join(" and ")}. ` +
-      "Check that the Node is running, that Node setup is complete, and that the Node allows this app's origin."
+    "Your server answered, but sign-in or sync is not available on it. " +
+      "Check that its setup is complete and that it allows this app's address, then try again.",
+    {
+      cause: new Error(
+        failed
+          .map(
+            ({ path, status }) =>
+              `${path}: ${status === undefined ? "no answer" : `status ${status}`}`
+          )
+          .join(", ")
+      ),
+    }
   );
 }

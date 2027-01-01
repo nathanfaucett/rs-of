@@ -5,7 +5,8 @@ const worker = self as unknown as ServiceWorkerGlobalScope;
 const prefix = `password-manager-app-${base || "/"}-`;
 const cacheName = `${prefix}${version}`;
 const shell = `${base}/`;
-const assets = [...new Set([shell, ...build, ...files])];
+// The shell imports env.js, but SvelteKit does not list it in `build`.
+const assets = [...new Set([shell, `${base}/app/env.js`, ...build, ...files])];
 
 async function checkDeployment(): Promise<void> {
   const response = await fetch(`${base}/app/version.json`, {
@@ -47,15 +48,8 @@ worker.addEventListener("activate", (event) => {
 worker.addEventListener("fetch", (event) => {
   const url = new URL(event.request.url);
   if (event.request.method !== "GET" || url.origin !== worker.location.origin) return;
-  const vaultPath = `${base}/vault`;
-  const path =
-    event.request.mode === "navigate" &&
-    (url.pathname === shell ||
-      url.pathname === `${base}/index.html` ||
-      url.pathname === vaultPath ||
-      url.pathname.startsWith(`${vaultPath}/`))
-      ? shell
-      : url.pathname;
+  // Document navigations are SPA routes: always serve the cached shell.
+  const path = event.request.mode === "navigate" ? shell : url.pathname;
   if (!assets.includes(path)) return;
   event.respondWith(
     (async () => {
@@ -64,7 +58,7 @@ worker.addEventListener("fetch", (event) => {
       return (
         (await cache.match(path)) ??
         new Response(
-          "Offline assets are missing. Connect and retry offline setup. Do not clear vault storage.",
+          "Offline assets are missing. Connect and retry offline setup. Do not clear vault data.",
           { status: 503, headers: { "Content-Type": "text/plain" } }
         )
       );

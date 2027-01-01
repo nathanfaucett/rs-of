@@ -66,10 +66,15 @@ async function warmLoginEditor(page: Page, loginName: string) {
 }
 
 async function moveItemToTrash(page: Page, itemName: string) {
-  const item = page.getByRole("button", { name: itemName, exact: true });
-  const row = page.getByRole("listitem").filter({ has: item });
-  await row.getByRole("button", { name: `Move to Trash: ${itemName}`, exact: true }).click();
-  await page.getByRole("button", { name: "Confirm delete", exact: true }).click();
+  await page.getByRole("button", { name: itemName, exact: true }).click();
+  await page
+    .getByRole("region", { name: itemName, exact: true })
+    .getByRole("button", { name: "Move to Trash", exact: true })
+    .click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Move to Trash", exact: true })
+    .click();
   await expect(page.getByRole("button", { name: itemName, exact: true })).toHaveCount(0);
 }
 
@@ -148,9 +153,7 @@ test("Password Manager restores encrypted vault history after a production Node 
       (snapshot) => snapshot.secrets.length >= 2,
       "Storage did not expose the uploaded vault"
     );
-    await expect(
-      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
-    ).toBeVisible({
+    await expect(page.getByRole("link", { name: "Sync status: Synced", exact: true })).toBeVisible({
       timeout: 30_000,
     });
 
@@ -195,7 +198,7 @@ test("Password Manager restores encrypted vault history after a production Node 
       "The later Password Manager edit did not change remote ciphertext"
     );
     await expect(
-      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      page.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
     expect(onlineEdit.resourceId).toBe(resourceId);
     assertEncryptedSnapshot(onlineEdit, privateMarkers);
@@ -275,7 +278,7 @@ test("Password Manager restores encrypted vault history after a production Node 
     const receiver = profileB.page;
     await receiver.bringToFront();
     await expect(
-      receiver.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      receiver.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
     let historyExchanges = 0;
     receiver.on("websocket", (socket) => {
@@ -302,7 +305,7 @@ test("Password Manager restores encrypted vault history after a production Node 
       "The writer did not publish the foreground edit"
     );
     await expect(
-      profileA.page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      profileA.page.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
     expect(await receiver.evaluate(() => document.visibilityState)).toBe("visible");
     const changed = idleCheck();
@@ -310,7 +313,7 @@ test("Password Manager restores encrypted vault history after a production Node 
     expect((await changed).ok()).toBe(true);
     await expect.poll(() => historyExchanges).toBeGreaterThan(0);
     await expect(
-      receiver.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      receiver.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
     await verifyLoginPassword(receiver, loginName, markers[0]);
     await receiver.getByRole("button", { name: "Close details", exact: true }).click();
@@ -547,7 +550,7 @@ test("one owned vault exchanges locked history over both direct sync and Storage
     );
     await owner.goto(`${passwordManagerOrigin}/settings`);
     await expect(
-      owner.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      owner.getByRole("link", { name: "Sync status: Synced 1 approved device", exact: true })
     ).toBeVisible();
     await owner.getByRole("link", { name: "Back to vault selector" }).click();
     await unlockExistingVault(owner, passwordManagerOrigin, vaultName, masterPassword);
@@ -615,7 +618,11 @@ test("owned vaults require explicit linking and restore under one account unlock
     await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
     await verifyLoginPassword(page, loginName, secret);
     await page.getByRole("button", { name: "Close details", exact: true }).click();
+    const localOnly = page.getByText("This vault is only on this device");
+    await expect(localOnly).toBeVisible();
     await linkLocalVault(page, passwordManagerOrigin);
+    await expect(page.getByRole("button", { name: loginName, exact: true })).toBeVisible();
+    await expect(localOnly).toHaveCount(0);
     let primary: Awaited<ReturnType<typeof client.findSqlDatabaseByCreationKey>>;
     await expect
       .poll(async () => {
@@ -670,13 +677,14 @@ test("owned vaults require explicit linking and restore under one account unlock
     assertEncryptedSnapshot(before, [master, secret, note, loginName]);
 
     await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByRole("link", { name: "Security", exact: true }).click();
     await page.getByLabel("Current master password", { exact: true }).fill(master);
     await page.getByLabel("New master password", { exact: true }).fill(newMaster);
     await page.getByLabel("Confirm new master password", { exact: true }).fill(newMaster);
     await page.getByRole("button", { name: "Change master password", exact: true }).click();
     await expect(page.getByText("Master password changed.", { exact: true })).toBeVisible();
     await expect(
-      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      page.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
     expect(snapshotFingerprint(await readRemote(client, primary.id))).toBe(
       snapshotFingerprint(before)
@@ -707,7 +715,9 @@ test("owned vaults require explicit linking and restore under one account unlock
       timeout: 60_000,
     });
     await unlockProfile(cleanPage, master);
-    await expect(cleanPage.getByRole("alert").filter({ hasText: /password/i })).toBeVisible();
+    await expect(
+      cleanPage.getByLabel("Master password", { exact: true })
+    ).toHaveAccessibleDescription(/^Wrong master password\./);
     await unlockExistingVault(cleanPage, passwordManagerOrigin, vaultName, newMaster);
     await verifyLoginPassword(cleanPage, loginName, secret);
     await cleanPage.getByRole("button", { name: "Switch vault" }).click();
@@ -731,8 +741,38 @@ test("owned vaults require explicit linking and restore under one account unlock
       })
     ).toBeVisible();
     await expect(conflictPage.getByRole("button", { name: vaultName, exact: true })).toHaveCount(0);
+    await expect(conflictPage.getByRole("heading", { name: "Your vaults" })).toBeVisible();
     await conflictPage.getByRole("button", { name: "Conflict profile vault", exact: true }).click();
     await expect(conflictPage).toHaveURL(`${passwordManagerOrigin}/vault`);
+
+    // One local vault stays closed while account restore can add more vaults.
+    const restoringContext = await browser.newContext({ ignoreHTTPSErrors: true });
+    contexts.push(restoringContext);
+    const restoringPage = await restoringContext.newPage();
+    await restoringContext.routeWebSocket(socketUrl, (socket) => void socket.close());
+    await restoringPage.goto(passwordManagerOrigin);
+    await setUpMasterPassword(restoringPage, newMaster);
+    await createNamedVault(restoringPage, "Restoring profile vault");
+    await expect(restoringPage).toHaveURL(`${passwordManagerOrigin}/vault`);
+    await signInFromPasswordManager(restoringPage, passwordManagerOrigin, user, login);
+    await unlockProfile(restoringPage, newMaster);
+    const retryRestore = restoringPage.getByRole("button", { name: "Retry account restore" });
+    await expect(retryRestore).toBeVisible({ timeout: 60_000 });
+    const localVault = restoringPage.getByRole("button", {
+      name: "Restoring profile vault",
+      exact: true,
+    });
+    await expect(localVault).toBeEnabled();
+    await restoringContext.unrouteAll();
+    await restoringContext.routeWebSocket(socketUrl, (socket) => socket.connectToServer());
+    await retryRestore.click();
+    await expect(restoringPage.getByRole("button", { name: vaultName, exact: true })).toBeVisible({
+      timeout: 60_000,
+    });
+    await expect(
+      restoringPage.getByRole("button", { name: "Second account vault", exact: true })
+    ).toBeVisible({ timeout: 60_000 });
+    await expect(localVault).toBeEnabled();
     expect(await client.listDatabases()).toHaveLength(3);
 
     const nodeRequests = (url: URL) => url.origin === nodeOrigin;
@@ -742,6 +782,7 @@ test("owned vaults require explicit linking and restore under one account unlock
     await verifyLoginPassword(cleanPage, loginName, secret);
     await cleanContext.unroute(nodeRequests);
     await cleanPage.getByRole("button", { name: "Close details", exact: true }).click();
+    await page.getByRole("link", { name: "Sync and devices", exact: true }).click();
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(page.getByRole("link", { name: "Back to vault selector" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeEnabled();
@@ -762,6 +803,9 @@ test("owned vaults require explicit linking and restore under one account unlock
     await expect(page.getByRole("status", { name: "Account vaults ready" })).toBeVisible();
     expect(await currentSubject()).not.toBe(firstSubject);
     await unlockProfile(page, newMaster);
+    // The vaults of the first account stay hidden, so the local vault is the only one.
+    await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`, { timeout: 60_000 });
+    await page.getByRole("button", { name: "Switch vault" }).click();
     await expect(page.getByRole("heading", { name: "Your vaults" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Local-only vault", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: vaultName, exact: true })).toHaveCount(0);

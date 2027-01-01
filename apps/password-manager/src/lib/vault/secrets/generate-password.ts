@@ -26,7 +26,7 @@ export const GeneratorLengthKey = "generatorLength";
 const moduloLimit = 2 ** 32;
 
 /** One uniform index below `limit`, from a CSPRNG draw. */
-function randomIndex(limit: number): number {
+export function randomIndex(limit: number): number {
   const space = moduloLimit - (moduloLimit % limit);
   const draw = new Uint32Array(1);
   for (;;) {

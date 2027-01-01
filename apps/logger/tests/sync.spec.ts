@@ -483,9 +483,8 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     await page.waitForLoadState("networkidle").catch(() => {});
     return (
       (await page
-        .getByRole("status", { name: /Cloud sync:/ })
-        .first()
-        .getAttribute("aria-label")
+        .getByRole("link", { name: /Sync status:/ })
+        .textContent()
         .catch(() => "unavailable")) ?? "unavailable"
     );
   }
@@ -506,9 +505,7 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
         entryTexts(snapshot).some((values) => values.includes(markers[0])),
       "Storage did not expose the uploaded Logger database"
     );
-    await expect(
-      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
-    ).toBeVisible({
+    await expect(page.getByRole("link", { name: "Sync status: Synced", exact: true })).toBeVisible({
       timeout: 30_000,
     });
     const uploadedLog = firstUpload.logs.find((log) => text(log, "name") === "Diary");
@@ -544,15 +541,14 @@ test("Logger synchronizes, restores, and merges log history with a real Node", a
     await page.waitForLoadState("networkidle");
     try {
       await expect(
-        page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+        page.getByRole("link", { name: "Sync status: Synced", exact: true })
       ).toBeVisible({
         timeout: 60_000,
       });
     } catch (cause) {
       const status = await page
-        .getByRole("status", { name: /Cloud sync:/ })
-        .first()
-        .getAttribute("aria-label")
+        .getByRole("link", { name: /Sync status:/ })
+        .textContent()
         .catch(() => "unavailable");
       throw new Error(
         `Status after reload: ${status}. Console errors: ${consoleErrors.join(" | ") || "none"}. Sync log: ${consoleLog.slice(-8).join(" ; ") || "none"}`,
@@ -864,10 +860,10 @@ test("Logger restores a photo after the source browser closes and merges offline
       await expect.poll(() => downloadBlocked).toBe(true);
       await photoProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
       await expect(photoProfile.page.getByText("Images: Syncing…")).toBeVisible();
-      await expect(photoProfile.page.getByText("Cloud sync: Synced")).toHaveCount(0);
+      await expect(photoProfile.page.getByText("Server sync: Synced")).toHaveCount(0);
       await photoProfile.page.getByRole("link", { name: /^Meals/ }).click();
       await expect(
-        photoProfile.page.getByRole("status", { name: "Cloud sync: Syncing…", exact: true }).first()
+        photoProfile.page.getByRole("link", { name: "Sync status: Syncing", exact: true })
       ).toBeVisible();
     } finally {
       download.resolve();
@@ -881,7 +877,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     expect(await digest(openedImage)).toEqual(sourceDigest);
     await details.getByRole("button", { name: "Close" }).click();
     await expect(
-      photoProfile.page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      photoProfile.page.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
     const summaryGroup = photoProfile.page.locator("section").filter({
       has: photoProfile.page.getByRole("heading", { name: /Jun 15, 2026/ }),
@@ -938,7 +934,7 @@ test("Logger restores a photo after the source browser closes and merges offline
     expect(fileExchanges).toBeGreaterThan(0);
     expect(await digest(foregroundImage)).toEqual(foregroundDigest);
     await expect(
-      receiver.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      receiver.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
 
     await foregroundImage.click();
@@ -1783,9 +1779,7 @@ test("Logger synchronizes number units and choice history with independent offli
       "Storage did not expose the configured number and choice Entries"
     );
     expect(uploaded.fields.some((field) => text(field, "label") === "Mood")).toBe(true);
-    await expect(
-      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
-    ).toBeVisible({
+    await expect(page.getByRole("link", { name: "Sync status: Synced", exact: true })).toBeVisible({
       timeout: 120_000,
     });
 
@@ -1913,9 +1907,7 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
     const count = sessions.length;
     await other.bringToFront();
     await other.evaluate(() => window.dispatchEvent(new Event("online")));
-    await expect(
-      other.getByRole("status", { name: "Cloud sync: Local only" }).first()
-    ).toBeVisible();
+    await expect(other.getByRole("status", { name: "Server sync: Off" }).first()).toBeVisible();
     expect(sessions).toHaveLength(count);
 
     await stallStorage(page);
@@ -1932,9 +1924,7 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
       await expect(current.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
       await current.bringToFront();
       await current.evaluate(() => window.dispatchEvent(new Event("online")));
-      await expect(
-        current.getByRole("status", { name: "Cloud sync: Local only" }).first()
-      ).toBeVisible();
+      await expect(current.getByRole("status", { name: "Server sync: Off" }).first()).toBeVisible();
     }
     await page.waitForTimeout(1500);
     expect(sessions).toHaveLength(count);
@@ -2095,7 +2085,7 @@ test("Logger isolates synced photos and offline edits between two accounts in on
     await expect.poll(() => sharedIdentity.subjectToken, { timeout: 60_000 }).toBeTruthy();
     await expect(sharedPage.getByText(`Signed in as ${accountAName}.`)).toBeVisible();
     await expect(
-      sharedPage.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      sharedPage.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible({ timeout: 60_000 });
     const identityA1 = snapshotStorageIdentity(sharedIdentity);
     const clientA = storageClient(sharedContext, identityA1);
@@ -2131,7 +2121,7 @@ test("Logger isolates synced photos and offline edits between two accounts in on
         .getByText(`Switched local data from ${accountAName} to ${accountBName}.`)
     ).toBeVisible();
     await expect(
-      sharedPage.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      sharedPage.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible({ timeout: 60_000 });
     await sharedPage.goto(loggerOrigin);
     await expect(sharedPage.getByText("Start Your First Log")).toBeVisible();

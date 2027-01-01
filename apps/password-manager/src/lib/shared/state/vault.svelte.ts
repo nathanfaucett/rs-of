@@ -1,10 +1,20 @@
 import { goto } from "$app/navigation";
-import { resolve } from "$app/paths";
+import { page } from "$app/state";
 import { type VaultSessionStatus, vaultTransport } from "$lib/extension/transport";
+import { errorMessage } from "$lib/shared/messages";
 import { isExtension } from "$lib/shared/runtime";
+import { returnPage, unlockPage } from "$lib/shared/state/return-page";
 import { createInactivityLock, DEFAULT_LOCK_SETTINGS, type LockSettings } from "$lib/vault/lock";
-import type { AccountCredential, AccountLink } from "$lib/vault/session";
-import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
+import { clearCopiedSecret } from "$lib/vault/secrets/clipboard";
+import {
+  ACCOUNT_VAULT_REQUIRED,
+  type AccountCredential,
+  type AccountLink,
+} from "$lib/vault/session";
+import {
+  LOCAL_IDENTITY_SUBJECT,
+  OTHER_ACCOUNT_VAULT,
+} from "$lib/vault/storage/local-shared-vaults";
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { VaultIdentity } from "$lib/vault/vault";
 
@@ -28,11 +38,12 @@ let lockRequest: Promise<void> | undefined;
 let initialization: Promise<void> | undefined;
 let stopSessionCommits: (() => void) | undefined;
 let refreshRevision = 0;
+let storageRequested = false;
 const commitListeners = new Set<() => void>();
 const vaultRetirementListeners = new Set<(vault: VaultHandleLike) => void>();
 const inactivity = createInactivityLock(() => void lockVault());
 const transport = vaultTransport(() => {
-  if (inactivity.check()) throw new Error("The session is locked.");
+  if (inactivity.check()) throw new Error("Password Manager is locked. Unlock it to continue.");
 });
 
 function canSwitchVaults() {
@@ -58,10 +69,21 @@ function showSelection(status: VaultSessionStatus) {
   else vaultState = { status: status.hasMasterPassword ? "locked" : "setup" };
 }
 
+/** Asks the browser to keep the vaults. The answer never blocks a vault action. */
+async function requestPersistentStorage() {
+  if (storageRequested) return;
+  storageRequested = true;
+  try {
+    if (!(await navigator.storage.persisted())) await navigator.storage.persist();
+  } catch {
+    // An unsupported browser keeps its default storage policy.
+  }
+}
+
 function activate(status: VaultSessionStatus) {
   const vault = transport.handle();
   if (!status.unlocked || !vault || transport.status().generation !== status.generation) {
-    throw new Error("The vault did not open.");
+    throw new Error("The vault did not open. Try again.");
   }
   retireVault();
   accountConflict = status.accountConflict ?? false;
@@ -73,11 +95,20 @@ function activate(status: VaultSessionStatus) {
     subject: status.unlocked.subject ?? LOCAL_IDENTITY_SUBJECT,
     lockSettings: status.lockSettings ?? DEFAULT_LOCK_SETTINGS,
   };
+  void requestPersistentStorage();
 }
 
 function canOpenVault(identity: Pick<VaultIdentity, "subject">) {
   const subject = identity.subject ?? LOCAL_IDENTITY_SUBJECT;
   return isExtension || !account || subject === LOCAL_IDENTITY_SUBJECT || subject === account;
+}
+
+/** Whether this vault belongs to the signed-in account and can open here. */
+function isAccountVault(identity: Pick<VaultIdentity, "subject">) {
+  return (
+    (identity.subject ?? LOCAL_IDENTITY_SUBJECT) !== LOCAL_IDENTITY_SUBJECT &&
+    canOpenVault(identity)
+  );
 }
 
 async function setAccount(next?: string) {
@@ -97,11 +128,29 @@ async function openVault(opening: Promise<VaultSessionStatus> | undefined) {
   if (!opening) throw new Error("This vault action is not available.");
   try {
     activate(await opening);
-    await goto(resolve("/vault"));
+    // Replace the unlock page, because Back to it locks the vault.
+    await goto(await returnPage(), { replaceState: page.route.id === "/" });
   } catch (cause) {
     await refreshVaultSelector().catch(() => {});
     throw cause;
   }
+}
+
+/** The vault that opens without a choice, because this session can open no other one. */
+function onlyVault(): VaultIdentity | undefined {
+  if (vaultState.status !== "select-vault" || accountConflict) return undefined;
+  const [only, ...others] = vaultState.vaults.filter(canOpenVault);
+  return others.length === 0 ? only : undefined;
+}
+
+/** Open the only vault. Read the list again, because restore can add vaults. */
+async function openOnlyVault() {
+  if (vaultState.status !== "select-vault") return;
+  const status = await transport.refreshStatus();
+  if (vaultState.status !== "select-vault") return;
+  showSelection(status);
+  const only = onlyVault();
+  if (only) await openVault(transport.selectVault(only));
 }
 
 async function beginProfile(opening: Promise<VaultSessionStatus>) {
@@ -109,7 +158,7 @@ async function beginProfile(opening: Promise<VaultSessionStatus>) {
   ++refreshRevision;
   const status = await opening;
   if (!status.profileUnlocked || transport.status().generation !== status.generation) {
-    throw new Error("The session changed.");
+    throw new Error("Password Manager was locked. Unlock it, then try again.");
   }
   if (!isExtension) inactivity.start(status.lockSettings ?? DEFAULT_LOCK_SETTINGS);
   showSelection(status);
@@ -137,6 +186,7 @@ function showVaultSelector() {
   if (lockRequest) return lockRequest;
   ++refreshRevision;
   inactivity.stop();
+  void clearCopiedSecret();
   retireVault();
   vaultState = { status: "loading" };
   lockRequest = transport
@@ -145,7 +195,7 @@ function showVaultSelector() {
     .catch((cause: unknown) => {
       vaultState = {
         status: "error",
-        message: cause instanceof Error ? cause.message : "Failed to load vaults.",
+        message: errorMessage(cause, "Could not load your vaults. Try again."),
       };
     })
     .finally(() => {
@@ -156,7 +206,7 @@ function showVaultSelector() {
 
 async function lockVault() {
   await showVaultSelector();
-  await goto(resolve("/"));
+  await goto(unlockPage(), { replaceState: true });
 }
 
 async function refreshVaultSelector() {
@@ -181,7 +231,7 @@ function refreshAfterCommit() {
         } else {
           retireVault();
           showSelection(status);
-          void goto(resolve("/"));
+          void goto(unlockPage(), { replaceState: true });
         }
         return;
       }
@@ -210,7 +260,9 @@ function init() {
       const status = transport.status();
       if (status.unlocked) {
         activate(status);
-        if (location.pathname !== resolve("/vault")) await goto(resolve("/vault"));
+        if (!page.route.id?.startsWith("/(app)/")) {
+          await goto(await returnPage(), { replaceState: true });
+        }
       } else {
         showSelection(status);
       }
@@ -218,7 +270,7 @@ function init() {
       initialization = undefined;
       vaultState = {
         status: "error",
-        message: cause instanceof Error ? cause.message : "Failed to open vaults.",
+        message: errorMessage(cause, "Could not open your vaults. Try again."),
       };
     });
   }
@@ -251,6 +303,9 @@ export const vaultStateModule = {
   get accountConflict() {
     return accountConflict;
   },
+  get hasOnlyVault() {
+    return onlyVault() !== undefined;
+  },
   get profileUnlocked() {
     return vaultState.status === "unlocked" || vaultState.status === "select-vault";
   },
@@ -267,18 +322,20 @@ export const vaultStateModule = {
   },
   canSwitchVaults,
   captureAccountIdentity(scope: string) {
-    if (getVaultData()?.subject !== scope) throw new Error("Unlock an account vault first.");
+    if (getVaultData()?.subject !== scope) throw new Error(ACCOUNT_VAULT_REQUIRED);
     const captured = transport.captureAccountIdentity?.(scope);
     if (!captured) throw new Error("Sharing is not available on this device.");
     return captured;
   },
   canOpenVault,
+  isAccountVault,
   setAccount,
   refreshVaultSelector,
   async selectVault(identity: VaultIdentity) {
-    if (!canOpenVault(identity)) throw new Error("This vault belongs to another account.");
+    if (!canOpenVault(identity)) throw new Error(OTHER_ACCOUNT_VAULT);
     await openVault(transport.selectVault(identity));
   },
+  openOnlyVault,
   saveLockSettings,
   lockVault,
   showVaultSelector,

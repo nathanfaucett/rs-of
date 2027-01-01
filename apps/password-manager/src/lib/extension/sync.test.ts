@@ -70,7 +70,7 @@ test("a later wake reuses the attachment and skips a refused database, but a dif
   expect(attach).toHaveBeenCalledTimes(2);
   expect(syncState()).toMatchObject({
     statuses: { refused: "error" },
-    errors: { refused: "Unsupported data" },
+    errors: { refused: expect.stringContaining("Could not sync this vault.") },
   });
   expect(syncState().errors["sync"]).toBeUndefined();
   databaseNames.mockResolvedValue(["vault"]);

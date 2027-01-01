@@ -12,10 +12,17 @@ import {
 
 const ALGORITHM = "PBKDF2-SHA-512";
 const RSA = { name: "RSA-OAEP", hash: "SHA-256" };
-const INVALID_IDENTITY = "Invalid Password Manager User identity.";
+const INVALID_IDENTITY =
+  "The master password data on this device is damaged. Keep your browser data. Use your vault on another device or import an export.";
+const MISSING_IDENTITY =
+  "Could not find your master password data on this device. Reload the page, then try again.";
+
+export const WRONG_MASTER_PASSWORD =
+  "Wrong master password. Try again. If you are sure that it is correct, the data on this device can be damaged.";
+
 export class IdentityPasswordError extends Error {
   constructor(cause: unknown) {
-    super("Wrong password or damaged User identity private key.", { cause });
+    super(WRONG_MASTER_PASSWORD, { cause });
   }
 }
 
@@ -279,7 +286,7 @@ export async function exportIdentityResumeKey(record: UserIdentityRecord, passwo
 
 export async function resumeUserIdentity(subject: string, encodedKey: string) {
   const existing = await readUserIdentity(subject);
-  if (!existing) throw new Error("User identity not found on this device.");
+  if (!existing) throw new Error(MISSING_IDENTITY);
   const raw = new Uint8Array(fromBase64(encodedKey));
   try {
     if (raw.byteLength !== 32) throw new Error(INVALID_IDENTITY);
@@ -311,7 +318,7 @@ export function openUserIdentity(
       return unlockIdentity(existing, await deriveKey(password, fromBase64(existing.record.salt)));
     }
 
-    if (!create) throw new Error("User identity not found on this device.");
+    if (!create) throw new Error(MISSING_IDENTITY);
     guard?.();
     const pair = await crypto.subtle.generateKey(
       { ...RSA, modulusLength: 2048, publicExponent: new Uint8Array([1, 0, 1]) },
@@ -345,7 +352,7 @@ export async function prepareIdentityPasswordChange(
   acceptAlreadyChanged = false
 ) {
   const existing = await readUserIdentity(subject);
-  if (!existing) throw new Error("User identity not found.");
+  if (!existing) throw new Error(MISSING_IDENTITY);
   const { record } = existing;
   const salt = fromBase64(record.salt);
   let pkcs8: Uint8Array<ArrayBuffer>;
@@ -372,7 +379,9 @@ export async function prepareIdentityPasswordChange(
               dbParams(ciphertext, nonce, subject, record.ciphertext, record.nonce)
             );
             if (updated.length !== 1)
-              throw new Error("User identity changed. Retry password change.");
+              throw new Error(
+                "Your master password changed in another tab. Lock and unlock Password Manager, then try again."
+              );
             guard?.();
             await tx.commit();
           } catch (cause) {

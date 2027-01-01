@@ -10,6 +10,9 @@ import {
   parseBitwardenJson,
 } from "./bitwarden";
 
+/** The export password does not open the file. Damaged data has the same result. */
+export class BitwardenPasswordError extends BitwardenFormatError {}
+
 const utf8 = new TextEncoder();
 const iterations = 600_000;
 const integer = (min: number, max: number) =>
@@ -184,7 +187,7 @@ export async function parseBitwardenEncryptedJson(
     await open(check, key);
     plaintext = await open(contents, key);
   } catch {
-    throw new BitwardenFormatError("Wrong export password or damaged Bitwarden file.");
+    throw new BitwardenPasswordError("Wrong export password or damaged Bitwarden file.");
   }
   return parseBitwardenJson(plaintext);
 }

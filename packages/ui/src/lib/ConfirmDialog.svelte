@@ -12,6 +12,8 @@
         busy?: boolean;
         onconfirm: () => void;
         onclose?: () => void;
+        /** Where focus goes after the dialog closes. Without an element, focus returns to the opener. */
+        finalFocus?: () => HTMLElement | null | undefined;
     }
 </script>
 
@@ -29,6 +31,7 @@
         busy = false,
         onconfirm,
         onclose,
+        finalFocus,
     }: ConfirmDialogProps = $props();
 
     /** Declining closes the dialog and leaves the record unchanged. */
@@ -38,7 +41,7 @@
     }
 </script>
 
-<Dialog bind:open {title} {description} {onclose} class="max-w-md">
+<Dialog bind:open {title} {description} {onclose} {finalFocus} class="max-w-md">
     {#if open}
         {@render details?.()}
         <div class="flex flex-wrap justify-end gap-2">
