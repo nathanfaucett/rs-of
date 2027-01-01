@@ -132,8 +132,10 @@ On the merge with `ef471d23d` (tickets 05 and 09, and main). Every command passe
 | `pnpm --filter @ofsdk/password-manager run test:sync`                               | 5 passed, including `separate-services`                                                           |
 | `pnpm --filter @ofsdk/password-manager run test:extension-sync`                     | 1 passed                                                                                          |
 | `pnpm --filter @ofsdk/password-manager run test:share`                              | 1 passed. Also 3 of 3 before the merge of 09                                                      |
+| `pnpm --filter @ofsdk/logger run test:devices`                                      | 13 passed                                                                                         |
+| `pnpm --filter @ofsdk/management run test:controls`                                 | 2 passed                                                                                          |
 
-Not run: CRAP and coverage (CI runs them), the SQL, KV, File System and Net parts of `just test-browser`, Logger `test:devices`, the app and image builds, and Management `test:controls`.
+Not run: CRAP and coverage (CI runs them), the SQL, KV, File System and Net parts of `just test-browser`, and the app and image builds.
 
 ### Measurement
 
