@@ -750,6 +750,21 @@ test("a vault with 1,000 items renders only the rows near the view", async ({ pa
     await expect(item("Login 1000")).toBeInViewport({ ratio: 1 });
     await expectFewRows();
 
+    // The list does not go back to the closed item when the User does something else immediately.
+    await item("Login 1000").press("Enter");
+    await expect(page.getByRole("heading", { name: "Login 1000", exact: true })).toBeFocused();
+    await page.getByRole("button", { name: "Close details", exact: true }).click();
+    await expect(item("Login 1000")).toBeFocused();
+    await search.fill("login 0");
+    await expect(count).toHaveText("999 items found.");
+    await results.evaluate((region) => region.scrollTo(0, 0));
+    await item("Login 0001").focus();
+    for (let index = 0; index < 60; index += 1) await page.keyboard.press("Tab");
+    await expect(item("Login 0016")).toBeFocused();
+    await expect(item("Login 0016")).toBeInViewport({ ratio: 1 });
+    await search.fill("");
+    await expect(count).toHaveText("1000 items found.");
+
     // Search while the details are open removes the item. Focus then returns to it after a clear.
     if (width === 1280) {
       await item("Login 1000").press("Enter");
