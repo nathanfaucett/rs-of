@@ -18,7 +18,7 @@ use data_node::{Node, NodeGroup, device_key};
 use db::device_group::{Change, Group};
 use device_service::HostedControlPlane;
 use file_system::FileSystemId;
-use iroh::SecretKey;
+use iroh::{EndpointId, SecretKey};
 use management_service::{
     ManagementService,
     ofdb::{DbPermissionRepo, DbRoleRepo, provision_initial_operator, up},
@@ -31,9 +31,12 @@ use of_model::{
     id::Id,
     idp::contract::introspection_response::IntrospectionResponse,
 };
-use ofdb_sql::Database;
+use ofdb_kv::{SyncConfig as KvConfig, Value as KvValue};
+use ofdb_sql::{Database, SessionConfig, Value as SqlValue};
 use serde_json::{Value, json};
-use storage_service::ResourceOwner;
+use storage_service::{
+    ResourceOwner, database_runtime::DatabaseRuntime, scoped_file_system::ScopedFileSystemRuntime,
+};
 use tokio::{runtime::Builder, time::sleep};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
@@ -42,6 +45,8 @@ const API: &str = "https://device.example/device";
 const ISSUER: &str = "https://idp.example";
 const STORAGE: &str = "https://storage.example";
 const DEADLINE: Duration = Duration::from_secs(60);
+/// More than 64 MiB in a debug build on a busy machine.
+const LARGE_DEADLINE: Duration = Duration::from_secs(300);
 
 /// Debug builds of the SQL futures need more than the default test stack.
 pub fn on_large_stack(test: impl AsyncFnOnce() + Send + 'static) {
@@ -357,14 +362,8 @@ impl Member {
         }
     }
 
-    /// Restarts the Node after it changed its own rule in its own copy of the group.
-    /// No honest Node does this, so the two Nodes now disagree about the rule.
-    pub async fn restart_with_own_rule(
-        self,
-        services: &Services,
-        applications: Vec<String>,
-        users: Vec<String>,
-    ) -> Self {
+    /// Stops the Node and waits until its stores are closed.
+    pub async fn stop_node(self) -> StoppedMember {
         let Self {
             id,
             group,
@@ -378,23 +377,39 @@ impl Member {
         drop(group);
         let path = directory.path().join("group.redb");
         let end = Instant::now() + DEADLINE;
-        let database = loop {
+        let group = loop {
             match Database::open_existing(&path) {
                 Ok(database) => break database,
                 Err(error) => assert!(Instant::now() < end, "group stays open: {error}"),
             }
             sleep(Duration::from_millis(100)).await;
         };
+        StoppedMember {
+            id,
+            key,
+            group,
+            directory,
+        }
+    }
+
+    /// Restarts the Node after it changed its own rule in its own copy of the group.
+    /// No honest Node does this, so the two Nodes now disagree about the rule.
+    pub async fn restart_with_own_rule(
+        self,
+        services: &Services,
+        applications: Vec<String>,
+        users: Vec<String>,
+    ) -> Self {
         let full = text(&services.list().await["devices"][0]["publicKey"]);
+        let stopped = self.stop_node().await;
         let change = Change::SetRule {
             applications,
             users,
         };
-        Group::change(&database, &full, &id, change)
+        Group::change(&stopped.group, &full, &stopped.id, change)
             .await
             .expect("own rule");
-        drop(database);
-        Self::start(id, key, directory).await
+        stopped.start().await
     }
 
     /// The rule of this Node as it knows it: Applications, then Users.
@@ -411,6 +426,30 @@ impl Member {
     }
 }
 
+/// What a Node keeps on its disk while it does not run.
+pub struct StoppedMember {
+    id: String,
+    key: SecretKey,
+    group: Database,
+    directory: tempfile::TempDir,
+}
+
+impl StoppedMember {
+    /// Opens the stores of the Node. Drop them before the Node starts.
+    pub fn stores(&self) -> (DatabaseRuntime, ScopedFileSystemRuntime<EndpointId>) {
+        let root = self.directory.path();
+        let replicas = root.join("replicas");
+        let databases = DatabaseRuntime::new(&root.join("databases"), &replicas);
+        let files = ScopedFileSystemRuntime::new(root.join("files"), &replicas, self.key.public());
+        (databases.expect("databases"), files.expect("File Systems"))
+    }
+
+    pub async fn start(self) -> Member {
+        drop(self.group);
+        Member::start(self.id, self.key, self.directory).await
+    }
+}
+
 /// A new User and Application.
 pub fn owner() -> ResourceOwner {
     ResourceOwner {
@@ -418,6 +457,8 @@ pub fn owner() -> ResourceOwner {
         application_id: Id::now_v7(),
     }
 }
+
+const FILES_NAME: &str = "Documents";
 
 /// One SQL database, one KV store and one File System of the same owner.
 pub struct Resources {
@@ -433,7 +474,7 @@ impl Resources {
         let (kv, _) = node.databases.create_kv(&owner, None).expect("KV store");
         let files = node
             .files
-            .create_resource(&owner, None)
+            .create_resource(&owner, Some(FILES_NAME.to_owned()))
             .await
             .expect("File System");
         let resources = Self {
@@ -546,6 +587,38 @@ impl Resources {
         }
     }
 
+    /// The name is in the catalog, which syncs apart from the files.
+    pub async fn files_name_arrives(&self, node: &Node) {
+        eventually("the name of the File System did not arrive", async || {
+            let listed = node.files.list_resources(&self.owner).await;
+            listed.expect("File Systems").iter().any(|resource| {
+                resource.id == self.files && resource.name.as_deref() == Some(FILES_NAME)
+            })
+        })
+        .await;
+    }
+
+    pub async fn delete(
+        &self,
+        databases: &DatabaseRuntime,
+        files: &ScopedFileSystemRuntime<EndpointId>,
+    ) {
+        assert!(databases.delete(&self.owner, self.sql).expect("database"));
+        assert!(databases.delete_kv(&self.owner, self.kv).expect("KV store"));
+        let files = files.delete_resource(&self.owner, self.files).await;
+        assert!(files.expect("File System"));
+    }
+
+    pub async fn deletion_arrives(&self, node: &Node) {
+        eventually("the deletion did not arrive", async || {
+            let sql = node.databases.is_tombstoned(&self.owner, self.sql);
+            let kv = node.databases.is_kv_tombstoned(&self.owner, self.kv);
+            let files = node.files.is_tombstoned(&self.owner, self.files).await;
+            sql.expect("database") && kv.expect("KV store") && files.expect("File System")
+        })
+        .await;
+    }
+
     /// Whether the Node knows none of these Resources, from its catalogs or from another Node.
     pub async fn unknown_to(&self, member: &Member) -> bool {
         let ids = [self.sql, self.kv, self.files.as_uuid()];
@@ -567,6 +640,142 @@ impl Resources {
         known.extend(announced.into_iter().map(|resource| resource.resource_id));
         ids.iter().all(|id| !known.contains(&id.to_string()))
     }
+}
+
+/// A SQL database or KV store with more data than one sync session can carry.
+pub struct LargeStore {
+    owner: ResourceOwner,
+    id: Id,
+    sql: bool,
+    entries: u64,
+}
+
+impl LargeStore {
+    /// Each KV value is below the limit of 2 MiB for one change.
+    const KV_ENTRY: usize = 1_900 * 1024;
+    /// Each SQL row is below the limit of 4 MiB for one row.
+    const SQL_ENTRY: usize = 3_800 * 1024;
+
+    pub async fn create_kv(node: &Node, owner: ResourceOwner) -> Self {
+        let (resource, database) = node.databases.create_kv(&owner, None).expect("KV store");
+        let entries = Self::entries(Self::KV_ENTRY, KvConfig::default().max_session_bytes);
+        for entry in 0..entries {
+            let value = noise(entry, Self::KV_ENTRY);
+            let written = database.client().set(&entry.to_string(), value, None).await;
+            written.expect("write KV");
+        }
+        Self {
+            owner,
+            id: resource.id,
+            sql: false,
+            entries,
+        }
+    }
+
+    pub async fn create_sql(node: &Node, owner: ResourceOwner) -> Self {
+        let (resource, database) = node.databases.create(&owner, None).expect("database");
+        let client = database.client();
+        client
+            .execute_sql("CREATE TABLE large (id TEXT PRIMARY KEY, body TEXT)", None)
+            .await
+            .expect("table");
+        let entries = Self::entries(Self::SQL_ENTRY, SessionConfig::default().max_session_bytes);
+        for entry in 0..entries {
+            let row = insert_large(&entry.to_string(), &noise(entry, Self::SQL_ENTRY));
+            client.execute_sql(&row, None).await.expect("write SQL");
+        }
+        Self {
+            owner,
+            id: resource.id,
+            sql: true,
+            entries,
+        }
+    }
+
+    /// Text of 64 letters holds 6 bits in each byte, so a transport cannot make it smaller.
+    fn entries(entry: usize, session: usize) -> u64 {
+        u64::try_from((session * 8 / 6).div_ceil(entry) + 1).expect("entry count")
+    }
+
+    pub async fn refuses_a_row_over_the_limit(&self, node: &Node) {
+        let database = node.databases.open_existing(&self.owner, self.id);
+        let database = database.expect("database").expect("local copy");
+        let row = insert_large("over", &noise(0, 4 * 1024 * 1024 + 1));
+        let written = database.client().execute_sql(&row, None).await;
+        written.expect_err("a row over the limit");
+    }
+
+    /// Counts the entries that the Node holds with their exact content.
+    async fn held(&self, node: &Node) -> u64 {
+        let mut held = 0;
+        if self.sql {
+            let Some(store) = open(node.databases.open_existing(&self.owner, self.id)) else {
+                return 0;
+            };
+            for entry in 0..self.entries {
+                let query = format!("SELECT body FROM large WHERE id = '{entry}'");
+                let Ok(result) = store.client().execute_sql(&query, None).await else {
+                    return 0;
+                };
+                let body = SqlValue::Text(noise(entry, Self::SQL_ENTRY));
+                held += u64::from(
+                    result[0]
+                        .rows
+                        .first()
+                        .is_some_and(|row| row.values == [body]),
+                );
+            }
+        } else {
+            let Some(store) = open(node.databases.open_kv_existing(&self.owner, self.id)) else {
+                return 0;
+            };
+            for entry in 0..self.entries {
+                let value = store.client().get(&entry.to_string()).await;
+                let expected = KvValue::Text(noise(entry, Self::KV_ENTRY));
+                held += u64::from(value.expect("read KV") == Some(expected));
+            }
+        }
+        held
+    }
+
+    pub async fn holds(&self, node: &Node) -> bool {
+        self.held(node).await == self.entries
+    }
+
+    pub async fn starts_to_arrive(&self, node: &Node) {
+        eventually("no entry arrived", async || self.held(node).await > 0).await;
+    }
+
+    pub async fn arrives(&self, node: &Node) {
+        let end = Instant::now() + LARGE_DEADLINE;
+        loop {
+            let held = self.held(node).await;
+            if held == self.entries {
+                return;
+            }
+            let total = self.entries;
+            assert!(Instant::now() < end, "{held} of {total} entries arrived");
+            sleep(Duration::from_millis(500)).await;
+        }
+    }
+}
+
+fn insert_large(id: &str, body: &str) -> String {
+    format!("INSERT INTO large (id, body) VALUES ('{id}', '{body}')")
+}
+
+/// Text that does not compress, the same for each seed.
+fn noise(seed: u64, len: usize) -> String {
+    const LETTERS: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+    let mut state = (seed + 1).wrapping_mul(0x9e37_79b9_7f4a_7c15);
+    (0..len)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            char::from(LETTERS[usize::from(state.to_le_bytes()[7] & 63)])
+        })
+        .collect()
 }
 
 /// The catalog arrives before the content, so a missing copy is not an error.

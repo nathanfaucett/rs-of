@@ -44,6 +44,7 @@ fn a_node_without_a_rule_gets_every_resource() {
         let after = Resources::create(&services.node, owner()).await;
         after.write(&services.node, "after").await;
         after.arrives(&member.node, "after").await;
+        after.files_name_arrives(&member.node).await;
         member.stop().await;
         services.stop().await;
     });

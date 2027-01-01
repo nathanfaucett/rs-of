@@ -1,6 +1,7 @@
 //! The Device API on a Node, and the Nodes that join through it.
 #![cfg(unix)]
 
+mod resources;
 mod support;
 mod sync_rules;
 
