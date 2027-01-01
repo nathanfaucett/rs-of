@@ -138,21 +138,17 @@ async fn imported_tombstone_wins_over_a_live_catalog_entry() {
 }
 
 #[tokio::test]
-async fn deselecting_projected_resource_evicts_only_local_copy_without_tombstone() {
+async fn removing_a_managed_copy_records_no_tombstone() {
     let root = root();
     let catalog = FileSystemCatalog::open(&root).expect("open catalog");
     let resource = catalog
         .create(Some("shared".to_owned()))
         .await
         .expect("create resource");
-    catalog
-        .mark_projected(resource.id)
-        .await
-        .expect("mark projection");
     let filesystem = catalog
         .open_filesystem(resource.id, 1_u8)
         .await
-        .expect("open projected filesystem");
+        .expect("open filesystem");
     filesystem
         .set_residency("", file_system::Residency::Full)
         .await
@@ -166,25 +162,16 @@ async fn deselecting_projected_resource_evicts_only_local_copy_without_tombstone
         .join(resource.id.as_uuid().to_string());
     assert!(local_root.exists());
 
-    assert!(
-        catalog
-            .evict_projected_copy(resource.id)
-            .await
-            .expect("evict copy")
-    );
+    catalog
+        .remove_managed_copy(resource.id)
+        .await
+        .expect("remove copy");
     assert!(!local_root.exists());
     assert_eq!(
         catalog.list().await.expect("catalog retains identity"),
         [resource]
     );
     assert!(!catalog.snapshot().await.expect("snapshot remains live")[0].deleted);
-    assert_eq!(
-        catalog
-            .projected_selected()
-            .await
-            .expect("projection deselected"),
-        [] as [file_system::FileSystemId; 0]
-    );
 
     drop(filesystem);
     drop(catalog);

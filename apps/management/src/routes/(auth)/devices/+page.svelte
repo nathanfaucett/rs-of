@@ -340,6 +340,17 @@
         bind:order
     />
 
+    {#each devices as device (device.id)}
+        {#if device.holdsDataOutsideRule}
+            <Alert tone="warning">
+                <strong>{device.name}</strong> still holds data outside its rule.
+                It deletes the data when another device confirms that it holds a
+                copy. If this message stays, let the device get the data again
+                until it syncs, then set the rule again.
+            </Alert>
+        {/if}
+    {/each}
+
     {#if loaded && visibleRows.length === 0}
         <Card tone="subtle">
             <p class="mb-0" role="status">No matching devices.</p>
@@ -368,7 +379,16 @@
                                     </span>
                                 {/if}
                             </td>
-                            <td data-label="Gets">{ruleSummary(device.rule)}</td>
+                            <td data-label="Gets">
+                                {ruleSummary(device.rule)}
+                                {#if device.holdsDataOutsideRule === undefined}
+                                    <span
+                                        class="block text-xs text-muted-foreground"
+                                    >
+                                        Not confirmed by the device yet
+                                    </span>
+                                {/if}
+                            </td>
                             <td data-label="Public key">
                                 {@render publicKey(device.publicKey)}
                             </td>
@@ -462,8 +482,9 @@
         {#if ruleOpen && edited}
             <form class="flex flex-col gap-4" onsubmit={onSetRule}>
                 <p class="mb-0">
-                    <strong>{edited.name}</strong> keeps the data that it already
-                    has.
+                    <strong>{edited.name}</strong> deletes data that its new rule
+                    does not include, after another device confirms that it holds
+                    a copy.
                 </p>
                 <SyncRuleFields bind:rule bind:limited disabled={busy} />
                 {@render actions(() => {

@@ -37,7 +37,7 @@ An already admitted operation may finish. Learned removal, a narrower rule, or d
 
 ## Cleanup, Residency, and deletion
 
-Device revocation does not transfer Resource ownership or remotely erase copies. A narrower rule stops sync and keeps the existing copy.
+Device revocation does not transfer Resource ownership or remotely erase copies. A narrower Sync Rule stops sync. The Node then frees its copy after another Node confirms it. See the [Data Node](../../data-node/README.md#how-a-node-frees-a-copy).
 
 Full/Passthrough Residency is local filesystem policy, not a Sync Rule or synchronized ownership. Passthrough retains metadata, denies writes, and requires an authorized available Full peer for content reads. A mode acknowledgement does not prove that all content is available or erased.
 

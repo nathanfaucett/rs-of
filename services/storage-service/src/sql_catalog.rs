@@ -64,6 +64,32 @@ pub fn edit<R: Send>(
     })
 }
 
+/// Removes the live records of one identity. Tombstones stay.
+pub fn forget(
+    client: &Client,
+    table: &str,
+    owner: &str,
+    application: Id,
+    id: Id,
+) -> io::Result<()> {
+    run(async {
+        client
+            .execute_sql(
+                &format!(
+                    "DELETE FROM {table} WHERE owner_subject = $1 AND application_id = $2 AND resource_id = $3 AND deleted = FALSE"
+                ),
+                Some(&QueryParams::Positional(vec![
+                    Value::Text(owner.to_owned()),
+                    Value::Uuid(application),
+                    Value::Uuid(id),
+                ])),
+            )
+            .await
+            .map_err(error)?;
+        Ok(())
+    })
+}
+
 async fn persist(
     transaction: &mut Transaction,
     table: &str,

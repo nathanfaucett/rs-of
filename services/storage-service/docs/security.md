@@ -26,7 +26,7 @@ A Sync Rule never changes the Resource namespace. Local cleanup is not logical R
 
 When Storage learns that a grant was revoked or a Resource was deleted, the next access check denies later work, including on open sessions. Grant revocation does not change the owner and does not erase copies already delivered. It is not immediate global revocation.
 
-Removal of a Node prevents later authorized work when learned. It does not transfer Resource ownership, guarantee immediate global blocking, or remotely erase existing copies. The same holds for a narrower Sync Rule. Focused tests cover both Nodes' checks of a rule against a peer that ignores it, and a rule change during live exchanges. Broader filesystem synchronization, offline convergence, and complete removal remain unqualified.
+Removal of a Node prevents later authorized work when learned. It does not transfer Resource ownership, guarantee immediate global blocking, or remotely erase existing copies. A narrower Sync Rule also depends on the limited Node: an honest Node deletes its copies outside the rule, but another Node cannot prove that. Focused tests cover both Nodes' checks of a rule against a peer that ignores it, and a rule change during live exchanges. Broader filesystem synchronization, offline convergence, and complete removal remain unqualified.
 
 ## ofdb and transport boundaries
 

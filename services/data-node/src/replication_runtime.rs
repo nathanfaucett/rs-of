@@ -13,6 +13,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    copy_release::{CopyRelease, RELEASE_STREAM},
     data_protocol::{DataProtocolHandler, PeerConnections},
     database_protocol::{DatabaseProtocolHandler, PeerSync},
     node::sync_group,
@@ -29,6 +30,8 @@ pub struct StorageReplicationRuntime {
     policy_task: Option<JoinHandle<()>>,
     sync_task: Option<JoinHandle<()>>,
     group_task: Option<JoinHandle<()>>,
+    release: CopyRelease,
+    release_task: Option<JoinHandle<()>>,
     lifetime: CancellationToken,
 }
 
@@ -156,18 +159,28 @@ impl StorageReplicationRuntime {
             .install_content_materializer()
             .expect("new filesystem content-materializer lock is unpoisoned");
         group.set_admission(database.admission.clone());
-        let accepting = Arc::clone(&group);
-        let connections = peer_connections.clone();
+        let release = CopyRelease {
+            group: Arc::clone(&group),
+            server: server.clone(),
+            connections: peer_connections.clone(),
+            databases: Arc::clone(&databases),
+            files: Arc::clone(&file_systems),
+        };
+        let accepting = release.clone();
         let handler =
             DataProtocolHandler::new(database.clone(), file_system.clone(), lifetime.clone())
                 .with_additional_stream(move |kind, connection, send, recv| {
-                    let group = Arc::clone(&accepting);
-                    let connections = connections.clone();
+                    let release = accepting.clone();
                     async move {
-                        group.accept(kind, &connection, send, recv).await?;
+                        if kind == RELEASE_STREAM {
+                            return release.confirm(&connection, send, recv).await;
+                        }
+                        release.group.accept(kind, &connection, send, recv).await?;
                         // Both Nodes can dial at once. Only the connection that exchanged the
                         // group carries Resources, so it replaces any other.
-                        connections.insert(connection.remote_id(), connection);
+                        release
+                            .connections
+                            .insert(connection.remote_id(), connection);
                         Ok(())
                     }
                 });
@@ -189,6 +202,8 @@ impl StorageReplicationRuntime {
             policy_task: None,
             sync_task: None,
             group_task: None,
+            release,
+            release_task: None,
             lifetime,
         }
     }
@@ -234,6 +249,9 @@ impl StorageReplicationRuntime {
             hold_files,
             self.lifetime.clone(),
         )));
+        self.release_task = Some(tokio::spawn(
+            self.release.clone().run(self.lifetime.clone()),
+        ));
         let lifetime = self.lifetime.clone();
         let host = self.host.clone();
         let mut changes = self.changes.subscribe();
@@ -344,7 +362,10 @@ impl StorageReplicationRuntime {
             task.abort();
             let _ = task.await;
         }
-        if let Some(task) = self.group_task.take() {
+        for task in [self.group_task.take(), self.release_task.take()]
+            .into_iter()
+            .flatten()
+        {
             let _ = task.await;
         }
         if let Some(task) = self.sync_task.take() {

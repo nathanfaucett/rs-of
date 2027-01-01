@@ -875,3 +875,5 @@ mod tests {
 #[cfg(feature = "sync")]
 #[path = "kv_history.rs"]
 mod kv_history;
+#[cfg(all(feature = "sync", feature = "redb"))]
+pub use kv_history::ExclusiveHistory;

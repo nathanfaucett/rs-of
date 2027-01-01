@@ -17,7 +17,7 @@ use axum::{
 use data_node::{Node, NodeGroup, device_key};
 use db::device_group::{Change, Group};
 use device_service::HostedControlPlane;
-use file_system::FileSystemId;
+use file_system::{FileSystemId, Residency};
 use iroh::{EndpointId, SecretKey};
 use management_service::{
     ManagementService,
@@ -227,6 +227,14 @@ impl Services {
         list
     }
 
+    /// What the administrator sees about data outside the rule of a Node.
+    pub async fn holds_data_outside_rule(&self, member: &str) -> Value {
+        let list = self.list().await;
+        let devices = list["devices"].as_array().expect("devices");
+        let device = devices.iter().find(|device| device["id"] == member);
+        device.expect("member")["holdsDataOutsideRule"].clone()
+    }
+
     /// Returns the ID and the code of a new invitation.
     pub async fn invite(&self) -> (String, String) {
         let (status, invite) = self.admin(Method::POST, "/devices", Value::Null).await;
@@ -324,7 +332,7 @@ pub struct Member {
     pub node: Node,
     shutdown: CancellationToken,
     key: SecretKey,
-    directory: tempfile::TempDir,
+    pub directory: tempfile::TempDir,
 }
 
 impl Member {
@@ -428,10 +436,10 @@ impl Member {
 
 /// What a Node keeps on its disk while it does not run.
 pub struct StoppedMember {
-    id: String,
+    pub id: String,
     key: SecretKey,
     group: Database,
-    directory: tempfile::TempDir,
+    pub directory: tempfile::TempDir,
 }
 
 impl StoppedMember {
@@ -512,33 +520,45 @@ impl Resources {
     }
 
     pub async fn write(&self, node: &Node, entry: &str) {
-        node.databases
-            .open_existing(&self.owner, self.sql)
-            .expect("database")
-            .expect("local copy")
+        self.write_in(&node.databases, &node.files, entry)
+            .await
+            .expect("write");
+    }
+
+    /// Writes to all stores, and returns the error of the first store that refuses.
+    pub async fn write_in(
+        &self,
+        databases: &DatabaseRuntime,
+        files: &ScopedFileSystemRuntime<EndpointId>,
+        entry: &str,
+    ) -> io::Result<()> {
+        let missing = || io::Error::from(ErrorKind::NotFound);
+        databases
+            .open_existing(&self.owner, self.sql)?
+            .ok_or_else(missing)?
             .client()
             .execute_sql(&format!("INSERT INTO notes (id) VALUES ('{entry}')"), None)
             .await
-            .expect("write SQL");
-        node.databases
-            .open_kv_existing(&self.owner, self.kv)
-            .expect("KV store")
-            .expect("local copy")
+            .map_err(io::Error::other)?;
+        databases
+            .open_kv_existing(&self.owner, self.kv)?
+            .ok_or_else(missing)?
             .client()
             .set(entry, true, None)
             .await
-            .expect("write KV");
-        node.files
+            .map_err(io::Error::other)?;
+        files
             .open_resource(&self.owner, self.files)
             .await
-            .expect("File System")
+            .map_err(io::Error::other)?
             .write(entry, entry.as_bytes())
             .await
-            .expect("write file");
+            .map_err(io::Error::other)?;
+        Ok(())
     }
 
     /// Reports whether the SQL database, the KV store and the File System hold an entry.
-    async fn held(&self, node: &Node, entry: &str) -> [bool; 3] {
+    pub async fn held(&self, node: &Node, entry: &str) -> [bool; 3] {
         let sql = match open(node.databases.open_existing(&self.owner, self.sql)) {
             Some(store) => {
                 let query = format!("SELECT id FROM notes WHERE id = '{entry}'");
@@ -587,6 +607,81 @@ impl Resources {
         }
     }
 
+    /// Whether the disk of the Node has the SQL database, the KV store and the File System.
+    pub fn on_disk(&self, directory: &Path) -> [bool; 3] {
+        let stores = directory
+            .join("replicas/databases")
+            .join(&self.owner.user_sub)
+            .join(self.owner.application_id.to_string());
+        [
+            format!("{}.redb", self.sql),
+            format!("{}.kv.redb", self.kv),
+            format!("{}.fs", self.files.as_uuid()),
+        ]
+        .map(|store| stores.join(store).exists())
+    }
+
+    /// Waits until nothing of these Resources is left on the Node.
+    pub async fn freed(&self, member: &Member) {
+        eventually("the Node still has the data", async || {
+            self.on_disk(member.directory.path()) == [false; 3] && self.unknown_to(member).await
+        })
+        .await;
+    }
+
+    /// Changes whether the Node keeps the file content or reads it from another Node.
+    pub async fn set_residency(&self, node: &Node, residency: Residency) -> Result<(), String> {
+        node.files
+            .set_resource_residency(&self.owner, self.files, residency)
+            .await
+    }
+
+    pub async fn deleted_on(&self, node: &Node) -> [bool; 3] {
+        let sql = node.databases.is_tombstoned(&self.owner, self.sql);
+        let kv = node.databases.is_kv_tombstoned(&self.owner, self.kv);
+        let files = node.files.is_tombstoned(&self.owner, self.files).await;
+        [
+            sql.expect("database"),
+            kv.expect("KV store"),
+            files.expect("File System"),
+        ]
+    }
+
+    /// Decides to free the copies, as a Node does after another Node confirmed them, and stops
+    /// before it removes anything.
+    pub async fn retire(
+        &self,
+        databases: &DatabaseRuntime,
+        files: &ScopedFileSystemRuntime<EndpointId>,
+    ) {
+        let permit = || async { Some(()) };
+        let store = databases.open_retained(&self.owner, self.sql);
+        let store = store.expect("database").expect("local copy");
+        let revision = store.history_revision().await.expect("SQL history");
+        let retired = databases
+            .retire_copy(&self.owner, self.sql, Some(revision), permit())
+            .await;
+        assert!(retired.expect("retire SQL"));
+        let store = databases.open_kv_retained(&self.owner, self.kv);
+        let store = store.expect("KV store").expect("local copy");
+        let heads = store.history_heads().await.expect("KV history");
+        let retired = databases
+            .retire_kv_copy(&self.owner, self.kv, Some(&heads), permit())
+            .await;
+        assert!(retired.expect("retire KV"));
+        let store = files.open_resource(&self.owner, self.files).await;
+        let heads = store.expect("File System").history_heads().await;
+        let entry = files.catalog_entry(&self.owner, self.files).await;
+        let confirmed = (
+            &entry.expect("catalog").expect("entry"),
+            &*heads.expect("file history"),
+        );
+        let retired = files
+            .retire_copy(&self.owner, self.files, Some(confirmed), permit())
+            .await;
+        assert!(retired.expect("retire files"));
+    }
+
     /// The name is in the catalog, which syncs apart from the files.
     pub async fn files_name_arrives(&self, node: &Node) {
         eventually("the name of the File System did not arrive", async || {
@@ -611,10 +706,7 @@ impl Resources {
 
     pub async fn deletion_arrives(&self, node: &Node) {
         eventually("the deletion did not arrive", async || {
-            let sql = node.databases.is_tombstoned(&self.owner, self.sql);
-            let kv = node.databases.is_kv_tombstoned(&self.owner, self.kv);
-            let files = node.files.is_tombstoned(&self.owner, self.files).await;
-            sql.expect("database") && kv.expect("KV store") && files.expect("File System")
+            self.deleted_on(node).await == [true; 3]
         })
         .await;
     }
@@ -784,6 +876,30 @@ fn open<T>(store: io::Result<Option<T>>) -> Option<T> {
         Ok(store) => store,
         Err(error) if error.kind() == ErrorKind::NotFound => None,
         Err(error) => panic!("store: {error}"),
+    }
+}
+
+const QUIET: Duration = Duration::from_secs(6);
+
+pub fn rule(applications: &[&ResourceOwner], users: &[&ResourceOwner]) -> Value {
+    json!({
+        "applications": applications.iter().map(|owner| owner.application_id).collect::<Vec<_>>(),
+        "users": users.iter().map(|owner| &owner.user_sub).collect::<Vec<_>>(),
+    })
+}
+
+pub async fn set_rule(services: &Services, member: &str, rule: Value) {
+    let path = format!("/devices/{member}/rule");
+    let (status, body) = services.admin(Method::PUT, &path, rule).await;
+    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+}
+
+/// Keeps checking while exchanges that could break the condition have time to run.
+pub async fn stays(what: &str, mut check: impl AsyncFnMut() -> bool) {
+    let end = Instant::now() + QUIET;
+    while Instant::now() < end {
+        assert!(check().await, "{what}");
+        sleep(Duration::from_millis(250)).await;
     }
 }
 

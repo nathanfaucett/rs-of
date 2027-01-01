@@ -316,6 +316,21 @@ impl DatabaseCatalog {
         })
     }
 
+    /// Forgets a live Resource whose local copy is gone. This records no Tombstone.
+    pub(crate) fn forget<S: StorageNamespace>(&self, scope: &S, id: DatabaseId) -> io::Result<()> {
+        let _guard = self
+            .lock
+            .lock()
+            .map_err(|_error| io::Error::other("database catalog lock poisoned"))?;
+        sql_catalog::forget(
+            &self.client,
+            self.table.name(),
+            scope.user_sub(),
+            scope.application_id(),
+            id,
+        )
+    }
+
     pub(crate) fn lifecycle<S: StorageNamespace>(
         &self,
         scope: &S,

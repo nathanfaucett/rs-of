@@ -1,7 +1,7 @@
 use core::{fmt, time::Duration};
 use std::{collections::BTreeSet, ops::Range};
 
-use automerge::{ActorId, AutoCommit, Change, ChangeHash, ROOT, ReadDoc};
+use automerge::{ActorId, AutoCommit, Change, ROOT, ReadDoc};
 use btree::{
     BTree, BTreeError, BTreeRead, BTreeResult, BTreeTransaction, ChangeWork, StorageInvalidation,
 };
@@ -413,20 +413,7 @@ where
         generation: Uuid,
         hashes: &[[u8; 32]],
     ) -> BTreeResult<bool> {
-        let read = self.read();
-        let Some(summary) = read.summary(key).await? else {
-            return Ok(false);
-        };
-        let (_, current_generation) = decode_document_id(&summary.id)?;
-        if current_generation != generation {
-            return Ok(current_generation > generation);
-        }
-        let (mut document, _, _) = read.load(&summary).await?;
-        Ok(hashes.iter().all(|hash| {
-            document
-                .get_change_meta_by_hash(&ChangeHash(*hash))
-                .is_some()
-        }))
+        self.read().contains_changes(key, generation, hashes).await
     }
 
     /// Validate the entire candidate before writing. A gap leaves this transaction untouched.

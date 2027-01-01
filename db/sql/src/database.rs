@@ -1215,6 +1215,12 @@ pub use browser_history_session::{
     HistoryReplicaChannel, HistoryReplicaPeer, ReplicaError, ReplicaIntent, ReplicaReceipt,
 };
 
+#[cfg(all(feature = "validated-history", feature = "redb"))]
+#[path = "exclusive_history.rs"]
+mod exclusive_history;
+#[cfg(all(feature = "validated-history", feature = "redb"))]
+pub use exclusive_history::ExclusiveHistory;
+
 #[cfg(feature = "validated-history")]
 #[path = "initial_restore.rs"]
 mod initial_restore;

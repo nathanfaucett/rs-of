@@ -1,6 +1,7 @@
 //! The Device API on a Node, and the Nodes that join through it.
 #![cfg(unix)]
 
+mod narrowing;
 mod resources;
 mod support;
 mod sync_rules;
@@ -59,7 +60,7 @@ fn a_new_node_joins_with_an_invitation_that_an_administrator_confirms() {
         assert_eq!(
             *added,
             json!({"id": id, "publicKey": key, "name": "Attic server",
-                "rule": everything(), "servicesNode": false})
+                "rule": everything(), "servicesNode": false, "holdsDataOutsideRule": false})
         );
 
         // The Node restarts with only what it saved.
