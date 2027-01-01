@@ -57,12 +57,14 @@ where
         }
     }
 
+    #[must_use]
     pub const fn max_decoding_message_size(mut self, size: usize) -> Self {
         self.max_decoding_message_size = Some(size);
         self
     }
 
     /// Mounts this database in a listener that serves several stores.
+    #[must_use]
     pub fn into_routes(self) -> Routes
     where
         S: Send + Sync + 'static,
@@ -70,6 +72,7 @@ where
         Routes::new(self.into_tonic_service())
     }
 
+    #[must_use]
     pub fn into_tonic_service(self) -> KvServiceServer<Self> {
         let max_decoding_message_size = self.max_decoding_message_size;
         let service = KvServiceServer::new(self);

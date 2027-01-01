@@ -59,7 +59,10 @@ impl Browser {
             .expect("Storage request");
         let status = response.status();
         let body = response.text().await.expect("Storage response");
-        (status, serde_json::from_str(&body).unwrap_or(json!(body)))
+        (
+            status,
+            serde_json::from_str(&body).unwrap_or_else(|_| json!(body)),
+        )
     }
 
     pub async fn create_database(&self, name: &str) -> Id {
@@ -243,10 +246,10 @@ pub async fn exchange(replica: &Database, mut socket: SqlSocket) -> Result<(), S
         .await
         .map_err(|error| error.to_string())?;
     // The Node published the exchange before Storage closes the socket.
-    match socket.message().await {
-        None => Ok(()),
-        Some(message) => Err(format!("{message:?}")),
-    }
+    socket
+        .message()
+        .await
+        .map_or(Ok(()), |message| Err(format!("{message:?}")))
 }
 
 pub struct SqlSocket(Socket);

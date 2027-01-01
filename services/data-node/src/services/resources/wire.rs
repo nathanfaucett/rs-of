@@ -87,6 +87,10 @@ impl NodeWire {
     }
 
     /// Waits until Storage confirms that the User still has access.
+    #[allow(
+        clippy::significant_drop_tightening,
+        reason = "one check waits for its answer at a time"
+    )]
     pub async fn check(&self) -> io::Result<()> {
         let denied = || io::Error::new(io::ErrorKind::PermissionDenied, "access was withdrawn");
         let mut checks = self.checks.lock().await;
@@ -142,6 +146,10 @@ impl Exchange {
         }
     }
 
+    #[allow(
+        clippy::needless_pass_by_ref_mut,
+        reason = "a shared borrow would make the session futures not Send"
+    )]
     async fn message(&mut self, kind: to_node::Kind) -> Result<(), Failure> {
         self.to_node
             .send(ToNode { kind: Some(kind) })

@@ -5,6 +5,7 @@ use std::{
     collections::BTreeMap,
     fs,
     io::{BufRead, BufReader},
+    iter,
     net::{SocketAddr, UdpSocket},
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -158,7 +159,7 @@ pub async fn provision_with_peer(
     let group = Database::open(root.join("group.redb")).expect("group");
     let migrations = Migration::from_files(protocol().migrations).expect("migrations");
     group.client().migrate(&migrations).await.expect("schema");
-    for member in [key].into_iter().chain(peer) {
+    for member in iter::once(key).chain(peer) {
         let device = Device {
             key: member.to_owned(),
             name: member.to_owned(),

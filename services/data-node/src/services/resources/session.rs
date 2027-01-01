@@ -167,7 +167,7 @@ fn sql_failure<E: std::fmt::Display>(error: SyncError<E>) -> Failure {
 }
 
 /// Failures of a session that exchanges no history frames.
-fn receipt_failure<E>(error: &SyncError<E>) -> Failure {
+const fn receipt_failure<E>(error: &SyncError<E>) -> Failure {
     match error {
         SyncError::PublicationAlreadyUsed => Failure::PublicationAlreadyUsed,
         SyncError::DestinationHasHistory => Failure::DestinationHasHistory,
@@ -176,6 +176,10 @@ fn receipt_failure<E>(error: &SyncError<E>) -> Failure {
     }
 }
 
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "the transaction stays open until the response fits its limits"
+)]
 async fn sql(store: &ResourceStore, open: Open, mut access: Access) -> Result<Done, Failure> {
     let databases = store.databases().map_err(|_| Failure::Unavailable)?;
     if let Session::SqlExecute(statements) = open.session {
@@ -192,7 +196,11 @@ async fn sql(store: &ResourceStore, open: Open, mut access: Access) -> Result<Do
             .open_existing(&open.owner, open.id)
             .map_err(|error| fenced(&error))?
             .ok_or(Failure::NotFound)?;
-        access.ready().await?;
+        // Storage answers over the network, so no transaction can be open.
+        access
+            .check(batch.writes)
+            .await
+            .map_err(|_| Failure::Denied)?;
         let client = database.client();
         let mut transaction = client.transaction().await.map_err(statements::failure)?;
         transaction
@@ -200,20 +208,12 @@ async fn sql(store: &ResourceStore, open: Open, mut access: Access) -> Result<Do
             .await
             .map_err(|_| Failure::Unavailable)?;
         local()?;
-        let check = || async {
-            access
-                .check(batch.writes)
-                .await
-                .map_err(|_| Failure::Denied)
-        };
-        check().await?;
         let results = transaction
             .execute(batch.statements)
             .await
             .map_err(statements::failure)?;
         let response = statements::response(results)?;
         local()?;
-        check().await?;
         transaction.commit().await.map_err(statements::failure)?;
         return Ok(Done::Executed(response));
     }

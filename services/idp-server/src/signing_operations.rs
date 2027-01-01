@@ -43,9 +43,9 @@ impl SigningDeployment {
         let host = open_private_storage(&path)?;
         Ok(Self {
             secret: directory.join(SIGNING_SECRET),
+            signing: local_signing_database(&host).map_err(io::Error::other)?,
             identity: identity_database(directory, &path, &host, identity)?
                 .map(|database| database.client()),
-            signing: local_signing_database(&host).map_err(io::Error::other)?,
         })
     }
 

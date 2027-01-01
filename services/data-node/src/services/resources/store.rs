@@ -283,10 +283,12 @@ impl ResourceStore {
         id: Id,
     ) -> io::Result<Option<String>> {
         match kind {
-            ResourceKind::Sql => match self.databases()?.open_existing_for_pull(owner, id)? {
-                Some(database) => database.change_watermark().map_err(io::Error::other),
-                None => Ok(None),
-            },
+            ResourceKind::Sql => self
+                .databases()?
+                .open_existing_for_pull(owner, id)?
+                .map_or(Ok(None), |database| {
+                    database.change_watermark().map_err(io::Error::other)
+                }),
             ResourceKind::Kv => Err(io::ErrorKind::Unsupported.into()),
             ResourceKind::FileSystem => {
                 let id = file_system_id(id)?;

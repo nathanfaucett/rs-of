@@ -27,7 +27,7 @@ use super::{
     signed_in::{Browser, exchange, file_replica},
     support::identity::{PermissionFixture, seed_idp_with_config, seed_permissions_at, user_token},
 };
-use of_model::idp::contract::TokenEndpointAuthMethod;
+use of_model::{id::Id, idp::contract::TokenEndpointAuthMethod};
 
 const SERVICES: [&str; 3] = ["idp", "management", "storage"];
 const AUDIENCES: [&str; 3] = ["storage:databases", "storage:filesystems", "storage:sync"];
@@ -265,7 +265,10 @@ impl Deployment {
             .expect("administration request");
         let status = response.status();
         let body = response.text().await.expect("response");
-        (status, serde_json::from_str(&body).unwrap_or(json!(body)))
+        (
+            status,
+            serde_json::from_str(&body).unwrap_or_else(|_| json!(body)),
+        )
     }
 
     /// Management changes its policy store. The `IdP` must enforce the change at once.
@@ -403,6 +406,7 @@ async fn replica(name: &str) -> Database {
     replica
 }
 
+#[allow(clippy::too_many_lines, reason = "one deployment history")]
 pub async fn services_keep_their_data_on_a_node() {
     let directory = tempfile::tempdir().expect("test root");
     let root = directory.path();
@@ -528,7 +532,7 @@ const NAMES: [&str; 3] = ["api", "laptop", "member"];
 async fn check_grants(
     owner: &Browser,
     member: &Browser,
-    database: of_model::id::Id,
+    database: Id,
     fixture: &PermissionFixture,
 ) {
     let user = fixture.unassigned_user;
@@ -572,7 +576,7 @@ async fn local_names(replica: &Database) -> Vec<String> {
         .rows
         .iter()
         .map(|row| match &row.values[0] {
-            SqlValue::Text(name) => name.to_string(),
+            SqlValue::Text(name) => name.clone(),
             other => panic!("{other:?}"),
         })
         .collect()

@@ -162,7 +162,7 @@ fn from_status(status: &Status) -> io::Error {
 }
 
 /// Serves the Resources of one Node to the network listener.
-pub(crate) struct Listener(Arc<ResourceStore>);
+pub struct Listener(Arc<ResourceStore>);
 
 type Outbound = Pin<Box<dyn Stream<Item = Result<FromNode, Status>> + Send>>;
 
@@ -192,7 +192,7 @@ impl Protocol for Listener {
     }
 }
 
-pub(crate) fn service(store: Arc<ResourceStore>) -> ResourcesServer<Listener> {
+pub fn service(store: Arc<ResourceStore>) -> ResourcesServer<Listener> {
     ResourcesServer::new(Listener(store))
         .max_decoding_message_size(MAX_MESSAGE)
         .max_encoding_message_size(MAX_MESSAGE)

@@ -32,9 +32,9 @@ This Rust interface has no compatibility layer. OAuth/OIDC behavior, persisted s
 
 A token subject is a stable Principal identity, not a raw authentication key or transport endpoint. Root rotation changes key ancestry without requiring a new User subject.
 
-The IdP publishes the active issuer key through JWKS. Its private material is encrypted with AES-256-GCM in the `idp-private-keys` KV database. Each write uses a fresh random nonce and authenticates the record identifier. Standalone services use `idp-keys.redb`. Unified uses `unified.redb`. The Installation’s issuer key ID is independent of the serving Node. Database replication is a separate deployment concern.
+The IdP publishes the active issuer key through JWKS. Its private material is encrypted with AES-256-GCM in the `idp-private-keys` KV database. Each write uses a fresh random nonce and authenticates the record identifier. Standalone services use `idp-keys.redb`. Unified uses `unified.redb`. An IdP that [uses a Node](../../data-node/README.md#accept-services) keeps the encrypted records on that Node. The Installation’s issuer key ID is independent of the serving Node. Database replication is a separate deployment concern.
 
-Setup creates an owner-only `idp-signing.secret` in the services data directory. Back it up separately. Never include it in a database copy sent to a Node. Restore the same secret alongside the corresponding databases on a replacement services host. Startup requires both the secret and the active key. Unencrypted development data must be reset.
+Setup creates an owner-only `idp-signing.secret` in the services data directory. An IdP that uses a Node has no data directory and reads the secret from the path in `signing_secret`. Back it up separately. Never include it in a database copy sent to a Node. Restore the same secret alongside the corresponding databases on a replacement services host. Startup requires both the secret and the active key. Unencrypted development data must be reset.
 
 To replace the deployment secret, stop the IdP, take a consistent backup and run `cargo run -p idp-server --bin rewrap-signing-keys -- /path/to/data`. The IdP and unified container images include it as `/app/rewrap-signing-keys`. Back up the new secret. If interrupted, rerun the command with the staged file intact. Rewrapping preserves the issuer key and sessions.
 
@@ -47,6 +47,8 @@ cargo run -p idp-server --bin rewrap-signing-keys -- --replace-lost-secret /path
 ```
 
 This creates a new secret and issuer key and removes the unreadable records. Everyone must sign in again. Accounts, Clients and grants do not change. The command refuses to run if the current secret still works. If interrupted, rerun it. For a separate deployment, also stop the identity database and add `--identity-database /path/to/identity.redb`. If the IdP configuration sets `key_namespace`, pass the same value with `--key-namespace`.
+
+For an IdP that uses a Node, stop the IdP, keep the Node running and pass `--config /path/to/idp.yaml` instead of the data directory to either command.
 
 Rotation from Management also invalidates all existing tokens immediately. It stages the replacement in KV, switches public trust in one SQL transaction, then deletes the old private key. A retry finishes interrupted cleanup.
 

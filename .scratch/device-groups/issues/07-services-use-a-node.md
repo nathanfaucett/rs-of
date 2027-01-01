@@ -60,3 +60,31 @@ Checked against source on 2026-12-31. This settles the open design question.
 `services/db/src/remote.rs` accepts plaintext loopback today. Remove that for connections to a Node.
 
 The browser baseline was stopped during its first build because other builds were using the host. No measurement exists yet. Take it from commit `cb12a103` on an idle host before comparing.
+
+### Implementation: IdP, Management and Storage
+
+The ticket is not complete. The Device service and `unified-server` need ticket 04, which was not in `integration/device-groups` at `d8b5b271`.
+
+Done:
+
+- A Node accepts services on one mutual TLS gRPC listener (`services.json`). It pins the exact certificate of each service. The first path segment of a request names the store, and the listener checks the store against the service.
+- IdP, Management and Storage have a `node` setting. With it they write nothing to disk. The signing secret comes from the configured `signing_secret` path.
+- `rewrap-signing-keys --config` replaces a signing secret, or recovers from a lost one, for an IdP that uses a Node.
+- Storage authenticates the User and relays frames. It checks access again for each relayed frame, each step that the Node asks about, and every 5 seconds.
+
+Differences from the transport decision:
+
+- Storage does not use `QueryService` or `KvService`. Creating or deleting a Resource must change the catalog and the Replica files together, and Storage needs no raw SQL on the catalog. It uses one `Resources` client with calls for the catalog, grants and files, and the frame stream for sync and SQL.
+- SQL parsing and limits for the Storage SQL API run on the Node only.
+- The IdP evaluates permissions through Management over HTTP, because each service reaches only its own stores. The evaluator now accepts plain HTTP on loopback, like the other service clients.
+- A service with `node` does not run the setup ceremony. An Installation is set up without a Node and its files are copied to the Node. Setup over a remote SQL owner is deleted.
+
+Also fixed: an IdP that served an existing data directory without the setup host opened a different namespace in `idp.redb` than setup writes, so it saw no accounts.
+
+Open, all blocked by 04:
+
+- Device. It reads and changes `NodeGroup` in its own process, so it needs a remote form of that interface. It also reads the policy store directly today. It must evaluate permissions through Management instead.
+- `unified-server` uses the in-process `Resources` client for Storage, with the same checks. IdP, Management and Device still share one SQL client.
+- `RemoteDatabaseConfig` with its plaintext loopback, the `identity-database` and `device-database` binaries and images, `config/separate`, and `docker-compose.separate.yml`. Device still needs them. Until they are replaced, **the separate composition does not work** on this branch: its IdP and Management samples still set the removed `identity_database`.
+
+Not measured: browser sync before and after. Run [measure-browser-sync.sh](../measure-browser-sync.sh) on an idle host, once in a checkout of `cb12a103` and once in the change.

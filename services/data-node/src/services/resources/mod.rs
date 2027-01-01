@@ -12,6 +12,7 @@ mod wire;
     clippy::all,
     clippy::nursery,
     clippy::pedantic,
+    clippy::allow_attributes_without_reason,
     missing_docs,
     reason = "generated code"
 )]

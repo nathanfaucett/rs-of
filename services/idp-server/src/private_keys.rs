@@ -65,12 +65,11 @@ pub fn read_signing_secret(path: &Path) -> io::Result<[u8; 32]> {
 /// Returns an error if the deployment secret or signing database is unavailable.
 pub fn private_key_repo(config: &AppConfig) -> io::Result<EncryptedKeys> {
     let secret = signing_secret(config)?;
-    let client = match &config.node {
-        Some(node) => node_signing_database(node)?,
-        None => {
-            let host = open_private_storage(&Path::new(&config.data_dir).join("idp-keys.redb"))?;
-            local_signing_database(&host).map_err(io::Error::other)?
-        }
+    let client = if let Some(node) = &config.node {
+        node_signing_database(node)?
+    } else {
+        let host = open_private_storage(&Path::new(&config.data_dir).join("idp-keys.redb"))?;
+        local_signing_database(&host).map_err(io::Error::other)?
     };
     EncryptedKeys::open(client, secret).map_err(io::Error::other)
 }

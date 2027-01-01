@@ -1,7 +1,7 @@
-use std::{convert::Infallible, io};
+use std::{convert::Infallible, io, sync::Arc};
 
 use data_node::resources::{
-    Event, Exchange, Resources, Stopped,
+    Event, Exchange, ResourceStore, Resources, Stopped,
     api::{
         Create, Delete, Done, Failure, FindByCreationKey, GetGrant, List, Open, PutGrant, Resolve,
         Session,
@@ -198,7 +198,7 @@ fn storage_uses_resources_that_its_node_holds() {
                 .await
                 .expect("delete")
         );
-        assert!(storage.call(list()).await.expect("list").is_empty());
+        assert_eq!(storage.call(list()).await.expect("list"), []);
         node.stop();
     });
 }
@@ -312,7 +312,7 @@ async fn sessions_keep_to_the_allowed_operations(
         .finish(|| async { Err("grant revoked") })
         .await;
     assert!(matches!(refused, Err(Stopped::Refused("grant revoked"))));
-    assert!(notes(storage, owner, id).await.is_empty());
+    assert_eq!(notes(storage, owner, id).await, [""; 0]);
 
     execute(storage, session(INSERT)).await.expect("insert");
     assert_eq!(notes(storage, owner, id).await, ["server"]);
@@ -355,8 +355,8 @@ async fn browsers_exchange_history(storage: &Resources, owner: &ResourceOwner, i
 
 #[test]
 fn a_node_in_this_process_applies_the_same_service_rule() {
-    let store = || std::sync::Arc::new(data_node::resources::ResourceStore::new(None, None));
-    assert!(Resources::local(Service::Storage, store()).is_ok());
+    let store = || Arc::new(ResourceStore::new(None, None));
+    Resources::local(Service::Storage, store()).expect("Storage");
     for service in [Service::Idp, Service::Management, Service::Device] {
         let denied = Resources::local(service, store()).err().expect("denied");
         assert_eq!(denied.kind(), io::ErrorKind::PermissionDenied);

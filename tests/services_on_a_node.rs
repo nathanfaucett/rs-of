@@ -8,6 +8,7 @@
 )]
 #![cfg(unix)]
 
+#[allow(dead_code, reason = "shared fixtures of the data-node service tests")]
 #[path = "../services/data-node/tests/services/support.rs"]
 mod node;
 #[path = "services_on_a_node/scenario.rs"]
@@ -28,7 +29,10 @@ use std::{
     process::{self, Command},
 };
 
+use idp_server::cli::run as idp;
 use iroh::SecretKey;
+use management_server::cli as management;
+use storage_server::cli as storage;
 use tokio::{runtime::Builder, signal::ctrl_c};
 use tokio_util::sync::CancellationToken;
 
@@ -39,6 +43,7 @@ fn executable() -> PathBuf {
     env::current_exe().expect("test executable")
 }
 
+#[must_use]
 pub fn node_command() -> Command {
     let mut command = Command::new(executable());
     command.env(PROCESS, "node");
@@ -64,9 +69,9 @@ fn main() -> io::Result<()> {
 
 async fn run(process: String) -> io::Result<()> {
     match process.as_str() {
-        "idp" => idp_server::cli::run::run().await,
-        "management" => management_server::cli::run().await,
-        "storage" => storage_server::cli::run().await,
+        "idp" => idp::run().await,
+        "management" => management::run().await,
+        "storage" => storage::run().await,
         "node" => run_node().await,
         _ => process::exit(2),
     }
@@ -83,7 +88,7 @@ async fn run_node() -> io::Result<()> {
         println!("{}", secret.public());
         return Ok(());
     }
-    let key = SecretKey::try_from(&fs::read(&key)?[..]).map_err(io::Error::other)?;
+    let key = SecretKey::try_from(&*fs::read(&key)?).map_err(io::Error::other)?;
     let shutdown = CancellationToken::new();
     let signal = shutdown.clone();
     tokio::spawn(async move {

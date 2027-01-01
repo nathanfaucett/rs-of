@@ -26,7 +26,7 @@ use value::Value;
 
 use crate::Error;
 #[cfg(feature = "remote")]
-use crate::client::map_status;
+use crate::client::{RemoteStore, map_status};
 #[cfg(any(
     feature = "in-memory",
     feature = "redb",
@@ -111,7 +111,7 @@ impl Transaction {
 
     #[cfg(feature = "remote")]
     pub(crate) async fn remote(
-        store: &crate::client::RemoteStore,
+        store: &RemoteStore,
         deadline: Option<Duration>,
     ) -> Result<Self, Error> {
         Ok(Self {
@@ -490,7 +490,7 @@ struct RemoteTransaction {
 
 #[cfg(feature = "remote")]
 impl RemoteTransaction {
-    async fn connect(store: &crate::client::RemoteStore) -> Result<Self, Error> {
+    async fn connect(store: &RemoteStore) -> Result<Self, Error> {
         let mut client = store.service();
         let (sender, receiver) = mpsc::channel(1);
         let response = client
