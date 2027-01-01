@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Pencil, Trash2 } from "@lucide/svelte";
+import { KeyRound, Pencil, User } from "@lucide/svelte";
 import { Alert, Button, buttonVariants, Dialog, FormField, Input, Select } from "@ofsdk/ui";
 
 import { onDestroy, onMount, tick, untrack } from "svelte";
@@ -16,6 +16,7 @@ import { ITEM_PARAMETER, itemPage, reportMissingItem } from "../item-page";
 import { searchItems } from "../search";
 import { type Secret, secretKindLabels } from "../secret";
 import { createLocalSecretWorkflow } from "../workflow.svelte";
+import CopyButton from "./CopyButton.svelte";
 import FilterSidebar from "./FilterSidebar.svelte";
 import FolderControls from "./FolderControls.svelte";
 import NewItemMenu from "./NewItemMenu.svelte";
@@ -54,6 +55,16 @@ async function cancelDelete() {
     deleteTrigger = null;
     await tick();
     trigger?.focus();
+}
+
+async function confirmDelete() {
+    const value = pendingDelete;
+    const trigger = deleteTrigger;
+    pendingDelete = null;
+    deleteTrigger = null;
+    if (value) await workflow.delete(value);
+    await tick();
+    (workflow.error && trigger?.isConnected ? trigger : document.getElementById(`${searchId}-text`))?.focus();
 }
 let fillNotice = $state("");
 let filling = $state(false);
@@ -183,6 +194,17 @@ function navigate(action: () => void) {
     if (hasUnsavedChanges()) { event.preventDefault(); event.returnValue = ""; }
 }} />
 
+{#snippet actionStatus()}
+    {#if workflow.error}
+        <Alert tone="danger" title="Action failed">{workflow.error}</Alert>
+    {/if}
+    {#if workflow.busy && !workflow.refreshing}
+        <p role="status">Saving changes…</p>
+    {:else if workflow.notice}
+        <Alert tone="success">{workflow.notice}</Alert>
+    {/if}
+{/snippet}
+
 <div class="grid h-full min-h-0 min-w-0 grid-cols-[minmax(0,1fr)] grid-rows-[auto_minmax(0,1fr)] gap-3 lg:grid-cols-[16rem_minmax(0,1fr)] lg:gap-x-6">
     <div class="flex min-w-0 flex-wrap items-end gap-2 lg:col-start-2">
         <div class="min-w-0 flex-[1_1_12rem]">
@@ -241,24 +263,8 @@ function navigate(action: () => void) {
         {:else if workflow.loading}
             <p role="status">Loading items…</p>
         {:else}
-            {#if workflow.error}
-                <Alert tone="danger" title="Action failed">{workflow.error}</Alert>
-            {/if}
-            {#if workflow.busy && !workflow.refreshing}
-                <p role="status">Saving changes…</p>
-            {:else if workflow.notice}
-                <Alert tone="success">{workflow.notice}</Alert>
-            {/if}
+            {#if !detail}{@render actionStatus()}{/if}
             {#if isExtension}<p role="status">{fillNotice}</p>{/if}
-            {#if pendingDelete}
-                <Dialog title="Move to Trash?" open onclose={cancelDelete}>
-                    <p class="text-foreground">Move {pendingDelete.name} to Trash? You can restore it later.</p>
-                    <div class="flex gap-2 justify-end">
-                        <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={cancelDelete}>Cancel</Button>
-                        <Button variant="default" size="md" type="button" disabled={!workflow.canEdit} onclick={async () => { const value = pendingDelete; pendingDelete = null; deleteTrigger = null; if (value) await workflow.delete(value); await tick(); document.getElementById(`${searchId}-text`)?.focus(); }}>Confirm delete</Button>
-                    </div>
-                </Dialog>
-            {/if}
             {#if results.length === 0}
                 <div class="flex flex-col items-center rounded-2xl border border-dashed bg-card px-6 py-10 text-center">
                                 <p class="mb-0 text-sm text-muted-foreground" role="status">{!workflow.hasItems ? "No items yet." : filters.searchText.trim() || filters.itemType !== "all" || filters.favoritesOnly ? "No items match. Clear filters to show all items." : "No items in this folder view."}</p>
@@ -274,7 +280,7 @@ function navigate(action: () => void) {
                 <p aria-live="polite" aria-atomic="true">{results.length} {results.length === 1 ? "item" : "items"} found.</p>
                 <ul aria-label="Items" class="@container m-0 flex list-none flex-col gap-2 p-0">
                     {#each results as value (value.id)}
-                        <li class="flex shrink-0 items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3 shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 @max-[15rem]:flex-col @max-[15rem]:items-stretch @max-[15rem]:gap-1">
+                        <li class="relative flex shrink-0 items-center justify-between gap-4 rounded-xl border bg-card px-4 py-3 shadow-sm transition-colors hover:border-primary/40 hover:bg-primary/5 @max-md:flex-col @max-md:items-stretch @max-md:gap-1">
                             <div class="min-w-0 flex-1">
                                 <Button id={itemButtonId(value.id)} variant="ghost" size="md" class="h-auto min-h-9 w-full justify-start whitespace-normal px-0 text-left font-medium" type="button" disabled={!workflow.canEdit} onclick={() => navigate(() => openItem(value.id))}>
                                     <span class="min-w-0 wrap-anywhere">{#if value.favorite}<span aria-hidden="true">★ </span>{/if}{value.name}</span>
@@ -285,15 +291,17 @@ function navigate(action: () => void) {
                                     <p class="wrap-anywhere text-xs text-muted-foreground">{uri.uri}</p>
                                 {/each}
                             </div>
-                            <div class="flex shrink-0 items-center gap-1 @max-[15rem]:justify-end">
+                            <div class="flex shrink-0 items-center gap-1 @max-md:flex-wrap @max-md:justify-end">
+                                    {#if value.kind === "login"}
+                                        <!-- Each message has its own row edge, so that one does not cover the other. -->
+                                        {#if value.username}<CopyButton label={`username: ${value.name}`} value={value.username} secret={false} icon={User} messageClass="-top-2.5 right-2" />{/if}
+                                        {#if value.secret}<CopyButton label={`password: ${value.name}`} value={value.secret} secret icon={KeyRound} messageClass="-bottom-2.5 right-2" />{/if}
+                                    {/if}
                                     {#if isExtension && value.kind === "login"}
                                         <Button variant="secondary" size="sm" type="button" disabled={filling} aria-label={`Fill: ${value.name}`} onclick={() => quickFill(value.id)}>Fill</Button>
                                     {/if}
                                     <Button variant="ghost" size="sm" class="p-1.5 text-muted-foreground hover:text-foreground hover:bg-accent rounded" type="button" disabled={!workflow.canEdit} aria-label={`Edit: ${value.name}`} onclick={() => navigate(() => openEditor(resolve(`/vault/edit/${value.id}`), value.id))}>
                                         <Pencil class="w-4 h-4" />
-                                    </Button>
-                                    <Button variant="ghost" size="sm" class="p-1.5 text-muted-foreground hover:text-destructive hover:bg-destructive/10 rounded" type="button" disabled={!workflow.canEdit} aria-label={`Move to Trash: ${value.name}`} onclick={(event) => navigate(() => { deleteTrigger = event.currentTarget; pendingDelete = value; })}>
-                                        <Trash2 class="w-4 h-4" />
                                     </Button>
                             </div>
                         </li>
@@ -304,10 +312,14 @@ function navigate(action: () => void) {
     </section>
 
     {#if detail}
-        <div class="min-h-0 min-w-0 overflow-y-auto overscroll-contain">
+        <div class="flex min-h-0 min-w-0 flex-col gap-3">
+        <!-- Narrow screens hide the results, and details scroll. Keep the action result in view. -->
+        {@render actionStatus()}
+        <div class="min-h-0 min-w-0 flex-1 overflow-y-auto overscroll-contain">
         {#key detail.id}
             <SecretDetail record={detail} canEdit={workflow.canEdit}
-                onedit={() => navigate(() => openEditor(resolve(`/vault/edit/${detail.id}`), detail.id))} onclose={() => leavePage(resolve("/vault"))}>
+                onedit={() => navigate(() => openEditor(resolve(`/vault/edit/${detail.id}`), detail.id))} onclose={() => leavePage(resolve("/vault"))}
+                ondelete={(trigger) => navigate(() => { deleteTrigger = trigger; pendingDelete = detail; })}>
                 {#snippet folderAssignment()}
                     <form class="flex flex-wrap items-end gap-2" onsubmit={(event) => {
                         event.preventDefault();
@@ -328,7 +340,18 @@ function navigate(action: () => void) {
             </SecretDetail>
         {/key}
         </div>
+        </div>
     {/if}
 
 </div>
 </div>
+
+{#if pendingDelete}
+    <Dialog title="Move to Trash?" open onclose={cancelDelete}>
+        <p class="text-foreground">Move {pendingDelete.name} to Trash? You can restore it later.</p>
+        <div class="flex gap-2 justify-end">
+            <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={cancelDelete}>Cancel</Button>
+            <Button variant="default" size="md" type="button" disabled={!workflow.canEdit} onclick={confirmDelete}>Move to Trash</Button>
+        </div>
+    </Dialog>
+{/if}

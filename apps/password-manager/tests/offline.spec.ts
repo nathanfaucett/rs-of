@@ -775,10 +775,21 @@ test("the vault keeps its place while the User opens and edits items", async ({ 
   await expect(list.getByRole("listitem")).toHaveCount(3);
 
   // The open item goes to Trash, and its old address explains why it does not open.
-  await page.setViewportSize({ width: 1280, height: 740 });
+  const trash = page
+    .getByRole("region", { name: "Private", exact: true })
+    .getByRole("button", { name: "Move to Trash", exact: true });
+  const confirmTrash = page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Move to Trash", exact: true });
   await button("Private").click();
-  await button("Move to Trash: Private").click();
-  await button("Confirm delete").click();
+  await trash.click();
+  await page.evaluate(failNextSave, { database: "password-manager.vault", commit: false });
+  await confirmTrash.click();
+  await expect(page.getByRole("alert").filter({ hasText: "Action failed" })).toBeInViewport();
+  await expect(heading("Private")).toBeVisible();
+  await expect(trash).toBeFocused();
+  await trash.click();
+  await confirmTrash.click();
   await expect(page.getByText("Moved to Trash.")).toBeVisible();
   await expect(page).toHaveURL("/vault");
   await expect(search).toBeFocused();
