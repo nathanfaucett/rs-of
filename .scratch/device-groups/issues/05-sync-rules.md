@@ -45,6 +45,7 @@ Three faults showed up when the tests restarted a limited Node, and are fixed he
 `LocalReplicationAuthorizer` is deleted, because only the group is left behind it. Handlers use `NodeGroup` directly. `DeviceClient` in `data-node`, the replica readiness tracker, `storage.selection.manage`, the `STORAGE_DEVICE_*` settings except `STORAGE_DEVICE_ENDPOINT_ID`, and the unused `NativeReplication*` models went with Selection.
 
 VALIDATION
+
 ### From 04
 
 - The Device service stores and syncs rules, but nothing applies them. A Node with a rule learns the group and gets no Resources. Remove that block, and the warning in `SyncRuleFields.svelte`, when rules apply.
