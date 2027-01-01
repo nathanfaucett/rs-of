@@ -38,7 +38,7 @@ fn next_uuid(timestamp_provider: TimestampProvider) -> EngineResult<Uuid> {
 use crate::{
     Change, EngineError, EngineResult, RowWriteLimits,
     change::{apply_local_change, apply_local_mutation},
-    codec::RowCodec,
+    codec::{MutationMode, RowCodec},
     engine::{Engine, TimestampProvider},
     index::{indexes_for_table, lookup as index_lookup, rebuild_table},
     kernel::{Kernel, ReadTransaction, WriteTransaction},
@@ -1083,7 +1083,7 @@ async fn catalog_put<T: WriteTransaction, R: RowCodec>(
         id,
         &row,
         &fields,
-        false,
+        MutationMode::Write,
         None,
     )
     .await
@@ -1167,16 +1167,6 @@ where
         None => next_uuid(timestamp_provider)?,
     };
     let table = lookup_table_name(transaction, reconciler, &schema.name).await?;
-    if row_is_deleted(reconciler, transaction, &table, row).await? {
-        return Err(EngineError::InvalidQuery("Primary key was deleted"));
-    }
-    if reconciler
-        .get_row(transaction, &table, &row)
-        .await?
-        .is_some()
-    {
-        return Err(EngineError::InvalidQuery("Primary key already exists"));
-    }
     let changed_columns: Vec<_> = (0..row_value.values.len()).collect();
     apply_local_mutation(
         transaction,
@@ -1187,7 +1177,7 @@ where
         row,
         &row_value,
         &changed_columns,
-        false,
+        MutationMode::Insert,
         Some(write_limits),
     )
     .await?;
@@ -1223,19 +1213,6 @@ where
         vec![Row::new(result)],
         columns,
     ))
-}
-
-async fn row_is_deleted<T, R>(
-    reconciler: &R,
-    transaction: &T,
-    table: &str,
-    row: Uuid,
-) -> EngineResult<bool>
-where
-    T: ReadTransaction,
-    R: RowCodec,
-{
-    reconciler.row_is_deleted(transaction, table, &row).await
 }
 
 #[allow(
@@ -1421,7 +1398,7 @@ where
                     row_id,
                     &existing,
                     &changed_columns,
-                    false,
+                    MutationMode::Write,
                     Some(write_limits),
                 )
                 .await?;
@@ -1523,7 +1500,7 @@ where
             id,
             &row,
             &changed_columns,
-            false,
+            MutationMode::Write,
             Some(write_limits),
         )
         .await?;
@@ -1774,7 +1751,7 @@ where
         row_id,
         &row,
         &changed_columns,
-        true,
+        MutationMode::Resolve,
         Some(write_limits),
     )
     .await?;

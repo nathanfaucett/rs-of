@@ -9,7 +9,7 @@ use btree::BTreeTransaction;
 use btree_automerge::{AutomergeBTreeTransaction, AutomergeChangeStore, ThresholdPolicy};
 use engine::{
     ENGINE_TABLE_FIELDS_STORAGE, ENGINE_TABLES_STORAGE, Engine, EngineResult, InMemoryKernel,
-    Kernel, ReadTransaction, RowCatalog, RowCodec, WriteTransaction,
+    Kernel, MutationMode, ReadTransaction, RowCatalog, RowCodec, WriteTransaction,
 };
 use engine_automerge::AutomergeRowCodec;
 use futures::{FutureExt, Stream, executor::block_on};
@@ -87,7 +87,7 @@ impl RowCodec for CountingCodec {
         row: Uuid,
         value: &Row,
         changed_columns: &[usize],
-        allow_conflicts: bool,
+        mode: MutationMode,
         max_history_bytes: Option<usize>,
     ) -> EngineResult<(Option<Row>, Option<Row>, Vec<u8>)> {
         let result = self
@@ -98,7 +98,7 @@ impl RowCodec for CountingCodec {
                 row,
                 value,
                 changed_columns,
-                allow_conflicts,
+                mode,
                 max_history_bytes,
             )
             .await?;

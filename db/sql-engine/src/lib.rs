@@ -26,7 +26,7 @@ mod state_transfer;
 pub use btree::CommitOrigin;
 pub use bytes_table::{BytesTable, BytesTableTransaction};
 pub use change::{Change, ChangeKey};
-pub use codec::{RowCatalog, RowCodec};
+pub use codec::{MutationMode, RowCatalog, RowCodec};
 pub use document::{
     DocumentChangeId, DocumentDigest, DocumentSummary, ExportedDelta, InspectedHistory,
     RowReconciler, RowStateView, RowSyncSummary, TableStateView,

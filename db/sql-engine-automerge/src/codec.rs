@@ -27,8 +27,8 @@ use engine::{
     BytesTable, BytesTableTransaction, DocumentChangeId, DocumentDigest, DocumentSummary,
     ENGINE_INDEX_FIELDS_STORAGE, ENGINE_INDICES_STORAGE, ENGINE_TABLE_FIELDS_STORAGE,
     ENGINE_TABLES_STORAGE, EngineError, EngineResult, ExportedDelta, InspectedHistory,
-    ReadTransaction, RowCatalog, RowCodec, RowReconciler, RowStateView, RowSyncSummary,
-    TableStateView, Uuid, WriteTransaction, catalog_table_for_storage,
+    MutationMode, ReadTransaction, RowCatalog, RowCodec, RowReconciler, RowStateView,
+    RowSyncSummary, TableStateView, Uuid, WriteTransaction, catalog_table_for_storage,
 };
 use futures::{Stream, StreamExt, future::Either, pin_mut, stream as futures_stream};
 use value::{Row, Value, ValueType};
@@ -1806,7 +1806,7 @@ impl RowCodec for AutomergeRowCodec {
         row: Uuid,
         value: &Row,
         changed_columns: &[usize],
-        allow_conflicts: bool,
+        mode: MutationMode,
         max_history_bytes: Option<usize>,
     ) -> EngineResult<(Option<Row>, Option<Row>, Vec<u8>)> {
         let id = Self::document_id(&row);
@@ -1815,6 +1815,14 @@ impl RowCodec for AutomergeRowCodec {
             .summary
             .as_ref()
             .map_or_else(RowMetadata::default, |summary| summary.metadata.clone());
+        if mode == MutationMode::Insert {
+            if metadata.deleted {
+                return Err(EngineError::InvalidQuery("Primary key was deleted"));
+            }
+            if loaded.doc.is_some() {
+                return Err(EngineError::InvalidQuery("Primary key already exists"));
+            }
+        }
         if metadata.deleted {
             return Err(EngineError::InvalidQuery("Logical row is deleted"));
         }
@@ -1833,7 +1841,9 @@ impl RowCodec for AutomergeRowCodec {
             .doc
             .unwrap_or_else(AutoCommit::new)
             .with_actor(self.next_actor());
-        if !allow_conflicts && Self::has_conflicts(&document, &columns, changed_columns)? {
+        if mode != MutationMode::Resolve
+            && Self::has_conflicts(&document, &columns, changed_columns)?
+        {
             return Err(EngineError::InvalidQuery(
                 "Logical row column is conflicted",
             ));

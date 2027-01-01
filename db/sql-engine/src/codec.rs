@@ -13,6 +13,14 @@ use crate::{EngineResult, ReadTransaction, WriteTransaction};
 /// Complete live raw table/field catalogs from the same transaction operation as the scan.
 pub type RowCatalog<'a> = (&'a [(Uuid, Row)], &'a [(Uuid, Row)]);
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MutationMode {
+    /// Reject both live and deleted row IDs before writing.
+    Insert,
+    Write,
+    Resolve,
+}
+
 pub trait RowCodec: MaybeSend + MaybeSync {
     fn ensure_table<T: WriteTransaction>(
         &self,
@@ -153,11 +161,21 @@ pub trait RowCodec: MaybeSend + MaybeSync {
         row: Uuid,
         value: &Row,
         changed_columns: &[usize],
-        allow_conflicts: bool,
+        mode: MutationMode,
         max_history_bytes: Option<usize>,
     ) -> impl Future<Output = EngineResult<(Option<Row>, Option<Row>, Vec<u8>)>> + MaybeSend {
         async move {
-            let encoded = if allow_conflicts {
+            if mode == MutationMode::Insert {
+                if self.row_is_deleted(transaction, table, &row).await? {
+                    return Err(crate::EngineError::InvalidQuery("Primary key was deleted"));
+                }
+                if self.get_row(transaction, table, &row).await?.is_some() {
+                    return Err(crate::EngineError::InvalidQuery(
+                        "Primary key already exists",
+                    ));
+                }
+            }
+            let encoded = if mode == MutationMode::Resolve {
                 self.encode_resolution(transaction, table, &row, value, changed_columns)
                     .await?
             } else {

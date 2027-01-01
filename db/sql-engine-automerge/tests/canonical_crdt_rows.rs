@@ -17,8 +17,8 @@ use std::{
 use automerge::{AutoCommit, ROOT, ReadDoc, legacy::Key, transaction::Transactable};
 use btree_automerge::{DocumentChangeKey, DocumentType, hash_heads};
 use engine::{
-    DocumentDigest, Engine, EngineResult, InMemoryKernel, Kernel, ReadTransaction, RowCodec,
-    RowReconciler, WriteTransaction,
+    DocumentDigest, Engine, EngineResult, InMemoryKernel, Kernel, MutationMode, ReadTransaction,
+    RowCodec, RowReconciler, WriteTransaction,
 };
 use engine_automerge::{AutomergeRowCodec, RowMetadata, RowSummary};
 use futures::{Stream, StreamExt, executor::block_on, pin_mut};
@@ -864,7 +864,7 @@ fn single_load_mutate_row_batch_apply_changes_and_compaction_invalidation() {
                 row_id,
                 &Row::new(vec![Value::Uuid(row_id), Value::from("v1")]),
                 &[1],
-                false,
+                MutationMode::Write,
                 None,
             )
             .await
