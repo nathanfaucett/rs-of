@@ -3,6 +3,7 @@ import { Alert, Button, Card, Checkbox, FormField, Input, Select, Textarea } fro
 
 import { onDestroy, untrack } from "svelte";
 import { beforeNavigate } from "$app/navigation";
+import { notifications } from "$lib/shared/state/notifications.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { generatePassword } from "../generate-password";
@@ -16,11 +17,12 @@ interface Props {
     vault: VaultHandleLike;
     kind?: EditableKind;
     recordId?: string | null;
-    onExit: () => void;
+    onSaved: (id: string) => void;
+    onCancel: () => void;
     onMissing?: () => void;
 }
 
-let { vault, kind = "login", recordId, onExit, onMissing }: Props = $props();
+let { vault, kind = "login", recordId, onSaved, onCancel, onMissing }: Props = $props();
 
 const sessionVault = untrack(() => vault);
 const workflow = createLocalSecretWorkflow({ vault: sessionVault });
@@ -60,7 +62,8 @@ async function handleSave() {
     if (!isCurrentSession() || !workflow.editor || vaultStateModule.vaultData?.inactivity.check()) return;
     const saved = await workflow.save(workflow.editor.draft);
     if (saved && isCurrentSession() && !vaultStateModule.vaultData?.inactivity.check()) {
-        onExit();
+        notifications.add("Item saved", "success");
+        onSaved(saved);
     }
 }
 
@@ -212,11 +215,8 @@ async function handleSave() {
             {#if workflow.error}
                 <Alert tone="danger" title="Error">{workflow.error}</Alert>
             {/if}
-            {#if workflow.notice}
-                <Alert tone="success">{workflow.notice}</Alert>
-            {/if}
             <div class="flex flex-wrap justify-end gap-2 border-t pt-4">
-                <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={onExit}>
+                <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={onCancel}>
                     Cancel
                 </Button>
                 <Button variant="default" size="md" type="submit" disabled={!workflow.canEdit || workflow.busy}>

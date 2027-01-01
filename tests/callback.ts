@@ -1,6 +1,10 @@
 import { expect, type Page } from "@playwright/test";
 
-export async function retryFailedCallback(page: Page) {
+export async function retryFailedCallback(page: Page, app: "logger" | "password-manager") {
+  await page.addInitScript(
+    (key) => localStorage.setItem(key, "https://server.test"),
+    `${app}.node-origin`
+  );
   let requests = 0;
   const initial = Promise.withResolvers<void>();
   const pending = Promise.withResolvers<void>();

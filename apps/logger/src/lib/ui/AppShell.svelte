@@ -134,7 +134,7 @@
 	{/snippet}
 
 	{#snippet footer()}
-		<div class="px-4 py-3">
+		<div class="px-3 py-2">
 			<SyncStatus compact />
 		</div>
 	{/snippet}

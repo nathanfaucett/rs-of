@@ -29,7 +29,8 @@ While account restore runs, more vaults can appear. Do not open a vault until th
 - The unlock page opens the only vault after the list is final: sign-in restore ended, the account catalog loaded, and each account vault arrived. It reads the list again before it opens the vault.
 - The list stays open after a failed account restore, for a password conflict, and while an invite waits. A new notice tells the User about the invite. An invite that waits for the owner also keeps the list open.
 - The server health check no longer delays sign-in restore at startup.
-- Evidence: `offline.spec.ts` (32 passed) covers one vault, two vaults, Switch vault, and return pages. `sync.spec.ts` (3 passed) covers restore that adds vaults, a password conflict, and a second account. `extension-sync.spec.ts` passed. Selected extension (6) and devices (3) tests passed. Unit tests (351), lint, check, and `check:docs` passed.
-- `test:share` failed two times after the final merge. Its invite steps passed. It then stopped in the later step "the two Users write offline" ("Another SQL sync changed the publication journal"). Tickets 18 and 19 record the same failure without this change.
-- "one invitation needs one local approval" in `devices.spec.ts` also failed with the integration source of that time (2 of 2 runs). It was not run after the final merge.
-- Not run: native-vault suite, the full extension and devices suites after the final merge, Android, Firefox, WebKit, phone width and dark mode of the new invite notice.
+- Evidence after the merge of tickets 04, 07, 15, 17 and 18: full offline suite (36 passed), full extension suite (30 passed), unit tests (353), lint, check, and `check:docs`. Devices suite: 14 passed, 1 failed (see below). `offline.spec.ts` covers one vault, two vaults, Switch vault, and return pages.
+- Evidence before that merge, not run again: `sync.spec.ts` (3 passed) covers restore that adds vaults, a password conflict, and a second account. `extension-sync.spec.ts` passed.
+- `test:share` failed two times before that merge. Its invite steps passed. It then stopped in the later step "the two Users write offline" ("Another SQL sync changed the publication journal"). Tickets 18 and 19 record the same failure without this change.
+- "one invitation needs one local approval" in `devices.spec.ts` fails at "Device is blocked here". It also failed with the integration source without this change (2 of 2 runs).
+- Not run: native-vault suite, Android, Firefox, WebKit, phone width and dark mode of the new invite notice.

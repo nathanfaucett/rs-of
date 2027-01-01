@@ -1,6 +1,6 @@
 <script lang="ts">
 import { checkNodeHealth } from "@ofsdk/sdk";
-import { onMount, type Snippet } from "svelte";
+import { onMount, type Snippet, tick } from "svelte";
 import Alert from "./Alert.svelte";
 import Button from "./Button.svelte";
 import Card from "./Card.svelte";
@@ -17,13 +17,16 @@ let {
   children,
 }: {
   account: {
-    readonly nodeOrigin: string;
+    /** Undefined when no server is saved or built in. */
+    readonly nodeOrigin: string | undefined;
     readonly nodeOriginOverridden: boolean;
     readonly error: string | null;
     readonly logoutError: string | null;
     readonly setupUrl: string | null;
     setNodeOrigin(value: string): void;
     resetNodeOrigin(): void;
+    /** Restores a saved sign-in. Runs again only after a failure. */
+    restore(): Promise<void>;
     signin(): Promise<void>;
     signout(): Promise<void>;
   };
@@ -35,6 +38,7 @@ let {
 } = $props();
 
 let origin = $state("");
+let configured = $state(false);
 let overridden = $state(false);
 let ready = $state(false);
 let advanced = $state(false);
@@ -43,14 +47,29 @@ let accountBusy = $state(false);
 let endpointError = $state("");
 let saveError = $state("");
 let saved = $state(false);
+let originForm = $state<HTMLFormElement>();
+let accountActions = $state<HTMLDivElement>();
 let locked = $derived(signedIn || !!account.logoutError);
+
+function readOrigin() {
+  const current = account.nodeOrigin;
+  origin = current ?? "";
+  configured = current !== undefined;
+  overridden = account.nodeOriginOverridden;
+}
 
 async function verifyOrigin() {
   ready = false;
-  endpointError = "";
+  const current = account.nodeOrigin;
+  if (current === undefined) {
+    endpointError = "";
+    advanced = true;
+    return false;
+  }
   try {
-    await checkNodeHealth(account.nodeOrigin);
+    await checkNodeHealth(current);
     ready = true;
+    endpointError = "";
   } catch (cause) {
     endpointError = cause instanceof Error ? cause.message : "Could not reach the sync server.";
     advanced = true;
@@ -58,9 +77,17 @@ async function verifyOrigin() {
   return ready;
 }
 
+async function retry() {
+  if (busy || accountBusy || locked) return;
+  busy = true;
+  if (await verifyOrigin()) await account.restore();
+  busy = false;
+  await tick();
+  if (ready) accountActions?.querySelector("button")?.focus();
+}
+
 onMount(() => {
-  origin = account.nodeOrigin;
-  overridden = account.nodeOriginOverridden;
+  readOrigin();
   advanced = showAdvanced && !locked;
   if (!locked) {
     busy = true;
@@ -79,8 +106,7 @@ async function saveOrigin(event: SubmitEvent) {
     const next = normalizeOrigin(origin);
     await checkNodeHealth(next);
     account.setNodeOrigin(next);
-    origin = account.nodeOrigin;
-    overridden = account.nodeOriginOverridden;
+    readOrigin();
     ready = true;
     endpointError = "";
     saved = true;
@@ -99,14 +125,15 @@ async function resetOrigin() {
   saved = false;
   try {
     account.resetNodeOrigin();
-    origin = account.nodeOrigin;
-    overridden = account.nodeOriginOverridden;
+    readOrigin();
     await verifyOrigin();
   } catch (cause) {
-    saveError = cause instanceof Error ? cause.message : "Could not reset the sync server URL.";
+    saveError = cause instanceof Error ? cause.message : "Could not remove the saved server.";
   } finally {
     busy = false;
   }
+  await tick();
+  originForm?.querySelector("input")?.focus();
 }
 
 async function signIn() {
@@ -133,10 +160,11 @@ async function signOut() {
 
 <Card title="Sync Server" description="Optional. Sign in to sync through your server. You can use this app without signing in.">
   <div class="grid gap-3">
+    {#if !configured && !locked}<p role="status" class="text-sm font-medium">Not connected</p>{/if}
     {@render children()}
     <details bind:open={advanced}>
       <summary class="cursor-pointer text-sm font-medium">Advanced server settings</summary>
-      <form class="mt-2 grid gap-1 text-sm" onsubmit={saveOrigin}>
+      <form bind:this={originForm} class="mt-2 grid gap-1 text-sm" onsubmit={saveOrigin}>
         <FormField
           label="Sync Server URL"
           description={locked ? "Sign out to change the sync server." : "Enter and save the URL of the server you want to sign in to."}
@@ -152,7 +180,7 @@ async function signOut() {
               name="node-origin"
               autocomplete="off"
               spellcheck="false"
-              placeholder="https://unified.localhost:1355"
+              placeholder="https://server.example.com"
               bind:value={origin}
               oninput={() => { saved = false; saveError = ""; }}
             />
@@ -164,18 +192,23 @@ async function signOut() {
             {busy ? "Checking…" : "Save Sync Server URL"}
           </Button>
           {#if overridden}
-            <Button variant="ghost" size="sm" type="button" disabled={locked || busy || accountBusy} onclick={resetOrigin}>Reset to default</Button>
+            <Button variant="ghost" size="sm" type="button" disabled={locked || busy || accountBusy} onclick={resetOrigin}>Remove saved server</Button>
           {/if}
         </div>
       </form>
     </details>
-    {#if endpointError}<Alert tone="warning">{endpointError} Check the URL in Advanced server settings.</Alert>{/if}
+    {#if endpointError}
+      <Alert tone="warning">
+        <p>{endpointError} Check the URL in Advanced server settings.</p>
+        <Button class="mt-2" variant="secondary" size="sm" type="button" disabled={busy || accountBusy} onclick={retry}>{busy ? "Checking…" : "Try again"}</Button>
+      </Alert>
+    {/if}
     {#if account.error && account.error !== endpointError}<Alert tone="warning">{account.error}</Alert>{/if}
     {#if account.logoutError}<Alert tone="danger">{account.logoutError}</Alert>{/if}
     {#if account.setupUrl}
       <a class="text-sm font-medium text-primary underline-offset-4 hover:underline" href={account.setupUrl}>Finish Node Setup</a>
     {/if}
-    <div>
+    <div bind:this={accountActions}>
       {#if locked}
         <Button variant="secondary" type="button" disabled={accountBusy} onclick={signOut}>
           {accountBusy ? "Signing out…" : account.logoutError ? "Retry sign-out" : "Sign out"}

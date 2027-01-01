@@ -334,6 +334,8 @@ test("Sync Server sign-in is reachable before creating a vault", async ({
     await popup.getByRole("link", { name: "Sync and device settings" }).click();
     await expect(popup.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
     await expect(popup.getByLabel("Sync Server URL")).toBeVisible();
+    await expect(popup.getByText("Not connected", { exact: true })).toBeVisible();
+    await expect(popup.getByText("Check the URL", { exact: false })).toHaveCount(0);
   } finally {
     await context.close();
   }
@@ -720,6 +722,8 @@ test("the popup opens the full extension app in a tab", async ({
     await popup.goto(popupUrl);
     await expect(popup).toHaveURL(/\/vault$/);
     await expect(popup.getByRole("button", { name: "Lock vault" })).toBeVisible();
+    const syncStatus = popup.getByRole("link", { name: "Sync status: Only on this device" });
+    await expect(syncStatus.getByText("Only on this device")).toBeInViewport({ ratio: 1 });
     const tabOpened = context.waitForEvent("page");
     await popup.getByRole("link", { name: "Open full app in a tab" }).click();
     const tab = await tabOpened;

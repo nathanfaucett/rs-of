@@ -1,6 +1,7 @@
 import { expect, type Locator, type Page, test } from "@playwright/test";
 import { retryFailedCallback } from "../../../tests/callback.js";
 import { failNextSave } from "../../../tests/local-save-fault.js";
+import { checkSettingsWithoutServer } from "../../../tests/no-server.js";
 import { checkDamagedShell, checkOfflineRoutes } from "./offline-routes.js";
 import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-flow.js";
 
@@ -745,6 +746,113 @@ test("unlock opens the only vault and lists two or more vaults", async ({ page, 
   await expect(page).toHaveURL("/vault");
 });
 
+test("a vault that is only on this device says so until the User dismisses it", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(60_000);
+  const password = "synthetic-local-only-master";
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const notice = page.getByRole("region", { name: "Vault results" }).getByRole("status").filter({
+    hasText: "This vault is only on this device",
+  });
+  async function addNote(name: string) {
+    await button("New item").click();
+    await page.getByRole("menuitem", { name: "New secure note" }).click();
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+    await button("Create item").click();
+    await button("Close details").click();
+    await expect(button(name)).toBeVisible();
+  }
+
+  await page.goto("/");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.getByText(/data stays on this device.*cannot be reset/)).toBeVisible();
+  await setUpMasterPassword(page, password);
+  await createNamedVault(page, "First vault");
+  await expect(page.getByText("No items yet.")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await addNote("First note");
+  await expect(notice).toBeVisible();
+  const search = page.getByRole("searchbox", { name: "Search items" });
+  await search.fill("First");
+  await expect(notice).toHaveCount(0);
+  await search.fill("");
+  await expect(notice).toBeVisible();
+
+  for (const [link, path] of [
+    ["Export this vault", "/tools/export"],
+    ["Add a device", "/settings"],
+    ["Connect a server", "/settings"],
+  ] as const) {
+    await notice.getByRole("link", { name: link, exact: true }).click();
+    await expect(page).toHaveURL(path);
+    await page.goBack();
+    await expect(notice).toBeVisible();
+  }
+
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 740 });
+    for (const control of [
+      button("New item"),
+      page.getByRole("searchbox", { name: "Search items" }),
+      button("First note"),
+      button("Edit: First note"),
+    ]) {
+      await control.click({ trial: true });
+    }
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    ).toBe(true);
+  }
+
+  await notice.getByRole("button", { name: "Dismiss", exact: true }).press("Enter");
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByRole("searchbox", { name: "Search items" })).toBeFocused();
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  await unlockProfile(page, password);
+  await expect(button("First note")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+
+  await button("Switch vault").click();
+  await createNamedVault(page, "Second vault");
+  await addNote("Second note");
+  await expect(notice).toBeVisible();
+  await button("Switch vault").click();
+  await button("First vault").click();
+  await expect(button("First note")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
+
+test("one sync status in words opens the sync settings on every layout", async ({ page }) => {
+  await page.goto("/");
+  await setUpMasterPassword(page, "synthetic-status-master");
+  await createNamedVault(page, "Status vault");
+  const status = page.getByRole("link", { name: "Sync status: Only on this device", exact: true });
+  const words = status.getByText("Only on this device");
+
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.getByRole("link", { name: "Vault", exact: true }).click();
+    await expect(status).toHaveCount(1);
+    await expect(words).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "Lock vault" })).toBeInViewport({ ratio: 1 });
+    await status.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page.getByRole("status", { name: "Cloud sync: Local only" })).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    ).toBe(true);
+  }
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  await expect(status).toHaveCount(1);
+});
+
 test("a page opened while locked returns after unlock", async ({ page, context }) => {
   test.setTimeout(60_000);
   const password = "synthetic-return-master";
@@ -845,8 +953,14 @@ test("a page that fails to render keeps the app layout", async ({ page }) => {
   await expect(page.getByRole("heading", { level: 1, name: "Settings" })).toBeVisible();
 });
 
+test("Settings without a server is calm, and a saved server can be checked and removed", async ({
+  page,
+}) => {
+  await checkSettingsWithoutServer(page);
+});
+
 test("failed callback allows one retry and a return to local work", async ({ page }) => {
-  await retryFailedCallback(page);
+  await retryFailedCallback(page, "password-manager");
   await page.getByRole("link", { name: "Continue with local vaults" }).click();
   await expect(page.getByRole("heading", { name: "Create master password" })).toBeVisible();
   await page.goto("/settings");
@@ -917,6 +1031,148 @@ test("master password mismatch focuses the confirmation field", async ({ page })
   await expect(confirm).toHaveAccessibleDescription("The passwords do not match.");
   await page.getByRole("link", { name: /Skip to/ }).press("Enter");
   await expect(page.getByRole("main")).toBeFocused();
+});
+
+test("the vault keeps its place while the User opens and edits items", async ({ page }) => {
+  test.setTimeout(120_000);
+  const password = "synthetic-place-master";
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const heading = (name: string) => page.getByRole("heading", { name, exact: true });
+  const name = page.getByRole("textbox", { name: "Name", exact: true });
+  const list = page.getByRole("list", { name: "Items", exact: true });
+  const search = page.getByRole("searchbox", { name: "Search items" });
+  const folder = page
+    .getByRole("region", { name: "Folders" })
+    .getByRole("button", { name: "Work", exact: true });
+  const type = page.locator('input[name="item-type"][value="secureNote"]');
+  const sort = page.getByLabel("Order by");
+  const itemUrl = /\/vault\?item=[0-9a-f-]+$/;
+
+  async function expectPlace() {
+    await expect(search).toHaveValue("shared");
+    await expect(folder).toHaveAttribute("aria-pressed", "true");
+    await expect(type).toBeChecked();
+    await expect(sort).toHaveValue("nameAsc");
+    await expect(list.getByRole("listitem")).toHaveCount(2);
+  }
+
+  await page.goto("/");
+  await setUpMasterPassword(page, password);
+  await createNamedVault(page, "Place vault");
+  await button("New folder").click();
+  await page.getByLabel("Folder name").fill("Work");
+  await button("Save folder").click();
+  for (const value of ["Shared one", "Shared two", "Private"]) {
+    await button("New item").click();
+    await page.getByRole("menuitem", { name: "New secure note" }).click();
+    await name.fill(value);
+    await button("Create item").click();
+    await expect(heading(value)).toBeFocused();
+    await expect(page).toHaveURL(itemUrl);
+    await page.getByLabel("Move to folder").selectOption({ label: "Work" });
+    await button("Move item").click();
+    await expect(page.getByText("Item moved.")).toBeVisible();
+  }
+  // One Back closes the details, also after more than one item was open.
+  await button("Shared one").click();
+  await expect(heading("Shared one")).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL("/vault");
+  await expect(button("Shared one")).toBeFocused();
+
+  await search.fill("shared");
+  await folder.click();
+  await type.check();
+  await sort.selectOption("nameAsc");
+  await expectPlace();
+
+  await button("Shared one").click();
+  await button("Edit").click();
+  await button("Cancel").click();
+  await expect(heading("Shared one")).toBeFocused();
+  await expectPlace();
+  await button("Edit").click();
+  await name.fill("Shared first");
+  await button("Save changes").click();
+  await expect(heading("Shared first")).toBeFocused();
+  await expect(page.getByRole("status").filter({ hasText: "Item saved" }).last()).toBeVisible();
+  await expect(page).toHaveURL(itemUrl);
+  await expectPlace();
+  await button("Close details").click();
+  await expect(page).toHaveURL("/vault");
+  await expect(button("Shared first")).toBeFocused();
+  await expectPlace();
+
+  // The Edit action of the list opens the details after save and the list after cancel.
+  await button("Edit: Shared two").click();
+  await button("Cancel").click();
+  await expect(page).toHaveURL("/vault");
+  await expectPlace();
+  await button("Edit: Shared two").click();
+  await button("Save changes").click();
+  await expect(heading("Shared two")).toBeFocused();
+  await expectPlace();
+
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect(list).toBeHidden();
+  await page.goBack();
+  await expect(page).toHaveURL("/vault");
+  await expect(button("Shared two")).toBeFocused();
+  await button("Shared two").click();
+  await expect(list).toBeHidden();
+  const openUrl = page.url();
+
+  // Lock ends the filters. The open item stays in the URL, and Back still returns to the list.
+  await page.reload();
+  await expect(search).toHaveCount(0);
+  await unlockProfile(page, password);
+  await expect(page).toHaveURL(openUrl);
+  await expect(heading("Shared two")).toBeFocused();
+  await button("Close details").click();
+  await expect(page).toHaveURL("/vault");
+  await expect(button("Shared two")).toBeFocused();
+  await search.fill("shared");
+  await button("Shared two").click();
+  await button("Lock vault").click();
+  await unlockProfile(page, password);
+  await expect(page).toHaveURL(openUrl);
+  await expect(search).toHaveValue("");
+
+  // An editor that reloads adds no second entry for the same item.
+  await button("Edit").click();
+  await expect(name).toHaveValue("Shared two");
+  await page.reload();
+  await unlockProfile(page, password);
+  await button("Save changes").click();
+  await expect(heading("Shared two")).toBeFocused();
+  await page.goBack();
+  await expect(page).toHaveURL("/vault");
+  await expect(list.getByRole("listitem")).toHaveCount(3);
+
+  // The open item goes to Trash, and its old address explains why it does not open.
+  const trash = page
+    .getByRole("region", { name: "Private", exact: true })
+    .getByRole("button", { name: "Move to Trash", exact: true });
+  const confirmTrash = page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Move to Trash", exact: true });
+  await button("Private").click();
+  await trash.click();
+  await page.evaluate(failNextSave, { database: "password-manager.vault", commit: false });
+  await confirmTrash.click();
+  await expect(page.getByRole("alert").filter({ hasText: "Action failed" })).toBeInViewport();
+  await expect(heading("Private")).toBeVisible();
+  await expect(trash).toBeFocused();
+  await trash.click();
+  await confirmTrash.click();
+  await expect(page.getByText("Moved to Trash.")).toBeVisible();
+  await expect(page).toHaveURL("/vault");
+  await expect(search).toBeFocused();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await page.goto("/vault?item=unknown");
+  await unlockProfile(page, password);
+  await expect(page).toHaveURL("/vault");
+  await expect(page.getByRole("alert")).toContainText("Item not found");
 });
 
 type StorageAnswer = "granted" | "refused" | "error" | "unsupported" | "pending";

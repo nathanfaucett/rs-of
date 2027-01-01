@@ -270,7 +270,6 @@ test("enters an item password once and keeps the old one in the history", async 
   const generated = await password.inputValue();
   await page.getByRole("button", { name: "Save changes" }).click();
 
-  await item.click();
   const details = page.getByRole("region", { name: "Test login", exact: true });
   await details.getByRole("button", { name: "Show Password", exact: true }).click();
   await expect(details.getByText(generated, { exact: true })).toBeVisible();
@@ -299,6 +298,8 @@ test("copies login values from the list and moves an item to Trash from its deta
     await page.getByLabel("Password", { exact: true }).fill(password);
     await page.getByRole("button", { name: "Create item" }).click();
   }
+
+  await page.getByRole("button", { name: "Close details" }).click();
 
   const list = page.getByRole("list", { name: "Items", exact: true });
   const button = (name: string) => list.getByRole("button", { name, exact: true });

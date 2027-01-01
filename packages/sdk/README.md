@@ -34,7 +34,7 @@ Keep local database startup independent of discovery. The browser factory reads 
 
 ## Identity and lifecycle
 
-Password Manager and Logger use `@ofsdk/sdk/node-origin` to validate a Node origin and save a browser preference. Each app supplies the storage key, its configured default, and manages session changes. Reset removes only that app’s override.
+Password Manager and Logger use `@ofsdk/sdk/node-origin` to validate a Node origin and save a browser preference. Each app supplies the storage key, its build value, and manages session changes. `nodeOrigin()` returns `undefined` when neither a saved nor a build value is set. Reset removes only that app’s override.
 
 Sessions are frozen token-free snapshots with `status`, optional `identity` (issuer, User subject, Application URI, client ID), optional trimmed `userName` (from `preferred_username`, falling back to `name`) and `userEmail` (from `email`), and instance-local `generation`. States are `initializing`, `unauthenticated`, `authenticated`, `ended`, and `disposed`. Subscription immediately delivers the current snapshot; unsubscribe stops future delivery. Disposal delivers the final retirement notification, clears subscribers, and is idempotent. Ended capabilities cannot restart. Explicit sign-in can start a new generation after sign-out cleanup succeeds. Dispose only when retiring the SDK and its local credentials; disposed instances cannot restart.
 

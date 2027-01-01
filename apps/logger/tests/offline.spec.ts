@@ -1,6 +1,7 @@
 import { expect, type Page, test } from "@playwright/test";
 import { retryFailedCallback } from "../../../tests/callback.js";
 import { failNextSave } from "../../../tests/local-save-fault.js";
+import { checkSettingsWithoutServer } from "../../../tests/no-server.js";
 
 /** Selecting a tile or card opens the record; edit and delete live in that dialog. */
 async function openEntry(page: Page, text: string) {
@@ -134,7 +135,7 @@ test("a user can create a Log and Entries fully offline and reload from the serv
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await expect(
-    page.getByRole("status", { name: "Cloud sync: Local only", exact: true }).first()
+    page.getByRole("link", { name: "Sync status: Only on this device", exact: true })
   ).toBeVisible();
 
   // Create a Log from a built-in template while offline.
@@ -477,8 +478,14 @@ test("a camera-captured photo follows the same offline path as a selected photo"
   ).toBeVisible();
 });
 
+test("Settings without a server is calm, and a saved server can be checked and removed", async ({
+  page,
+}) => {
+  await checkSettingsWithoutServer(page);
+});
+
 test("failed callback allows one retry and a return to local work", async ({ page }) => {
-  await retryFailedCallback(page);
+  await retryFailedCallback(page, "logger");
   await page.getByRole("link", { name: "Continue with local logs" }).click();
   await expect(page.getByRole("button", { name: "New Log" })).toBeVisible();
   await page.goto("/settings");
