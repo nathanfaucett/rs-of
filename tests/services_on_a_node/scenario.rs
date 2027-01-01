@@ -356,7 +356,7 @@ impl Deployment {
             ),
             (
                 format!(
-                    "{}/applications/{}/roles",
+                    "{}/applications/{}/permissions",
                     self.api("management"),
                     fixture.application_id
                 ),
