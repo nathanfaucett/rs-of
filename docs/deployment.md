@@ -71,9 +71,9 @@ curl --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:3000/
 docker compose -p of-separate-check -f docker-compose.separate.yml down
 ```
 
-The discovery response must advertise the expected IdP issuer. Check readiness with authenticated requests through each needed service contract before sending user traffic. The separate example advertises loopback HTTP. When you deploy it behind TLS, configure the public service origins, issuer, and audience bindings together.
+The discovery response must advertise the expected IdP issuer. A `/health` response shows only that the service runs. It does not check the Node. Check readiness with authenticated requests through each needed service contract before sending user traffic. The separate example advertises loopback HTTP. When you deploy it behind TLS, configure the public service origins, issuer, and audience bindings together.
 
-Separate services do not serve `/setup/node`, so the browser apps cannot discover them from one Node URL. Build the apps with the [fixed-client settings](../apps/password-manager/README.md), or let your proxy answer `/setup/node` with the [Node descriptor](../openapi/node.json). If the proxy routes by path and keeps the path, set `server.prefix` of each service to its path, for example `/storage`.
+Separate services do not serve `/setup/node`, so the browser apps cannot discover them from one Node URL. Build the apps with the [fixed-client settings](../apps/password-manager/README.md), or let your proxy answer `/setup/node` with the [Node descriptor](../openapi/node.json). If the proxy routes by path and keeps the path, set `server.prefix` of each service to its path, for example `/storage`. The Storage API always has the path `/storage`. The other services have no path by default.
 
 To use another Node with the same data, stop the services, change `endpoint` in the four files under `config/separate`, and start the services again.
 

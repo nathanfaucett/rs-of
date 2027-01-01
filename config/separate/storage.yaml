@@ -1,6 +1,8 @@
 server:
   host: 127.0.0.1
   port: 3002
+  # Browser apps read the health of Storage below the same path as its API.
+  prefix: /storage
 idp_api_base_uri: http://127.0.0.1:3000
 idp_issuer_uri: http://127.0.0.1:3000
 # Resources, their catalogs and Resource Grants are on the Node.
