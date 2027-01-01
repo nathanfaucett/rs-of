@@ -95,7 +95,8 @@ const joinExchanges = new Map<string, () => void>();
 let pendingReleases: Connection[] = [];
 let sessionCleanup: Promise<void> = Promise.resolve();
 let authenticated = $state(false);
-let workerAuthenticated = $state(false);
+/** Undefined until the extension worker answers. */
+let workerAuthenticated = $state<boolean>();
 let workerListening = false;
 
 async function readWorkerSync() {
@@ -124,9 +125,17 @@ let stopMemberWakeups: (() => void) | undefined;
 const cleanupError =
   "Sign-out is incomplete. Check browser storage and retry sign-out. Local vaults are still available.";
 
+/** The server that the User saved or that this build supplies. */
+function configuredOrigin() {
+  return resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]);
+}
+
 function getSdk() {
+  const nodeOrigin = configuredOrigin();
+  if (!nodeOrigin) {
+    return Promise.reject(new Error("Save a Sync Server URL in Settings, then sign in."));
+  }
   const {
-    PUBLIC_UNIFIED_ORIGIN,
     PUBLIC_IDP_BASE_URL: idpBaseUrl,
     PUBLIC_STORAGE_BASE_URL,
     PUBLIC_STORAGE_URL = PUBLIC_STORAGE_BASE_URL,
@@ -138,7 +147,7 @@ function getSdk() {
     PUBLIC_OIDC_SCOPES: scopes,
   } = env;
   sdkPromise ??= createBrowserApplicationSdk({
-    nodeOrigin: resolveNodeOrigin(PUBLIC_UNIFIED_ORIGIN),
+    nodeOrigin,
     ...(idpBaseUrl === undefined ? {} : { idpBaseUrl }),
     ...(PUBLIC_STORAGE_URL === undefined ? {} : { storageBaseUrl: PUBLIC_STORAGE_URL }),
     ...(clientId === undefined ? {} : { clientId }),
@@ -498,9 +507,7 @@ async function openRoom(room: PeerRoom): Promise<SyncedStores> {
 /** Syncs one vault with approved devices. Storage sync stays active next to it. */
 const deviceSync: DeviceSync = app.syncDevices({
   signalingUrl: () =>
-    unifiedSignalingUrl(loadNodeOrigin() ?? env["PUBLIC_UNIFIED_ORIGIN"]) ||
-    env["PUBLIC_SIGNALING_URL"] ||
-    defaultSignalingUrl,
+    unifiedSignalingUrl(configuredOrigin()) || env["PUBLIC_SIGNALING_URL"] || defaultSignalingUrl,
   stunServers: parseStunServers(env["PUBLIC_STUN_SERVERS"]),
   open: openRoom,
   async bind({ created, current, details }) {
@@ -707,7 +714,7 @@ async function readAndWrapMembers() {
     const storage = await memberStorage();
     const resourceId = await ownedMemberResource(storage, scope.databaseName);
     const grants: MemberGrant[] = await listMemberGrants(storage, resourceId);
-    writeMembers(scope, mergeMembers(scope.entries, grants.map(toMemberView)));
+    writeMembers(scope, mergeMembers(scope.entries, grants.map(toMemberView), revokingSubject));
     let failure: unknown;
     if (vault) {
       const wrappedMembers = await wrapMemberKeys(
@@ -744,50 +751,40 @@ function markRevoked(entries: readonly MemberView[], memberSubject: string): Mem
   );
 }
 
-/** One member of the vault, invited by its User subject, not by an e-mail address. */
+/** Invites one User by their sharing ID, which is their User subject, not an e-mail address. */
 async function inviteMember(memberSubject: string) {
   const subject = memberSubject.trim();
   const scope = currentScope();
-  if (!subject) {
-    memberError = "Enter the member's User subject.";
-    return;
+  if (!subject) throw new Error("Enter the person's sharing ID.");
+  if (subject.length > MAX_SUBJECT_LENGTH)
+    throw new Error("A sharing ID has at most 255 characters. Check the ID and try again.");
+  if (subject === sessionSubject)
+    throw new Error("This is your own sharing ID. Enter the other person's sharing ID.");
+  if (!scope) throw new Error("Unlock the vault before you invite a person.");
+  const storage = await memberStorage();
+  const resourceId = await ownedMemberResource(storage, scope.databaseName);
+  const existing = await listMemberGrants(storage, resourceId);
+  if (existing.some((member) => member.subject === subject)) {
+    writeMembers(scope, mergeMembers(scope.entries, existing.map(toMemberView)));
+    throw new Error(
+      "This person already has an invite or access. Revoke it before you invite them again."
+    );
   }
-  if (subject.length > MAX_SUBJECT_LENGTH) {
-    memberError = "The member's User subject is at most 255 characters.";
-    return;
-  }
-  if (subject === sessionSubject) {
-    memberError = "You already own this vault. Invite another User.";
-    return;
-  }
-  if (!scope) {
-    memberError = "Unlock the vault before you manage its members.";
-    return;
-  }
-  try {
-    const storage = await memberStorage();
-    const resourceId = await ownedMemberResource(storage, scope.databaseName);
-    const existing = await listMemberGrants(storage, resourceId);
-    if (existing.some((member) => member.subject === subject)) {
-      writeMembers(scope, mergeMembers(scope.entries, existing.map(toMemberView)));
-      memberError = "That User already has a grant. Revoke it before you invite again.";
-      return;
-    }
-    await createMemberGrant(storage, resourceId, { memberSubject: subject, role: "read-write" });
-    const grants = await listMemberGrants(storage, resourceId);
-    writeMembers(scope, mergeMembers(scope.entries, grants.map(toMemberView)));
-    memberError = null;
-  } catch (cause) {
-    memberFailure(cause);
-  }
+  await createMemberGrant(storage, resourceId, { memberSubject: subject, role: "read-write" });
+  // A refresh that listed the grants before this change does not show the new invite.
+  while (memberRefresh !== undefined) await memberRefresh;
+  await refreshMembers();
 }
 
+/** A refresh during a revoke keeps this member listed, so the row does not disappear and return. */
+let revokingSubject: string | undefined;
 async function revokeMember(memberSubject: string) {
   const scope = currentScope();
   if (!scope) {
     memberError = "Unlock the vault before you manage its members.";
     return;
   }
+  revokingSubject = memberSubject;
   try {
     const storage = await memberStorage();
     const resourceId = await ownedMemberResource(storage, scope.databaseName);
@@ -798,13 +795,14 @@ async function revokeMember(memberSubject: string) {
     memberError = null;
   } catch (cause) {
     memberFailure(cause);
+  } finally {
+    revokingSubject = undefined;
   }
 }
 
 function showAuthError(cause: unknown, fallback: string) {
   if (cause instanceof NodeSetupRequiredError) {
-    const { PUBLIC_NODE_SETUP_URL = "https://management.localhost:1355/setup" } = env;
-    setupUrl = PUBLIC_NODE_SETUP_URL;
+    setupUrl = env["PUBLIC_NODE_SETUP_URL"] ?? null;
     error = "Finish Node setup before signing in to sync. You can still use local vaults.";
   } else {
     setupUrl = null;
@@ -825,9 +823,13 @@ function restore() {
       return;
     }
     await trackDatabases();
+    const origin = configuredOrigin();
+    if (!origin) return;
+    error = null;
+    setupUrl = null;
     const sdk = await getSdk();
     try {
-      await checkNodeHealth(resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]));
+      await checkNodeHealth(origin);
     } catch (cause) {
       // Local vaults stay usable; report the Node once, without blocking startup.
       notifications.add(
@@ -859,7 +861,7 @@ export const application = {
     return authenticated;
   },
   get isSignedIn() {
-    return isExtension ? workerAuthenticated : authenticated;
+    return isExtension ? workerAuthenticated === true : authenticated;
   },
   get syncStatuses() {
     return statuses;
@@ -889,9 +891,22 @@ export const application = {
   get deviceStatus() {
     return deviceChannelStatus(deviceStatus);
   },
+  /** Devices approved for the Room. This does not say that they have the latest changes. */
+  get approvedDevices() {
+    return deviceStatus?.devices.length ?? 0;
+  },
   /** The vault database that this profile syncs with approved devices. */
   get roomDatabase() {
     return roomVault(deviceStatus?.room)?.databaseName;
+  },
+  /** Whether the open vault has no sync. It stays false until the sync bindings are known. */
+  get localOnly(): boolean {
+    const open = vaultStateModule.vaultData;
+    if (open?.subject !== LOCAL_IDENTITY_SUBJECT) return false;
+    if (!deviceStatus?.room && deviceStatus?.state !== "off") return false;
+    if (roomVault(deviceStatus.room)?.databaseName === open.vault.databaseName) return false;
+    // The extension syncs each of its vaults after sign-in, without an account link.
+    return !isExtension || workerAuthenticated === false;
   },
   get accountRestore() {
     return accountRestore;
@@ -939,7 +954,7 @@ export const application = {
     return inviteError;
   },
   get nodeOrigin() {
-    return resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]);
+    return configuredOrigin();
   },
   get nodeOriginOverridden() {
     return loadNodeOrigin() !== undefined;
@@ -973,12 +988,11 @@ export const application = {
   async signin() {
     await restore();
     if (isExtension) {
+      const node = configuredOrigin();
+      if (!node) return;
       error = null;
       try {
-        await sendRequest({
-          type: "sync:signin",
-          node: resolveNodeOrigin(env["PUBLIC_UNIFIED_ORIGIN"]),
-        });
+        await sendRequest({ type: "sync:signin", node });
       } catch (cause) {
         showAuthError(cause, "Could not start sign-in.");
       }

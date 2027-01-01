@@ -11,6 +11,7 @@ import type { AutofillItemSummary } from "$lib/extension/autofill-match";
 import { listenToWorker, popupMatches } from "$lib/extension/client";
 import { isExtension } from "$lib/shared/runtime";
 import { leavePage } from "$lib/shared/state/leave-page";
+import LocalOnlyNotice from "$lib/vault/components/LocalOnlyNotice.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { createFilterState } from "../filter-state.svelte";
 import { ITEM_PARAMETER, itemPage, reportMissingItem } from "../item-page";
@@ -279,6 +280,9 @@ function navigate(action: () => void) {
                         {/each}
                     </ul>
                 </section>
+            {/if}
+            {#if workflow.hasItems && !filters.searchText.trim()}
+                <LocalOnlyNotice vaultId={vault.id} ondismiss={() => document.getElementById(`${searchId}-text`)?.focus()} />
             {/if}
         {#if workflow.refreshing}
             <p role="status">Refreshing items…</p>

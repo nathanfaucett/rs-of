@@ -270,7 +270,6 @@ test("enters an item password once and keeps the old one in the history", async 
   const generated = await password.inputValue();
   await page.getByRole("button", { name: "Save changes" }).click();
 
-  await item.click();
   const details = page.getByRole("region", { name: "Test login", exact: true });
   await details.getByRole("button", { name: "Show Password", exact: true }).click();
   await expect(details.getByText(generated, { exact: true })).toBeVisible();

@@ -118,7 +118,7 @@ function startCreation(kind: "local" | "account") {
             {/if}
             <PageHeader
                 title={title}
-                description={view.status === "setup" && !setupPending ? "Use one master password to unlock your vaults. Keep it safe. It cannot be reset." : undefined}
+                description={view.status === "setup" && !setupPending ? "Your data stays on this device unless you set up sync. Use one master password to unlock your vaults. Keep it safe. It cannot be reset." : undefined}
             />
             {#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
             {#if error}<Alert tone="danger">{error}</Alert>{/if}

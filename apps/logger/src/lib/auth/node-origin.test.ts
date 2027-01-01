@@ -26,7 +26,7 @@ describe("normalizeNodeOrigin behavior through saveNodeOrigin", () => {
 
 describe("stored override", () => {
   it("round-trips through storage and falls back after a clear", () => {
-    expect(nodeOrigin(undefined)).toBe("https://unified.localhost:1355");
+    expect(nodeOrigin(undefined)).toBeUndefined();
     saveNodeOrigin("https://node.example.com");
     expect(nodeOrigin(undefined)).toBe("https://node.example.com");
     expect(nodeOrigin("https://env.example.com")).toBe("https://node.example.com");
