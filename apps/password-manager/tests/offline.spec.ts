@@ -759,7 +759,6 @@ for (const answer of ["refused", "error", "unsupported", "pending"] as const) {
 
     await page.reload();
     await unlockProfile(page, password);
-    await button("Local vault").click();
     await expect(button("Kept note")).toBeVisible();
     expect(errors).toEqual([]);
   });
@@ -821,5 +820,5 @@ test("setup refuses a weak master password and generates a passphrase offline", 
 
   await page.goto("/");
   await unlockProfile(page, replacement);
-  await expect(page.getByRole("button", { name: "Passphrase vault" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New item" })).toBeVisible();
 });
