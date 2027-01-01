@@ -665,19 +665,32 @@ it("invites a member subject with full access and starts the grant pending with 
 it("refuses a blank member subject and a duplicate or self invite", async () => {
   await startSharedVault("synthetic-invite-refusal-password");
 
-  await application.inviteMember("   ");
-  expect(application.memberError).toContain("member");
-  expect(storage.putResourceGrant).not.toHaveBeenCalled();
-
-  await application.inviteMember(OWNER_SUBJECT);
-  expect(application.memberError).toContain("own this vault");
+  await expect(application.inviteMember("   ")).rejects.toThrow("Enter the person's sharing ID.");
+  await expect(application.inviteMember(OWNER_SUBJECT)).rejects.toThrow(
+    "This is your own sharing ID."
+  );
   expect(storage.putResourceGrant).not.toHaveBeenCalled();
 
   await application.inviteMember(MEMBER_SUBJECT);
-  expect(application.memberError).toBeNull();
-  await application.inviteMember(MEMBER_SUBJECT);
-  expect(application.memberError).toContain("Revoke");
+  await expect(application.inviteMember(MEMBER_SUBJECT)).rejects.toThrow(
+    "This person already has an invite or access."
+  );
   expect(storage.putResourceGrant).toHaveBeenCalledTimes(1);
+});
+
+it("reports a failed invite to the form, but not a failed refresh after a sent invite", async () => {
+  await startSharedVault("synthetic-invite-failure-password");
+
+  storage.putResourceGrant.mockRejectedValueOnce(new Error("Server unavailable"));
+  await expect(application.inviteMember(MEMBER_SUBJECT)).rejects.toThrow("Server unavailable");
+  expect(storage.grants()).toEqual([]);
+
+  storage.listOwnedResourceGrants
+    .mockResolvedValueOnce([])
+    .mockRejectedValueOnce(new Error("Refresh failed"));
+  await application.inviteMember(MEMBER_SUBJECT);
+  expect(storage.grants()).toMatchObject([{ memberSubject: MEMBER_SUBJECT, state: "pending" }]);
+  expect(application.memberError).toBe("Refresh failed");
 });
 
 it("shows the member list with role and state, and a keyed grant is visible to the owner", async () => {
@@ -795,6 +808,29 @@ it("keeps the revoked state when an earlier refresh finishes after the revoke", 
   await Promise.all([refresh, revoke]);
   await application.refreshMembers();
 
+  expect(application.members).toEqual([
+    { subject: MEMBER_SUBJECT, role: "read-write", state: "revoked" },
+  ]);
+});
+
+it("keeps the member listed when a refresh runs during a revoke", async () => {
+  await startSharedVault("synthetic-revoke-refresh-password");
+  await application.inviteMember(MEMBER_SUBJECT);
+  const response = Promise.withResolvers<void>();
+  const revokeGrant = storage.revokeResourceGrant.getMockImplementation();
+  if (!revokeGrant) throw new Error("Expected the synthetic revoke");
+  storage.revokeResourceGrant.mockImplementationOnce(async (...args) => {
+    revokeGrant(...args);
+    await response.promise;
+  });
+
+  const revoke = application.revokeMember(MEMBER_SUBJECT);
+  await vi.waitFor(() => expect(storage.grants()).toEqual([]));
+  await application.refreshMembers();
+  expect(application.members.map((member) => member.subject)).toEqual([MEMBER_SUBJECT]);
+
+  response.resolve();
+  await revoke;
   expect(application.members).toEqual([
     { subject: MEMBER_SUBJECT, role: "read-write", state: "revoked" },
   ]);

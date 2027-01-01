@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type { StorageClient } from "@ofsdk/storage-client";
-import type { Browser, BrowserContext, Page } from "@playwright/test";
+import type { Browser, BrowserContext, Locator, Page } from "@playwright/test";
 import { expect, test } from "@playwright/test";
 import {
   assertEnvelope,
@@ -71,7 +71,10 @@ async function bodyText(page: Page): Promise<string> {
 }
 
 async function openProfile(browser: Browser, seed?: StoredClient): Promise<Profile> {
-  const context = await browser.newContext({ ignoreHTTPSErrors: true });
+  const context = await browser.newContext({
+    ignoreHTTPSErrors: true,
+    permissions: ["clipboard-read", "clipboard-write"],
+  });
   if (seed) {
     await context.addInitScript(
       (stored) => {
@@ -122,17 +125,36 @@ async function storageClientFor(profile: Profile): Promise<StorageClient> {
   return storageClient(profile.context, nodeOrigin, profile.identity);
 }
 
-/** The member's own sign-in subject, which the owner types into the invite form. */
-async function readSubject(profile: Profile): Promise<string> {
-  await expect.poll(() => profile.identity.subjectToken, { timeout: 30_000 }).toBeTruthy();
-  const response = await profile.context.request.get(`${nodeOrigin}/idp/userinfo`, {
-    headers: { authorization: `Bearer ${profile.identity.subjectToken}` },
-  });
-  expect(response.ok()).toBe(true);
-  const { sub } = (await response.json()) as { sub?: unknown };
-  if (typeof sub !== "string" || !sub)
-    throw new Error("The member's IdP did not report a userinfo subject");
-  return sub;
+/** The sharing ID that a signed-in User copies from Settings. */
+async function copySharingId({ page }: Profile): Promise<string> {
+  await page.getByRole("link", { name: "Sharing", exact: true }).click();
+  const sharingId = page.getByRole("group", { name: "Your sharing ID", exact: true });
+  await page.evaluate(() => navigator.clipboard.writeText(""));
+  await sharingId.getByRole("button", { name: "Copy Your sharing ID", exact: true }).click();
+  await expect(sharingId).toContainText("Copied");
+  const copied = await page.evaluate(() => navigator.clipboard.readText());
+  expect(copied).not.toBe("");
+  await expect(sharingId.getByText(copied, { exact: true })).toBeVisible();
+  return copied;
+}
+
+/** Saves the element at desktop and phone widths, and checks that the page has no side scroll. */
+async function captureLayouts(page: Page, name: string, target: Locator) {
+  for (const [label, width, colorScheme] of [
+    ["desktop-light", 1280, "light"],
+    ["phone-dark", 360, "dark"],
+  ] as const) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.emulateMedia({ colorScheme });
+    await target.screenshot({ path: test.info().outputPath(`${name}-${label}.png`) });
+    expect(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= document.documentElement.clientWidth
+      )
+    ).toBe(true);
+  }
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await page.emulateMedia({ colorScheme: null });
 }
 
 async function openNewSecureNote(page: Page) {
@@ -363,8 +385,9 @@ test("two Users share one vault and sync it directly and through Storage", async
       memberUsername,
       memberPassword
     );
-    const memberSubject = await readSubject(memberProfile);
-    expect(memberSubject).not.toBe(await readSubject(ownerProfile));
+    await memberProfile.page.getByRole("link", { name: "Sync and device settings" }).click();
+    const memberSubject = await copySharingId(memberProfile);
+    await memberProfile.page.getByRole("link", { name: "Back to vault selector" }).click();
     log("member subject", memberSubject);
 
     await ownerProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
@@ -381,7 +404,8 @@ test("two Users share one vault and sync it directly and through Storage", async
     await expect.poll(async () => (await ownerClient.listDatabases()).length).toBe(3);
     await openSelectedVault(ownerProfile.page, vaultName);
     await ownerProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
-    await ownerProfile.page.getByRole("link", { name: "Sharing", exact: true }).click();
+    const ownerSubject = await copySharingId(ownerProfile);
+    expect(ownerSubject).not.toBe(memberSubject);
 
     await setUpMasterPassword(memberProfile.page, memberMasterPassword);
     await createNamedVault(memberProfile.page, memberVault, "account");
@@ -390,24 +414,56 @@ test("two Users share one vault and sync it directly and through Storage", async
     // Seed a generic Storage grant that predates the new invitation flow.
     await ownerClient.putResourceGrant("sql", resourceId, { memberSubject, role: "read-only" });
     const invite = ownerProfile.page.getByRole("button", { name: "Invite member" });
-    const subjectInput = ownerProfile.page.getByLabel("Member User subject");
+    const subjectInput = ownerProfile.page.getByLabel("Person's sharing ID");
     await expect(ownerProfile.page.getByLabel("Role", { exact: true })).toHaveCount(0);
-    await subjectInput.fill(memberSubject);
+    await expect(subjectInput).toHaveAccessibleDescription(
+      "Ask the person to sign in, open Settings → Sharing, and send you their sharing ID."
+    );
+
+    log("failed invites", "the input stays and the error is at the field");
+    await subjectInput.fill(ownerSubject);
     await invite.click();
-    await expect(
-      ownerProfile.page.getByText("That User already has a grant.", { exact: false })
-    ).toBeVisible();
+    await expect(subjectInput).toHaveAccessibleDescription(/This is your own sharing ID\./);
+    await expect(subjectInput).toHaveValue(ownerSubject);
+    await expect(subjectInput).toBeFocused();
+    await subjectInput.fill(memberSubject);
+    await expect(subjectInput).not.toHaveAttribute("aria-invalid", "true");
+    await subjectInput.press("Enter");
+    await expect(subjectInput).toHaveAccessibleDescription(
+      /This person already has an invite or access\./
+    );
+    await expect(subjectInput).toHaveValue(memberSubject);
+    await expect(subjectInput).toBeFocused();
+    const main = ownerProfile.page.getByRole("main");
+    await captureLayouts(ownerProfile.page, "failed-invite", main);
     expect(await ownerClient.listOwnedResourceGrants("sql", resourceId)).toMatchObject([
       { memberSubject, role: "read-only", state: "pending" },
     ]);
     await showMemberState(ownerProfile, `${READ_ONLY} · Invite sent`);
-    await ownerProfile.page.getByRole("button", { name: "Revoke", exact: true }).click();
-    await showMemberState(ownerProfile, `${READ_ONLY} · Revoked`);
-    await expect(subjectInput).toHaveValue("");
 
-    await subjectInput.fill(memberSubject);
+    log("revoke", "the owner can cancel, and the confirmation states what the member keeps");
+    const memberRow = ownerProfile.page.getByRole("listitem").filter({ hasText: memberSubject });
+    const revoke = memberRow.getByRole("button", { name: "Revoke", exact: true });
+    const confirmation = ownerProfile.page.getByRole("dialog", { name: "Revoke access?" });
+    await revoke.focus();
+    await ownerProfile.page.keyboard.press("Enter");
+    await expect(confirmation).toContainText("They keep the copy they already have.");
+    await expect(confirmation).toContainText(memberSubject);
+    await captureLayouts(ownerProfile.page, "revoke", confirmation);
+    await confirmation.getByRole("button", { name: "Cancel", exact: true }).click();
+    await expect(confirmation).toHaveCount(0);
+    await expect(revoke).toBeFocused();
+    expect(await ownerClient.listOwnedResourceGrants("sql", resourceId)).toHaveLength(1);
+    await revoke.click();
+    await confirmation.getByRole("button", { name: "Revoke access", exact: true }).click();
+    await showMemberState(ownerProfile, `${READ_ONLY} · Revoked`);
+    await expect(memberRow).toBeFocused();
+    expect(await ownerClient.listOwnedResourceGrants("sql", resourceId)).toHaveLength(0);
+
+    await expect(subjectInput).toHaveValue(memberSubject);
     await invite.click();
     await showMemberState(ownerProfile, `${READ_WRITE} · Invite sent`);
+    await expect(subjectInput).toHaveValue("");
     log("invite", "read-only grant preserved; explicit re-invite is full access");
 
     log("second invite", "the owner also shares another vault, which the member does not accept");
@@ -432,7 +488,6 @@ test("two Users share one vault and sync it directly and through Storage", async
     const invites = memberProfile.page.getByRole("listitem");
     const chosen = invites.filter({ hasText: `Invite ID: ${resourceId}` });
     const waiting = invites.filter({ hasText: `Invite ID: ${waitingResourceId}` });
-    const ownerSubject = await readSubject(ownerProfile);
     for (const [row, access] of [
       [chosen, READ_WRITE],
       [waiting, READ_ONLY],
@@ -458,21 +513,7 @@ test("two Users share one vault and sync it directly and through Storage", async
     await expect(chosen.getByRole("button", { name: "Check again", exact: true })).toBeFocused();
     await memberProfile.page.unroute(grantRoute);
     const inviteCard = memberProfile.page.getByRole("region", { name: "Shared vaults" });
-    for (const [label, width, colorScheme] of [
-      ["desktop-light", 1280, "light"],
-      ["phone-dark", 360, "dark"],
-    ] as const) {
-      await memberProfile.page.setViewportSize({ width, height: 800 });
-      await memberProfile.page.emulateMedia({ colorScheme });
-      await inviteCard.screenshot({ path: test.info().outputPath(`invites-${label}.png`) });
-      expect(
-        await memberProfile.page.evaluate(
-          () => document.documentElement.scrollWidth <= document.documentElement.clientWidth
-        )
-      ).toBe(true);
-    }
-    await memberProfile.page.setViewportSize({ width: 1280, height: 720 });
-    await memberProfile.page.emulateMedia({ colorScheme: null });
+    await captureLayouts(memberProfile.page, "invites", inviteCard);
     await showMemberState(ownerProfile, `${READ_WRITE} · Vault key shared`);
     await wake(memberProfile.page);
     await expect(chosen).toContainText("The owner gave you access.", { timeout: 90_000 });
