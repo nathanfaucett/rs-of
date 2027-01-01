@@ -110,14 +110,15 @@ export const test = base.extend<{ services: SeparateServices }>({
         const interrupt = duringSync;
         duringSync = undefined;
         if (!interrupt) return;
-        // The first answer after the upgrade is that Storage accepted the session.
-        service.once("data", () =>
-          service.once("data", () => {
-            socket.unpipe(service);
-            socket.pause();
-            void interrupt().then(() => socket.pipe(service));
-          })
-        );
+        // Each answer needs a request first: the upgrade, the greeting, the accepted session.
+        let answers = 0;
+        service.on("data", () => {
+          answers += 1;
+          if (answers !== 3) return;
+          socket.unpipe(service);
+          socket.pause();
+          void interrupt().then(() => socket.pipe(service));
+        });
       });
     });
     ingress.on("connection", (socket) => {
