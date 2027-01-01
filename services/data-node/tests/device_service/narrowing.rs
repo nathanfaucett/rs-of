@@ -182,7 +182,7 @@ fn a_write_that_succeeds_while_a_node_frees_data_is_not_lost() {
         set_rule(&services, &member.id, rule(&[&kept.owner], &[])).await;
         narrowed.store(true, Ordering::Relaxed);
         let written = writer.await.expect("writer");
-        assert!(!written.is_empty());
+        assert_ne!(written.len(), 0);
         sleep(Duration::from_secs(5)).await;
         for entry in &written {
             let here = dropped.held(&member.node, entry).await;
@@ -224,37 +224,37 @@ fn a_deleted_resource_is_freed_when_both_nodes_know_the_deletion() {
     on_large_stack(async || {
         let services = Services::start().await;
         let kept = resources(&services).await;
-        let deleted_there = resources(&services).await;
-        let deleted_here = resources(&services).await;
+        let before = resources(&services).await;
+        let after = resources(&services).await;
         let member = Member::join(&services, "Member", everything()).await;
-        for resources in [&kept, &deleted_there, &deleted_here] {
+        for resources in [&kept, &before, &after] {
             resources.arrives(&member.node, "first").await;
         }
         let member = member.stop_node().await;
-        deleted_there
+        before
             .delete(&services.node.databases, &services.node.files)
             .await;
         let (databases, files) = member.stores();
-        deleted_here.delete(&databases, &files).await;
+        after.delete(&databases, &files).await;
         drop((databases, files));
         set_rule(&services, &member.id, rule(&[&kept.owner], &[])).await;
 
         let member = member.start().await;
-        deleted_there.freed(&member).await;
+        before.freed(&member).await;
         stays("a deletion that only this Node knows", async || {
-            deleted_here.on_disk(member.directory.path()) == [true; 3]
+            after.on_disk(member.directory.path()) == [true; 3]
         })
         .await;
-        assert_eq!(deleted_here.deleted_on(&services.node).await, [false; 3]);
+        assert_eq!(after.deleted_on(&services.node).await, [false; 3]);
 
         set_rule(&services, &member.id, everything()).await;
-        deleted_here.deletion_arrives(&services.node).await;
+        after.deletion_arrives(&services.node).await;
         set_rule(&services, &member.id, rule(&[&kept.owner], &[])).await;
         eventually("the deleted data stays", async || {
-            deleted_here.on_disk(member.directory.path()) == [false; 3]
+            after.on_disk(member.directory.path()) == [false; 3]
         })
         .await;
-        assert_eq!(deleted_here.deleted_on(&member.node).await, [true; 3]);
+        assert_eq!(after.deleted_on(&member.node).await, [true; 3]);
         warning_clears(&services, &member.id).await;
         member.stop().await;
         services.stop().await;
