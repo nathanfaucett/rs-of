@@ -675,6 +675,7 @@ test("owned vaults require explicit linking and restore under one account unlock
     assertEncryptedSnapshot(before, [master, secret, note, loginName]);
 
     await page.getByRole("link", { name: "Settings", exact: true }).click();
+    await page.getByRole("link", { name: "Security", exact: true }).click();
     await page.getByLabel("Current master password", { exact: true }).fill(master);
     await page.getByLabel("New master password", { exact: true }).fill(newMaster);
     await page.getByLabel("Confirm new master password", { exact: true }).fill(newMaster);
@@ -747,6 +748,7 @@ test("owned vaults require explicit linking and restore under one account unlock
     await verifyLoginPassword(cleanPage, loginName, secret);
     await cleanContext.unroute(nodeRequests);
     await cleanPage.getByRole("button", { name: "Close details", exact: true }).click();
+    await page.getByRole("link", { name: "Sync and devices", exact: true }).click();
     await page.getByRole("button", { name: "Sign out", exact: true }).click();
     await expect(page.getByRole("link", { name: "Back to vault selector" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Sign in to sync" })).toBeEnabled();

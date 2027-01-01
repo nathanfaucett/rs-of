@@ -20,7 +20,7 @@ This file contains target outcomes. [README](../README.md#current-status) record
 
 The User can then add a server:
 
-6. The User signs in to a Sync Server with OIDC, unlocks the local vault, and selects **Settings → Link vault to account**. Linking authorizes upload for that vault. The SDK then syncs encrypted history through Storage. The vault master password stays on the device.
+6. The User signs in to a Sync Server with OIDC, unlocks the local vault, and selects **Settings → Sync and devices → Link vault to account**. Linking authorizes upload for that vault. The SDK then syncs encrypted history through Storage. The vault master password stays on the device.
 7. The User signs in from a clean browser and unlocks the restored vault, even when no other device is online.
 8. An administrator manages Users, Applications, and Storage in the Management UI.
 

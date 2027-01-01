@@ -27,6 +27,9 @@ export interface ItemMutation {
   deleteFolderIds?: string[];
 }
 
+/** Reports written records. Nothing is stored until the mutation settles. */
+export type MutationProgress = (written: number, total: number) => void;
+
 export function validateItemSnapshot(input: ItemSnapshot): ItemSnapshot {
   try {
     const items = v.parse(v.array(SecretSchema), input.items);
