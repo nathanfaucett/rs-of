@@ -247,7 +247,7 @@ function navigate(action: () => void) {
                     <p class="text-foreground">Move {pendingDelete.name} to Trash? You can restore it later.</p>
                     <div class="flex gap-2 justify-end">
                         <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={cancelDelete}>Cancel</Button>
-                        <Button variant="primary" size="md" type="button" disabled={!workflow.canEdit} onclick={async () => { const value = pendingDelete; pendingDelete = null; deleteTrigger = null; if (value) await workflow.delete(value); await tick(); document.getElementById(`${searchId}-text`)?.focus(); }}>Confirm delete</Button>
+                        <Button variant="default" size="md" type="button" disabled={!workflow.canEdit} onclick={async () => { const value = pendingDelete; pendingDelete = null; deleteTrigger = null; if (value) await workflow.delete(value); await tick(); document.getElementById(`${searchId}-text`)?.focus(); }}>Confirm delete</Button>
                     </div>
                 </Dialog>
             {/if}

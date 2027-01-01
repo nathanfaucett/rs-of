@@ -14,8 +14,6 @@ CREATE UNIQUE INDEX IF NOT EXISTS devices_public_key ON devices (public_key);
 
 CREATE TABLE IF NOT EXISTS local_device_enrollments (
     device_id TEXT PRIMARY KEY,
-    enrollment_code_hash BLOB,
-    enrollment_expires_at INTEGER,
     pairing_accepting_public_key TEXT
 );
 

@@ -529,7 +529,7 @@ devices(
                     type: "send",
                     to: target,
                     payload: {
-                      protocol: "of/direct-peer-pairing/v2",
+                      protocol: "of/direct-peer-pairing/v1",
                       kind: "request",
                       publicKey,
                       signature: "0".repeat(128),

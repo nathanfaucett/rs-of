@@ -15,7 +15,6 @@
     import ListDiscovery from "$lib/common/components/ListDiscovery.svelte";
     import { deviceApi } from "$lib/common/state/deviceClient.svelte";
     import {
-        approveDeviceEnrollment,
         type DeviceEnrollment,
         type DeviceInfo,
         enrollDevice,
@@ -88,17 +87,6 @@
             error = managementPolicyError(cause, "load Devices");
         } finally {
             loading = false;
-        }
-    }
-
-    async function onApproveEnrollment(enrollment: DeviceEnrollment) {
-        try {
-            await approveDeviceEnrollment(enrollment.id);
-            notifications.add("Device enrollment approved", "success");
-            await loadDevices();
-        } catch (cause) {
-            console.error(cause);
-            notifications.add("Failed to approve enrollment", "error");
         }
     }
 
@@ -225,7 +213,7 @@
     >
         {#snippet actions()}
             <Button
-                variant="primary"
+                variant="default"
                 size="md"
                 type="button"
                 onclick={openEnrollmentForm}
@@ -253,7 +241,7 @@
 
     <ListDiscovery
         listScope="loaded devices"
-        fields="Name, ID, state, or public key. Does not include pending enrollments."
+        fields="Name, ID, state, or public key. Does not include pending pairings."
         bind:search
         bind:order
     />
@@ -329,14 +317,14 @@
 
     {#if pendingEnrollments.length > 0}
         <Card tone="subtle">
-            <h2 class="mb-3 text-base">Pending Enrollments</h2>
+            <h2 class="mb-3 text-base">Pending pairings</h2>
+            <p>A new Device completes its pairing with proof of its endpoint key.</p>
             <div class="overflow-x-auto">
                 <table class="table">
                     <thead>
                         <tr>
                             <th>Device ID</th>
                             <th>State</th>
-                            <th>Actions</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -348,19 +336,6 @@
                                     </code>
                                 </td>
                                 <td data-label="State">{enrollment.state}</td>
-                                <td data-label="Actions">
-                                    <Button
-                                        variant="primary"
-                                        size="md"
-                                        type="button"
-                                        onclick={() =>
-                                            void onApproveEnrollment(
-                                                enrollment,
-                                            )}
-                                    >
-                                        Approve
-                                    </Button>
-                                </td>
                             </tr>
                         {/each}
                     </tbody>
@@ -400,7 +375,7 @@
                     Cancel
                 </Button>
                 <Button
-                    variant="primary"
+                    variant="default"
                     size="md"
                     type="submit"
                     disabled={renaming}
@@ -475,7 +450,7 @@
                     Cancel
                 </Button>
                 <Button
-                    variant="primary"
+                    variant="default"
                     size="md"
                     type="submit"
                     disabled={enrolling}

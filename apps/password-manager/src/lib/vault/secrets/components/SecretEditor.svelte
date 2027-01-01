@@ -238,7 +238,7 @@ async function handleSave() {
                 <Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} onclick={onExit}>
                     Cancel
                 </Button>
-                <Button variant="primary" size="md" type="submit" disabled={!workflow.canEdit || workflow.busy}>
+                <Button variant="default" size="md" type="submit" disabled={!workflow.canEdit || workflow.busy}>
                     {workflow.busy ? "Saving…" : (editor.record ? "Save changes" : "Create item")}
                 </Button>
             </div>

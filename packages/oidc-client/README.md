@@ -50,7 +50,7 @@ Both project applications select this mode. The default external-provider mode r
 
 ## Session storage
 
-The default `storage: 'local'` persists tokens and state-bound PKCE transactions in browser localStorage, preserving full-page redirect and reload continuity. Namespaces bind authority service base, OAuth Client identity/configuration, redirect URI, and registration metadata (including Application). Legacy authority-only keys are ignored, not read or migrated; sign in again. Old plaintext entries can be removed manually through browser site-data controls.
+The default `storage: 'local'` persists tokens and state-bound PKCE transactions in browser localStorage, preserving full-page redirect and reload continuity. Namespaces bind authority service base, OAuth Client identity/configuration, redirect URI, and registration metadata (including Application).
 
 `storage: 'memory'` writes no credentials or PKCE verifiers to browser storage and does not purge other clients' credentials. Reloading or constructing another client loses the session; it cannot continue a full-page redirect. `clearStoredTokenResponse()` clears only this client's credentials and pending transactions. Browser-persisted credentials are exposed to same-origin JavaScript/XSS, extensions, and local inspection; they are not an encrypted vault.
 

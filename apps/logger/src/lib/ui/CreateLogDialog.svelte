@@ -205,7 +205,7 @@ async function createBlank() {
           </ul>
         </section>
         <div>
-          <Button variant="primary" size="md" type="submit" disabled={busy}>
+          <Button variant="default" size="md" type="submit" disabled={busy}>
             {#if creating === configuredTemplate.id}<Plus class="size-4 animate-pulse" aria-hidden="true" />Creating…
             {:else}<Plus class="size-4" aria-hidden="true" />Create {configuredPreview.log.name}{/if}
           </Button>
@@ -223,7 +223,7 @@ async function createBlank() {
           {/snippet}
         </FormField>
         <div>
-          <Button variant="primary" size="md" type="submit" disabled={busy}>
+          <Button variant="default" size="md" type="submit" disabled={busy}>
             {#if creating === "blank"}<Plus class="size-4 animate-pulse" aria-hidden="true" />Creating…
             {:else}<Plus class="size-4" aria-hidden="true" />Create Blank Log{/if}
           </Button>

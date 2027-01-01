@@ -14,23 +14,7 @@ const SCHEMA_SQL: &str = include_str!("schema.sql");
 ///
 /// Returns an error when Device schema creation or compatibility validation fails.
 pub async fn up(engine: &Database) -> Result<(), ofdb_sql::QueryError> {
-    initialize(&engine.client(), SCHEMA_SQL).await?;
-    let devices = engine
-        .client()
-        .translate_and_execute("SELECT * FROM devices LIMIT 0", &SqlTranslator)
-        .await?;
-    if devices[0].columns.iter().any(|column| {
-        matches!(
-            column.name.as_str(),
-            "enrollment_code_hash" | "enrollment_expires_at" | "pairing_accepting_public_key"
-        )
-    }) {
-        return Err(ofdb_sql::QueryError::new(
-            ofdb_sql::QueryErrorKind::Rejected,
-            "mixed Device enrollment history is unsupported; initialize a fresh Device database",
-        ));
-    }
-    Ok(())
+    initialize(&engine.client(), SCHEMA_SQL).await
 }
 
 /// # Errors
@@ -48,7 +32,7 @@ pub async fn validate_device(client: &ofdb_sql::Client) -> Result<(), ofdb_sql::
         ),
         (
             "local_device_enrollments",
-            "device_id, enrollment_code_hash, enrollment_expires_at, pairing_accepting_public_key",
+            "device_id, pairing_accepting_public_key",
         ),
     ] {
         client
@@ -57,20 +41,6 @@ pub async fn validate_device(client: &ofdb_sql::Client) -> Result<(), ofdb_sql::
                 &SqlTranslator,
             )
             .await?;
-    }
-    let devices = client
-        .translate_and_execute("SELECT * FROM devices LIMIT 0", &SqlTranslator)
-        .await?;
-    if devices[0].columns.iter().any(|column| {
-        matches!(
-            column.name.as_str(),
-            "enrollment_code_hash" | "enrollment_expires_at" | "pairing_accepting_public_key"
-        )
-    }) {
-        return Err(ofdb_sql::QueryError::new(
-            ofdb_sql::QueryErrorKind::Rejected,
-            "mixed Device enrollment history is unsupported",
-        ));
     }
     let key = ofdb_sql::Row::new(vec![ofdb_sql::Value::Uuid(ofdb_sql::Uuid::nil())]);
     client
@@ -128,37 +98,6 @@ mod tests {
                 .await
                 .is_err(),
             "fresh Device records must not contain User ownership"
-        );
-    }
-
-    #[tokio::test]
-    async fn rejects_mixed_public_device_enrollment_history_without_repair() {
-        let engine = ofdb_sql::Database::in_memory();
-        engine.client().translate_and_execute("CREATE TABLE devices (id UUID PRIMARY KEY, owner_subject TEXT NOT NULL, name TEXT, public_key TEXT, address TEXT, state INTEGER, approved_at INTEGER, revoked_at INTEGER, created_at INTEGER, updated_at INTEGER, enrollment_code_hash BLOB)", &ofdb_sql::SqlTranslator).await.expect("unsupported retained public layout");
-        engine.client().translate_and_execute("INSERT INTO devices (owner_subject, name, public_key, address, state, approved_at, revoked_at, created_at, updated_at) VALUES ('retained-owner', 'retained-device', 'retained-key', 'retained-address', 1, 1, NULL, 1, 1)", &ofdb_sql::SqlTranslator).await.expect("retained owner row");
-        assert!(crate::ofdb::schema::up(&engine).await.is_err());
-        let retained = engine
-            .client()
-            .translate_and_execute(
-                "SELECT owner_subject FROM devices",
-                &ofdb_sql::SqlTranslator,
-            )
-            .await
-            .expect("retained Device row after refusal");
-        assert!(matches!(
-            &retained[0].rows[0].values[0],
-            ofdb_sql::Value::Text(owner) if owner == "retained-owner"
-        ));
-        let result = engine
-            .client()
-            .translate_and_execute(
-                "SELECT enrollment_code_hash FROM devices LIMIT 0",
-                &ofdb_sql::SqlTranslator,
-            )
-            .await;
-        assert!(
-            result.is_ok(),
-            "failed open must not mutate away retained history"
         );
     }
 

@@ -180,7 +180,7 @@ function generateMasterPassword() {
                                     <WandSparkles class="size-4" aria-hidden="true" /> Generate password
                                 </Button>
                             {/if}
-                            <Button variant="primary" type="submit" disabled={busy}>
+                            <Button variant="default" type="submit" disabled={busy}>
                                 {setup ? (busy ? "Creating…" : "Create master password") : (busy ? "Unlocking…" : "Unlock")}
                             </Button>
                         </div>
@@ -197,7 +197,7 @@ function generateMasterPassword() {
                             </FormField>
                             <div class="flex flex-wrap gap-2">
                                 <Button variant="secondary" type="button" disabled={busy} onclick={() => { creating = undefined; error = ""; }}>Cancel</Button>
-                                <Button variant="primary" type="submit" disabled={busy}>{busy ? "Creating…" : "Create vault"}</Button>
+                                <Button variant="default" type="submit" disabled={busy}>{busy ? "Creating…" : "Create vault"}</Button>
                             </div>
                         </form>
                     </Card>
@@ -216,7 +216,7 @@ function generateMasterPassword() {
                                 </Button>
                             {/each}
                             <div class="flex flex-wrap gap-2">
-                                <Button variant="primary" type="button" disabled={busy} onclick={() => startCreation("local")}>Create new vault</Button>
+                                <Button variant="default" type="button" disabled={busy} onclick={() => startCreation("local")}>Create new vault</Button>
                                 {#if application.isAuthenticated}
                                     <Button variant="secondary" type="button" disabled={busy || application.accountRestore !== "ready" || vaultStateModule.accountConflict} onclick={() => startCreation("account")}>Create account vault</Button>
                                 {/if}

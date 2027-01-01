@@ -40,7 +40,7 @@
                 {/snippet}
             </FormField>
             <div class="flex justify-end">
-                <Button variant="primary" size="md" type="submit">Open client</Button>
+                <Button variant="default" size="md" type="submit">Open client</Button>
             </div>
         </form>
     </Card>

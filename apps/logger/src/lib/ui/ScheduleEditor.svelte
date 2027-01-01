@@ -199,5 +199,5 @@ async function save() {
     </Alert>
   {/if}
   {#if saved}<p class="text-sm text-primary" role="status">Schedule saved.</p>{/if}
-  <div class="flex justify-end border-t pt-4"><Button variant="primary" size="md" type="button" disabled={busy} onclick={() => void save()}>{busy ? "Saving…" : "Save Schedule"}</Button></div>
+  <div class="flex justify-end border-t pt-4"><Button variant="default" size="md" type="button" disabled={busy} onclick={() => void save()}>{busy ? "Saving…" : "Save Schedule"}</Button></div>
 </div>

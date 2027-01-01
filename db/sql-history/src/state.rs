@@ -82,7 +82,7 @@ pub fn history_revision_from_digests<'a>(
     entries: impl IntoIterator<Item = (&'a SyncKey, StateDigest)>,
 ) -> HistoryRevision {
     let mut hash = Sha256::new();
-    hash.update(b"ofdb-sql-history-revision-v2");
+    hash.update(b"ofdb-sql-history-revision-v1");
     for (SyncKey::Row { table, row }, digest) in entries {
         hash.update((table.len() as u64).to_le_bytes());
         hash.update(table.as_bytes());

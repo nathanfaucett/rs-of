@@ -3,7 +3,7 @@ import { OidcClient } from "./OidcClient.js";
 import { OidcClientError } from "./OidcClientError.js";
 import type { OidcConfiguration } from "./OidcConfiguration.js";
 
-test("memory sessions ignore legacy plaintext caches without purging unrelated credentials", () => {
+test("memory sessions ignore persisted caches without purging unrelated credentials", () => {
   const values = new Map<string, string>([
     ["oidc.token:https://issuer.example:response", '{"access_token":"old"}'],
     ["oidc.pkce:https://issuer.example:last", "old-verifier"],

@@ -10,8 +10,8 @@ test("IndexedDB retains generated UUID primary keys and rejects supplied ones", 
   const result = await page.evaluate(async () => {
     const { Database, DbError } = (window as unknown as { sql: typeof import("../src/index.js") })
       .sql;
-    const uuid5 = "018f0f8e-7b6d-5c4a-8f12-123456789abc";
-    const uuid7 = "018f0f8e-7b6d-7c4a-8f12-123456789abc";
+    const firstId = "018f0f8e-7b6d-7c4a-8f12-123456789abb";
+    const secondId = "018f0f8e-7b6d-7c4a-8f12-123456789abc";
     const uuid = (value: string): SqlValue => ({ type: "uuid", value });
     const db = await Database.open("row-identities");
     const client = db.client();
@@ -20,12 +20,12 @@ test("IndexedDB retains generated UUID primary keys and rejects supplied ones", 
     try {
       await client.executeRaw("CREATE TABLE notes (id UUID PRIMARY KEY, ref UUID NOT NULL)");
       for (const [sql, ref] of [
-        ["INSERT INTO notes (ref) VALUES ($1) RETURNING id, ref", uuid5],
-        ["INSERT INTO notes (id, ref) VALUES (DEFAULT, $1) RETURNING id, ref", uuid7],
+        ["INSERT INTO notes (ref) VALUES ($1) RETURNING id, ref", firstId],
+        ["INSERT INTO notes (id, ref) VALUES (DEFAULT, $1) RETURNING id, ref", secondId],
       ]) {
         returned.push((await client.executeRaw(sql, [uuid(ref)]))[0].rows);
       }
-      for (const id of [uuid5, uuid7]) {
+      for (const id of [firstId, secondId]) {
         for (const insert of [
           () =>
             client.executeRaw(`INSERT INTO notes VALUES (CAST('${id}' AS UUID), $1)`, [uuid(id)]),
@@ -52,7 +52,7 @@ test("IndexedDB retains generated UUID primary keys and rejects supplied ones", 
       for (const table of ["natural_keys", "composite_keys"]) {
         await client.executeRaw(`INSERT INTO ${table} VALUES ($1, $2)`, [
           { type: "text", value: "browser" },
-          uuid(uuid5),
+          uuid(firstId),
         ]);
       }
     } finally {
@@ -82,16 +82,16 @@ test("IndexedDB retains generated UUID primary keys and rejects supplied ones", 
       /^[0-9a-f]{8}-[0-9a-f]{4}-7[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i
     ),
   };
-  const uuid5 = { type: "uuid", value: "018f0f8e-7b6d-5c4a-8f12-123456789abc" };
-  const uuid7 = { type: "uuid", value: "018f0f8e-7b6d-7c4a-8f12-123456789abc" };
-  expect(result.returned).toEqual([[[generated, uuid5]], [[generated, uuid7]]]);
+  const firstId = { type: "uuid", value: "018f0f8e-7b6d-7c4a-8f12-123456789abb" };
+  const secondId = { type: "uuid", value: "018f0f8e-7b6d-7c4a-8f12-123456789abc" };
+  expect(result.returned).toEqual([[[generated, firstId]], [[generated, secondId]]]);
   expect(result.returned[0][0][0]).not.toEqual(result.returned[1][0][0]);
   expect(result.errors).toEqual(
     Array(6).fill(expect.stringContaining("UUID primary keys are generated"))
   );
   expect(result.persisted).toHaveLength(2);
   expect(result.persisted).toEqual(expect.arrayContaining(result.returned.flat()));
-  const keys = [[{ type: "text", value: "browser" }, uuid5]];
+  const keys = [[{ type: "text", value: "browser" }, firstId]];
   expect(result.natural).toEqual(keys);
   expect(result.composite).toEqual(keys);
 });

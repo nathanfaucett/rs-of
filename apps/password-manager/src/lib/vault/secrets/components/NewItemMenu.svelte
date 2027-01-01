@@ -11,7 +11,7 @@
     }));
 </script>
 
-<DropdownMenu {items} {disabled} label="New item" class={buttonVariants({ variant: "primary", size: "md" })}
+<DropdownMenu {items} {disabled} label="New item" class={buttonVariants({ variant: "default", size: "md" })}
     onselect={(value) => {
         const kind = secretKinds.find((kind) => kind === value);
         if (kind) onselect(kind);

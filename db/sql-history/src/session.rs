@@ -419,7 +419,7 @@ where
     .await
 }
 
-/// Serves a pinned read transaction using v10 pull streaming.
+/// Serves a pinned read transaction using pull streaming.
 ///
 /// # Errors
 ///
@@ -837,7 +837,7 @@ fn catalog_digest_from_map(tables: &BTreeMap<String, Vec<RowSyncSummary>>) -> St
         }
     }
     let mut hasher = Sha256::new();
-    hasher.update(b"ofdb-sql-catalog-digest-v10");
+    hasher.update(b"ofdb-sql-catalog-digest-v1");
     hasher.update((all.len() as u64).to_le_bytes());
     for (table, row, digest) in all {
         hasher.update((table.len() as u64).to_le_bytes());
@@ -6013,9 +6013,9 @@ mod tests {
     }
 
     #[test]
-    fn rejects_v9_and_v11_protocol_versions() {
+    fn rejects_other_protocol_versions() {
         block_on(async {
-            for bad_version in [9u16, 11u16] {
+            for bad_version in [PROTOCOL_VERSION - 1, PROTOCOL_VERSION + 1] {
                 let bad = SyncMessage::Hello(SyncHello {
                     protocol_version: bad_version,
                     max_frame_bytes: 4096,
@@ -6041,7 +6041,7 @@ mod tests {
                 let mut budget = super::ReceiveBudget::new(&SessionConfig::default());
                 let err = exchange_hello(&mut tx, SyncRole::Responder, &local, &mut budget)
                     .await
-                    .expect_err("must reject legacy version");
+                    .expect_err("must reject other version");
                 assert!(matches!(err, SyncError::IncompatibleProtocol(v) if v == bad_version));
                 assert!(matches!(
                     decode_frame(tx.outbound.last().expect("abort sent")).expect("decode abort"),
@@ -6126,7 +6126,7 @@ mod tests {
     #[test]
     #[allow(
         clippy::too_many_lines,
-        reason = "synthetic codec verifies v10 discovery avoids full change inventory"
+        reason = "synthetic codec verifies discovery avoids full change inventory"
     )]
     fn high_commit_count_discovery_stays_bounded() {
         struct CountingChan {
@@ -6353,7 +6353,7 @@ mod tests {
                 _r: Uuid,
                 _m: usize,
             ) -> EngineResult<Vec<DocumentChangeId>> {
-                panic!("v10 discovery must never enumerate full lifetime change inventory");
+                panic!("discovery must never enumerate full lifetime change inventory");
             }
             fn export_change<T: ReadTransaction>(
                 &self,

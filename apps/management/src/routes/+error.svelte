@@ -43,7 +43,7 @@
     </Alert>
     {#if page.status === 502 || page.status === 503}
         <Button
-            variant="primary"
+            variant="default"
             size="md"
             type="button"
             onclick={retry}

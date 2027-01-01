@@ -9,14 +9,13 @@ use of_model::id::Id;
 use of_model::device_error::DeviceResult;
 
 pub trait DeviceRepo {
-    fn create(
+    /// Creates the approved first Device. Returns `None` if a Device already exists.
+    fn create_first(
         &self,
         name: String,
         public_key: String,
         address: String,
-        enrollment_code_hash: Vec<u8>,
-        enrollment_expires_at: i64,
-    ) -> impl Future<Output = DeviceResult<Device>>;
+    ) -> impl Future<Output = DeviceResult<Option<Device>>>;
 
     fn create_pairing(
         &self,
@@ -65,15 +64,6 @@ pub trait DeviceRepo {
         local_public_key: &str,
         remote_public_key: &str,
     ) -> impl Future<Output = DeviceResult<bool>>;
-
-    fn approve(
-        &self,
-        device_id: Id,
-        enrollment_code_hash: &[u8],
-    ) -> impl Future<Output = DeviceResult<Option<Device>>>;
-
-    fn approve_by_admin(&self, device_id: Id)
-    -> impl Future<Output = DeviceResult<Option<Device>>>;
 
     fn rename(
         &self,

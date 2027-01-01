@@ -59,24 +59,15 @@ where
         request: DeviceEnrollmentRequest,
     ) -> ErrorResponseResult<DeviceEnrollment> {
         validate_enrollment(&request)?;
-        if self.repo.has_any().await.map_err(ErrorResponse::from)? {
-            return Err(ErrorResponse::new(ErrorCode::AccessDenied));
-        }
         let device = self
             .repo
-            .create(
-                request.name,
-                request.public_key,
-                request.address,
-                Vec::new(),
-                0,
-            )
+            .create_first(request.name, request.public_key, request.address)
             .await
-            .map_err(ErrorResponse::from)?;
+            .map_err(ErrorResponse::from)?
+            .ok_or_else(|| ErrorResponse::new(ErrorCode::AccessDenied))?;
         Ok(DeviceEnrollment {
             id: device.id,
             state: device.state,
-            approval_code: None,
         })
     }
 
@@ -101,7 +92,6 @@ where
         Ok(DeviceEnrollment {
             id: device.id,
             state: device.state,
-            approval_code: None,
         })
     }
 
@@ -124,7 +114,6 @@ where
         Ok(DeviceEnrollment {
             id: device.id,
             state: device.state,
-            approval_code: None,
         })
     }
 
@@ -211,7 +200,6 @@ where
                     .map(|d| DeviceEnrollment {
                         id: d.id,
                         state: d.state,
-                        approval_code: None,
                     })
                     .collect()
             })
@@ -261,23 +249,6 @@ where
             .map_err(ErrorResponse::from)?
             .then_some(())
             .ok_or_else(|| ErrorResponse::new(ErrorCode::NotFound))
-    }
-
-    /// # Errors
-    ///
-    /// Returns an error when the enrollment is not found or the repository fails.
-    pub async fn approve_enrollment(&self, device_id: Id) -> ErrorResponseResult<DeviceEnrollment> {
-        let device = self
-            .repo
-            .approve_by_admin(device_id)
-            .await
-            .map_err(ErrorResponse::from)?
-            .ok_or_else(|| ErrorResponse::new(ErrorCode::NotFound))?;
-        Ok(DeviceEnrollment {
-            id: device.id,
-            state: device.state,
-            approval_code: None,
-        })
     }
 }
 

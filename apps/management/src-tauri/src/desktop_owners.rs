@@ -21,7 +21,7 @@ pub struct DesktopOwners {
 
 impl DesktopOwners {
     pub fn prepare(config: DesktopConfig) -> io::Result<Self> {
-        reject_previous_layout(&config)?;
+        reject_pending_reset(&config)?;
         LocalTls::api_base(config.listen_addr)?;
         let roots = [
             &config.idp.data_dir,
@@ -206,7 +206,7 @@ impl DesktopOwners {
     }
 }
 
-fn reject_previous_layout(config: &DesktopConfig) -> io::Result<()> {
+fn reject_pending_reset(config: &DesktopConfig) -> io::Result<()> {
     let endpoint = &config.endpoint_data_dir;
     let parent = endpoint
         .parent()
@@ -217,21 +217,6 @@ fn reject_previous_layout(config: &DesktopConfig) -> io::Result<()> {
         return Err(io::Error::other(
             "native reset is pending; finish that exact reset before starting owner workers",
         ));
-    }
-    for path in [
-        parent.join("host.redb"),
-        parent.join("host.json"),
-        parent.join("credentials.json"),
-        parent.join("setup-admission"),
-        endpoint.with_extension("host"),
-        endpoint.with_extension("provisioning"),
-        endpoint.with_extension("credentials"),
-    ] {
-        if server_common::setup_files::present(&path)? {
-            return Err(io::Error::other(
-                "unsupported previous Unified Host installation; preserve this root and restore the previous binary for recovery/reset, or explicitly choose a new empty data directory; automatic migration is not supported",
-            ));
-        }
     }
     Ok(())
 }

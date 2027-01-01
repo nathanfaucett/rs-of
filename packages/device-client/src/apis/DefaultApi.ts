@@ -89,13 +89,6 @@ import {
     VersionResponseToJSON,
 } from '../models/VersionResponse.js';
 
-export interface ApproveEnrollmentRequest {
-    /**
-     * Device record ID
-     */
-    deviceId: string;
-}
-
 export interface ApprovePairingRequest {
     /**
      * Device record ID
@@ -199,28 +192,6 @@ export interface UpdateDeviceOperationRequest {
  * @interface DefaultApiInterface
  */
 export interface DefaultApiInterface {
-    /**
-     * Creates request options for approveEnrollment without sending the request
-     * @param {string} deviceId Device record ID
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    approveEnrollmentRequestOpts(requestParameters: ApproveEnrollmentRequest): Promise<runtime.RequestOpts>;
-
-    /**
-     * Approve a legacy pending enrollment, not a pairing. Pairing approval requires proof of possession of the new endpoint key.
-     * @param {string} deviceId Device record ID
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    approveEnrollmentRaw(requestParameters: ApproveEnrollmentRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEnrollment>>;
-
-    /**
-     * Approve a legacy pending enrollment, not a pairing. Pairing approval requires proof of possession of the new endpoint key.
-     */
-    approveEnrollment(requestParameters: ApproveEnrollmentRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEnrollment>;
-
     /**
      * Creates request options for approvePairing without sending the request
      * @param {string} deviceId Device record ID
@@ -644,59 +615,6 @@ export interface DefaultApiInterface {
  * 
  */
 export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
-
-    /**
-     * Creates request options for approveEnrollment without sending the request
-     */
-    async approveEnrollmentRequestOpts(requestParameters: ApproveEnrollmentRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['deviceId'] == null) {
-            throw new runtime.RequiredError(
-                'deviceId',
-                'Required parameter "deviceId" was null or undefined when calling approveEnrollment().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/enrollments/{device_id}/approve`;
-        urlPath = urlPath.replace('{device_id}', encodeURIComponent(String(requestParameters['deviceId'])));
-
-        return {
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-        };
-    }
-
-    /**
-     * Approve a legacy pending enrollment, not a pairing. Pairing approval requires proof of possession of the new endpoint key.
-     */
-    async approveEnrollmentRaw(requestParameters: ApproveEnrollmentRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEnrollment>> {
-        const requestOptions = await this.approveEnrollmentRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => DeviceEnrollmentFromJSON(jsonValue));
-    }
-
-    /**
-     * Approve a legacy pending enrollment, not a pairing. Pairing approval requires proof of possession of the new endpoint key.
-     */
-    async approveEnrollment(requestParameters: ApproveEnrollmentRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEnrollment> {
-        const response = await this.approveEnrollmentRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
 
     /**
      * Creates request options for approvePairing without sending the request

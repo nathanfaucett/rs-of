@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{StateDigest, SyncChangeId, SyncKey};
 
-pub const PROTOCOL_VERSION: u16 = 10;
+pub const PROTOCOL_VERSION: u16 = 1;
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
 pub struct RangeCursorScope {

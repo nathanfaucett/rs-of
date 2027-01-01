@@ -41,9 +41,9 @@ async function tryAgain() {
         {#if busy}<p role="status">Opening sign-in…</p>{/if}
         <div class="flex flex-wrap gap-2">
           {#if retry}
-            <Button variant="primary" size="md" disabled={busy} onclick={tryAgain}>Try again</Button>
+            <Button variant="default" size="md" disabled={busy} onclick={tryAgain}>Try again</Button>
           {:else if retryHref}
-            <a href={retryHref} class={buttonVariants({ variant: "primary", size: "md" })}>Try again</a>
+            <a href={retryHref} class={buttonVariants({ variant: "default", size: "md" })}>Try again</a>
           {/if}
           {#if local}
             <a href={local.href} data-sveltekit-reload class={buttonVariants({ variant: "secondary", size: "md" })}>{local.label}</a>

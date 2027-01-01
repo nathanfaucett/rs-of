@@ -134,7 +134,7 @@ async fn cancellation_releases_pending_apply_authorization_without_a_timer() {
 }
 
 #[test]
-fn handshake_requires_one_database_kind_and_rejects_legacy_phases() {
+fn handshake_requires_one_database_kind_and_rejects_unknown_fields() {
     let mut handshake = serde_json::json!({
         "resource": { "owner_subject": "owner", "application_id": "app", "database_id": "id" },
         "deleted": false,

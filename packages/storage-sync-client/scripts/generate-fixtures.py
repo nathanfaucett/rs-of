@@ -44,9 +44,9 @@ fn main() {
     emit_payload("wrongClientAbortTag", vec![9, 0]);
     let mut max_identity = identity.clone();
     max_identity.creation_epoch = u64::MAX;
-    emit("maxEpochHello", SyncMessage::Hello(Hello {protocol_version: SYNC_PROTOCOL_VERSION, manifest: vec![], store_identity: max_identity.clone(), supported_protocols: vec![ProtocolId::OfdbSqlV10]}));
+    emit("maxEpochHello", SyncMessage::Hello(Hello {protocol_version: SYNC_PROTOCOL_VERSION, manifest: vec![], store_identity: max_identity.clone(), supported_protocols: vec![ProtocolId::OfdbSql]}));
     emit("maxEpochAttach", SyncMessage::AttachRequest(AttachRequest {store_identity: max_identity, auth_token: AuthToken("idp-token-é".as_bytes().to_vec()), direction: AttachDirection::Push}));
-    emit("hello", SyncMessage::Hello(Hello {protocol_version: SYNC_PROTOCOL_VERSION, manifest: vec![], store_identity: identity.clone(), supported_protocols: vec![ProtocolId::OfdbSqlV10]}));
+    emit("hello", SyncMessage::Hello(Hello {protocol_version: SYNC_PROTOCOL_VERSION, manifest: vec![], store_identity: identity.clone(), supported_protocols: vec![ProtocolId::OfdbSql]}));
     for (name, direction) in [("Push", AttachDirection::Push), ("Pull", AttachDirection::Pull), ("Bidirectional", AttachDirection::Bidirectional)] {
         emit(&format!("attach{name}"), SyncMessage::AttachRequest(AttachRequest {store_identity: identity.clone(), auth_token: AuthToken("idp-token-é".as_bytes().to_vec()), direction}));
         emit(&format!("accept{name}"), SyncMessage::AttachResponse(AttachResponse {accepted: true, backend_replica_id: Uuid::from_bytes([0x44; 16]), session_id: Uuid::from_bytes([0x55; 16]), granted_direction: direction, max_frame_bytes: MAX_FRAME_PAYLOAD, max_session_bytes: MAX_SESSION_BYTES}));
@@ -59,8 +59,8 @@ fn main() {
     emit("firstUploadPublishedUnwatermarked", SyncMessage::FirstUploadPublished(None));
     let request = |direction| AttachRequest {store_identity: identity.clone(), auth_token: AuthToken("idp-token-é".as_bytes().to_vec()), direction};
     let publication = HistoryPublication {operation: Uuid::from_bytes([0x66; 16]), expected: [0x77; 32], candidate: [0x88; 32]};
-    emit("revisionedPull", SyncMessage::RevisionedPull(request(AttachDirection::Pull)));
-    emit("snapshotRevision", SyncMessage::SnapshotRevision(publication.expected));
+    emit("revisionedPull", SyncMessage::RevisionedPull(request(AttachDirection::Pull), None));
+    emit("snapshotRevision", SyncMessage::SnapshotRevision(publication.expected, None));
     emit("comparePublish", SyncMessage::ComparePublish(request(AttachDirection::Bidirectional), publication));
     emit("comparePublished", SyncMessage::ComparePublished(publication, Some("epoch:7".into())));
     emit("checkPublication", SyncMessage::CheckPublication(request(AttachDirection::Bidirectional), publication));
@@ -79,8 +79,8 @@ fn main() {
     emit("unsupportedProtocol", SyncMessage::Abort(AbortReason::UnsupportedProtocol));
     emit("ping", SyncMessage::Ping);
     emit("pong", SyncMessage::Pong);
-    emit("largeOwner", SyncMessage::OwnerMessage {protocol_id: ProtocolId::OfdbSqlV10, payload: vec![7; 14]});
-    emit("owner", SyncMessage::OwnerMessage {protocol_id: ProtocolId::OfdbSqlV10, payload: vec![7, 8, 9]});
+    emit("largeOwner", SyncMessage::OwnerMessage {protocol_id: ProtocolId::OfdbSql, payload: vec![7; 14]});
+    emit("owner", SyncMessage::OwnerMessage {protocol_id: ProtocolId::OfdbSql, payload: vec![7, 8, 9]});
 }
 """
 with tempfile.TemporaryDirectory(prefix="of-sync-wire-") as directory:

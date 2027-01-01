@@ -10,7 +10,7 @@ Catalog DDL and sync use the ordinary row codec, transaction, and tombstone path
 
 The engine owns canonical database state and exposes transactions to local callers and sync. The four internal catalog tables (`tables`, `table_fields`, `indices`, `index_fields`) are the sole source of SQL schema and can be queried directly through SQL. `db/sql-engine/src/schema.rs` owns their storage names, plain value-row structs, and fixed built-in row layouts, and converts queried rows into `TableSchema` and `IndexSchema`. Table and index definitions are ordinary catalog rows with independent UUIDv7 primary keys; competing definitions for one name, and for one column of a table, select the greatest row UUID. Tables are identified by name, and derived index storage uses the index name directly, not a UUID or internal prefix. The four catalog names are reserved for both tables and indices; other table and index names share one storage namespace, including historical cross-kind name claims. Former `__engine_` names have no special reservation or compatibility behavior. The engine maintains derived indexes atomically when local or incoming state is applied. Dropping a table deletes its contents and dependent schema definitions; deleting a losing definition does not drop the named table. An index name can be reused with a new definition, and cleanup of an inactive definition preserves storage owned by an active same-name index. Existing databases using the old catalog and index storage names require fresh storage or manual migration; there is no automatic compatibility layer.
 
-The Automerge SQL engine generates every Logical Row identity as RFC UUIDv7. For a single `UUID` primary key, omit the key or use `DEFAULT` and read the generated key with `RETURNING`. `INSERT … DEFAULT VALUES` inserts one row with a generated key and the other column defaults. Both embedded and remote Clients reject explicit keys, including explicit UUIDv7; `NULL` is not a default. UUIDs remain valid as ordinary data and as components of composite keys. Natural and composite keys use a separate generated Logical Row identity. Replication preserves peer UUIDv7 identities without a wire change. Initialize fresh stores: legacy UUIDv5 Logical Rows and histories are unsupported, and there is no migration. The independent PostgreSQL backend is unchanged.
+The Automerge SQL engine generates every Logical Row identity as RFC UUIDv7. For a single `UUID` primary key, omit the key or use `DEFAULT` and read the generated key with `RETURNING`. `INSERT … DEFAULT VALUES` inserts one row with a generated key and the other column defaults. Both embedded and remote Clients reject explicit keys, including explicit UUIDv7; `NULL` is not a default. UUIDs remain valid as ordinary data and as components of composite keys. Natural and composite keys use a separate generated Logical Row identity. Replication preserves peer UUIDv7 identities without a wire change. The independent PostgreSQL backend is unchanged.
 
 Concurrent row values may be retained as conflicts by the Automerge row codec. Deterministic canonical ordering determines the visible value; an explicit resolution settles a conflict. Deleting a table or index marks its current catalog row with the ordinary row-codec tombstone, never a `deleted` value column, through the same codec and sync path as a user row. A tombstoned greatest UUIDv7 keeps the logical name absent; tombstones participate in winner selection but do not appear in search results. An older live row or stale snapshot cannot restore it. Recreating a name creates a new, greater UUIDv7 row instead of clearing the tombstone. This needs no separate schema-version table, schema tombstone protocol, or compatibility path. Old database files must be discarded and recreated after the format changes.
 
@@ -24,7 +24,7 @@ These are read/materialization budgets, not a hard process-memory, decompression
 
 ## SQL sync boundary
 
-The SQL facade's `Database::synchronize*` methods coordinate a peer session over caller-provided `SyncTransport`. `SyncMessage` protocol version **10** is incompatible with earlier versions; no legacy wire adapter is retained. Selected endpoints first negotiate the union of `SyncSelection::{All, Selected { tables, rows }}`; either endpoint's All makes discovery broad. Both endpoints must use selected negotiation. The session then exchanges:
+The SQL facade's `Database::synchronize*` methods coordinate a peer session over caller-provided `SyncTransport`. Peers must use the same `SyncMessage` protocol version; a session rejects any other version. Selected endpoints first negotiate the union of `SyncSelection::{All, Selected { tables, rows }}`; either endpoint's All makes discovery broad. Both endpoints must use selected negotiation. The session then exchanges:
 
 - hello and selection chunks;
 - a table dictionary, then table and bounded range digests;
@@ -47,7 +47,7 @@ The SQL facade captures each source in one read transaction and reconciles the t
 
 A browser replica round with a matching catalog does not copy either database. The initiator sends row summaries over a pull session and receives only the rows that differ. It reconciles those rows, the rows the peer lacks, and the catalog. The candidate is an in-memory overlay on the local database. A merge that changes a row outside this stage rejects the round. Upload to an empty peer and restore of a pristine replica hold one full history in memory, bounded by `max_session_bytes`. A publication carries the catalog and only the rows that differ. The destination applies them as a delta and requires the resulting `HistoryRevision` to equal the candidate.
 
-A candidate reopened for inspection has no binding. Staging proves field provenance, not authentication, parent-child integrity, or source freshness. It cannot approve publication. Publication would have to verify both snapshots under their respective write fences. The stored format does not change; SQL sync v10 changes only the wire protocol.
+A candidate reopened for inspection has no binding. Staging proves field provenance, not authentication, parent-child integrity, or source freshness. It cannot approve publication. Publication would have to verify both snapshots under their respective write fences. The stored format does not change; SQL sync changes only the wire protocol.
 
 ## KV store and sync
 
@@ -90,7 +90,7 @@ Deterministic fixtures count public reconciler/backend operations, not elapsed t
 
 ## Bound SQL and KV cost and capacity
 
-Bound SQL (protocol v10) and KV sessions run with different limits and staging behavior:
+Bound SQL and KV sessions run with different limits and staging behavior:
 
 - **SQL limits:** `MAX_MESSAGE_BYTES` and `MAX_APPLY_BATCH_BYTES` are 1 MiB (`1,048,576` bytes), `DEFAULT_MAX_SESSION_BYTES` is 64 MiB of wire frames, and `DEFAULT_MAX_WORKING_SET_BYTES` is 16 MiB of in-memory working set, which is refunded as batches apply. Dedicated Linux Redb Replicas stage incoming records in unnamed `O_TMPFILE` files beside the Replica; `serve_pull` checks `O_TMPFILE` location requirements via `native_stage_factory` and sends a captured snapshot without creating a stage file. These budgets exclude existing local Replica state, engine decompression, and process memory.
 - **KV limits:** Owner frames are at most 1 MiB. Native Storage reserves space for stream and metadata framing. The default range has up to 256 summary entries within 1 MiB of discovery data. A data batch has at most 128 keys. Each pending message is subject to a 64 MiB wire and working-data budget. KV bounds the key range and buffers one reconstructed batch at a time. A reconnect compares authoritative state and skips already retained history.
@@ -100,7 +100,7 @@ Bound SQL (protocol v10) and KV sessions run with different limits and staging b
 
 ### Measured SQL workloads (`--release`)
 
-These figures were measured with SQL protocol v9 and were not repeated for v10.
+These figures predate the current streaming protocol and were not repeated.
 
 Fixture: dedicated Linux Redb Replicas, 500 inserted rows (512-byte pseudo-random 62-symbol ASCII body + metadata), 1,500 updates, 100 deletes (400 live + 100 tombstones), one child process per workload. `near-frame-bound` uses 1,100 KiB of text; `beyond-frame-bound` uses 1,600 KiB of text; `beyond-session-bound` sets receiver `max_session_bytes = retained_history_bytes`. Wire bytes list sender `left_sent + left_received`; on aborted `beyond-session-bound`, the sender buffered `1,143,452` bytes into the unbounded in-process channel while the receiver received `386,041` bytes (plus `68` bytes returned) before aborting.
 

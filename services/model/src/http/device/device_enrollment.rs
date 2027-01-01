@@ -15,13 +15,6 @@ use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceEnrollment {
-    #[serde(
-        rename = "approvalCode",
-        default,
-        with = "::serde_with::rust::double_option",
-        skip_serializing_if = "Option::is_none"
-    )]
-    pub approval_code: Option<Option<String>>,
     /// Device record ID, not an endpoint public key.
     #[serde(rename = "id")]
     pub id: String,
@@ -32,10 +25,6 @@ pub struct DeviceEnrollment {
 impl DeviceEnrollment {
     #[must_use]
     pub const fn new(id: String, state: models::DeviceState) -> Self {
-        Self {
-            approval_code: None,
-            id,
-            state,
-        }
+        Self { id, state }
     }
 }

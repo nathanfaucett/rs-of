@@ -115,7 +115,7 @@ function vaultLabel(database: string) {
 			{/if}
 
 			<Card title="Session" description="Lock the vault now. You will need your master password to unlock it again.">
-				<Button variant="danger" size="md" class="w-fit items-center gap-2" type="button" onclick={() => void vaultStateModule.lockVault()}>
+				<Button variant="destructive" size="md" class="w-fit items-center gap-2" type="button" onclick={() => void vaultStateModule.lockVault()}>
 					<Lock class="h-4 w-4" aria-hidden="true" />
 					Lock vault
 				</Button>

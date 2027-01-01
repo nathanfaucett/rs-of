@@ -194,7 +194,7 @@
 
 {#snippet roleActions()}
     {#if !applicationsError}
-        <Button variant="primary" size="sm" type="button" onclick={openAssignRole} disabled={applicationsLoading || assigning || revokingRoleId !== null}>
+        <Button variant="default" size="sm" type="button" onclick={openAssignRole} disabled={applicationsLoading || assigning || revokingRoleId !== null}>
             Assign role
         </Button>
     {/if}
@@ -250,7 +250,7 @@
                             </td>
                             <td data-label="Actions">
                                 {#if userRole.applicationId !== installationPolicyId}
-                                    <Button variant="danger" size="md" type="button" onclick={() => onRevokeRole(userRole)} disabled={assigning || revokingRoleId !== null}>
+                                    <Button variant="destructive" size="md" type="button" onclick={() => onRevokeRole(userRole)} disabled={assigning || revokingRoleId !== null}>
                                         {revokingRoleId === userRole.roleId
                                             ? "Revoking..."
                                             : "Revoke"}
@@ -316,7 +316,7 @@
             <Button variant="secondary" size="md" type="button" onclick={() => assignRoleModalRef.close()} disabled={assigning}>
                 Cancel
             </Button>
-            <Button variant="primary" size="md" type="submit" disabled={!selectedApplicationId || !selectedRoleId || rolesLoading || assigning}>
+            <Button variant="default" size="md" type="submit" disabled={!selectedApplicationId || !selectedRoleId || rolesLoading || assigning}>
                 {assigning ? "Assigning..." : "Assign"}
             </Button>
         </div>

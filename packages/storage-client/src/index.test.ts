@@ -1,7 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { fileSystemFrames } from "./file-system-frames";
-import * as storageClientApi from "./index";
 import { StorageClient } from "./index";
 
 afterEach(() => vi.unstubAllGlobals());
@@ -101,20 +100,6 @@ describe("StorageClient", () => {
     } finally {
       now.mockRestore();
     }
-  });
-
-  it("does not expose obsolete SQL handle methods", () => {
-    const client = new StorageClient({
-      idpBaseUrl: "https://idp.example/idp",
-      storageBaseUrl: "https://storage.example/storage",
-      clientId: "example-client",
-      bearerToken: () => "user-token",
-    });
-    const methods = Object.getOwnPropertyNames(Object.getPrototypeOf(client));
-
-    expect(storageClientApi).not.toHaveProperty("SqlDatabaseHandle");
-    expect(methods.includes("createSqlDatabase")).toBe(false);
-    expect(methods.includes("openSqlDatabase")).toBe(false);
   });
 
   it("claims only the caller's grant through the generated client", async () => {
@@ -423,7 +408,7 @@ describe("StorageClient", () => {
     }
   );
 
-  it("uses the Storage socket base and sends current read/write requests without a legacy envelope", async () => {
+  it("uses the Storage socket base and sends current read/write requests", async () => {
     vi.stubGlobal("WebSocket", TestSocket);
     const fetch = vi.fn().mockResolvedValue(Response.json({ access_token: "socket-token" }));
     const client = new StorageClient({

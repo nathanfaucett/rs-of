@@ -1,6 +1,6 @@
 # @ofsdk/storage-sync-client
 
-WebSocket transport for Storage SQL v10. This package does not open a local
+WebSocket transport for Storage SQL. This package does not open a local
 `Database` or implement the SQL exchange. Apps with an already-open database
 can use the [Application SDK attachment](../sdk/README.md#named-sql-sync) instead.
 
@@ -41,7 +41,7 @@ Resource, namespace, and applicable Selection.
 `StoreIdentity` contains a Resource UUID (`storeId`), a `replicaId` UUID, a
 64-bit unsigned `creationEpoch` (`bigint`), and a 32-byte `schemaFingerprint`.
 `session.result` describes attach acceptance and negotiated limits, not the
-result of the SQL exchange. `send` and `receive` carry opaque SQL v10 bytes.
+result of the SQL exchange. `send` and `receive` carry opaque SQL bytes.
 
 - `attach({ identity, direction, signal })` opens a `Bidirectional` or `Pull` session.
   Browser replica startup uses `attachRevisionedPull` to match the received history
@@ -63,7 +63,7 @@ version 1, flags 0, a little-endian u32 payload length, a Postcard payload, and
 its little-endian IEEE CRC32. Each binary WebSocket message is one frame. UUIDs
 use Serde's binary byte-vector format; unsigned integers use Postcard varints.
 
-Hello (0) carries `protocol_version` 2 and the `OfdbSqlV10` protocol. Storage
+Hello (0) carries `protocol_version` 1 and the `OfdbSql` protocol. Storage
 echoes it. Storage rejects any other peer with Abort (4) UnsupportedProtocol
 (reason 7). FirstUploadPublished (8) and ComparePublished carry an optional SQL
 watermark, which `waitForPublish()` returns. It is absent when another write

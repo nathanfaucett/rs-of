@@ -74,14 +74,13 @@ use engine_redb::{RedbKernel, SharedHost, shared_internal};
 /// for both embedded and remote Clients. Natural and composite keys are unchanged.
 /// Keys are immutable and tombstoned keys cannot revive.
 ///
-/// Replication retains peer `UUIDv7` identities. Use fresh stores with this contract;
-/// legacy `UUIDv5` Logical Rows and their histories are unsupported.
+/// Replication retains peer `UUIDv7` identities.
 ///
 /// Concrete engines, codecs, kernels, and backend handles are not part of the SQL facade:
 /// ```compile_fail
 /// use ofdb_sql::{AutomergeRowCodec, Engine, Kernel, RedbKernel};
 /// ```
-/// The shared host is not a raw storage handle or legacy shared database:
+/// The shared host is not a raw storage handle:
 /// ```compile_fail
 /// use ofdb_sql::{SharedDatabase, SharedNamespace};
 /// ```

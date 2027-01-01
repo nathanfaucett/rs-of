@@ -69,7 +69,7 @@
 					<p class="wrap-anywhere">Delete {pendingDelete.item.name} permanently? You cannot undo this action. Existing exports can still contain this item.</p>
 					<div class="flex flex-wrap justify-end gap-2">
 						<Button variant="secondary" size="md" bind:element={cancelButton} type="button" onclick={cancelDelete}>Cancel</Button>
-						<Button variant="danger" size="md" type="button" disabled={!workflow.canEdit} onclick={() => { if (pendingDelete) void changeItem(pendingDelete.item, pendingDelete.trigger, true); }}>
+						<Button variant="destructive" size="md" type="button" disabled={!workflow.canEdit} onclick={() => { if (pendingDelete) void changeItem(pendingDelete.item, pendingDelete.trigger, true); }}>
 							Delete permanently
 						</Button>
 					</div>
@@ -91,7 +91,7 @@
 							</div>
 							<div class="flex flex-wrap gap-2">
 								<Button variant="secondary" size="md" type="button" disabled={!workflow.canEdit} aria-label={`Restore: ${item.name}`} onclick={(event) => void changeItem(item, event.currentTarget, false)}>Restore</Button>
-								<Button variant="danger" size="md" type="button" disabled={!workflow.canEdit} aria-label={`Delete permanently: ${item.name}`} onclick={(event) => void requestDelete(item, event.currentTarget)}>Delete permanently</Button>
+								<Button variant="destructive" size="md" type="button" disabled={!workflow.canEdit} aria-label={`Delete permanently: ${item.name}`} onclick={(event) => void requestDelete(item, event.currentTarget)}>Delete permanently</Button>
 							</div>
 						</li>
 					{/each}

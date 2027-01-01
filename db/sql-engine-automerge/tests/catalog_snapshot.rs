@@ -887,10 +887,9 @@ fn native_change_keeps_the_generated_snapshot_identity() {
         let [head] = document.get_heads().try_into().expect("one head");
         let change = document.get_change_by_hash(&head).expect("native change");
         let change_id = engine::DocumentChangeId(head.0.to_vec());
-        let legacy = Uuid::parse_str("018f0f8e-7b6d-5c4a-8f12-000000000001").expect("legacy UUID");
         assert!(matches!(
             reader
-                .apply_inbound_change("items", legacy, &change_id, change.raw_bytes())
+                .apply_inbound_change("items", Uuid::nil(), &change_id, change.raw_bytes())
                 .await,
             Err(engine::EngineError::InvalidQuery(_))
         ));

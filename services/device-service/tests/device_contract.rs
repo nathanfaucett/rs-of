@@ -85,7 +85,6 @@ fn device_contracts_export_api_schemas_from_management() {
     schema::<of_model::device::contract::device_info::DeviceInfo>();
     schema::<of_model::device::contract::device_enrollment::DeviceEnrollment>();
     schema::<of_model::device::contract::device_enrollment_request::DeviceEnrollmentRequest>();
-    schema::<of_model::device::contract::device_approval_request::DeviceApprovalRequest>();
     schema::<of_model::device::contract::device_pairing::DevicePairingRequest>();
     schema::<of_model::device::contract::device_pairing::DevicePairingApprovalRequest>();
     schema::<of_model::device::contract::device_pairing::DevicePairingApprovalPayload>();
