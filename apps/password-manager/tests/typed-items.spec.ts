@@ -192,7 +192,7 @@ test("clears only its own copied password after 60 seconds or on lock", async ({
   page,
   context,
 }) => {
-  await context.grantPermissions(["clipboard-read"]);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const copy = await openLoginDetails(page);
   const clipboard = () => page.evaluate(() => navigator.clipboard.readText());
 
@@ -219,6 +219,7 @@ test("clears only its own copied password after 60 seconds or on lock", async ({
 });
 
 test("leaves the clipboard unchanged when a check needs permission", async ({ page, context }) => {
+  await context.grantPermissions(["clipboard-write"]);
   await page.addInitScript(() => {
     navigator.clipboard.readText = () => {
       document.documentElement.dataset["clipboardRead"] = "true";
@@ -232,7 +233,7 @@ test("leaves the clipboard unchanged when a check needs permission", async ({ pa
   await expect(page.getByRole("button", { name: "Unlock", exact: true })).toBeVisible();
   await expect(page.locator("html")).not.toHaveAttribute("data-clipboard-read");
 
-  await context.grantPermissions(["clipboard-read"]);
+  await context.grantPermissions(["clipboard-read", "clipboard-write"]);
   const reader = await context.newPage();
   await reader.goto("/");
   await reader.getByRole("button", { name: "Unlock", exact: true }).waitFor();
