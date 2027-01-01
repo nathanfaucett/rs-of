@@ -20,7 +20,7 @@ Use the production build to verify an offline reload. See [Local development](#l
 - Search and filters work together. Copy the username or password of a login from the list. Select an item name to view its details, copy a value, move it to an existing folder or to Trash, or choose **Edit**. Details show the item values first and leave out empty fields. Details appear beside the list on desktop and below it on narrow screens. Login details show password history. **Launch** opens a valid HTTP or HTTPS website in a new tab, and uses HTTPS when the saved website has no scheme.
 - Use **Vault**, **Generate**, **Trash**, and **Settings** in the desktop sidebar or mobile bottom bar. **Generate** makes a password without an unlocked vault and keeps nothing. Lock the vault from the sidebar or mobile header. On the web, sign in from Settings and link local vaults explicitly to sync through Storage.
 
-- Press Enter to submit master-password setup, unlock, or vault creation. Setup shows the password rule and includes the password generator.
+- Press Enter to submit master-password setup, unlock, or vault creation. A new or changed master password needs at least 12 characters and a strong result from a local check, which also works offline. **Generate passphrase** gives six words that you must save. An older, weaker master password still unlocks.
 - Vault names are not encrypted. A Sync Server that stores the vault can read them. Item names, folder names, passwords, and notes stay encrypted.
 - Protected values start masked. Use **Show** to reveal one field. Changing a populated hidden custom field to another type asks before clearing its draft value. Saved secure notes also start masked in the editor. Copy feedback appears near the copy button for a short time and does not include the value. The application does not clear the clipboard automatically.
 - A confirmed inactivity timeout save starts a new deadline for the unlocked vault. Unlock loads the saved setting from the encrypted vault. Opening the unlock page again, for example with the Password Manager link in the sidebar, ends the unlocked session.
@@ -115,7 +115,7 @@ For a new OAuth Client, sign in as a User allowed to register it. Select **Accep
 
 Create new vault always starts as a local operation. When signed in, the same automatic synchronization process uploads it in the background.
 
-Run `pnpm --filter @ofsdk/password-manager test:offline` after preparing workspace dependencies and installing Playwright Chromium. It serves the production build on loopback and checks signed-out notices and offline vault reopen with a real service worker. No Sync Server is required.
+Run `pnpm --filter @ofsdk/password-manager test:offline` after preparing workspace dependencies and installing Playwright Chromium. It serves the production build on loopback and checks signed-out notices, an offline visit and reload of every route, and offline vault reopen with a real service worker. No Sync Server is required.
 
 The browser must allow IndexedDB, Web Crypto, and the relevant service-worker/cache APIs for offline delivery. SQL synchronization does not require Web Locks. Use HTTPS or a secure loopback development context.
 

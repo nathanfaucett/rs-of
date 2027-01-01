@@ -1,6 +1,7 @@
 import { expect, test } from "@playwright/test";
 import { retryFailedCallback } from "../../../tests/callback.js";
 import { failNextSave } from "../../../tests/local-save-fault.js";
+import { checkDamagedShell, checkOfflineRoutes } from "./offline-routes.js";
 import { createNamedVault, setUpMasterPassword, unlockProfile } from "./vault-flow.js";
 
 test("signed-out startup reports readiness, not a reconnect", async ({ page, context }) => {
@@ -14,6 +15,14 @@ test("signed-out startup reports readiness, not a reconnect", async ({ page, con
   await expect(page.getByText("Network offline", { exact: true })).toBeVisible();
   await context.setOffline(false);
   await expect(reconnect).toBeVisible();
+});
+
+test("every app route opens and reloads offline", async ({ page, context }) => {
+  await checkOfflineRoutes(page, context);
+});
+
+test("a damaged offline copy explains recovery on every route", async ({ page }) => {
+  await checkDamagedShell(page);
 });
 
 test("offline setup failure keeps local data and explains how to retry", async ({ page }) => {
@@ -635,7 +644,7 @@ test("failed callback allows one retry and a return to local work", async ({ pag
 
 test("master password mismatch focuses the confirmation field", async ({ page }) => {
   await page.goto("/");
-  await page.getByLabel("Master password", { exact: true }).fill("synthetic-password");
+  await page.getByLabel("Master password", { exact: true }).fill("synthetic-mismatch-master");
   const confirm = page.getByLabel("Confirm master password", { exact: true });
   await confirm.fill("different-password");
   await page.getByRole("button", { name: "Create master password" }).click();
@@ -644,4 +653,63 @@ test("master password mismatch focuses the confirmation field", async ({ page })
   await expect(confirm).toHaveAccessibleDescription("The passwords do not match.");
   await page.getByRole("link", { name: /Skip to/ }).press("Enter");
   await expect(page.getByRole("main")).toBeFocused();
+});
+
+test("setup refuses a weak master password and generates a passphrase offline", async ({
+  page,
+  context,
+}) => {
+  await page.goto("/");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await context.setOffline(true);
+  await page.reload();
+  const password = page.getByLabel("Master password", { exact: true });
+  const confirm = page.getByLabel("Confirm master password", { exact: true });
+  const create = page.getByRole("button", { name: "Create master password", exact: true });
+  await expect(password).toBeFocused();
+
+  await password.fill("password");
+  await confirm.fill("password");
+  await create.click();
+  await expect(password).toBeFocused();
+  await expect(password).toHaveAccessibleDescription(/too short.*at least 12 characters/);
+
+  await password.fill("passwordpassword");
+  await confirm.fill("passwordpassword");
+  await expect(password).not.toHaveAttribute("aria-invalid");
+  await create.click();
+  await expect(password).toBeFocused();
+  await expect(password).toHaveAccessibleDescription(/Avoid repeated words/);
+
+  await page.getByRole("button", { name: "Generate passphrase" }).click();
+  await expect(page.getByText("Save this passphrase")).toBeVisible();
+  const passphrase = await password.inputValue();
+  expect(passphrase.split(" ")).toHaveLength(6);
+  await expect(page.getByText(passphrase, { exact: true })).toBeVisible();
+  await expect(confirm).toHaveValue("");
+  await confirm.fill(passphrase);
+  await create.click();
+  await createNamedVault(page, "Passphrase vault");
+
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  const current = page.getByLabel("Current master password", { exact: true });
+  const next = page.getByLabel("New master password", { exact: true });
+  const confirmNext = page.getByLabel("Confirm new master password", { exact: true });
+  const change = page.getByRole("button", { name: "Change master password", exact: true });
+  await current.fill(passphrase);
+  await next.fill("Password123!");
+  await confirmNext.fill("Password123!");
+  await change.click();
+  await expect(next).toBeFocused();
+  await expect(next).toHaveAccessibleDescription(/similar to a commonly used password/);
+  const replacement = "synthetic-replacement-master";
+  await next.fill(replacement);
+  await confirmNext.fill(replacement);
+  await change.click();
+  await expect(page.getByText("Master password changed.", { exact: true })).toBeVisible();
+  await expect(next).toHaveValue("");
+
+  await page.goto("/");
+  await unlockProfile(page, replacement);
+  await expect(page.getByRole("button", { name: "Passphrase vault" })).toBeVisible();
 });

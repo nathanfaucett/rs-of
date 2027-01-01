@@ -7,6 +7,10 @@ const source = (path: string) => fileURLToPath(new URL(path, import.meta.url));
 export default defineConfig({
   cacheDir: ".svelte-kit/vitest-cache",
   plugins: [sveltekit()],
+  optimizeDeps: {
+    // Loaded on demand. Without this, Vite finds them late and reloads a running test.
+    include: ["@zxcvbn-ts/core", "@zxcvbn-ts/language-common", "@zxcvbn-ts/language-en"],
+  },
   server: {
     fs: {
       allow: [

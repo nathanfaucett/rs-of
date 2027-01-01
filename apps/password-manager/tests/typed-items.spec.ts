@@ -99,7 +99,6 @@ test("shows login fields first and copies them in place", async ({ page, context
   await page.getByLabel("Name", { exact: true }).fill("Test login");
   await page.getByLabel("Username", { exact: true }).fill("synthetic-user");
   await page.getByLabel("Password", { exact: true }).fill("synthetic-secret");
-  await page.getByLabel("Confirm password", { exact: true }).fill("synthetic-secret");
   await page.getByRole("button", { name: "Add website" }).click();
   await page.getByLabel("Website 1", { exact: true }).fill("example.test/login");
   await page.getByRole("button", { name: "Add website" }).click();
@@ -183,10 +182,7 @@ test("copies login values from the list and moves an item to Trash from its deta
     await page.getByRole("menuitem", { name: "New login", exact: true }).click();
     await page.getByLabel("Name", { exact: true }).fill(name);
     await page.getByLabel("Username", { exact: true }).fill(username);
-    if (password) {
-      await page.getByLabel("Password", { exact: true }).fill(password);
-      await page.getByLabel("Confirm password", { exact: true }).fill(password);
-    }
+    await page.getByLabel("Password", { exact: true }).fill(password);
     await page.getByRole("button", { name: "Create item" }).click();
   }
 
@@ -253,4 +249,43 @@ test("copies login values from the list and moves an item to Trash from its deta
   await expect(details).toHaveCount(0);
   await expect(button("Full login")).toHaveCount(0);
   await expect(page.getByRole("searchbox", { name: "Search items" })).toBeFocused();
+});
+
+test("enters an item password once and keeps the old one in the history", async ({ page }) => {
+  await page.goto("/");
+  await setUpMasterPassword(page, "synthetic-master-password");
+  await createNamedVault(page, "Single password vault");
+  await page.getByRole("button", { name: "New item", exact: true }).click();
+  await page.getByRole("menuitem", { name: "New login", exact: true }).click();
+  await page.getByLabel("Name", { exact: true }).fill("Test login");
+  const password = page.getByLabel("Password", { exact: true });
+  await password.fill("first-secret");
+  await expect(page.getByLabel(/confirm/i)).toHaveCount(0);
+  await expect(password).toHaveAttribute("type", "password");
+  await page.getByRole("button", { name: "Show Password", exact: true }).press("Enter");
+  await expect(password).toHaveAttribute("type", "text");
+  await expect(password).toHaveValue("first-secret");
+  await page.getByRole("button", { name: "Create item" }).click();
+
+  const item = page.getByRole("button", { name: "Test login", exact: true });
+  await item.click();
+  await page.getByRole("button", { name: "Edit", exact: true }).click();
+  await expect(password).toHaveValue("first-secret");
+  await expect(password).toHaveAttribute("type", "password");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.getByRole("button", { name: "Generate Password", exact: true }).press("Enter");
+  await expect(password).toHaveAttribute("type", "text");
+  await expect(password).not.toHaveValue("first-secret");
+  await expect(password).not.toHaveValue("");
+  await expect(page.getByLabel(/confirm/i)).toHaveCount(0);
+  const generated = await password.inputValue();
+  await page.getByRole("button", { name: "Save changes" }).click();
+
+  await item.click();
+  const details = page.getByRole("region", { name: "Test login", exact: true });
+  await details.getByRole("button", { name: "Show Password", exact: true }).click();
+  await expect(details.getByText(generated, { exact: true })).toBeVisible();
+  await expect(details.getByRole("heading", { name: "Password history (1)" })).toBeVisible();
+  await details.getByRole("button", { name: /^Show .*history/i }).click();
+  await expect(details.getByText("first-secret", { exact: true })).toBeVisible();
 });

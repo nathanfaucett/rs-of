@@ -1,4 +1,8 @@
 import { expect, type Page, test } from "@playwright/test";
+import {
+  checkDamagedShell,
+  checkOfflineRoutes,
+} from "../../password-manager/tests/offline-routes.js";
 import { createNamedVault, setUpMasterPassword } from "../../password-manager/tests/vault-flow.js";
 
 const passwordManager = "/password-manager";
@@ -44,6 +48,17 @@ async function deviceState(page: Page, app: string, devices: number) {
     key: await page.getByLabel("This device’s public key").inputValue(),
   };
 }
+
+test("every Password Manager route opens offline under its base path", async ({
+  page,
+  context,
+}) => {
+  await checkOfflineRoutes(page, context, passwordManager);
+});
+
+test("a damaged offline copy explains recovery under its base path", async ({ page }) => {
+  await checkDamagedShell(page, passwordManager);
+});
 
 test("apps on one origin keep separate Rooms, identities, approvals, and names", async ({
   page,

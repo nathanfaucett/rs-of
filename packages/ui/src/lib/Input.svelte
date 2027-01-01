@@ -36,8 +36,7 @@
 </script>
 
 <SDKInput
-	value={value ?? undefined}
-	onValueChange={(next: string) => {
+	bind:value={() => value ?? undefined, (next) => {
 		value = next;
 	}}
 	disabled={disabled ?? undefined}
