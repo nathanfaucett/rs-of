@@ -458,10 +458,15 @@ test("two Users share one vault and sync it directly and through Storage", async
     await confirmation.getByRole("button", { name: "Revoke access", exact: true }).click();
     await showMemberState(ownerProfile, `${READ_ONLY} · Revoked`);
     await expect(memberRow).toBeFocused();
+    const memberNotice = ownerProfile.page
+      .getByRole("status")
+      .filter({ hasText: /^(Invite|Access)/ });
+    await expect(memberNotice).toHaveText("Access revoked.");
     expect(await ownerClient.listOwnedResourceGrants("sql", resourceId)).toHaveLength(0);
 
     await expect(subjectInput).toHaveValue(memberSubject);
     await invite.click();
+    await expect(memberNotice).toHaveText("Invite sent.");
     await showMemberState(ownerProfile, `${READ_WRITE} · Invite sent`);
     await expect(subjectInput).toHaveValue("");
     log("invite", "read-only grant preserved; explicit re-invite is full access");
@@ -490,6 +495,12 @@ test("two Users share one vault and sync it directly and through Storage", async
       memberSubject,
       role: "read-only",
     });
+
+    log("open vault", "Settings shows the waiting invites while a vault is open");
+    await memberProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
+    await memberProfile.page.getByRole("link", { name: "Sharing", exact: true }).click();
+    const sharedVaults = memberProfile.page.getByRole("region", { name: "Shared vaults" });
+    await expect(sharedVaults.getByRole("button", { name: "Accept", exact: true })).toHaveCount(2);
 
     await switchVault(memberProfile.page);
     await wake(memberProfile.page);
