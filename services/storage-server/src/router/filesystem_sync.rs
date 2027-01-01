@@ -251,7 +251,8 @@ async fn relay(
     loop {
         tokio::select! {
             event = session.next() => match event {
-                Event::Ready => {}
+                // `can_send` is read again at the next turn.
+                Event::Ready | Event::Credit => {}
                 Event::Frame(frame) => {
                     access.recheck().await?;
                     socket

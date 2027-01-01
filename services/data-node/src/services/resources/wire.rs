@@ -123,6 +123,8 @@ pub struct Exchange {
 pub enum Event {
     /// The Node opened the Resource and waits for frames.
     Ready,
+    /// The Node accepts another frame, so [`Exchange::can_send`] is true again.
+    Credit,
     Frame(Vec<u8>),
     /// The Node waits for [`Exchange::allow`] with this number.
     Check(u64),
@@ -192,34 +194,32 @@ impl Exchange {
 
     /// Waits for the next event. It is safe to cancel.
     pub async fn next(&mut self) -> Event {
-        loop {
-            let message = match self.from_node.next().await {
-                Some(Ok(FromNode { kind: Some(kind) })) => kind,
-                Some(Err(error)) => {
-                    log::warn!("A Node session failed: {error}");
-                    return Event::Finished(Err(Failure::Unavailable));
-                }
-                _ => return Event::Finished(Err(Failure::Unavailable)),
-            };
-            return match message {
-                from_node::Kind::Ready(()) => {
-                    self.credits = WINDOW;
-                    Event::Ready
-                }
-                from_node::Kind::Frame(frame) => Event::Frame(frame),
-                from_node::Kind::Next(()) => {
-                    self.credits += 1;
-                    continue;
-                }
-                from_node::Kind::Check(check) => Event::Check(check),
-                from_node::Kind::Done(done) => {
-                    Event::Finished(serde_json::from_slice(&done).map_err(|_| Failure::Unavailable))
-                }
-                from_node::Kind::Failed(failure) => Event::Finished(Err(serde_json::from_slice(
-                    &failure,
-                )
-                .unwrap_or(Failure::Unavailable))),
-            };
+        let message = match self.from_node.next().await {
+            Some(Ok(FromNode { kind: Some(kind) })) => kind,
+            Some(Err(error)) => {
+                log::warn!("A Node session failed: {error}");
+                return Event::Finished(Err(Failure::Unavailable));
+            }
+            _ => return Event::Finished(Err(Failure::Unavailable)),
+        };
+        match message {
+            from_node::Kind::Ready(()) => {
+                self.credits = WINDOW;
+                Event::Ready
+            }
+            from_node::Kind::Frame(frame) => Event::Frame(frame),
+            from_node::Kind::Next(()) => {
+                self.credits += 1;
+                Event::Credit
+            }
+            from_node::Kind::Check(check) => Event::Check(check),
+            from_node::Kind::Done(done) => {
+                Event::Finished(serde_json::from_slice(&done).map_err(|_| Failure::Unavailable))
+            }
+            from_node::Kind::Failed(failure) => Event::Finished(Err(serde_json::from_slice(
+                &failure,
+            )
+            .unwrap_or(Failure::Unavailable))),
         }
     }
 
@@ -234,7 +234,7 @@ impl Exchange {
         loop {
             match self.next().await {
                 Event::Ready if ready => return Ok(None),
-                Event::Ready => {}
+                Event::Ready | Event::Credit => {}
                 Event::Check(number) => {
                     check().await.map_err(Stopped::Refused)?;
                     self.allow(number).await.map_err(Stopped::Failed)?;

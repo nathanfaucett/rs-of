@@ -87,7 +87,7 @@ impl SyncTransport for Relay {
             match self.0.next().await {
                 Event::Frame(frame) => return Ok(frame),
                 Event::Check(check) => self.allow(check).await?,
-                Event::Ready => {}
+                Event::Ready | Event::Credit => {}
                 Event::Finished(result) => {
                     return Err(io::Error::other(format!("{result:?}")));
                 }
@@ -99,7 +99,7 @@ impl SyncTransport for Relay {
         while !self.0.can_send() {
             match self.0.next().await {
                 Event::Check(check) => self.allow(check).await?,
-                Event::Ready => {}
+                Event::Ready | Event::Credit => {}
                 event => return Err(io::Error::other(format!("{event:?}"))),
             }
         }
