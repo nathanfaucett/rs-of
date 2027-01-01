@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use idp_service::{
     oauth2::service::OAuth2Service,
     ofdb::{
@@ -30,7 +32,10 @@ pub type NativeOAuth2Service = OAuth2Service<
     EncryptedKeys,
 >;
 
-impl PermissionTokenIssuer for NativeOAuth2Service {
+/// Issues evaluation tokens in this process, because the `IdP` is its own issuer.
+pub struct LocalTokenIssuer(pub Arc<NativeOAuth2Service>);
+
+impl PermissionTokenIssuer for LocalTokenIssuer {
     fn issue<'a>(
         &'a self,
         client_id: &'a str,
@@ -38,6 +43,7 @@ impl PermissionTokenIssuer for NativeOAuth2Service {
     ) -> PermissionTokenFuture<'a> {
         Box::pin(async move {
             let token = self
+                .0
                 .token(
                     TokenRequest::ClientCredentials(ClientCredentialsGrantRequest {
                         client_id: client_id.into(),
@@ -55,6 +61,7 @@ impl PermissionTokenIssuer for NativeOAuth2Service {
                 .await
                 .map_err(|_err| unavailable())?;
             let claims = self
+                .0
                 .validate_access_token(&token.access_token.0, MANAGEMENT_APPLICATION_URI)
                 .await
                 .map_err(|_err| unavailable())?;

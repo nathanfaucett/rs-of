@@ -1,0 +1,12 @@
+{
+  "bind": "127.0.0.1:7443",
+  "certificate": "/app/certificates/node.pem",
+  "private_key": "/app/certificates/node.key",
+  "client_ca": "/app/certificates/ca.pem",
+  "services": {
+    "idp": "/app/certificates/idp.pem",
+    "management": "/app/certificates/management.pem",
+    "device": "/app/certificates/device.pem",
+    "storage": "/app/certificates/storage.pem"
+  }
+}

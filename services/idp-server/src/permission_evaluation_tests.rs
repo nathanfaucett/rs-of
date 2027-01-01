@@ -33,9 +33,11 @@ use of_model::idp::contract::permission_evaluation::PermissionTarget;
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 use tower::ServiceExt;
 
+use device_service::{ManagementPermissionClient, ManagementPermissionConfig};
+
 use crate::{
     config::app_config::AppConfig,
-    native_oauth2_service::NativeOAuth2Service,
+    native_oauth2_service::{LocalTokenIssuer, NativeOAuth2Service},
     owner_test_fixture::{owner_fixture, user_token},
     router::state::RouterState,
 };
@@ -345,8 +347,11 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
                 .expect("HTTPS evaluator listener");
         });
         let remote_config = config(&format!("https://{address}/management/"));
-        let remote = ManagementPermissionClient::new(&remote_config, state.oauth2_service.clone())
-            .expect("HTTPS client");
+        let remote = ManagementPermissionClient::new(
+            &remote_config,
+            Arc::new(LocalTokenIssuer(state.oauth2_service.clone())),
+        )
+        .expect("HTTPS client");
         state = state.with_management_permissions(remote.clone());
         assert_eq!(
             applications(state.clone(), &user).await,
@@ -400,9 +405,12 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
         let mut bad_credential = remote_config.clone();
         bad_credential.client_secret = "wrong-secret".into();
         let bad_state = state.clone().with_management_permissions(
-            ManagementPermissionClient::new(&bad_credential, state.oauth2_service.clone())
-                .expect("valid transport config")
-                .with_http_client(client_trusting(&ca)),
+            ManagementPermissionClient::new(
+                &bad_credential,
+                Arc::new(LocalTokenIssuer(state.oauth2_service.clone())),
+            )
+            .expect("valid transport config")
+            .with_http_client(client_trusting(&ca)),
         );
         assert_eq!(
             applications(bad_state, &user).await,
@@ -440,7 +448,7 @@ async fn local_permission_http_remains_offline_and_does_not_fallback() {
         let state = fixture.state.clone().with_management_permissions(
             ManagementPermissionClient::new(
                 &config("https://127.0.0.1:1/management"),
-                fixture.state.oauth2_service.clone(),
+                Arc::new(LocalTokenIssuer(fixture.state.oauth2_service.clone())),
             )
             .expect("unreachable remote must be irrelevant to local policy"),
         );

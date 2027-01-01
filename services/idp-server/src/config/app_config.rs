@@ -108,7 +108,11 @@ impl TryFrom<&Path> for AppConfig {
             .add_source(config::File::with_name(
                 config_path.to_string_lossy().as_ref(),
             ))
-            .add_source(config::Environment::with_prefix("LIDP"))
+            .add_source(
+                config::Environment::with_prefix("LIDP")
+                    .prefix_separator("_")
+                    .separator("__"),
+            )
             .build()?
             .try_deserialize()
     }

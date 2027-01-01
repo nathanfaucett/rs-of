@@ -32,7 +32,7 @@ A Node with a Sync Rule learns the group and its changes, but gets no Resources.
 
 The Node checks both keys locally, reconciles group history and checks membership before it exchanges Resource identities or data. After a removal, members that learn it stop exchanges with the removed Node, including an exchange in progress. A disconnected Node can still trust a removed key until it learns the removal. Removal leaves existing copies on disk.
 
-Accounts and issuer keys do not sync to a standalone Node yet, and services cannot use a remote Node yet.
+Accounts and issuer keys do not sync between Nodes yet.
 
 ## Network settings
 
@@ -52,13 +52,9 @@ Accounts and issuer keys do not sync to a standalone Node yet, and services cann
 - A Node that joins learns only the address of the Node that invited it. Joined Nodes sync with each other through that Node. To connect two of them directly, add an address to `peers`.
 - If a Node gets a new address, update `peers` on the Nodes that dial it.
 
-Set `RUST_LOG=data_node=debug` to see why an exchange is pending. Stop with Ctrl+C. Restart with the same directory. The Node retains its group, database and filesystem catalogs and replica files. It fetches the bytes of every File System file from its peers, not only the metadata. A peer address grants no access. The Node checks both keys locally, reconciles group history and checks membership before exchanging Resource identities or data. Learning a removal stops that peer's exchanges. A disconnected Node can still trust a removed key until it learns the removal. Removal leaves existing copies on disk.
-
-This is a new development data layout. Account and issuer key replication between Nodes is separate work.
-
 ## Accept services
 
-A Node can hold the data of the IdP, Management and Storage of one Installation. These services then need no data directory. Save `services.json` in the Node directory:
+A Node can hold the data of the IdP, Management, Device and Storage of one Installation. These services then need no data directory. Save `services.json` in the Node directory:
 
 ```json
 {
@@ -69,17 +65,19 @@ A Node can hold the data of the IdP, Management and Storage of one Installation.
   "services": {
     "idp": "/etc/of/idp.pem",
     "management": "/etc/of/management.pem",
+    "device": "/etc/of/device.pem",
     "storage": "/etc/of/storage.pem"
   }
 }
 ```
 
-The connection always uses mutual TLS. Each entry pins the exact certificate of one service. The Node refuses every other certificate, including one from the same CA. Without this file the Node accepts no services. A Node key from the Device Group gives no access to a service store, and a service certificate gives no access to Node sync.
+The connection always uses mutual TLS. Each entry pins the exact certificate of one service. The Node refuses every other certificate, including one from the same CA. Without this file the Node accepts no services. A Node with this file starts a Node group if it has none. A Node key from the Device Group gives no access to a service store, and a service certificate gives no access to Node sync.
 
 | Service    | Stores on the Node                                                  |
 | ---------- | ------------------------------------------------------------------- |
 | IdP        | `services/identity.redb` and encrypted `services/signing-keys.redb` |
 | Management | `services/policy.redb`                                              |
+| Device     | The Node group and its Sync Rules                                   |
 | Storage    | Resource catalogs, Resource Grants, and the Resources               |
 
 In the configuration of each service, set `node`:
@@ -92,15 +90,17 @@ node:
   client_key: /etc/of/idp.key
 ```
 
-The IdP also needs `signing_secret`, the path of its deployment secret, and `management_permissions`, because Management owns the policy. Never put the secret on the Node.
+The IdP also needs `signing_secret`, the path of its deployment secret. Never put the secret on the Node. The IdP and Device need `management_permissions`, because Management owns the policy. Each uses its own Client, and Management lists both in `idp_permission_evaluator_client_id` and `device_permission_evaluator_client_id`.
 
-A service with `node` never runs the setup ceremony. Set up the Installation without a Node first. Then stop the services and the Node and copy these files:
+A service with `node` never runs the setup ceremony. Set up the Installation without a Node first. Then stop the services and the Node. To keep the Node group, use the `node` directory of the Device data directory as the Node directory. Copy these files into it:
 
 | From                                   | To in the Node directory     |
 | -------------------------------------- | ---------------------------- |
 | IdP `idp.redb`                         | `services/identity.redb`     |
 | IdP `idp.redb`                         | `services/policy.redb`       |
 | IdP `idp-keys.redb` (keep mode `0600`) | `services/signing-keys.redb` |
+
+The tests do not cover a move of existing Resources from a Storage data directory.
 
 To use another Node with the same data, change `endpoint` and restart the services. Do not run two Nodes on copies of the same data.
 

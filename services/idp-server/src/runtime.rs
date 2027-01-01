@@ -216,8 +216,12 @@ pub fn state_with_service(
         None => router_state,
     };
     let router_state = match remote_permissions {
-        Some(remote) => router_state
-            .with_management_permissions(ManagementPermissionClient::new(remote, oauth2_service)?),
+        Some(remote) => router_state.with_management_permissions(ManagementPermissionClient::new(
+            remote,
+            Arc::new(crate::native_oauth2_service::LocalTokenIssuer(
+                oauth2_service,
+            )),
+        )?),
         None => router_state,
     };
 

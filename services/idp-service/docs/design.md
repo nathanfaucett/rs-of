@@ -46,7 +46,7 @@ If the secret is lost, first try to restore a matching database and secret backu
 cargo run -p idp-server --bin rewrap-signing-keys -- --replace-lost-secret /path/to/data
 ```
 
-This creates a new secret and issuer key and removes the unreadable records. Everyone must sign in again. Accounts, Clients and grants do not change. The command refuses to run if the current secret still works. If interrupted, rerun it. For a separate deployment, also stop the identity database and add `--identity-database /path/to/identity.redb`. If the IdP configuration sets `key_namespace`, pass the same value with `--key-namespace`.
+This creates a new secret and issuer key and removes the unreadable records. Everyone must sign in again. Accounts, Clients and grants do not change. The command refuses to run if the current secret still works. If interrupted, rerun it. If the IdP configuration sets `key_namespace`, pass the same value with `--key-namespace`.
 
 For an IdP that uses a Node, stop the IdP, keep the Node running and pass `--config /path/to/idp.yaml` instead of the data directory to either command.
 

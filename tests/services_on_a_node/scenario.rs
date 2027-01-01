@@ -107,7 +107,6 @@ impl Deployment {
                     "management_permissions": {
                         "api_base_uri": format!("{management}/management"),
                         "client_id": "idp-evaluator",
-                        "client_secret": "idp-evaluator-secret",
                     },
                 }),
             ),
@@ -132,7 +131,6 @@ impl Deployment {
                     "management_permissions": {
                         "api_base_uri": format!("{management}/management"),
                         "client_id": "device-evaluator",
-                        "client_secret": "device-evaluator-secret",
                     },
                 }),
             ),
@@ -189,6 +187,14 @@ impl Deployment {
             .env("SERVER_IDP_OAUTH_CLIENT_ID", "management-idp")
             .env("SERVER_IDP_OAUTH_CLIENT_SECRET", "management-idp-secret")
             .env("SERVER_IDP_SERVICE_AUDIENCE", "idp-services")
+            .env(
+                "LIDP_MANAGEMENT_PERMISSIONS__CLIENT_SECRET",
+                "idp-evaluator-secret",
+            )
+            .env(
+                "SERVER_MANAGEMENT_PERMISSIONS__CLIENT_SECRET",
+                "device-evaluator-secret",
+            )
             .env_remove("PORT")
             .env_remove("PUBLIC_BASE_URL")
             .current_dir(self.root.join("empty"))
@@ -418,18 +424,13 @@ async fn allow_storage_audiences(accounts: &Path, config: &AppConfig) {
         config.key_namespace.clone(),
     ));
     let clients = DbClientRepo::new(database.client(), keys);
-    for name in [
-        "human-client",
-        "storage-idp",
-        "idp-evaluator",
-        "device-evaluator",
-    ] {
+    for name in ["human-client", "storage-idp", "idp-evaluator"] {
         let mut client = clients
             .find_client_by_client_id(name)
             .await
             .expect("read Client")
             .expect("fixture Client");
-        if name.ends_with("-evaluator") {
+        if name == "idp-evaluator" {
             client.token_endpoint_auth_method = TokenEndpointAuthMethod::ClientSecretBasic;
         } else {
             client

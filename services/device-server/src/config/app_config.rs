@@ -55,7 +55,11 @@ impl<'a> TryFrom<&'a Path> for AppConfig {
             .add_source(
                 config::File::with_name(config_path.to_string_lossy().as_ref()).required(false),
             )
-            .add_source(config::Environment::with_prefix("SERVER"))
+            .add_source(
+                config::Environment::with_prefix("SERVER")
+                    .prefix_separator("_")
+                    .separator("__"),
+            )
             .build()?
             .try_deserialize()?;
         app_config.replica_storage = replica_storage;

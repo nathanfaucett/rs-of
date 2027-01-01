@@ -225,6 +225,6 @@ impl Protocol for Listener {
     }
 }
 
-pub const fn service(group: Arc<NodeGroup>) -> GroupServer<Listener> {
+pub fn service(group: Arc<NodeGroup>) -> GroupServer<Listener> {
     GroupServer::new(Listener(group))
 }

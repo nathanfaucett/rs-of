@@ -51,11 +51,13 @@ pub trait PermissionTokenIssuer: Send + Sync {
 pub type PermissionTokenFuture<'a> =
     Pin<Box<dyn Future<Output = Result<PermissionToken, ErrorResponse>> + Send + 'a>>;
 
+#[allow(missing_debug_implementations, reason = "holds a credential")]
 pub struct PermissionToken {
     pub access_token: AccessToken,
     pub service_subject: Id,
 }
 
+#[allow(missing_debug_implementations, reason = "holds a credential")]
 #[derive(Clone)]
 pub struct ManagementPermissionClient {
     base: Url,

@@ -23,11 +23,17 @@ Preserve each server's retained data and TLS/setup state across restart. Do not 
 
 ## Separate service state
 
-Management and Device need `SERVER_IDP_OAUTH_CLIENT_ID`, `SERVER_IDP_OAUTH_CLIENT_SECRET`, and `SERVER_IDP_SERVICE_AUDIENCE`. `SERVER_IDP_PERMISSION_EVALUATOR_CLIENT_ID` is optional. Storage needs `STORAGE_IDP_OAUTH_CLIENT_ID`, `STORAGE_IDP_OAUTH_CLIENT_SECRET`, `STORAGE_IDP_SERVICE_AUDIENCE`, `STORAGE_DEVICE_OAUTH_CLIENT_ID`, `STORAGE_DEVICE_OAUTH_CLIENT_SECRET`, `STORAGE_DEVICE_SERVICE_AUDIENCE`, and `STORAGE_DEVICE_ENDPOINT_ID`. A fresh Storage data volume must contain `data/replicas`.
+Management and Device need `SERVER_IDP_OAUTH_CLIENT_ID`, `SERVER_IDP_OAUTH_CLIENT_SECRET`, and `SERVER_IDP_SERVICE_AUDIENCE`. Storage needs `STORAGE_IDP_OAUTH_CLIENT_ID`, `STORAGE_IDP_OAUTH_CLIENT_SECRET`, and `STORAGE_IDP_SERVICE_AUDIENCE`.
 
-See [container deployment](../docs/deployment.md#separate-services) for startup and the Compose variable names. These samples use the domain SQL owner for `identity.redb`. Device runs a Node in `node` under its data directory. Device and Storage share the Replica root.
+The samples in `separate/` set `node`, so the four services keep their data on one [Node](../services/data-node/README.md#accept-services) and need no data directory. The IdP and Device then ask Management for permission decisions. Each needs the ID and secret of its own Client:
 
-Mount the Installation’s encrypted signing database at `/app/data/idp-keys.redb` and its owner-only deployment secret at `/app/data/idp-signing.secret`. See [signing key operations](../services/idp-service/docs/design.md#identity-and-issuer-keys).
+- The IdP reads `LIDP_MANAGEMENT_PERMISSIONS__CLIENT_ID` and `LIDP_MANAGEMENT_PERMISSIONS__CLIENT_SECRET`. Its Client authenticates with `client_secret_basic`.
+- Device reads `SERVER_MANAGEMENT_PERMISSIONS__CLIENT_ID` and `SERVER_MANAGEMENT_PERMISSIONS__CLIENT_SECRET`. Its Client authenticates with `client_secret_post`.
+- Management accepts only the Clients in `SERVER_IDP_PERMISSION_EVALUATOR_CLIENT_ID` and `SERVER_DEVICE_PERMISSION_EVALUATOR_CLIENT_ID`.
+
+Without `node`, Device runs a Node in `node` under its data directory, and Storage also needs `STORAGE_DEVICE_OAUTH_CLIENT_ID`, `STORAGE_DEVICE_OAUTH_CLIENT_SECRET`, `STORAGE_DEVICE_SERVICE_AUDIENCE`, and `STORAGE_DEVICE_ENDPOINT_ID`.
+
+The path in `signing_secret` holds the owner-only deployment secret of the IdP. Keep it off the Node. See [signing key operations](../services/idp-service/docs/design.md#identity-and-issuer-keys) and [container deployment](../docs/deployment.md#separate-services).
 
 ## Local composition
 

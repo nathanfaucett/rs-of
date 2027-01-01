@@ -8,6 +8,7 @@ use of_model::idp::contract::{
 
 /// Management's permission decisions, in this process or over HTTP.
 #[derive(Clone)]
+#[allow(missing_debug_implementations, reason = "holds a credential")]
 pub enum Permissions {
     Local(LocalPermissions),
     Management(Arc<ManagementPermissionClient>),

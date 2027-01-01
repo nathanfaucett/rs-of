@@ -43,8 +43,7 @@ impl SigningDeployment {
         Ok(Self {
             secret: directory.join(SIGNING_SECRET),
             signing: local_signing_database(&host).map_err(io::Error::other)?,
-            identity: identity_database(directory, &path, &host)?
-                .map(|database| database.client()),
+            identity: identity_database(directory, &path, &host)?.map(|database| database.client()),
         })
     }
 
@@ -130,9 +129,10 @@ pub async fn replace_lost_signing_secret(
     deployment: &SigningDeployment,
     key_namespace: &str,
 ) -> io::Result<()> {
-    let client = deployment.identity.clone().ok_or_else(|| {
-        io::Error::other("the data directory has no identity database")
-    })?;
+    let client = deployment
+        .identity
+        .clone()
+        .ok_or_else(|| io::Error::other("the data directory has no identity database"))?;
     let issuers = DbIssuerKeyRepo::new(client.clone());
     let issuer = issuers.active_issuer().await.map_err(io::Error::other)?;
     let now = SystemTime::now()
