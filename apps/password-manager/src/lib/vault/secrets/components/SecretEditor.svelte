@@ -52,7 +52,7 @@ $effect(() => {
     initialized = true;
     // Seed the editor once so later commit refreshes do not replace an in-progress draft.
     untrack(() => {
-        const item = recordId ? workflow.records.find((value) => value.id === recordId) : null;
+        const item = recordId ? workflow.item(recordId) : null;
         if (recordId && !item) onMissing?.();
         else workflow.edit(item ?? null, kind);
     });

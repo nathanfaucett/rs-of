@@ -1,6 +1,7 @@
 import { CommitError } from "@ofsdk/sql";
 import { SvelteDate } from "svelte/reactivity";
 import * as v from "valibot";
+import { errorMessage } from "$lib/shared/messages";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { type Folder, StaleItemMutationError } from "../folder";
@@ -246,16 +247,7 @@ export function createLocalSecretWorkflow({
       return ready && items.some((record) => !record.deletedAt);
     },
     get records() {
-      return active && ready && !loadError
-        ? items.filter(
-            (record) =>
-              !record.deletedAt &&
-              (filters.folder === "all" ||
-                (filters.folder === "unfiled"
-                  ? record.folderId == null
-                  : record.folderId === filters.folder))
-          )
-        : [];
+      return active && ready && !loadError ? items.filter((record) => !record.deletedAt) : [];
     },
     get trashRecords() {
       return active && ready && !loadError ? items.filter((record) => !!record.deletedAt) : [];
@@ -375,7 +367,7 @@ function sameSecret(left: Secret | undefined, right: Secret): boolean {
 }
 
 function message(cause: unknown): string {
-  return cause instanceof Error ? cause.message : "Could not complete this action. Try again.";
+  return errorMessage(cause, "Could not complete this action. Try again.");
 }
 
 function newSecretId(): string {

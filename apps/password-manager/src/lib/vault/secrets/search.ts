@@ -4,6 +4,8 @@ export type ItemTypeFilter = "all" | Secret["kind"];
 export type ItemSort = "favorites" | "nameAsc" | "nameDesc" | "updatedDesc" | "createdDesc";
 export type ItemSearch = {
   text: string;
+  /** A folder ID, "all", or "unfiled". */
+  folder: string;
   kind: ItemTypeFilter;
   favoritesOnly: boolean;
   sort: ItemSort;
@@ -23,6 +25,7 @@ export function searchItems(records: readonly Secret[], search: ItemSearch): Sec
     .filter((record) => {
       if (
         record.deletedAt ||
+        (search.folder !== "all" && (record.folderId ?? "unfiled") !== search.folder) ||
         (search.kind !== "all" && record.kind !== search.kind) ||
         (search.favoritesOnly && !record.favorite)
       )

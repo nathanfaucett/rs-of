@@ -56,6 +56,10 @@ export function createFilterState(initial?: Partial<FilterState>) {
     set sort(v: ItemSort) {
       sort = v;
     },
+    /** The number of filters that hide items. Search and sort show their own state. */
+    get activeCount() {
+      return [folder !== "all", itemType !== "all", favoritesOnly].filter(Boolean).length;
+    },
     clearFilters,
   };
 }

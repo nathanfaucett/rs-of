@@ -42,7 +42,7 @@ function clearFilters() {
 }
 
 const results = $derived(retired ? [] : searchItems(workflow.records, {
-    text: filters.searchText, kind: filters.itemType, favoritesOnly: filters.favoritesOnly, sort: filters.sort,
+    text: filters.searchText, folder: filters.folder, kind: filters.itemType, favoritesOnly: filters.favoritesOnly, sort: filters.sort,
 }));
 
 
@@ -142,6 +142,9 @@ $effect(() => {
 });
 
 afterNavigate(async ({ from, to }) => {
+    // Back closes the dialog with the item that it is about.
+    pendingDelete = null;
+    deleteTrigger = null;
     const closedId = from?.route.id === to?.route.id ? from?.url.searchParams.get(ITEM_PARAMETER) : null;
     if (!closedId || openId !== null) return;
     await focusItem(closedId);
@@ -244,7 +247,7 @@ function navigate(action: () => void) {
         </div>
         <Button variant="secondary" size="md" type="button" class="lg:hidden"
             aria-controls={`${uid}-filters`} aria-expanded={filtersOpen}
-            onclick={() => filtersOpen = !filtersOpen}>Filters and sort</Button>
+            onclick={() => filtersOpen = !filtersOpen}>Filters and sort{filters.activeCount ? ` (${filters.activeCount} active)` : ""}</Button>
         <Button variant="secondary" size="md" type="button" disabled={!workflow.canRefresh} onclick={() => navigate(() => void workflow.refresh())}>Refresh</Button>
         <NewItemMenu disabled={!workflow.canEdit} onselect={(kind) => navigate(() => openEditor(resolve(`/vault/new?kind=${kind}`)))} />
     </div>
@@ -281,8 +284,8 @@ function navigate(action: () => void) {
                     </ul>
                 </section>
             {/if}
-            {#if workflow.hasItems && !filters.searchText.trim()}
-                <LocalOnlyNotice vaultId={vault.id} ondismiss={() => document.getElementById(`${searchId}-text`)?.focus()} />
+            {#if workflow.hasItems}
+                <LocalOnlyNotice vaultId={vault.id} hidden={!!filters.searchText.trim()} ondismiss={() => document.getElementById(`${searchId}-text`)?.focus()} />
             {/if}
         {#if workflow.refreshing}
             <p role="status">Refreshing items…</p>
@@ -378,7 +381,8 @@ function navigate(action: () => void) {
                                 {/each}
                             </Select>
                         </label>
-                        <Button variant="secondary" size="md" type="submit" disabled={!workflow.canEdit}>Move item</Button>
+                        <!-- A disabled button loses keyboard focus, so this one stays enabled while it works. -->
+                        <Button variant="secondary" size="md" type="submit" disabled={!workflow.canEdit && !workflow.busy} aria-busy={workflow.busy}>Move item</Button>
                     </form>
                 {/snippet}
             </SecretDetail>
