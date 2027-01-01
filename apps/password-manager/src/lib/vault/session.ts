@@ -10,6 +10,7 @@ import {
   type UserIdentity,
 } from "../user-identity";
 import { type LockSettings, loadLockPolicy, saveLockPolicy } from "./lock";
+import { masterPasswordIssue } from "./master-password";
 import { accountVault, bindAccountVault } from "./storage/account-vaults";
 import { importPassword, normalizeVaultName } from "./storage/crypto";
 import { localVaultDatabaseNames } from "./storage/local-databases";
@@ -47,7 +48,6 @@ export interface VaultSessionStatus {
   lockSettings: LockSettings | null;
 }
 
-export const MINIMUM_MASTER_PASSWORD_LENGTH = 8;
 export const ACCOUNT_PASSWORD_CONFLICT =
   "This account uses a different master password. Change this profile’s master password to match, or use a clean browser profile.";
 
@@ -183,7 +183,7 @@ export class VaultSession {
   }
 
   async setupMasterPassword(password: string, request: string = this.generation) {
-    validateNewPassword(password);
+    await requireStrongPassword(password);
     return navigator.locks.request(profileLock, async () => {
       this.requireGeneration(request);
       if (this.profile || (await this.identitySubjects()).length > 0) {
@@ -416,10 +416,10 @@ export class VaultSession {
   }
 
   async changeMasterPassword(current: string, next: string) {
-    validateNewPassword(next);
     const request = this.generation;
     const guard = () => this.requireGeneration(request);
     const profile = this.requireProfile();
+    await requireStrongPassword(next);
     return navigator.locks.request(profileLock, async () => {
       guard();
       const anchor = profile.identity.record.subject;
@@ -590,12 +590,9 @@ export class VaultSession {
   }
 }
 
-function validateNewPassword(password: string) {
-  if (password.length < MINIMUM_MASTER_PASSWORD_LENGTH) {
-    throw new Error(
-      `Use at least ${MINIMUM_MASTER_PASSWORD_LENGTH} characters for the master password.`
-    );
-  }
+async function requireStrongPassword(password: string) {
+  const issue = await masterPasswordIssue(password);
+  if (issue) throw new Error(issue);
 }
 
 function vaultIdentityOf(handle: VaultHandle): VaultIdentity {

@@ -28,7 +28,7 @@ async function read(password: string) {
 it("replaces mobile logins after edits, password changes and deletion and clears on account change", async () => {
   const session = new VaultSession();
   try {
-    await session.setupMasterPassword("master-password");
+    await session.setupMasterPassword("synthetic-mobile-master");
     await session.createVault("Mobile");
     const handle = session.handle();
     assert(handle);
@@ -45,17 +45,17 @@ it("replaces mobile logins after edits, password changes and deletion and clears
     };
     await handle.encryptAndStore(JSON.stringify(item));
     await expect.poll(() => store.encrypted).toBeTruthy();
-    expect(await read("master-password")).toContain("first");
+    expect(await read("synthetic-mobile-master")).toContain("first");
     await handle.encryptAndStore(JSON.stringify({ ...item, secret: "second" }));
     await expect.poll(() => store.encrypted).toBeTruthy();
-    expect(await read("master-password")).toContain("second");
-    await session.changeMasterPassword("master-password", "replacement-password");
+    expect(await read("synthetic-mobile-master")).toContain("second");
+    await session.changeMasterPassword("synthetic-mobile-master", "synthetic-replacement-master");
     await expect.poll(() => store.encrypted).toBeTruthy();
-    await expect(read("master-password")).rejects.toThrow();
-    expect(await read("replacement-password")).toContain("second");
+    await expect(read("synthetic-mobile-master")).rejects.toThrow();
+    expect(await read("synthetic-replacement-master")).toContain("second");
     await handle.deleteSecret(item.id);
     await expect.poll(() => store.encrypted).toBeTruthy();
-    expect(await read("replacement-password")).toBe("[]");
+    expect(await read("synthetic-replacement-master")).toBe("[]");
     await session.setAccountScope("account");
     expect(store.encrypted).toBeTruthy();
     await session.setAccountScope("another-account");
@@ -70,7 +70,7 @@ it("opens a vault when the mobile snapshot cannot be saved", async () => {
   const session = new VaultSession();
   store.fail = true;
   try {
-    await session.setupMasterPassword("master-password");
+    await session.setupMasterPassword("synthetic-mobile-master");
     const opened = await session.createVault("Mobile");
     expect(opened.unlocked).not.toBeNull();
   } finally {
@@ -83,7 +83,7 @@ it("opens a vault when the mobile snapshot cannot be saved", async () => {
 it("keeps mobile logins after sync without changes and clears them before a remote change", async () => {
   const session = new VaultSession();
   try {
-    await session.setupMasterPassword("master-password");
+    await session.setupMasterPassword("synthetic-mobile-master");
     await session.createVault("Mobile");
     const handle = session.handle();
     assert(handle);
