@@ -4,6 +4,7 @@ import { type VaultSessionStatus, vaultTransport } from "$lib/extension/transpor
 import { isExtension } from "$lib/shared/runtime";
 import { returnPage, unlockPage } from "$lib/shared/state/return-page";
 import { createInactivityLock, DEFAULT_LOCK_SETTINGS, type LockSettings } from "$lib/vault/lock";
+import { clearCopiedSecret } from "$lib/vault/secrets/clipboard";
 import type { AccountCredential, AccountLink } from "$lib/vault/session";
 import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 import type { VaultHandleLike } from "$lib/vault/types";
@@ -139,6 +140,7 @@ function showVaultSelector() {
   if (lockRequest) return lockRequest;
   ++refreshRevision;
   inactivity.stop();
+  void clearCopiedSecret();
   retireVault();
   vaultState = { status: "loading" };
   lockRequest = transport
