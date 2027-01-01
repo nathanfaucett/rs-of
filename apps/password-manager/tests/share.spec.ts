@@ -239,6 +239,7 @@ test("two Users share one vault and sync it directly and through Storage", async
   const contexts: BrowserContext[] = [];
   let owner: Profile | undefined;
   let member: Profile | undefined;
+  let otherResourceId: string | undefined;
 
   try {
     log("installation", "one local unified composition with the owner and the member");
@@ -368,6 +369,7 @@ test("two Users share one vault and sync it directly and through Storage", async
 
     await ownerProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
     await expect(ownerProfile.page).toHaveURL(`${passwordManagerOrigin}/settings`);
+    await ownerProfile.page.getByRole("link", { name: "Security", exact: true }).click();
     await ownerProfile.page.getByLabel("Lock after inactivity").selectOption("30");
     await ownerProfile.page.getByRole("button", { name: "Save lock settings" }).click();
     await expect(ownerProfile.page.getByText("Lock settings saved.")).toBeVisible();
@@ -379,6 +381,7 @@ test("two Users share one vault and sync it directly and through Storage", async
     await expect.poll(async () => (await ownerClient.listDatabases()).length).toBe(3);
     await openSelectedVault(ownerProfile.page, vaultName);
     await ownerProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
+    await ownerProfile.page.getByRole("link", { name: "Sharing", exact: true }).click();
 
     await setUpMasterPassword(memberProfile.page, memberMasterPassword);
     await createNamedVault(memberProfile.page, memberVault, "account");
@@ -415,24 +418,82 @@ test("two Users share one vault and sync it directly and through Storage", async
     ).toBeVisible({ timeout: 60_000 });
     await selectVault(memberProfile.page, memberVault);
 
+    log("second invite", "the owner also shares another vault, which the member does not accept");
+    await expect
+      .poll(async () => {
+        const owned = await ownerClient.listDatabases();
+        otherResourceId = owned.find(
+          ({ id, name }) => id !== resourceId && name?.startsWith("password-manager.vault")
+        )?.id;
+        return otherResourceId !== undefined;
+      })
+      .toBe(true);
+    if (!otherResourceId) throw new Error("The private vault did not become a Storage Resource");
+    const waitingResourceId = otherResourceId;
+    await ownerClient.putResourceGrant("sql", waitingResourceId, {
+      memberSubject,
+      role: "read-only",
+    });
+
     await switchVault(memberProfile.page);
     await wake(memberProfile.page);
-    const accept = memberProfile.page.getByRole("button", { name: "Accept vault", exact: true });
-    await expect(memberProfile.page.getByText(`Resource: ${resourceId}`)).toBeVisible();
+    const invites = memberProfile.page.getByRole("listitem");
+    const chosen = invites.filter({ hasText: `Invite ID: ${resourceId}` });
+    const waiting = invites.filter({ hasText: `Invite ID: ${waitingResourceId}` });
+    const ownerSubject = await readSubject(ownerProfile);
+    for (const [row, access] of [
+      [chosen, READ_WRITE],
+      [waiting, READ_ONLY],
+    ] as const) {
+      await expect(row).toContainText(`Owner's sharing ID: ${ownerSubject}`);
+      await expect(row).toContainText(`Access: ${access}`);
+      await expect(row).toContainText("Accept this invite to ask the owner for access.");
+      await expect(row.getByRole("button", { name: "Accept", exact: true })).toBeVisible();
+    }
     await expect(memberProfile.page.locator('input[type="password"]')).toHaveCount(0);
-    await accept.click();
+
+    log("failed accept", "a failure on one invite stays in its row");
+    const grantRoute = (url: URL) => url.pathname.includes(waitingResourceId);
+    await memberProfile.page.route(grantRoute, (route) => route.abort());
+    await waiting.getByRole("button", { name: "Accept", exact: true }).click();
+    await expect(waiting.getByRole("alert")).toBeVisible();
+    await expect(chosen.getByRole("alert")).toHaveCount(0);
+
+    const accept = chosen.getByRole("button", { name: "Accept", exact: true });
+    await accept.focus();
+    await memberProfile.page.keyboard.press("Enter");
+    await expect(chosen).toContainText("Wait until the owner opens this vault");
+    await expect(chosen.getByRole("button", { name: "Check again", exact: true })).toBeFocused();
+    await memberProfile.page.unroute(grantRoute);
+    const inviteCard = memberProfile.page.getByRole("region", { name: "Shared vaults" });
+    for (const [label, width, colorScheme] of [
+      ["desktop-light", 1280, "light"],
+      ["phone-dark", 360, "dark"],
+    ] as const) {
+      await memberProfile.page.setViewportSize({ width, height: 800 });
+      await memberProfile.page.emulateMedia({ colorScheme });
+      await inviteCard.screenshot({ path: test.info().outputPath(`invites-${label}.png`) });
+      expect(
+        await memberProfile.page.evaluate(
+          () => document.documentElement.scrollWidth <= document.documentElement.clientWidth
+        )
+      ).toBe(true);
+    }
+    await memberProfile.page.setViewportSize({ width: 1280, height: 720 });
+    await memberProfile.page.emulateMedia({ colorScheme: null });
     await showMemberState(ownerProfile, `${READ_WRITE} · Vault key shared`);
     await wake(memberProfile.page);
-    await expect(memberProfile.page.getByText(`${READ_WRITE} · Ready to open`)).toBeVisible({
-      timeout: 90_000,
-    });
-    await accept.click();
+    await expect(chosen).toContainText("The owner gave you access.", { timeout: 90_000 });
+    await chosen.getByRole("button", { name: "Open vault", exact: true }).click();
     log("claim", "recipient accepts with the account already unlocked");
     await expect(memberProfile.page).toHaveURL(`${passwordManagerOrigin}/vault`, {
       timeout: 60_000,
     });
     await verifySecureNoteEventually(memberProfile.page, noteName, ownerNoteMarker);
     await verifyLoginPassword(memberProfile.page, loginName, ownerLoginMarker);
+    expect(await ownerClient.listOwnedResourceGrants("sql", waitingResourceId)).toMatchObject([
+      { memberSubject, role: "read-only", state: "pending", publicKey: "", wrappedKey: "" },
+    ]);
 
     await openSelectedVault(memberProfile.page, memberVault);
     await expect(

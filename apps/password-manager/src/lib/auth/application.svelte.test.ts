@@ -54,6 +54,7 @@ type StoredGrant = {
 };
 
 const RESOURCE_ID = "2f6d0b6a-6a3c-4f2f-8a1e-9c0b1d2e3f4a";
+const OTHER_RESOURCE_ID = "7b1c9a52-0f0e-4d3b-9c61-5a4e3f2d1b0c";
 const OWNER_SUBJECT = "owner@unified.localhost";
 const MEMBER_SUBJECT = "member@unified.localhost";
 const OWNER_IDENTITY = {
@@ -77,6 +78,8 @@ const MEMBER_SCOPE = JSON.stringify([
 /** The Storage grant routes, with the server's state machine, for the owner and the member side. */
 function createFakeStorage() {
   const rows = new Map<string, StoredGrant>();
+  const rowKey = (resourceId: string, memberSubject: string) =>
+    JSON.stringify([resourceId, memberSubject]);
   const vaultNames = new Map<string, { name: string; createdAt: string }>();
   let caller = OWNER_SUBJECT;
   let ownsVault = false;
@@ -95,7 +98,7 @@ function createFakeStorage() {
         request: { memberSubject: string; role: ResourceMemberRole }
       ) => {
         if (request.memberSubject === OWNER_SUBJECT) throw new Error("400 Bad Request");
-        rows.set(request.memberSubject, {
+        rows.set(rowKey(resourceId, request.memberSubject), {
           memberSubject: request.memberSubject,
           ownerSubject: OWNER_SUBJECT,
           resourceId,
@@ -106,18 +109,20 @@ function createFakeStorage() {
         });
       }
     ),
-    listOwnedResourceGrants: vi.fn(async () => [...rows.values()].map((row) => ({ ...row }))),
+    listOwnedResourceGrants: vi.fn(async (_kind: string, resourceId: string) =>
+      [...rows.values()].filter((row) => row.resourceId === resourceId).map((row) => ({ ...row }))
+    ),
     listResourceGrants: vi.fn(async () => [...rows.values()].map((row) => ({ ...row }))),
     executeSql: vi.fn(async () => ({ results: [] })),
     markOwnedVaultAttached() {
       ownsVault = true;
     },
     async restoreSharedVault(database: Database) {
-      const grant = memberRow(RESOURCE_ID);
-      if (grant?.state !== "claimed") throw new Error("The grant was not claimed");
       const { storageName } = database;
       if (!storageName) throw new Error("Expected a named shared replica");
       const binding = await readSharedVaultBinding(storageName);
+      const grant = binding && memberRow(binding.resourceId);
+      if (grant?.state !== "claimed") throw new Error("The grant was not claimed");
       const metadata = binding && vaultNames.get(binding.vaultId);
       if (!metadata || !binding) throw new Error("No remote vault snapshot");
       const { vaultId: id } = binding;
@@ -157,19 +162,17 @@ function createFakeStorage() {
       row.state = "claimed";
     }),
     wrapResourceGrant: vi.fn(
-      async (_kind: string, _resourceId: string, memberSubject: string, wrappedKey: string) => {
-        const row = rows.get(memberSubject);
+      async (_kind: string, resourceId: string, memberSubject: string, wrappedKey: string) => {
+        const row = rows.get(rowKey(resourceId, memberSubject));
         if (!row) throw new Error("404 Not Found");
         if (row.state !== "keyed" && row.state !== "ready") throw new Error("409 Conflict");
         row.wrappedKey = wrappedKey;
         row.state = "ready";
       }
     ),
-    revokeResourceGrant: vi.fn(
-      async (_kind: string, _resourceId: string, memberSubject: string) => {
-        rows.delete(memberSubject);
-      }
-    ),
+    revokeResourceGrant: vi.fn(async (_kind: string, resourceId: string, memberSubject: string) => {
+      rows.delete(rowKey(resourceId, memberSubject));
+    }),
     /** The grant the token subject addresses, as the server resolves it. */
     signInAs(memberSubject: string) {
       caller = memberSubject;
@@ -179,14 +182,14 @@ function createFakeStorage() {
     },
     /** The member side of the flow: ticket 07 owns it. */
     submitMemberPublicKey(memberSubject: string, publicKey: string) {
-      const row = rows.get(memberSubject);
+      const row = rows.get(rowKey(RESOURCE_ID, memberSubject));
       if (!row) throw new Error("404 Not Found");
       if (row.state !== "pending" && row.state !== "keyed") throw new Error("409 Conflict");
       row.publicKey = publicKey;
       row.state = "keyed";
     },
     claimGrant(memberSubject: string) {
-      const row = rows.get(memberSubject);
+      const row = rows.get(rowKey(RESOURCE_ID, memberSubject));
       if (row?.state !== "ready") throw new Error("409 Conflict");
       row.state = "claimed";
     },
@@ -777,7 +780,7 @@ it("refuses to wrap a revoked grant and shows the revoked state", async () => {
 it("keeps the revoked state when an earlier refresh finishes after the revoke", async () => {
   await startSharedVault("synthetic-revoke-race-password");
   await application.inviteMember(MEMBER_SUBJECT);
-  const before = await storage.listOwnedResourceGrants();
+  const before = await storage.listOwnedResourceGrants("sql", RESOURCE_ID);
   const listing = Promise.withResolvers<typeof before>();
   const listed = storage.listOwnedResourceGrants.mock.calls.length;
   storage.listOwnedResourceGrants.mockImplementationOnce(() => listing.promise);
@@ -926,7 +929,7 @@ it("lists the grants addressed to the member's subject after sign-in, with role 
 
   await vi.waitFor(() => expect(storage.listResourceGrants).toHaveBeenCalledWith("sql"));
   expect(application.invites).toEqual([
-    { resourceId: RESOURCE_ID, role: "read-only", state: "pending" },
+    { resourceId: RESOURCE_ID, ownerSubject: OWNER_SUBJECT, role: "read-only", state: "pending" },
   ]);
   expect(application.inviteError).toBeNull();
   expect(storage.submitResourceGrantPublicKey).not.toHaveBeenCalled();
@@ -953,7 +956,7 @@ it("submits the unlocked account public key into a pending grant", async () => {
   await vi.waitFor(() => expect(application.invites).toHaveLength(1));
 
   await unlockMemberAccount(memberPassword);
-  await application.acceptInvites();
+  await application.acceptInvite(RESOURCE_ID);
 
   const identity = await openUserIdentity(MEMBER_SCOPE, memberPassword, false);
   expect(storage.submitResourceGrantPublicKey).toHaveBeenCalledWith(
@@ -966,7 +969,7 @@ it("submits the unlocked account public key into a pending grant", async () => {
   expect(storage.claimResourceGrant).not.toHaveBeenCalled();
   expect((await listVaults()).map(({ label }) => label)).toEqual(["Member account vault"]);
   expect(application.invites).toEqual([
-    { resourceId: RESOURCE_ID, role: "read-write", state: "keyed" },
+    { resourceId: RESOURCE_ID, ownerSubject: OWNER_SUBJECT, role: "read-write", state: "keyed" },
   ]);
   expect(application.inviteError).toBeNull();
 
@@ -994,7 +997,7 @@ it("joins a ready grant with the member's own password, claims it, and attaches 
   sdk.authenticate(MEMBER_SUBJECT);
   await vi.waitFor(() => expect(application.invites).toHaveLength(1));
   await unlockMemberAccount(memberPassword);
-  await application.acceptInvites();
+  await application.acceptInvite(RESOURCE_ID);
   const identity = await openUserIdentity(MEMBER_SCOPE, memberPassword, false);
   await storage.wrapResourceGrant(
     "sql",
@@ -1003,7 +1006,7 @@ it("joins a ready grant with the member's own password, claims it, and attaches 
     await wrapVaultKeyForMember(identity.record.publicKey, vaultId, createdAt, vaultKey)
   );
 
-  await application.acceptInvites();
+  await application.acceptInvite(RESOURCE_ID);
 
   expect(storage.claimResourceGrant).toHaveBeenCalledWith("sql", RESOURCE_ID);
   const [attachment] = sdk.attachSqlDatabase.mock.calls
@@ -1012,7 +1015,7 @@ it("joins a ready grant with the member's own password, claims it, and attaches 
   if (!attachment) throw new Error("Expected an attachment for the shared vault database");
   expect(attachment.resourceId).toBe(RESOURCE_ID);
   expect(application.invites).toEqual([
-    { resourceId: RESOURCE_ID, role: "read-write", state: "claimed" },
+    { resourceId: RESOURCE_ID, ownerSubject: OWNER_SUBJECT, role: "read-write", state: "claimed" },
   ]);
   expect(application.inviteError).toBeNull();
   expect(vaultStateModule.state.status).toBe("unlocked");
@@ -1036,6 +1039,110 @@ it("joins a ready grant with the member's own password, claims it, and attaches 
   expect(plaintext.slice(header.length)).toEqual(vaultKey);
 });
 
+it("accepts one of two waiting invites and leaves the other one as it is", async () => {
+  await application.restore();
+  const password = "synthetic-one-invite-password";
+  const vaultId = crypto.randomUUID();
+  const createdAt = new Date().toISOString();
+  storage.publishVaultName(vaultId, "Family vault", createdAt);
+  for (const resourceId of [OTHER_RESOURCE_ID, RESOURCE_ID])
+    await storage.putResourceGrant("sql", resourceId, {
+      memberSubject: MEMBER_SUBJECT,
+      role: "read-write",
+    });
+  storage.signInAs(MEMBER_SUBJECT);
+  sdk.authenticate(MEMBER_SUBJECT);
+  await vi.waitFor(() => expect(application.invites).toHaveLength(2));
+  await unlockMemberAccount(password);
+  const identity = await openUserIdentity(MEMBER_SCOPE, password, false);
+  const inviteStates = () =>
+    Object.fromEntries(application.invites.map(({ resourceId, state }) => [resourceId, state]));
+
+  await application.acceptInvite(RESOURCE_ID);
+  expect(inviteStates()).toEqual({ [OTHER_RESOURCE_ID]: "pending", [RESOURCE_ID]: "keyed" });
+
+  // The other invite is ready to open, but the User did not choose it.
+  await storage.submitResourceGrantPublicKey("sql", OTHER_RESOURCE_ID, identity.record.publicKey);
+  for (const [resourceId, id] of [
+    [OTHER_RESOURCE_ID, crypto.randomUUID()],
+    [RESOURCE_ID, vaultId],
+  ] as const)
+    await storage.wrapResourceGrant(
+      "sql",
+      resourceId,
+      MEMBER_SUBJECT,
+      await wrapVaultKeyForMember(
+        identity.record.publicKey,
+        id,
+        createdAt,
+        crypto.getRandomValues(new Uint8Array(32))
+      )
+    );
+  await application.acceptInvite(RESOURCE_ID);
+
+  expect(inviteStates()).toEqual({ [OTHER_RESOURCE_ID]: "ready", [RESOURCE_ID]: "claimed" });
+  expect(storage.claimResourceGrant.mock.calls).toEqual([["sql", RESOURCE_ID]]);
+  expect(vaultStateModule.vaultData?.vault.id).toBe(vaultId);
+  expect((await listVaults()).map(({ label }) => label).sort()).toEqual([
+    "Family vault",
+    "Member account vault",
+  ]);
+});
+
+it("reports a failed invite to its caller and still accepts another invite", async () => {
+  for (const resourceId of [OTHER_RESOURCE_ID, RESOURCE_ID])
+    await storage.putResourceGrant("sql", resourceId, {
+      memberSubject: MEMBER_SUBJECT,
+      role: "read-write",
+    });
+  storage.signInAs(MEMBER_SUBJECT);
+  await application.restore();
+  sdk.authenticate(MEMBER_SUBJECT);
+  await vi.waitFor(() => expect(application.invites).toHaveLength(2));
+  await unlockMemberAccount("synthetic-failed-invite-password");
+  storage.submitResourceGrantPublicKey.mockRejectedValueOnce(new Error("503 Unavailable"));
+
+  await expect(application.acceptInvite(OTHER_RESOURCE_ID)).rejects.toThrow("503 Unavailable");
+  await application.acceptInvite(RESOURCE_ID);
+
+  expect(application.invites.map(({ resourceId, state }) => [resourceId, state])).toEqual([
+    [OTHER_RESOURCE_ID, "pending"],
+    [RESOURCE_ID, "keyed"],
+  ]);
+  expect(application.inviteError).toBeNull();
+});
+
+it("explains an invite that the owner withdrew and a key this account cannot open", async () => {
+  await storage.putResourceGrant("sql", RESOURCE_ID, {
+    memberSubject: MEMBER_SUBJECT,
+    role: "read-write",
+  });
+  storage.signInAs(MEMBER_SUBJECT);
+  await application.restore();
+  sdk.authenticate(MEMBER_SUBJECT);
+  await vi.waitFor(() => expect(application.invites).toHaveLength(1));
+  await unlockMemberAccount("synthetic-withdrawn-invite-password");
+
+  const stranger = await createMemberIdentity();
+  await storage.submitResourceGrantPublicKey("sql", RESOURCE_ID, stranger.publicKey);
+  await storage.wrapResourceGrant(
+    "sql",
+    RESOURCE_ID,
+    MEMBER_SUBJECT,
+    await wrapVaultKeyForMember(
+      stranger.publicKey,
+      crypto.randomUUID(),
+      new Date().toISOString(),
+      crypto.getRandomValues(new Uint8Array(32))
+    )
+  );
+  await expect(application.acceptInvite(RESOURCE_ID)).rejects.toThrow("new invite");
+  expect(storage.claimResourceGrant).not.toHaveBeenCalled();
+
+  await storage.revokeResourceGrant("sql", RESOURCE_ID, MEMBER_SUBJECT);
+  await expect(application.acceptInvite(RESOURCE_ID)).rejects.toThrow("no longer available");
+});
+
 /**
  * Joins one shared vault as the member: the invite is accepted, the owner wraps the vault key to
  * the submitted public key, and the application opens the vault with the member's own password.
@@ -1050,7 +1157,7 @@ async function joinAsMember(role: ResourceMemberRole, password: string) {
   sdk.authenticate(MEMBER_SUBJECT);
   await vi.waitFor(() => expect(application.invites).toHaveLength(1));
   await unlockMemberAccount(password);
-  await application.acceptInvites();
+  await application.acceptInvite(RESOURCE_ID);
   const identity = await openUserIdentity(MEMBER_SCOPE, password, false);
   await storage.wrapResourceGrant(
     "sql",
@@ -1058,7 +1165,7 @@ async function joinAsMember(role: ResourceMemberRole, password: string) {
     MEMBER_SUBJECT,
     await wrapVaultKeyForMember(identity.record.publicKey, vaultId, createdAt, vaultKey)
   );
-  await application.acceptInvites();
+  await application.acceptInvite(RESOURCE_ID);
   if (!vaultStateModule.vaultData) throw new Error("Expected the shared vault to unlock");
   return {
     identity,
@@ -1176,11 +1283,16 @@ it("claims a re-invited grant for a vault this device already holds", async () =
   dispatchWake("online");
   await vi.waitFor(() =>
     expect(application.invites).toEqual([
-      { resourceId: RESOURCE_ID, role: "read-write", state: "pending" },
+      {
+        resourceId: RESOURCE_ID,
+        ownerSubject: OWNER_SUBJECT,
+        role: "read-write",
+        state: "pending",
+      },
     ])
   );
 
-  await application.acceptInvites();
+  await application.acceptInvite(RESOURCE_ID);
   expect(storage.grants().map((row) => row.state)).toEqual(["keyed"]);
 
   await storage.wrapResourceGrant(
@@ -1194,11 +1306,11 @@ it("claims a re-invited grant for a vault this device already holds", async () =
       vault.vaultKey
     )
   );
-  await application.acceptInvites();
+  await application.acceptInvite(RESOURCE_ID);
 
   expect(storage.grants().map((row) => row.state)).toEqual(["claimed"]);
   expect(application.invites).toEqual([
-    { resourceId: RESOURCE_ID, role: "read-write", state: "claimed" },
+    { resourceId: RESOURCE_ID, ownerSubject: OWNER_SUBJECT, role: "read-write", state: "claimed" },
   ]);
   // The re-invite reopens the held vault instead of writing a second local database.
   expect((await listVaults()).filter(({ id }) => id === vault.vaultId)).toEqual([

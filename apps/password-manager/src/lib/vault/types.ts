@@ -1,4 +1,4 @@
-import type { Folder, ItemMutation, ItemSnapshot } from "$lib/vault/folder";
+import type { Folder, ItemMutation, ItemSnapshot, MutationProgress } from "$lib/vault/folder";
 import type { LockSettings } from "$lib/vault/lock";
 import type { Secret } from "$lib/vault/secrets/secret";
 
@@ -30,8 +30,8 @@ export interface VaultHandleLike {
   /** Prepare items for editing (same as readItems for now) */
   prepareItems(): Promise<ItemSnapshot>;
 
-  /** Apply mutations to items */
-  mutateItems(mutation: ItemMutation): Promise<void>;
+  /** Apply mutations to items in one local batch. Only a handle in this realm reports progress. */
+  mutateItems(mutation: ItemMutation, onProgress?: MutationProgress): Promise<void>;
 
   /** Create a new folder */
   createFolder(name: string): Promise<Folder>;
@@ -76,4 +76,4 @@ export interface VaultHandleLike {
   close(): Promise<void>;
 }
 
-export type { Folder, ItemMutation, ItemSnapshot, LockSettings, Secret };
+export type { Folder, ItemMutation, ItemSnapshot, LockSettings, MutationProgress, Secret };

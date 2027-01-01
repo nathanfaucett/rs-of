@@ -18,11 +18,8 @@ import { resolve } from "$app/paths";
 import { env } from "$env/dynamic/public";
 import { app } from "$lib/app";
 import {
-  claimedInvites,
   claimMemberGrant,
   type InviteView,
-  invitesNeedingKey,
-  keyedInvites,
   listInvites,
   submitMemberPublicKey,
   toInviteView,
@@ -68,7 +65,7 @@ import {
   PRIMARY_VAULT_DATABASE_NAME,
   vaultDatabaseName,
 } from "$lib/vault/storage/vault-format";
-import { joinSharedVault, listVaults, type VaultIdentity } from "$lib/vault/vault";
+import { joinSharedVault, listVaults } from "$lib/vault/vault";
 import { openSyncDatabase } from "./sync-databases";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
@@ -603,7 +600,9 @@ async function refreshInvites() {
   const current = generation;
   try {
     const listed = await listInvites(await memberStorage(), sessionSubject);
-    if (current === generation) invites = listed.map(toInviteView);
+    if (current !== generation) return;
+    invites = listed.map(toInviteView);
+    inviteError = null;
   } catch (cause) {
     if (current === generation) inviteFailure(cause);
   } finally {
@@ -615,67 +614,72 @@ function inviteFailure(cause: unknown) {
   inviteError = cause instanceof Error ? cause.message : "Could not reach the shared vaults.";
 }
 
-/** Accepts invites using the identity already unlocked for this account. */
-async function acceptInvites() {
+/** Opens the shared vault of one grant, and restores it first when this device does not have it. */
+async function openSharedVault(databaseName: string, vaultId: string, guard: () => void) {
+  const find = async () =>
+    (await listVaults()).find(
+      (entry) => entry.databaseName === databaseName && entry.id === vaultId
+    );
+  let vault = await find();
+  if (!vault) {
+    const exchange = Promise.withResolvers<void>();
+    joinExchanges.set(databaseName, exchange.resolve);
+    try {
+      if (connections.has(databaseName)) globalThis.dispatchEvent(new Event("online"));
+      await trackDatabases();
+      if (!connections.has(databaseName)) throw new Error("Could not attach the shared vault.");
+      await exchange.promise;
+      guard();
+      vault = await find();
+      if (!vault)
+        throw new Error(syncErrors[databaseName] ?? "The shared vault is not on the server yet.");
+    } finally {
+      joinExchanges.delete(databaseName);
+    }
+  }
+  guard();
+  await vaultStateModule.selectVault(vault);
+}
+
+function showInviteState(resourceId: string, state: InviteView["state"]) {
+  invites = invites.map((invite) =>
+    invite.resourceId === resourceId ? { ...invite, state } : invite
+  );
+}
+
+/**
+ * Takes one invite to its next step with the identity already unlocked for this account: submits
+ * the public key, or claims the grant and opens the vault. Other invites keep their state.
+ */
+async function acceptInvite(resourceId: string) {
   const subject = sessionSubject;
   const scope = accountScope;
-  if (!authenticated || !subject || !scope) return;
-  try {
-    const { publicKey, guard, openVaultId } = vaultStateModule.captureAccountIdentity(scope);
-    const storage = await memberStorage();
-    const grants = await listInvites(storage, subject);
-    guard();
-    for (const grant of invitesNeedingKey(grants)) {
-      guard();
-      await submitMemberPublicKey(storage, grant.resourceId, publicKey);
-    }
-    const listed = await listInvites(storage, subject);
-    const localVaults = await listVaults();
-    const claimed = new Set<string>();
-    let joined: VaultIdentity | undefined;
-    for (const grant of keyedInvites(listed)) {
-      guard();
-      const vaultId = await openVaultId(grant.wrappedKey);
-      if (!vaultId) continue;
-      const databaseName = await joinSharedVault(vaultId, grant.resourceId, scope);
-      let vault = localVaults.find(
-        (entry) => entry.databaseName === databaseName && entry.id === vaultId
-      );
-      if (vault && grant.state === "claimed") continue;
-      guard();
-      if (grant.state === "ready") {
-        await claimMemberGrant(storage, grant.resourceId);
-        claimed.add(grant.resourceId);
-      }
-      if (!vault) {
-        const exchange = Promise.withResolvers<void>();
-        joinExchanges.set(databaseName, exchange.resolve);
-        try {
-          if (connections.has(databaseName)) globalThis.dispatchEvent(new Event("online"));
-          await trackDatabases();
-          if (!connections.has(databaseName)) throw new Error("Could not attach the shared vault.");
-          await exchange.promise;
-          guard();
-          vault = (await listVaults()).find(
-            (entry) => entry.databaseName === databaseName && entry.id === vaultId
-          );
-          if (!vault)
-            throw new Error(
-              syncErrors[databaseName] ?? "The shared vault is not on the server yet."
-            );
-        } finally {
-          joinExchanges.delete(databaseName);
-        }
-      }
-      joined ??= vault;
-    }
-    guard();
-    invites = claimedInvites(listed, claimed).map(toInviteView);
-    inviteError = null;
-    if (joined) await vaultStateModule.selectVault(joined);
-  } catch (cause) {
-    if (scope === accountScope) inviteFailure(cause);
+  if (!authenticated || !subject || !scope) throw new Error("Sign in before you accept an invite.");
+  const { publicKey, guard, openVaultId } = vaultStateModule.captureAccountIdentity(scope);
+  const storage = await memberStorage();
+  const listed = await listInvites(storage, subject);
+  guard();
+  const grant = listed.find((entry) => entry.resourceId === resourceId);
+  if (!grant)
+    throw new Error("This invite is no longer available. Ask the owner for a new invite.");
+  invites = listed.map(toInviteView);
+  if (grant.state === "pending") {
+    await submitMemberPublicKey(storage, resourceId, publicKey);
+    showInviteState(resourceId, "keyed");
+    return;
   }
+  // The owner did not supply the protected vault key yet.
+  if (grant.state === "keyed") return;
+  const vaultId = await openVaultId(grant.wrappedKey);
+  if (!vaultId)
+    throw new Error("Your account cannot open this vault. Ask the owner for a new invite.");
+  const databaseName = await joinSharedVault(vaultId, resourceId, scope);
+  guard();
+  if (grant.state === "ready") {
+    await claimMemberGrant(storage, resourceId);
+    showInviteState(resourceId, "claimed");
+  }
+  await openSharedVault(databaseName, vaultId, guard);
 }
 
 /**
@@ -996,7 +1000,7 @@ export const application = {
   revokeMember,
   refreshMembers,
   refreshVaultSync,
-  acceptInvites,
+  acceptInvite,
   restore,
   async signin() {
     await restore();
