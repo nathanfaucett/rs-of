@@ -73,6 +73,8 @@ docker compose -p of-separate-check -f docker-compose.separate.yml down
 
 The discovery response must advertise the expected IdP issuer. Check readiness with authenticated requests through each needed service contract before sending user traffic. The separate example advertises loopback HTTP. When you deploy it behind TLS, configure the public service origins, issuer, and audience bindings together.
 
+Separate services do not serve `/setup/node`, so the browser apps cannot discover them from one Node URL. Build the apps with the [fixed-client settings](../apps/password-manager/README.md), or let your proxy answer `/setup/node` with the [Node descriptor](../openapi/node.json). If the proxy routes by path and keeps the path, set `server.prefix` of each service to its path, for example `/storage`.
+
 To use another Node with the same data, stop the services, change `endpoint` in the four files under `config/separate`, and start the services again.
 
 CI also builds the generic `ofdb-sql-server` (port 8081) and `ofdb-kv-server` (port 8080) images. The services do not use them.

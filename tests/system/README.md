@@ -18,10 +18,16 @@ cargo test --locked -p unified-server --features test-fixtures --test compositio
 
 The composition source starts the actual binary with fresh state. It covers local health/discovery, sign-in and PKCE flows, seeded Users, Resource use, restart, and HTTP/TLS variants. A passing run qualifies only that local composition path, not independent deployment or the target shared-Device model.
 
-Run the services against a separate Node process. The test moves a stopped deployment to a Node and starts the IdP, Management and Storage without local data. It covers policy changes, SQL and File System sync, Resource Grants, a new signing secret, service restart and a second Node with the same data:
+Run the services against a separate Node process. The test moves a stopped deployment to a Node and starts the IdP, Management, Device and Storage without local data. It covers policy changes, the Node group, SQL and File System sync, Resource Grants, an IdP outage, a Node outage, a new signing secret, a new issuer key, service restart and a second Node with the same data:
 
 ```sh
 cargo test --locked -p idp-unified --test services_on_a_node
+```
+
+The Password Manager browser suite uses the same processes in [separate-services.spec.ts](../../apps/password-manager/tests/separate-services.spec.ts). It stops the IdP, Storage and the Node in turn and expects that an open page syncs again without a reload:
+
+```sh
+pnpm --filter @ofsdk/password-manager test:sync
 ```
 
 Run the tests that join, sync and remove real Nodes:
