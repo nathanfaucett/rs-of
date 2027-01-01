@@ -252,7 +252,10 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   await page.getByLabel("File format").selectOption("csv");
   await exportPassword.fill(password);
   await downloadButton.click();
-  await expect(page.getByRole("alert")).toContainText("CSV supports only logins and secure notes");
+  // Items have random IDs, so either unsupported item can come first.
+  await expect(page.getByRole("alert")).toContainText(
+    /CSV supports only logins and secure notes|CSV cannot keep passkeys/
+  );
   expect(downloads).toEqual([]);
 
   await page.getByLabel("File format").selectOption("json");
