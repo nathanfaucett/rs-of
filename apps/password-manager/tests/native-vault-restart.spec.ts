@@ -51,7 +51,7 @@ test("selected native vault converges after independent edits and a cold restart
     await open(receiver);
     await verifyLoginPassword(receiver, vault.loginName, vault.loginSecret);
     await verifySecureNote(receiver, vault.noteName, vault.noteSecret);
-    const synced = receiver.getByLabel("Cloud sync: Synced", { exact: true });
+    const synced = receiver.getByRole("link", { name: "Sync status: Synced", exact: true });
     await expect(synced).toBeVisible();
     base = await publishFromReceiver(vault, receiver);
     await expect(synced).toBeVisible();

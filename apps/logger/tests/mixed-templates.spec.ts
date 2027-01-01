@@ -57,7 +57,7 @@ test.beforeEach(async ({ page, context }) => {
   await context.setOffline(true);
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await expect(
-    page.getByRole("status", { name: "Cloud sync: Local only", exact: true }).first()
+    page.getByRole("link", { name: "Sync status: Only on this device", exact: true })
   ).toBeVisible();
 });
 

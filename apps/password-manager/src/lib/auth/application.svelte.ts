@@ -885,6 +885,10 @@ export const application = {
   get deviceStatus() {
     return deviceChannelStatus(deviceStatus);
   },
+  /** Devices approved for the Room. This does not say that they have the latest changes. */
+  get approvedDevices() {
+    return deviceStatus?.devices.length ?? 0;
+  },
   /** The vault database that this profile syncs with approved devices. */
   get roomDatabase() {
     return roomVault(deviceStatus?.room)?.databaseName;

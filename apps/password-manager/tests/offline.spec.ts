@@ -534,6 +534,33 @@ test("one offline unlock opens two local vaults until the session locks", async 
   await expect(masterPassword).toBeVisible();
 });
 
+test("one sync status in words opens the sync settings on every layout", async ({ page }) => {
+  await page.goto("/");
+  await setUpMasterPassword(page, "synthetic-status-master");
+  await createNamedVault(page, "Status vault");
+  const status = page.getByRole("link", { name: "Sync status: Only on this device", exact: true });
+  const words = status.getByText("Only on this device");
+
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.getByRole("link", { name: "Vault", exact: true }).click();
+    await expect(status).toHaveCount(1);
+    await expect(words).toBeInViewport({ ratio: 1 });
+    await expect(page.getByRole("button", { name: "Lock vault" })).toBeInViewport({ ratio: 1 });
+    await status.focus();
+    await page.keyboard.press("Enter");
+    await expect(page).toHaveURL(/\/settings$/);
+    await expect(page.getByRole("status", { name: "Cloud sync: Local only" })).toBeVisible();
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    ).toBe(true);
+  }
+
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await page.getByRole("button", { name: "Collapse sidebar" }).click();
+  await expect(status).toHaveCount(1);
+});
+
 test("a page opened while locked returns after unlock", async ({ page, context }) => {
   test.setTimeout(60_000);
   const password = "synthetic-return-master";

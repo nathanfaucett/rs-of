@@ -148,9 +148,7 @@ test("Password Manager restores encrypted vault history after a production Node 
       (snapshot) => snapshot.secrets.length >= 2,
       "Storage did not expose the uploaded vault"
     );
-    await expect(
-      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
-    ).toBeVisible({
+    await expect(page.getByRole("link", { name: "Sync status: Synced", exact: true })).toBeVisible({
       timeout: 30_000,
     });
 
@@ -195,7 +193,7 @@ test("Password Manager restores encrypted vault history after a production Node 
       "The later Password Manager edit did not change remote ciphertext"
     );
     await expect(
-      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      page.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
     expect(onlineEdit.resourceId).toBe(resourceId);
     assertEncryptedSnapshot(onlineEdit, privateMarkers);
@@ -275,7 +273,7 @@ test("Password Manager restores encrypted vault history after a production Node 
     const receiver = profileB.page;
     await receiver.bringToFront();
     await expect(
-      receiver.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      receiver.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
     let historyExchanges = 0;
     receiver.on("websocket", (socket) => {
@@ -302,7 +300,7 @@ test("Password Manager restores encrypted vault history after a production Node 
       "The writer did not publish the foreground edit"
     );
     await expect(
-      profileA.page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      profileA.page.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
     expect(await receiver.evaluate(() => document.visibilityState)).toBe("visible");
     const changed = idleCheck();
@@ -310,7 +308,7 @@ test("Password Manager restores encrypted vault history after a production Node 
     expect((await changed).ok()).toBe(true);
     await expect.poll(() => historyExchanges).toBeGreaterThan(0);
     await expect(
-      receiver.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      receiver.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
     await verifyLoginPassword(receiver, loginName, markers[0]);
     await receiver.getByRole("button", { name: "Close details", exact: true }).click();
@@ -547,7 +545,7 @@ test("one owned vault exchanges locked history over both direct sync and Storage
     );
     await owner.goto(`${passwordManagerOrigin}/settings`);
     await expect(
-      owner.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      owner.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
     await owner.getByRole("link", { name: "Back to vault selector" }).click();
     await unlockExistingVault(owner, passwordManagerOrigin, vaultName, masterPassword);
@@ -676,7 +674,7 @@ test("owned vaults require explicit linking and restore under one account unlock
     await page.getByRole("button", { name: "Change master password", exact: true }).click();
     await expect(page.getByText("Master password changed.", { exact: true })).toBeVisible();
     await expect(
-      page.getByRole("status", { name: "Cloud sync: Synced", exact: true }).first()
+      page.getByRole("link", { name: "Sync status: Synced", exact: true })
     ).toBeVisible();
     expect(snapshotFingerprint(await readRemote(client, primary.id))).toBe(
       snapshotFingerprint(before)
