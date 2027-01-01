@@ -155,7 +155,6 @@ async fn provision(
                 .iter()
                 .any(|action| action.permission() == *name)
                 || *name == IdentityAction::StorageCatalogRead.permission()
-                || *name == IdentityAction::StorageSelectionManage.permission()
         });
     let policy_grants = APPLICATION_POLICY_ADMINISTRATION
         .into_iter()
@@ -168,11 +167,6 @@ async fn provision(
             management_application
                 .is_some()
                 .then_some(IdentityAction::StorageCatalogRead.permission()),
-        )
-        .chain(
-            management_application
-                .is_some()
-                .then_some(IdentityAction::StorageSelectionManage.permission()),
         );
     provision_role(
         tx,

@@ -177,7 +177,7 @@ impl NodeCreate {
             .build(&mut record, password, cancelled, shutdown)
             .await?;
         let result = async {
-            storage.start_background_tasks()?;
+            storage.start_background_tasks();
             if cancelled.is_cancelled() || shutdown.is_cancelled() {
                 return Err(io::ErrorKind::Interrupted.into());
             }

@@ -122,7 +122,6 @@ pub async fn compose_seeded_router(config: &UnifiedConfig) -> io::Result<Router>
         &config.data_dir.join("storage"),
         replica_root,
         &idp_base,
-        &device_base,
         Some(Arc::new(shared_db.database.clone())),
         Some(shared_db.storage.clone()),
         Some(http_client),

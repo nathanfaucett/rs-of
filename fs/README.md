@@ -1,6 +1,6 @@
 # Offline-first File System
 
-Use the [File System](file-system/README.md) crate for paths, content, and history. Storage authorizes Resource access and Selection.
+Use the [File System](file-system/README.md) crate for paths, content, and history. Storage authorizes Resource access.
 
 With the project Rust toolchain, run from the repository root:
 

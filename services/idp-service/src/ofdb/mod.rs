@@ -21,5 +21,5 @@ pub use local_identity::LocalIdentity;
 pub use oauth2_authorization_code_repo::DbOAuth2AuthorizationCodeRepo;
 pub use oauth2_refresh_token_repo::DbOAuth2RefreshTokenRepo;
 pub use oauth2_user_consent_repo::DbOAuth2UserConsentRepo;
-pub use schema::{is_token_state, up, validators};
+pub use schema::{up, validators};
 pub use user_repo::DbUserRepo;

@@ -1,26 +1,24 @@
 # Storage synchronization
 
-Storage has native and WebSocket synchronization code. Focused tests cover Storage-owned SQL, KV, and filesystem Selection; connected-peer SQL/KV replication; and local filesystem namespace, deselection, and Residency boundaries. This is not a broad end-to-end pass claim. Connected-peer filesystem metadata exchange has focused Storage/runtime acceptance coverage; broader filesystem synchronization, offline convergence, and complete revocation are not qualified here.
+Storage has native and WebSocket synchronization code. Focused tests cover replication of SQL, KV, and filesystem Resources under Sync Rules, and local filesystem namespace and Residency boundaries. This is not a broad end-to-end pass claim. Broader filesystem synchronization, offline convergence, and complete revocation are not qualified here.
 
 ## Current source behavior
 
 ### Native DATA replication
 
-The native Storage runtime reacts to trusted policy, catalog, Selection, and peer-inventory changes. On restart, it rebuilds authorized work from persisted Selections and catalogs. Fresh exchanges recover missing owner history. Storage records acknowledged Tombstone deliveries in the Node control store. See the [native replication lifecycle](../../storage-server/REPLICATION.md#restart-and-delivery). SQL, KV, and filesystems use separate Resource identities. The native File System stream carries checked KV metadata exchange, live Resource catalog records, and content RPCs. Each native filesystem metadata round has a 120-second deadline. The initiator starts the clock when it begins a round. The responder starts it on receipt of the first frame. On expiry, Storage cancels pending work and closes the stream after any admitted mutation finishes. A new stream reconciles retained changes. Storage supplies authorization and transport; it does not copy database files, mount the Device Replica root, or expose disk paths in synchronization or catalog contracts.
+The native runtime reacts to Node group, catalog, and peer-inventory changes. On restart, it rebuilds authorized work from the group and the catalogs. Fresh exchanges recover missing owner history. Storage records acknowledged Tombstone deliveries in the Node control store. See the [native replication lifecycle](../../storage-server/REPLICATION.md#restart-and-delivery). SQL, KV, and filesystems use separate Resource identities. The native File System stream carries checked KV metadata exchange, live Resource catalog records, and content RPCs. Each native filesystem metadata round has a 120-second deadline. The initiator starts the clock when it begins a round. The responder starts it on receipt of the first frame. On expiry, Storage cancels pending work and closes the stream after any admitted mutation finishes. A new stream reconciles retained changes. Storage supplies authorization and transport; it does not copy database files, mount the Device Replica root, or expose disk paths in synchronization or catalog contracts.
 
 - The SQL `Database` stages native and WebSocket history exchange, delivery, and publication beside the opened Replica under the original Device-configured root. Device Replica roots require Unix directory identity. Dedicated SQL synchronization requires Linux and `O_TMPFILE` support on the Replica filesystem. A staging error fails the exchange without a fallback. Browser and in-memory SQL use bounded memory. See [database staging](../../../db/design.md#apply-authorization-and-staging) for native filesystem requirements and cleanup.
-- KV exchanges its own history, including generations and deletions. Both native roles retain a bounded, in-memory checkpoint for the peer endpoint and exact Resource Selection. An admission change, Replica reopen, or lost checkpoint starts a full comparison. After interruption, both peers can resume a broad comparison at a verified range.
+- KV exchanges its own history, including generations and deletions. Both native roles retain a bounded, in-memory checkpoint for the peer endpoint and exact Resource. An admission change, Replica reopen, or lost checkpoint starts a full comparison. After interruption, both peers can resume a broad comparison at a verified range.
 - Both sides of each native File System stream retain a metadata checkpoint between rounds. A new stream starts a full comparison. `offs` stages incoming Content Revisions within the owning filesystem Replica and publishes complete revisions there.
 
 Staging is transient work, not a Resource or a second Replica. Storage creates no shared staging directory and does not place Resource content in the Node control store.
 
-Each Resource replicates on its own worker. If one SQL or KV Resource exceeds frame or session limits, it stays `local` on the source Node. On the destination Node, it stays `pending` if it has not yet replicated the Resource, or `local` if it already holds prior data. Other Resources continue to synchronize. Native KV and File System workers wait for local data or Selection changes after a terminal capacity, protocol, validation, or access error. Policy and Selection changes restart a waiting worker. The workers back off after transient interruptions, which include a Device policy lookup that is unavailable; only a definite denial is an access error. SQL workers retry every failure with backoff capped at 30 seconds. Local reads and writes continue to work on the oversized Resource, and replacing a deleted oversized KV key with a new generation lets it synchronize again. See [bound SQL and KV cost and capacity](../../../db/design.md#bound-sql-and-kv-cost-and-capacity).
+Each Resource replicates on its own worker. If one SQL or KV Resource exceeds frame or session limits, its later changes stay on the source Node. Other Resources continue to synchronize. Native KV and File System workers wait for local data or group changes after a terminal capacity, protocol, validation, or access error. Group changes restart a waiting worker. The workers back off after transient interruptions. SQL workers retry every failure with backoff capped at 30 seconds. Local reads and writes continue to work on the oversized Resource, and replacing a deleted oversized KV key with a new generation lets it synchronize again. See [bound SQL and KV cost and capacity](../../../db/design.md#bound-sql-and-kv-cost-and-capacity).
 
-Policy invalidation fences both directions. Execution checks protect later reads, sends, receives, and applies on existing connections. See [native replication lifecycle](../../storage-server/REPLICATION.md).
+A group change fences both directions. Execution checks protect later reads, sends, receives, and applies on existing connections. See [native replication lifecycle](../../storage-server/REPLICATION.md).
 
-The Device API does not manage Resource Selection. Storage owns SQL, KV, and filesystem Selection and checks the exact User/Application/Resource-kind/Resource-ID tuple plus Management and Device policy. The current Device contract does not define native Resource placement. Management authorization does not grant Resource access, and Device approval does not select a Resource.
-
-The native policy response lists only Resources selected for the requesting Device and peer Selections for those exact Resource tuples. A Selection in this response does not confirm that a Replica exists or grant application access.
+The Device service sets the [Sync Rule](../../data-node/README.md#what-a-node-gets) of each Node. A rule does not grant Resource access or confirm that a Replica exists.
 
 ### Remote File System session Residency
 
@@ -50,7 +48,7 @@ Storage sends binary byte 0 after upload publication or confirmation that the
 current revision is already local. The browser sends binary byte 0 after local
 download publication.
 
-This is not the remote file operation socket and does not require Device Selection. Logger's real-Node Chromium checks cover clean restore, offline additions, and a photo corpus larger than 100 MiB. They do not qualify native File System replication, background delivery, or other browsers.
+This is not the remote file operation socket and does not depend on a Sync Rule. Logger's real-Node Chromium checks cover clean restore, offline additions, and a photo corpus larger than 100 MiB. They do not qualify native File System replication, background delivery, or other browsers.
 
 ### WebSocket SQL synchronization
 
@@ -90,11 +88,11 @@ The generated Rust Storage API client contains the HTTP APIs and models. TypeScr
 
 ## Boundaries
 
-An Installation Device may hold authorized replicas for multiple Users and Applications. Resource Selection is desired Device replication state; Storage still enforces each Resource's `(User subject, Application)` namespace. Device revocation does not transfer Resource ownership or remotely erase copies.
+An Installation Device may hold authorized replicas for multiple Users and Applications. A Sync Rule limits what it gets; Storage still enforces each Resource's `(User subject, Application)` namespace. Device revocation does not transfer Resource ownership or remotely erase copies.
 
-SQL and KV Selection and connected-peer replication have focused coverage across multiple Users; KV also covers multiple Applications. Filesystem Selection, local deselection/Residency boundaries, and Storage-authorized connected-peer metadata exchange have focused coverage; broader filesystem synchronization, offline convergence, and complete revocation are not qualified.
+Broader filesystem synchronization, offline convergence, and complete revocation are not qualified.
 
-In the [target architecture](../../../docs/architecture.md#nodes), Sync Rules replace Selection and Nodes replicate without the services.
+In the [target architecture](../../../docs/architecture.md#nodes), Nodes replicate without the services.
 
 Services consume only `ofdb-sql`/`ofdb-kv`: `Database` for lifecycle/synchronization and `Client` for queries/transactions. Storage also reads commit notifications through `ofdb-sync` change subscriptions. Transport adapters must not import internal engine or redb crates.
 

@@ -97,10 +97,6 @@
 </FormField>
 
 {#if limited}
-    <Alert tone="warning">
-        A limited device receives no application data yet. This version stores
-        the rule and shares it with the group, but does not filter by it.
-    </Alert>
     {#if error}<Alert tone="danger">{error}</Alert>{/if}
     {#each groups as group (group.key)}
         <fieldset class="rounded-lg border border-border p-3" {disabled}>

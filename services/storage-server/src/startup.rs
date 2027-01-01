@@ -43,10 +43,7 @@ pub fn prepare_setup(
             .as_deref()
             .unwrap_or("https://lidp.localhost:1355"),
         config.server.prefix(),
-        config.idp_oauth_client_id.is_some()
-            || config.idp_oauth_client_secret.is_some()
-            || config.device_oauth_client_id.is_some()
-            || config.device_oauth_client_secret.is_some(),
+        config.idp_oauth_client_id.is_some() || config.idp_oauth_client_secret.is_some(),
     )
 }
 
@@ -129,8 +126,6 @@ mod tests {
             idp_api_base_uri: "https://127.0.0.1:3000".into(),
             idp_issuer_uri: "https://127.0.0.1:3000/idp".into(),
             idp_service_audience: Some("storage:databases".into()),
-            device_api_base_uri: "https://127.0.0.1:3001".into(),
-            device_service_audience: Some("storage:databases".into()),
             ..crate::AppConfig::default()
         };
         let host =

@@ -60,7 +60,6 @@ pub enum IdentityAction {
     IdpSecuritySync,
     ManagementSecuritySync,
     StorageCatalogRead,
-    StorageSelectionManage,
 }
 
 impl IdentityAction {
@@ -100,7 +99,6 @@ impl IdentityAction {
             Self::IdpSecuritySync => "idp.security.sync",
             Self::ManagementSecuritySync => "management.security.sync",
             Self::StorageCatalogRead => "storage.catalog.read",
-            Self::StorageSelectionManage => "storage.selection.manage",
         }
     }
 
@@ -248,10 +246,7 @@ impl PermissionEvaluationRequest {
             ) => !id.is_nil(),
             (A::IdpSecuritySync | A::KeysRotate, IdentityResource::IdpSecurity)
             | (A::ManagementSecuritySync, IdentityResource::ManagementSecurity)
-            | (
-                A::StorageCatalogRead | A::StorageSelectionManage,
-                IdentityResource::StorageCatalog,
-            ) => true,
+            | (A::StorageCatalogRead, IdentityResource::StorageCatalog) => true,
             _ => false,
         };
         if !valid {

@@ -84,9 +84,6 @@ The access limit of a Resource Grant: read-only permits reads; read-write permit
 **Replica**:
 A Device-local copy of a Resource.
 
-**Selection**:
-The current per-Resource replication setting for a Node. The target replaces it with a Sync Rule.
-
 **Residency**:
 A Device-local choice about retained content: Full retains metadata and content; Passthrough retains metadata and reads content from an authorized Full provider.
 

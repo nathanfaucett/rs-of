@@ -29,8 +29,8 @@ They use generated owner requests and exchange the current User token for
 `storage:filesystems` exchange. SQL uses Authorization headers, never socket/query
 tokens. Service-base prefixes are retained and AbortSignals reach both requests.
 `DatabaseOperationError.status` reports HTTP failure without owner response bodies.
-There are no resource defaults, implicit creation, schemas, mutation retries or
-Device selection in this package. The SDK adds captured-session lifecycle guards.
+There are no resource defaults, implicit creation, schemas or
+mutation retries in this package. The SDK adds captured-session lifecycle guards.
 
 Public wire types (`EnsureDatabaseRequest`, `ResourceSummary`, `ResourceDetail`, `SqlRequest`,
 `SqlStatement`, `SqlValue`, `SqlResult` via generated exports, and `SqlResponse`)

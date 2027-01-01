@@ -31,7 +31,7 @@ The samples in `separate/` set `node`, so the four services keep their data on o
 - Device reads `SERVER_MANAGEMENT_PERMISSIONS__CLIENT_ID` and `SERVER_MANAGEMENT_PERMISSIONS__CLIENT_SECRET`. Its Client authenticates with `client_secret_post`.
 - Management accepts only the Clients in `SERVER_IDP_PERMISSION_EVALUATOR_CLIENT_ID` and `SERVER_DEVICE_PERMISSION_EVALUATOR_CLIENT_ID`.
 
-Without `node`, Device runs a Node in `node` under its data directory, and Storage also needs `STORAGE_DEVICE_OAUTH_CLIENT_ID`, `STORAGE_DEVICE_OAUTH_CLIENT_SECRET`, `STORAGE_DEVICE_SERVICE_AUDIENCE`, and `STORAGE_DEVICE_ENDPOINT_ID`.
+Without `node`, Device runs a Node in `node` under its data directory, and `STORAGE_DEVICE_ENDPOINT_ID` gives Storage the ID of that Node.
 
 The path in `signing_secret` holds the owner-only deployment secret of the IdP. Keep it off the Node. See [signing key operations](../services/idp-service/docs/design.md#identity-and-issuer-keys) and [container deployment](../docs/deployment.md#separate-services).
 

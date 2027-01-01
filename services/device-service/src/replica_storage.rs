@@ -85,12 +85,13 @@ mod tests {
 
     use super::ReplicaStorage;
 
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+
     struct Fixture(PathBuf);
 
     impl Fixture {
         fn new() -> Self {
             let parent = env::temp_dir().canonicalize().expect("resolve temp dir");
-            static NEXT: AtomicU32 = AtomicU32::new(0);
             let next = NEXT.fetch_add(1, Ordering::Relaxed);
             let path = parent.join(format!("device-replica-{}-{next}", process::id()));
             fs::create_dir(&path).expect("create Replica fixture");

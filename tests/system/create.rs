@@ -698,31 +698,6 @@ pub async fn restart_scenario() {
     create_node(true).await;
 }
 
-pub async fn selection_unavailable_scenario() {
-    let mut node = Node::new();
-    node.independent().await;
-
-    let login = node.login().await;
-    let mut user_config = node.config(&node.idp);
-    user_config.bearer_access_token = Some(login.clone());
-    let user = idp::userinfo(&user_config)
-        .await
-        .expect("operator User identity");
-    let management_token = node.exchange(&login, "idp-management", "").await;
-    node.installation_evaluation_denied(&management_token, &user.sub)
-        .await;
-
-    let services_node = services_node(&node).await;
-    assert_selection_path_unavailable(
-        &node,
-        &login,
-        &management_token,
-        &user.sub,
-        &services_node.id,
-    )
-    .await;
-}
-
 async fn services_node(node: &Node) -> of_device_client::models::Device {
     let login = node.login().await;
     let mut device = device_config(node);
@@ -733,55 +708,6 @@ async fn services_node(node: &Node) -> of_device_client::models::Device {
         .devices;
     assert_eq!(devices.len(), 1);
     devices.remove(0)
-}
-
-async fn assert_selection_path_unavailable(
-    node: &Node,
-    login_token: &str,
-    management_token: &str,
-    user_id: &str,
-    device_id: &str,
-) {
-    let storage_token = node.exchange(login_token, "storage:databases", "").await;
-    let resource = node
-        .http
-        .put(format!("{}/databases/ensure", node.storage))
-        .bearer_auth(storage_token)
-        .json(&json!({
-            "creationKey":"shared-installation-selection",
-            "name":"Shared Installation SQL"
-        }))
-        .send()
-        .await
-        .expect("public Storage SQL Resource creation");
-    assert!(
-        resource.status().is_success(),
-        "SQL Resource: {}",
-        resource.status()
-    );
-    let resource: serde_json::Value = resource.json().await.expect("SQL Resource response");
-
-    let selection = node
-        .http
-        .put(format!("{}/selections", node.storage))
-        .bearer_auth(management_token)
-        .json(&json!({
-            "deviceId":device_id,
-            "userId":user_id,
-            "applicationId":node.management_application,
-            "resourceKind":"sql",
-            "resourceId":resource["id"],
-        }))
-        .send()
-        .await
-        .expect("public Storage SQL Selection");
-    let status = selection.status();
-    let body = selection.text().await.expect("Storage Selection response");
-    assert_eq!(
-        status,
-        reqwest::StatusCode::SERVICE_UNAVAILABLE,
-        "expected current independent Storage Selection boundary: {body}"
-    );
 }
 
 async fn create_node(restart: bool) {

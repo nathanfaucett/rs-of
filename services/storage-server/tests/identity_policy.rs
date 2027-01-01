@@ -16,10 +16,8 @@ use std::{
 };
 
 use axum::{
-    Router,
     body::{Body, to_bytes},
     http::{Method, Request, StatusCode, header::AUTHORIZATION},
-    routing::post,
 };
 use db::adapters::EmbeddedDatabase;
 use of_model::contract::{
@@ -35,11 +33,10 @@ use of_model::contract::{
 use of_model::id::Id;
 use of_model::idp::contract::introspection_response::IntrospectionResponse;
 use storage_server::{
-    DeviceClient, IdpClient, IdpIntrospectionError, RouterState, build_shared_http_runtime,
-    resource_router,
+    IdpClient, IdpIntrospectionError, RouterState, build_shared_http_runtime, resource_router,
 };
 use storage_service::database_runtime::DatabaseRuntime;
-use tokio::{net::TcpListener, sync::Semaphore};
+use tokio::sync::Semaphore;
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
@@ -74,42 +71,13 @@ async fn shared_http_runtime_lists_storage_resources_without_replica_sidecars() 
     let database = EmbeddedDatabase::open(&root).await.expect("embedded host");
     let data_dir = root.join("storage");
     let endpoint = iroh::SecretKey::generate().public();
-    let listener = TcpListener::bind("127.0.0.1:0")
-        .await
-        .expect("bind policy fixture");
-    let base = format!("http://{}", listener.local_addr().expect("fixture address"));
-    let calls = Arc::new(AtomicUsize::new(0));
-    let token_route = Router::new().route(
-        "/idp/oauth2/token",
-        post({
-            let calls = Arc::clone(&calls);
-            move || {
-                let calls = Arc::clone(&calls);
-                async move {
-                    calls.fetch_add(1, Ordering::SeqCst);
-                    StatusCode::UNAUTHORIZED
-                }
-            }
-        }),
-    );
-    let server = tokio::spawn(async move { axum::serve(listener, token_route).await });
-    let issuer = format!("{base}/idp");
-    let device = DeviceClient::new(
-        &format!("{base}/device"),
-        &issuer,
-        "storage-client",
-        "storage-secret",
-        &issuer,
-        "management-service",
-    )
-    .expect("configure Device client");
     let claims = identity(&Id::now_v7().to_string());
-    let state = RouterState::new("https://storage.example", endpoint.to_string())
-        .with_idp_client(IdpClient::local(move |_| {
+    let state = RouterState::new("https://storage.example", endpoint.to_string()).with_idp_client(
+        IdpClient::local(move |_| {
             let claims = claims.clone();
             async move { Ok(claims) }
-        }))
-        .with_device_client(device);
+        }),
+    );
     let shutdown = CancellationToken::new();
     let replica_root = data_dir.join("replicas");
     fs::create_dir_all(&replica_root).expect("test Replica root");
@@ -136,14 +104,12 @@ async fn shared_http_runtime_lists_storage_resources_without_replica_sidecars() 
         .await
         .expect("check Storage authorization");
     assert_eq!(response.status(), StatusCode::OK);
-    assert_eq!(calls.load(Ordering::SeqCst), 0);
     assert!(!data_dir.join("databases").exists());
     assert!(!data_dir.join("filesystems").exists());
 
     assert!(runtime.data_handler().is_none());
     runtime.shutdown().await.expect("stop shared runtime");
     assert!(shutdown.is_cancelled());
-    server.abort();
     drop(database);
     fs::remove_dir_all(root).expect("remove shared data");
 }

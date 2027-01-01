@@ -102,3 +102,9 @@ The sync client also called every token failure an authorization error. It separ
 - The Device service drives `data_node::NodeGroup` in its own process. It is the interface that needs a remote form: list, invite, confirm, rename, set rule, remove and the services' own Node.
 - 04 deleted the Password Manager `native-vault` browser tests and `tests/system/unified-join.mjs`, because they set up a second server with Join. Browser qualification through a second Node is open and belongs here.
 - Only `unified-server` and `device-server` create a Node for the services. They keep it in the Node data directory and in `<data_dir>/node`.
+
+### From 05
+
+- `StorageReplicationRuntime::start` takes the `NodeGroup` and the two stores. `LocalReplicationAuthorizer`, `DeviceClient`, `ExchangeTracker`, `set_policy_changes` and `start_group_sync` are deleted. `start_sync` takes `hold_files`.
+- `build_shared_http_runtime_with_group` replaces `build_shared_http_runtime_with_server`. `RouterState` has no Device client and no Node group.
+- 05 deleted `database_sync_capacity.rs`, `storage_replication_selection.rs` and `storage_selection.rs`, because they set up replication with Selections. Real Nodes now cover the behaviour that remains, in `services/data-node/tests/device_service/resources.rs`: a KV store and a SQL store larger than one sync session, a refused SQL row over its limit next to healthy Resources, a restart during replication, and deletions while a Node is offline.

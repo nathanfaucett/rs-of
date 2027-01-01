@@ -837,7 +837,6 @@ impl OwnerFixture {
             root.path(),
             &replica_root,
             &idp_base,
-            &device_base,
             Some(Arc::clone(&database)),
             Some(shared.storage()),
             Some(client.clone()),

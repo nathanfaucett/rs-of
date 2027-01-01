@@ -22,6 +22,3 @@ The decision to add the Node that used an Invitation, after a person compared it
 
 **Removal**:
 The end of a Node's membership. Other Nodes stop exchanges with it when they learn of the Removal. Removal does not erase the data that the Node already has.
-
-**Resource Selection**:
-The current per-Resource replication setting. Storage keeps it until Sync Rules replace it.

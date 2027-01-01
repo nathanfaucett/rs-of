@@ -2,7 +2,7 @@
 
 ## Shared model
 
-- [Shared vocabulary](GLOSSARY.md): Direct Sync, Device Group, Sync Rule, Room, Installation, Node, Sync Server, User, Application, Device, Resource, Replica, and Selection.
+- [Shared vocabulary](GLOSSARY.md): Direct Sync, Device Group, Sync Rule, Room, Installation, Node, Sync Server, User, Application, Device, Resource, and Replica.
 - [Product goal](docs/goal.md): north-star workflow, milestones, and non-goals.
 - [Target architecture](docs/architecture.md): ownership and trust boundaries.
 - [Current support](README.md#current-status): implemented and qualified behavior.
@@ -25,10 +25,10 @@ Password Manager defines [vault sharing terms](apps/password-manager/GLOSSARY.md
 
 ## Relationships
 
-- The SDK owns application Device Groups. The Device service administers the Node Group and Sync Rules through the Node that the services use. Sync Rules do not filter Resources yet; the Selection entries here describe current contracts.
+- The SDK owns application Device Groups. The Device service administers the Node Group and Sync Rules through the Node that the services use.
 - IdP owns identity and OAuth trust. It does not own Devices or Resources.
 - Management owns authorization policy. Device owns membership of the Node Group.
-- Membership permits a Node to sync with the Installation. Selection states which Resource should have a replica on that Device.
+- Membership permits a Node to sync with the Installation. A Sync Rule limits the Resources that it gets.
 - Storage owns Resource catalogs, Resource Grants, and access. A shared Resource stays in its owner's User/Application namespace.
 - `ofdb` and `offs` own persistence and reconciliation. `ofnet` owns generic transport mechanics. `of` owns domain authorization and protocol adapters.
 - Pairing is not general access. Allowlisting is not Resource authorization. Mesh messages are not transparent Resource synchronization.

@@ -162,7 +162,7 @@ Storage engines and implementation types stay behind this boundary. `ofdb` does 
 
 ### File System: `fs/`
 
-`offs` owns paths, file metadata, content, persistence, history, and reconciliation. Storage maps filesystems into Resource namespaces and enforces access. Residency controls local content retention. It is not Resource ownership or Selection.
+`offs` owns paths, file metadata, content, persistence, history, and reconciliation. Storage maps filesystems into Resource namespaces and enforces access. Residency controls local content retention. It is not Resource ownership or a Sync Rule.
 
 ### Networking: `net/`
 

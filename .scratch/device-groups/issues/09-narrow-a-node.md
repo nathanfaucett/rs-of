@@ -25,3 +25,10 @@ When an administrator limits a Node, it frees the data outside the new rule with
 Deletion affects local copies only and creates no Tombstone.
 
 ## Comments
+
+### From 05
+
+- A narrower rule stops sync and keeps the data on both Nodes. The Resource also stays in the Node's own inventory, so the Node can still name what lies outside its rule.
+- The code that retires a local copy is kept for this ticket and has no production caller now: `reconcile_selected_copies`, `reconcile_kv_selected_copies` and `remove_unselected_projected_resources` in `storage-service`, with `local_copy.rs`. Use it or delete it. The names still say "selected".
+- `hold_content` in `data-node` keeps trying to fetch missing File System content for a Resource that a rule now excludes, with a delay of up to 30 seconds. Stop it when the copy is retired.
+- Two Nodes with a rule never exchange with each other. Only a full Node can confirm that it holds a copy.

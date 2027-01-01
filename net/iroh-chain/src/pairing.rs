@@ -14,8 +14,23 @@ pub struct PairingOffer {
     pub remote_id: EndpointId,
     pub payload: Vec<u8>,
     pub acceptance_generation: u64,
-    response: Arc<Mutex<Option<SendStream>>>,
+    response: Arc<Response>,
+}
+
+#[derive(Debug)]
+struct Response {
+    stream: Mutex<Option<SendStream>>,
     connection: Connection,
+}
+
+impl Drop for Response {
+    /// A dropped stream finishes, so the peer could read an empty reply before the connection
+    /// closes. Close first, so that the peer always gets an error for an unanswered offer.
+    fn drop(&mut self) {
+        if self.stream.get_mut().is_some() {
+            self.connection.close(0_u32.into(), b"offer not answered");
+        }
+    }
 }
 
 impl PairingOffer {
@@ -31,19 +46,21 @@ impl PairingOffer {
             remote_id,
             payload,
             acceptance_generation,
-            response: Arc::new(Mutex::new(Some(response))),
-            connection,
+            response: Arc::new(Response {
+                stream: Mutex::new(Some(response)),
+                connection,
+            }),
         }
     }
 
     #[must_use]
     pub fn is_closed(&self) -> bool {
-        self.connection.close_reason().is_some()
+        self.response.connection.close_reason().is_some()
     }
 
     /// Keep the offer alive until the transport closes so a finished reply is not truncated.
     pub async fn closed(&self) {
-        self.connection.closed().await;
+        self.response.connection.closed().await;
     }
 
     /// Sends the pairing response and finishes the response stream.
@@ -53,7 +70,7 @@ impl PairingOffer {
     /// Returns an error for an oversized payload, a completed reply, or a transport failure.
     pub async fn reply(&self, payload: &[u8]) -> Result<(), Error> {
         validate_payload(payload)?;
-        let mut response = self.response.lock().await.take().ok_or_else(|| {
+        let mut response = self.response.stream.lock().await.take().ok_or_else(|| {
             Error::new(
                 ErrorKind::BrokenPipe,
                 "pairing offer has already been answered",

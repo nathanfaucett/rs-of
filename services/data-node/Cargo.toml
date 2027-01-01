@@ -17,8 +17,6 @@ db = { package = "of-db", path = "../db", default-features = false, features = [
     "server",
 ] }
 cli = { path = "../cli", default-features = false, features = ["std"] }
-of-device-client = { path = "../device-client", default-features = false }
-of-idp-client = { path = "../idp-client", default-features = false }
 file-system = { path = "../../fs/file-system", default-features = false, features = [
 ] }
 of-model = { path = "../model", default-features = false, features = [
@@ -34,10 +32,6 @@ ofdb-kv = { path = "../../db/kv", default-features = false, features = [
 ofdb-sql = { package = "ofdb-sql", path = "../../db/sql", default-features = false, features = [
     "redb",
     "native-stage",
-] }
-reqwest = { version = "0.12", default-features = false, features = [
-    "json",
-    "rustls-tls-native-roots",
 ] }
 
 storage-service = { path = "../storage-service", default-features = false, features = [

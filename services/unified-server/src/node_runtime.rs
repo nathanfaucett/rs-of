@@ -93,7 +93,6 @@ impl NodeRuntime {
         let evaluator = 0;
         let control = 1;
         let storage_idp = 2;
-        let storage_device = 3;
         let registrations = [
             SetupRelationship::IdpManagement,
             SetupRelationship::ManagementIdp,
@@ -211,7 +210,6 @@ impl NodeRuntime {
         .await
         .map_err(io::Error::other)?;
         let storage = storage_server::RouterState::new(&storage_base, endpoint.to_string())
-            .with_node_group(Arc::clone(&nodes))
             .with_management_policy(storage_management, management_application)
             .with_idp_client(
                 storage_server::IdpClient::new(
@@ -223,26 +221,14 @@ impl NodeRuntime {
                 )
                 .map_err(io::Error::other)?
                 .with_http_client(self.client.clone()),
-            )
-            .with_device_client(
-                storage_server::DeviceClient::new(
-                    &device_base,
-                    &idp_base,
-                    &record.clients[storage_device].0.to_string(),
-                    &record.clients[storage_device].1,
-                    &idp_base,
-                    &storage_base,
-                )
-                .map_err(io::Error::other)?
-                .with_http_client(self.client.clone()),
             );
-        let storage = storage_server::build_shared_http_runtime_with_server(
+        let storage = storage_server::build_shared_http_runtime_with_group(
             storage,
             Path::new(&self.root),
             replica_root,
             "/storage",
             &self.database,
-            nodes.server().clone(),
+            nodes,
             shutdown.child_token(),
         )?;
         Ok((

@@ -33,3 +33,8 @@ Needs a security review before merging. The new host for the services needs the 
 - `IdpHistory` and `ManagementHistory` have no runtime user now. Use them for this ticket or delete them. The `idp_security_sync` and `management_security_sync` actions are also unused.
 - The UI does not yet say what a removed Node keeps of accounts and keys, because Nodes do not hold them. It says that the Node keeps its data.
 - `idp-service` setup still registers the unused `management.device.lookup` scope.
+
+### From 05
+
+- Storage has no Device client any more. Setup still registers the OAuth client "Storage to Device" (`SetupRelationship::StorageManagement`), and the Device API still accepts the service scope `management.device.list`. Nothing uses either of them.
+- Group data goes only from full members. A Node with a rule sends an empty group history, and the exchange of identity data can use the same check: `Data::Service` in `Group::permits`.
