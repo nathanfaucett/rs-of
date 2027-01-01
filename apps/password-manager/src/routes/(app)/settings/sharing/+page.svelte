@@ -1,11 +1,25 @@
 <script lang="ts">
 	import { Alert, Card } from "@ofsdk/ui";
+	import { onMount } from "svelte";
 	import { resolve } from "$app/paths";
 	import { application } from "$lib/auth/application.svelte";
 	import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 	import MemberManagement from "$lib/vault/components/MemberManagement.svelte";
+	import SharedVaultInvites from "$lib/vault/components/SharedVaultInvites.svelte";
 	import ProtectedValue from "$lib/vault/secrets/components/ProtectedValue.svelte";
 	import { LOCAL_IDENTITY_SUBJECT, readSharedVaultBinding } from "$lib/vault/storage/local-shared-vaults";
+	import type { VaultIdentity } from "$lib/vault/vault";
+
+	let vaults = $state.raw<VaultIdentity[]>();
+
+	async function refresh() {
+		vaults = await vaultStateModule.refreshVaults().catch(() => vaults);
+	}
+
+	onMount(() => {
+		void refresh();
+		return vaultStateModule.subscribeToCommits(() => void refresh());
+	});
 
 	const databaseName = $derived(vaultStateModule.vaultData?.vault.databaseName);
 	const linked = $derived(vaultStateModule.vaultData?.subject !== LOCAL_IDENTITY_SUBJECT);
@@ -21,6 +35,7 @@
 	<Card title="Receive a shared vault" description="Send your sharing ID to the vault owner. It is not a secret. The owner uses it to invite you.">
 		<ProtectedValue label="Your sharing ID" value={application.subject} protected={false} />
 	</Card>
+	{#if vaults}<SharedVaultInvites {vaults} />{/if}
 {/if}
 
 {#if !databaseName}

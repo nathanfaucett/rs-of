@@ -26,6 +26,22 @@ export function toInviteView(grant: InviteGrant): InviteView {
   return { resourceId, ownerSubject, role, state };
 }
 
+/** What the User must do next for the shared vaults that wait, or undefined when none waits. */
+export function inviteNextStep(
+  invites: readonly InviteView[],
+  hasAccountVault: boolean
+): string | undefined {
+  const waits = (state: InviteView["state"]) => invites.some((invite) => invite.state === state);
+  if (!waits("ready") && !waits("pending") && !waits("keyed")) return undefined;
+  if (!hasAccountVault)
+    return "Another person shared a vault with you. Create an account vault in the vault list, then open Settings → Sharing to accept the invite.";
+  if (waits("ready"))
+    return "You have access to a shared vault. Open an account vault, then open Settings → Sharing to open the shared vault.";
+  if (waits("pending"))
+    return "Another person shared a vault with you. Open an account vault, then open Settings → Sharing to accept the invite.";
+  return "You accepted a shared vault. Wait until the owner opens it while signed in, then look in Settings → Sharing.";
+}
+
 /** Every grant the server addresses to this User, across every shared Resource. */
 export async function listInvites(storage: ScopedStorage, subject: string): Promise<InviteGrant[]> {
   const grants: ResourceGrantResponse[] = await storage.listResourceGrants(SQL_GRANTS);

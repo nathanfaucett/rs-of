@@ -1,20 +1,21 @@
 <script lang="ts">
-	import type { ResourceMemberRole } from "@ofsdk/sdk";
 	import { Alert, Button } from "@ofsdk/ui";
 	import { application } from "$lib/auth/application.svelte";
 	import type { InviteView } from "$lib/auth/invites";
+	import { roleLabels } from "$lib/auth/members";
 	import { errorMessage } from "$lib/shared/messages";
 
-	let { invite, showId }: { invite: InviteView; showId: boolean } = $props();
+	let { invite, showId, canAccept }: {
+		invite: InviteView;
+		showId: boolean;
+		/** An invite needs the keys of an open account vault. */
+		canAccept: boolean;
+	} = $props();
 
 	const id = $props.id();
 	let busy = $state(false);
 	let error = $state("");
 
-	const roles: Record<ResourceMemberRole, string> = {
-		"read-only": "Read only",
-		"read-write": "Read and write",
-	};
 	const steps: Record<InviteView["state"], { text: string; action: string }> = {
 		pending: { text: "Accept this invite to ask the owner for access.", action: "Accept" },
 		keyed: {
@@ -45,15 +46,15 @@
 		<div class="min-w-0 flex-1 basis-60">
 			<div id={`${id}-invite`}>
 				<p class="break-all text-sm font-medium">Owner's sharing ID: {invite.ownerSubject}</p>
-				<p class="text-sm text-muted-foreground">Access: {roles[invite.role]}</p>
+				<p class="text-sm text-muted-foreground">Access: {roleLabels[invite.role]}</p>
 				{#if showId}
 					<p class="break-all text-xs text-muted-foreground">Invite ID: {invite.resourceId}</p>
 				{/if}
 			</div>
-			<p role="status" class="text-sm text-muted-foreground">{step.text}</p>
+			{#if canAccept}<p role="status" class="text-sm text-muted-foreground">{step.text}</p>{/if}
 		</div>
 		<!-- A disabled button loses keyboard focus, so this one stays enabled while it works. -->
-		<Button
+		{#if canAccept}<Button
 			variant={invite.state === "keyed" ? "secondary" : "default"}
 			type="button"
 			aria-busy={busy}
@@ -61,7 +62,7 @@
 			onclick={() => void accept()}
 		>
 			{busy ? "Working…" : step.action}
-		</Button>
+		</Button>{/if}
 	</div>
 	{#if error}<Alert tone="danger">{error}</Alert>{/if}
 </li>

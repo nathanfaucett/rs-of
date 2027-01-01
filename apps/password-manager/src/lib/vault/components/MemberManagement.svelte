@@ -1,13 +1,13 @@
 <script lang="ts">
-	import type { ResourceMemberRole } from "@ofsdk/sdk";
 	import { Alert, Button, Card, ConfirmDialog, FormField, focusFirstInvalid, Input } from "@ofsdk/ui";
 	import { onMount, untrack } from "svelte";
 	import { application } from "$lib/auth/application.svelte";
-	import type { MemberView } from "$lib/auth/members";
+	import { type MemberView, roleLabels } from "$lib/auth/members";
 	import { errorMessage } from "$lib/shared/messages";
 
 	let subject = $state("");
 	let inviteError = $state("");
+	let notice = $state("");
 	let busy = $state(false);
 	let revoking = $state<{ member: MemberView; row: HTMLElement | null }>();
 	let confirmRevoke = $state(false);
@@ -15,10 +15,6 @@
 	let focusRow = false;
 	const id = $props.id();
 
-	const roles: { value: ResourceMemberRole; label: string }[] = [
-		{ value: "read-only", label: "Read only" },
-		{ value: "read-write", label: "Read and write" },
-	];
 	const stateLabels: Record<MemberView["state"], string> = {
 		pending: "Invite sent",
 		keyed: "Invite accepted",
@@ -35,10 +31,11 @@
 	async function invite(form: HTMLFormElement) {
 		if (busy) return;
 		busy = true;
-		inviteError = "";
+		inviteError = notice = "";
 		try {
 			await application.inviteMember(subject);
 			subject = "";
+			notice = "Invite sent.";
 		} catch (cause) {
 			inviteError = errorMessage(cause, "Could not send the invite. Try again.");
 			void focusFirstInvalid(form);
@@ -53,8 +50,11 @@
 		busy = true;
 		focusRow = true;
 		confirmRevoke = false;
+		notice = "";
 		try {
 			await application.revokeMember(member.subject);
+			// A failed revoke shows its error in the alert.
+			if (!application.memberError) notice = "Access revoked.";
 		} finally {
 			busy = false;
 		}
@@ -98,6 +98,7 @@
 				</Button>
 			</div>
 		</form>
+		<p role="status" class="text-sm">{notice}</p>
 		{#if application.members.length === 0}
 			<p class="text-sm text-muted-foreground">No member has access to this vault yet.</p>
 		{:else}
@@ -107,7 +108,7 @@
 						<div id={`${id}-member-${index}`} class="min-w-0">
 							<p class="break-all text-sm font-medium">{member.subject}</p>
 							<p class="text-sm text-muted-foreground">
-								{roles.find((entry) => entry.value === member.role)?.label ?? member.role} ·
+								{roleLabels[member.role]} ·
 								{stateLabels[member.state]}
 							</p>
 						</div>
