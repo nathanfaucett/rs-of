@@ -32,6 +32,6 @@ Browser clipboard reads can need permission and focus. Check each platform first
 - At copy time the app checks that it can read the value back. If not, the message says "Not cleared automatically."
 - `typed-items.spec.ts` checks 60 seconds, lock, a username, text from another source, and no read without permission. `clipboard.test.ts` checks focus return, a new copy, and removed permission.
 - Linux debug build, Xvfb X11 and headless GNOME 50 Wayland, manual harness: cleared after 60 seconds and on lock; a username and text from another app stayed.
-- Passed: lint, check, docs check, Rust format and Clippy, extension suite (30, 1 skipped). Unit tests: 336 before the merge. After the merge, full runs had 2 and 3 timeouts at a load average near 60; those files passed when run again.
-- Offline suite (16): no single run passed in full. With one worker, 13 passed. The two new clipboard tests needed a write grant in their setup, and "failed callback" timed out. All three passed in a rerun.
+- Passed: lint, check, docs check, unit tests (347 on the final merged code), Rust format and Clippy, extension suite (30, 1 skipped).
+- Offline suite: 19 passed on the final merged code. Earlier runs had timeouts under load, and the two clipboard tests first needed a write grant in their setup. The extension suite ran before the last merge.
 - Not run: an Android build or device, the Linux release packages, KDE and other Wayland desktops, Firefox, WebKit, devices, share, sync and native suites.
