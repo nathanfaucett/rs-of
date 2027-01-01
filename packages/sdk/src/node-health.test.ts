@@ -40,20 +40,19 @@ describe("checkNodeHealth", () => {
     expect(calls).toEqual([`${node}/setup/node`]);
   });
 
-  it("rejects when IdP does not answer", async () => {
-    stubFetch({ [`${idp}/health`]: "error", [`${storage}/health`]: 200 });
-    await expect(checkNodeHealth(node)).rejects.toThrow(/did not answer \/idp\/health/);
-  });
-
-  it("reports the status when Storage answers with an error", async () => {
-    stubFetch({ [`${idp}/health`]: 200, [`${storage}/health`]: 503 });
-    await expect(checkNodeHealth(node)).rejects.toThrow(/answered 503 for \/storage\/health/);
-  });
-
-  it("names both checkpoints when neither is answered", async () => {
-    stubFetch({});
-    await expect(checkNodeHealth(node)).rejects.toThrow(
-      /did not answer \/idp\/health and \/storage\/health/
-    );
-  });
+  it.each([
+    [{ [`${storage}/health`]: 200 }, "/idp/health: no answer"],
+    [{ [`${idp}/health`]: 200, [`${storage}/health`]: 503 }, "/storage/health: status 503"],
+    [{}, "/idp/health: no answer, /storage/health: no answer"],
+  ])(
+    "explains a failed service in plain words and keeps the paths in the cause",
+    async (routes, detail) => {
+      stubFetch(routes);
+      await expect(checkNodeHealth(node)).rejects.toMatchObject({
+        message:
+          "Your server answered, but sign-in or sync is not available on it. Check that its setup is complete and that it allows this app's address, then try again.",
+        cause: new Error(detail),
+      });
+    }
+  );
 });
