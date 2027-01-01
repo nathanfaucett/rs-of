@@ -158,6 +158,7 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
     .click();
   await page.getByRole("link", { name: "Import items", exact: true }).click();
 
+  await expect(page.getByLabel("File format")).toHaveValue("json");
   const input = page.getByLabel("Bitwarden file");
   const importButton = page.getByRole("button", { name: "Import items", exact: true });
   const folder = { id: "folder-id", name: "Example folder" };
@@ -250,6 +251,14 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   const downloads: string[] = [];
   page.on("download", (download) => downloads.push(download.suggestedFilename()));
 
+  const format = page.getByLabel("File format");
+  const warning = page.getByText("Anyone who opens this file can read your passwords");
+  await expect(format).toHaveValue("encrypted");
+  await expect(page.getByRole("button", { name: "Download encrypted export" })).toBeVisible();
+  await expect(warning).toHaveCount(0);
+  await format.selectOption("json");
+  await expect(warning).toBeVisible();
+
   await expect(exportPassword).toHaveAttribute("required", "");
   await exportPassword.fill("wrong-transfer-master");
   await downloadButton.click();
@@ -258,13 +267,14 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   );
   expect(downloads).toEqual([]);
 
-  await page.getByLabel("File format").selectOption("csv");
+  await format.selectOption("csv");
+  await expect(warning).toBeVisible();
   await exportPassword.fill(password);
   await downloadButton.click();
   await expect(page.getByRole("alert")).toContainText("CSV supports only logins and secure notes");
   expect(downloads).toEqual([]);
 
-  await page.getByLabel("File format").selectOption("json");
+  await format.selectOption("json");
   await exportPassword.fill(password);
   const [download] = await Promise.all([page.waitForEvent("download"), downloadButton.click()]);
   expect(download.suggestedFilename()).toBe("bitwarden-export.json");
@@ -290,7 +300,8 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   await expect(exportPassword).toBeEmpty();
 
   const filePassword = "synthetic-export-password";
-  await page.getByLabel("File format").selectOption("encrypted");
+  await format.selectOption("encrypted");
+  await expect(warning).toHaveCount(0);
   await page.getByLabel("Export password", { exact: true }).fill(filePassword);
   await page.getByLabel("Confirm export password").fill(filePassword);
   await exportPassword.fill(password);

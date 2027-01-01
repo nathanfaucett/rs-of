@@ -1,5 +1,5 @@
 <script lang="ts">
-import { Button, Card, FormField, inputVariants, Select } from "@ofsdk/ui";
+import { Alert, Button, Card, FormField, inputVariants, Select } from "@ofsdk/ui";
 import { onDestroy, onMount } from "svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { Folder, VaultHandleLike } from "../types";
@@ -8,7 +8,7 @@ import { encodeBitwardenEncryptedJson, parseBitwardenEncryptedJson } from "./bit
 
 let { vault, mode }: { vault: VaultHandleLike; mode: "import" | "export" } = $props();
 const id = $props.id();
-let format = $state<"json" | "csv" | "encrypted">("json");
+let format = $derived<"json" | "csv" | "encrypted">(mode === "export" ? "encrypted" : "json");
 let source = $state<"file" | "paste">("file");
 let files = $state<FileList>();
 let pasted = $state("");
@@ -179,7 +179,9 @@ async function exportItems(event: SubmitEvent) {
 			{/if}
 			<p class="text-sm">Import adds copies. If you import the same data twice, you get duplicates. The app reads the data on this device.</p>
 		{:else}
-			{#if format !== "encrypted"}<p class="text-sm">Anyone with this file can read your secrets.</p>{/if}
+			{#if format !== "encrypted"}
+				<Alert tone="warning" title="This file is not encrypted">Anyone who opens this file can read your passwords and other secrets. To protect them, select the password-protected format.</Alert>
+			{/if}
 			<p class="text-sm">The export excludes Trash, attachments, vault settings, and sharing. Restore any items you need from Trash before you export.</p>
 			{#if format === "csv"}<p class="text-sm">CSV does not include item timestamps or IDs. Use JSON for password history, URI match settings, and typed custom fields.</p>
 			{:else}<p class="text-sm">This file keeps all password history. Bitwarden imports only the first five entries per item.</p>{/if}

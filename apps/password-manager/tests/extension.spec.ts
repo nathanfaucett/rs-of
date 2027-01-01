@@ -211,7 +211,7 @@ test("transfers password-protected Bitwarden JSON between extension profiles", a
       .getByText("Tools", { exact: true })
       .click();
     await popup.getByRole("link", { name: "Export vault" }).click();
-    await popup.getByLabel("File format").selectOption("encrypted");
+    await expect(popup.getByLabel("File format")).toHaveValue("encrypted");
     await popup.getByLabel("Vault master password").fill(masterPassword);
     await popup.getByLabel("Export password", { exact: true }).fill(filePassword);
     await popup.getByLabel("Confirm export password").fill(filePassword);
