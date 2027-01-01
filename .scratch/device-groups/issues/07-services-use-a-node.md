@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: open
+Work status: implemented; the browser measurement is open
 
 Blocked by: 03
 
@@ -14,11 +14,11 @@ IdP, Management, Device, and Storage run without local data. An operator configu
 
 ## Acceptance checks
 
-- [ ] The four services start with no data volume. Restarting or replacing them loses nothing.
-- [ ] Signed-in browser sync of SQL and File System data works through Storage to a Node in another process.
-- [ ] Storage still checks identity, ownership, and Resource Grants. The Node accepts connections from configured services only.
-- [ ] Pointing the services to another Node with the same data works after a restart, without setup.
-- [ ] `unified-server` runs the services and one Node in one process through the same interface.
+- [x] The four services start with no data volume. Restarting or replacing them loses nothing.
+- [x] Signed-in browser sync of SQL and File System data works through Storage to a Node in another process.
+- [x] Storage still checks identity, ownership, and Resource Grants. The Node accepts connections from configured services only.
+- [x] Pointing the services to another Node with the same data works after a restart, without setup.
+- [x] `unified-server` runs the services and one Node in one process through the same interface.
 
 ## Scope and evidence
 
@@ -87,7 +87,7 @@ Also fixed:
 
 ### Sync that stopped after an outage
 
-The browser stayed on "Cloud sync: Needs attention" after a server came back. There were three causes:
+The browser stayed on "Needs attention" after a server came back. There were three causes:
 
 1. Storage checks the User again during an open sync. It reported an unreachable IdP as "Unauthorized". The browser treats that as the end of its access and stops sync for good. Storage reports an outage as "backend unavailable" now.
 2. After its 8 retries (about 50 seconds) the browser waited for a local edit, a focus event or an online event. The 60 second freshness check got an answer, saw the same remote revision, and did not send the edit that waited. It does now, for SQL and for the File System.
@@ -95,7 +95,36 @@ The browser stayed on "Cloud sync: Needs attention" after a server came back. Th
 
 The sync client also called every token failure an authorization error. It separates an outage from a rejection now.
 
-`apps/password-manager/tests/separate-services.spec.ts` keeps one page open, makes an edit in each outage and expects the edit on the Node and "synced", without a reload or a browser event. It failed with each of the three causes put back: 1 with the recheck fault, 2 with the old `sql-sync.ts`, and 3 before the IdP fix. Real denials still stop sync: a withdrawn grant and a rotated issuer key end an open sync in the cross-process test, and the client tests cover a rejected token.
+`apps/password-manager/tests/separate-services.spec.ts` keeps one page open, makes an edit in each outage and expects the edit on the Node and "Synced", without a reload or a browser event. It failed with each of the three causes put back: 1 with the recheck fault, 2 with the old `sql-sync.ts`, and 3 before the IdP fix. Real denials still stop sync: a withdrawn grant and a rotated issuer key end an open sync in the cross-process test, and the client tests cover a rejected token.
+
+### Other sync defects found in validation
+
+- A large sync stalled: the relay did not read from the browser again after the Node accepted a frame, until the next 5 second access check. This branch caused it. `Event::Credit` wakes the relay now, and `ws_sql_exchanges_a_manifest_larger_than_one_frame` covers it.
+- The Logger photo test counted on a receiver that was still applying an earlier sync. A freshness check skips a store that syncs, so the test passed or failed by about one second. Separate traces with the server of `c0353f363` and of this branch show the same client steps. The test now waits until the receiver caught up.
+- The Password Manager share test failed in 3 of 5 runs before the merge of `a06d7e555`. Two runs missed the last uploads, and one page showed "Another SQL sync changed the publication journal". That commit, from main, fixes this error. One run failed at the start, because "Sign in" stayed disabled; its cause is not known. After the merge, the test passed each time.
+
+### Acceptance evidence
+
+| Check                                                     | Evidence                                                                                                                                                                                                                                |
+| --------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No data volume, nothing lost                              | `services_on_a_node` runs each service as a process, asserts that no service wrote local state, and restarts them. A trial of `docker-compose.separate.yml` kept the data after `down` and `up`; only the Node has a data volume        |
+| Browser sync through Storage to a Node in another process | SQL: `separate-services.spec.ts` in Chromium. SQL and File System: `services_on_a_node` with the browser wire frames                                                                                                                    |
+| Identity, ownership, grants and configured services       | `services/data-node/tests/services/` and `services_on_a_node`. Wrong service, store and operation are denied, each with a positive control. A Node peer credential opens no service store, and a service certificate opens no peer sync |
+| Another Node with the same data                           | `services_on_a_node` points the services to a second Node and restarts them without setup                                                                                                                                               |
+| One process, same interface                               | `NodeGroupClient::local`, `Resources::local`, `a_node_in_this_process_applies_the_same_service_rule`, and the Unified composition test                                                                                                  |
+
+The signing secret comes from a configured path. The cross-process test searches the Node directory for the old and the new secret and finds neither. After an issuer key rotation, old tokens fail at once at the IdP, Management, Device and Storage, and an open sync ends. Services ask the IdP about each token, so there is no saved JWKS.
+
+### Limits
+
+- The browser measurement before and after is open. It needs an idle host.
+- File System sync against a separate Node is tested at the wire level, not in a real browser. Management against a separate Node and a browser through a second joined Node are not tested in a browser.
+- In `unified-server`, IdP and Management still share one local SQL client.
+- `/health` of a service does not report whether its Node answers.
+- A page that is first opened during an outage of more than about 50 seconds waits for a focus event, an online event or an edit.
+- A change that another device publishes while a page applies an earlier sync arrives at the next check, up to 60 seconds after that sync ends.
+- Data of existing Resources in a Storage data directory is not moved to a separate Node.
+- The Compose trial used images with host-built debug binaries, not the release images of the repository `Dockerfile`.
 
 ### From 04
 
