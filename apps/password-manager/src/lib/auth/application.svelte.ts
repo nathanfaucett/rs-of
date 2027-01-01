@@ -707,7 +707,7 @@ async function readAndWrapMembers() {
     const storage = await memberStorage();
     const resourceId = await ownedMemberResource(storage, scope.databaseName);
     const grants: MemberGrant[] = await listMemberGrants(storage, resourceId);
-    writeMembers(scope, mergeMembers(scope.entries, grants.map(toMemberView)));
+    writeMembers(scope, mergeMembers(scope.entries, grants.map(toMemberView), revokingSubject));
     let failure: unknown;
     if (vault) {
       const wrappedMembers = await wrapMemberKeys(
@@ -744,50 +744,40 @@ function markRevoked(entries: readonly MemberView[], memberSubject: string): Mem
   );
 }
 
-/** One member of the vault, invited by its User subject, not by an e-mail address. */
+/** Invites one User by their sharing ID, which is their User subject, not an e-mail address. */
 async function inviteMember(memberSubject: string) {
   const subject = memberSubject.trim();
   const scope = currentScope();
-  if (!subject) {
-    memberError = "Enter the member's User subject.";
-    return;
+  if (!subject) throw new Error("Enter the person's sharing ID.");
+  if (subject.length > MAX_SUBJECT_LENGTH)
+    throw new Error("A sharing ID has at most 255 characters. Check the ID and try again.");
+  if (subject === sessionSubject)
+    throw new Error("This is your own sharing ID. Enter the other person's sharing ID.");
+  if (!scope) throw new Error("Unlock the vault before you invite a person.");
+  const storage = await memberStorage();
+  const resourceId = await ownedMemberResource(storage, scope.databaseName);
+  const existing = await listMemberGrants(storage, resourceId);
+  if (existing.some((member) => member.subject === subject)) {
+    writeMembers(scope, mergeMembers(scope.entries, existing.map(toMemberView)));
+    throw new Error(
+      "This person already has an invite or access. Revoke it before you invite them again."
+    );
   }
-  if (subject.length > MAX_SUBJECT_LENGTH) {
-    memberError = "The member's User subject is at most 255 characters.";
-    return;
-  }
-  if (subject === sessionSubject) {
-    memberError = "You already own this vault. Invite another User.";
-    return;
-  }
-  if (!scope) {
-    memberError = "Unlock the vault before you manage its members.";
-    return;
-  }
-  try {
-    const storage = await memberStorage();
-    const resourceId = await ownedMemberResource(storage, scope.databaseName);
-    const existing = await listMemberGrants(storage, resourceId);
-    if (existing.some((member) => member.subject === subject)) {
-      writeMembers(scope, mergeMembers(scope.entries, existing.map(toMemberView)));
-      memberError = "That User already has a grant. Revoke it before you invite again.";
-      return;
-    }
-    await createMemberGrant(storage, resourceId, { memberSubject: subject, role: "read-write" });
-    const grants = await listMemberGrants(storage, resourceId);
-    writeMembers(scope, mergeMembers(scope.entries, grants.map(toMemberView)));
-    memberError = null;
-  } catch (cause) {
-    memberFailure(cause);
-  }
+  await createMemberGrant(storage, resourceId, { memberSubject: subject, role: "read-write" });
+  // A refresh that listed the grants before this change does not show the new invite.
+  while (memberRefresh !== undefined) await memberRefresh;
+  await refreshMembers();
 }
 
+/** A refresh during a revoke keeps this member listed, so the row does not disappear and return. */
+let revokingSubject: string | undefined;
 async function revokeMember(memberSubject: string) {
   const scope = currentScope();
   if (!scope) {
     memberError = "Unlock the vault before you manage its members.";
     return;
   }
+  revokingSubject = memberSubject;
   try {
     const storage = await memberStorage();
     const resourceId = await ownedMemberResource(storage, scope.databaseName);
@@ -798,6 +788,8 @@ async function revokeMember(memberSubject: string) {
     memberError = null;
   } catch (cause) {
     memberFailure(cause);
+  } finally {
+    revokingSubject = undefined;
   }
 }
 

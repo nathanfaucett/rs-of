@@ -4,6 +4,7 @@
 	import { application } from "$lib/auth/application.svelte";
 	import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 	import MemberManagement from "$lib/vault/components/MemberManagement.svelte";
+	import ProtectedValue from "$lib/vault/secrets/components/ProtectedValue.svelte";
 	import { LOCAL_IDENTITY_SUBJECT, readSharedVaultBinding } from "$lib/vault/storage/local-shared-vaults";
 
 	const databaseName = $derived(vaultStateModule.vaultData?.vault.databaseName);
@@ -15,6 +16,12 @@
 {#snippet syncLink()}
 	<a class="font-medium text-primary underline-offset-4 hover:underline" href={resolve("/settings")}>Open Sync and devices</a>
 {/snippet}
+
+{#if application.isAuthenticated && application.subject}
+	<Card title="Receive a shared vault" description="Send your sharing ID to the vault owner. It is not a secret. The owner uses it to invite you.">
+		<ProtectedValue label="Your sharing ID" value={application.subject} protected={false} />
+	</Card>
+{/if}
 
 {#if !databaseName}
 	<Card title="Share a vault"><p>Unlock and open the vault you want to share.</p></Card>

@@ -127,11 +127,19 @@ export async function wrapMemberKeys(
   return { wrapped, failure };
 }
 
-/** The members the server still reports, plus the revoked members the server no longer lists. */
-export function mergeMembers(previous: readonly MemberView[], next: readonly MemberView[]) {
+/**
+ * The members the server still reports, plus the revoked members the server no longer lists.
+ * A member whose revoke is in progress stays listed until the revoke ends.
+ */
+export function mergeMembers(
+  previous: readonly MemberView[],
+  next: readonly MemberView[],
+  revokingSubject?: string
+) {
   const retained = previous.filter(
     (member) =>
-      member.state === "revoked" && !next.some((entry) => entry.subject === member.subject)
+      (member.state === "revoked" || member.subject === revokingSubject) &&
+      !next.some((entry) => entry.subject === member.subject)
   );
   return [...next, ...retained].sort((left, right) => left.subject.localeCompare(right.subject));
 }
