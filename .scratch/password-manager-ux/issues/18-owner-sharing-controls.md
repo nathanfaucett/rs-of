@@ -32,5 +32,6 @@ The account subject is the sharing ID. No contract change is needed. Email invit
 - Also fixed: a refresh during a revoke removed the member row for a moment, and a failed refresh after a sent invite looked like a failed invite. Unit tests cover both.
 - The server accepts a sharing ID that does not exist, and the app cannot check it without a contract change. The README tells the owner to check the ID.
 - Evidence: `test:share` uses a real Node. It copies both IDs, fails two invites (own ID and duplicate), cancels and confirms a revoke, and sends an invite that the member then opens. It checks phone and desktop widths in light and dark mode. All of these steps passed.
-- `test:share` does not pass as a whole. It stopped in the later step "merge the two Users' offline writes" (4 of 6 items, "Another SQL sync changed the publication journal"). Ticket 19 records the same intermittent failure without this change.
+- After the final merge, `test:share` passed in full. An earlier run passed all ticket steps and then stopped in the later step "merge the two Users' offline writes" ("Another SQL sync changed the publication journal"). Ticket 19 records the same intermittent failure without this change.
+- After the final merge, three `test:offline` tests passed: every route offline, unlock after an offline reload, and the Settings sections. The other offline tests were not run.
 - Not run: `test:sync`, `test:extension`, `test:extension-sync`, `test:native-vault`, `test:devices`, and the logger browser suites.
