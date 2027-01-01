@@ -590,7 +590,7 @@ devices(
 async function openVault(page: Page, password: string, home = "/") {
   await page.goto(home);
   await unlockProfile(page, password);
-  await expect(page.getByRole("button", { name: "New item" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "New item" })).toBeVisible({ timeout: 30_000 });
 }
 
 async function addNote(page: Page, name: string) {

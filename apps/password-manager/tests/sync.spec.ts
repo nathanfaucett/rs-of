@@ -792,6 +792,9 @@ test("owned vaults require explicit linking and restore under one account unlock
     await expect(page.getByRole("status", { name: "Account vaults ready" })).toBeVisible();
     expect(await currentSubject()).not.toBe(firstSubject);
     await unlockProfile(page, newMaster);
+    // The vaults of the first account stay hidden, so the local vault is the only one.
+    await expect(page).toHaveURL(`${passwordManagerOrigin}/vault`, { timeout: 60_000 });
+    await page.getByRole("button", { name: "Switch vault" }).click();
     await expect(page.getByRole("heading", { name: "Your vaults" })).toBeVisible();
     await expect(page.getByRole("button", { name: "Local-only vault", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: vaultName, exact: true })).toHaveCount(0);
