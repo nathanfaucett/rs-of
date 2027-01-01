@@ -223,6 +223,8 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
     .click();
   await page.getByRole("link", { name: "Import items", exact: true }).click();
 
+  await expect(page.getByRole("heading", { level: 1, name: "Import items" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Import items" })).toHaveCount(1);
   await expect(page.getByLabel("File format")).toHaveValue("json");
   const input = page.getByLabel("Bitwarden file");
   const importButton = page.getByRole("button", { name: "Import items", exact: true });
@@ -279,8 +281,10 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
       "Invalid or unsupported Bitwarden data at item 2 (card[unknown field]). No items were imported."
     )
   ).toBeVisible();
+  await expect(input).toBeFocused();
   await upload([folder], [item, ...typed]);
   await expect(page.getByText("Import complete: 4 items, 1 folder.")).toBeVisible();
+  await expect(importButton).toBeFocused();
 
   await page.getByRole("link", { name: "Back to vault", exact: true }).click();
   await page.getByRole("button", { name: item.name, exact: true }).click();
@@ -310,6 +314,8 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   await expect(page).toHaveURL(/\/\?return=/);
   await unlockProfile(page, password);
   await page.getByRole("link", { name: "Export vault", exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Export vault" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Export vault" })).toHaveCount(1);
   const exportPassword = page.getByLabel("Vault master password", { exact: true });
   const downloadButton = page.getByRole("button", { name: "Download unencrypted export" });
   const downloads: string[] = [];
@@ -326,19 +332,17 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   await expect(exportPassword).toHaveAttribute("required", "");
   await exportPassword.fill("wrong-transfer-master");
   await downloadButton.click();
-  await expect(page.getByRole("alert")).toHaveText(
+  await expect(exportPassword).toHaveAccessibleDescription(
     "Could not confirm your vault master password. Check the password and try again."
   );
+  await expect(exportPassword).toBeFocused();
   expect(downloads).toEqual([]);
 
   await format.selectOption("csv");
   await expect(warning).toBeVisible();
   await exportPassword.fill(password);
   await downloadButton.click();
-  // Items have random IDs, so either unsupported item can come first.
-  await expect(page.getByRole("alert")).toContainText(
-    /CSV supports only logins and secure notes|CSV cannot keep passkeys/
-  );
+  await expect(page.getByRole("alert")).toContainText("CSV supports only logins and secure notes");
   expect(downloads).toEqual([]);
 
   await format.selectOption("json");
@@ -365,6 +369,7 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   );
   expect(downloads).toEqual(["bitwarden-export.json"]);
   await expect(exportPassword).toBeEmpty();
+  await expect(downloadButton).toBeFocused();
 
   const filePassword = "synthetic-export-password";
   await format.selectOption("encrypted");
@@ -411,9 +416,10 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
     const restore = destination.getByRole("button", { name: "Import items", exact: true });
     await importPassword.fill("wrong-export-password");
     await restore.click();
-    await expect(
-      destination.getByText("Wrong export password or damaged Bitwarden file.")
-    ).toBeVisible();
+    await expect(importPassword).toHaveAccessibleDescription(
+      /Wrong export password or damaged Bitwarden file\./
+    );
+    await expect(importPassword).toBeFocused();
     await importPassword.fill(filePassword);
     await restore.click();
     await expect(destination.getByText("Import complete: 5 items, 1 folder.")).toBeVisible();
@@ -895,7 +901,15 @@ test("unlock opens the only vault and lists two or more vaults", async ({ page, 
   await expect(button("New item")).toBeVisible();
 
   await page.goto("/");
-  await unlockProfile(page, password);
+  const master = page.getByLabel("Master password", { exact: true });
+  await master.fill("wrong-only-vault-master");
+  await button("Unlock").press("Enter");
+  await expect(master).toHaveAccessibleDescription(/^Wrong master password\./);
+  await expect(master).toBeFocused();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  await master.fill(password);
+  await expect(master).not.toHaveAttribute("aria-invalid");
+  await master.press("Enter");
   await expect(page).toHaveURL("/vault");
   await expect(button("New item")).toBeVisible();
 
@@ -907,7 +921,7 @@ test("unlock opens the only vault and lists two or more vaults", async ({ page, 
 
   await page.goto("/");
   await unlockProfile(page, password);
-  await expect(page.getByRole("heading", { name: "Your vaults" })).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Your vaults" })).toBeFocused();
   await expect(button("Only vault")).toBeEnabled();
   await button("Second vault").click();
   await expect(page).toHaveURL("/vault");
@@ -920,9 +934,12 @@ test("a vault that is only on this device says so until the User dismisses it", 
   test.setTimeout(60_000);
   const password = "synthetic-local-only-master";
   const button = (name: string) => page.getByRole("button", { name, exact: true });
-  const notice = page.getByRole("region", { name: "Vault results" }).getByRole("status").filter({
-    hasText: "This vault is only on this device",
-  });
+  // The first time is an announcement. After that, the same element is only content.
+  const results = page.getByRole("region", { name: "Vault results" });
+  const notice = results
+    .getByRole("status")
+    .or(results.getByRole("note"))
+    .filter({ hasText: "This vault is only on this device" });
   async function addNote(name: string) {
     await button("New item").click();
     await page.getByRole("menuitem", { name: "New secure note" }).click();
@@ -944,18 +961,25 @@ test("a vault that is only on this device says so until the User dismisses it", 
   await addNote("First note");
   await expect(notice).toBeVisible();
   const search = page.getByRole("searchbox", { name: "Search items" });
+  await notice.evaluate((element) => {
+    element.dataset["mounted"] = "true";
+  });
   await search.fill("First");
   await expect(notice).toHaveCount(0);
   await search.fill("");
   await expect(notice).toBeVisible();
+  await expect(notice).toHaveAttribute("data-mounted", "true");
+  await expect(notice).toHaveRole("note");
 
-  for (const [link, path] of [
-    ["Export this vault", "/tools/export"],
-    ["Add a device", "/settings"],
-    ["Connect a server", "/settings"],
+  await page.setViewportSize({ width: 390, height: 400 });
+  for (const [link, path, target] of [
+    ["Export this vault", "/tools/export", "Export vault"],
+    ["Add a device", "/settings#devices", "Sync with your devices"],
+    ["Connect a server", "/settings#sync-server", "Sync Server"],
   ] as const) {
     await notice.getByRole("link", { name: link, exact: true }).click();
     await expect(page).toHaveURL(path);
+    await expect(page.getByRole("heading", { name: target, exact: true })).toBeInViewport();
     await page.goBack();
     await expect(notice).toBeVisible();
   }
@@ -1020,6 +1044,37 @@ test("one sync status in words opens the sync settings on every layout", async (
   await expect(status).toHaveCount(1);
 });
 
+test("sync status and the local-only notice wait until the sync bindings are known", async ({
+  page,
+}) => {
+  await page.goto("/");
+  await setUpMasterPassword(page, "synthetic-unknown-master");
+  await createNamedVault(page, "Unknown vault");
+  await page.getByRole("button", { name: "New item", exact: true }).click();
+  await page.getByRole("menuitem", { name: "New secure note" }).click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Unknown note");
+  await page.getByRole("button", { name: "Create item", exact: true }).click();
+  await expect(page.getByRole("link", { name: "Sync status: Only on this device" })).toBeVisible();
+
+  // The saved device binding never answers.
+  await page.addInitScript(() => {
+    const open = IDBFactory.prototype.open;
+    IDBFactory.prototype.open = function (name, version) {
+      if (name !== "password-manager.peer") return open.call(this, name, version);
+      return new EventTarget() as IDBOpenDBRequest;
+    };
+  });
+  await page.reload();
+  await unlockProfile(page, "synthetic-unknown-master");
+  await expect(
+    page.getByRole("link", { name: "Sync status: Checking sync", exact: true })
+  ).toBeVisible();
+  await expect(page.getByText("Only on this device")).toHaveCount(0);
+  await expect(page.getByText("This vault is only on this device")).toHaveCount(0);
+  await page.getByRole("link", { name: "Settings", exact: true }).click();
+  await expect(page.getByRole("status", { name: "Device sync: Checking…" })).toBeVisible();
+});
+
 test("a page opened while locked returns after unlock", async ({ page, context }) => {
   test.setTimeout(60_000);
   const password = "synthetic-return-master";
@@ -1082,6 +1137,7 @@ test("a page opened while locked returns after unlock", async ({ page, context }
     "//example.com/vault",
     "/callback",
     "/none",
+    "/vault/%E0%A4%A",
   ]) {
     await page.goto(`/?return=${encodeURIComponent(address)}`);
     await unlockVault("Return vault");
@@ -1239,6 +1295,7 @@ test("the vault keeps its place while the User opens and edits items", async ({ 
     await page.getByLabel("Move to folder").selectOption({ label: "Work" });
     await button("Move item").click();
     await expect(page.getByText("Item moved.")).toBeVisible();
+    await expect(button("Move item")).toBeFocused();
   }
   // One Back closes the details, also after more than one item was open.
   await button("Shared one").click();
@@ -1260,9 +1317,12 @@ test("the vault keeps its place while the User opens and edits items", async ({ 
   await expectPlace();
   await button("Edit").click();
   await name.fill("Shared first");
+  // The notices of the new items must go away first, so that only this save can show one.
+  const saved = page.getByRole("status").filter({ hasText: "Item saved" });
+  await expect(saved).toHaveCount(0);
   await button("Save changes").click();
   await expect(heading("Shared first")).toBeFocused();
-  await expect(page.getByRole("status").filter({ hasText: "Item saved" }).last()).toBeVisible();
+  await expect(saved).toBeVisible();
   await expect(page).toHaveURL(itemUrl);
   await expectPlace();
   await button("Close details").click();
@@ -1330,6 +1390,13 @@ test("the vault keeps its place while the User opens and edits items", async ({ 
   await expect(page.getByRole("alert").filter({ hasText: "Action failed" })).toBeInViewport();
   await expect(heading("Private")).toBeVisible();
   await expect(trash).toBeFocused();
+  await trash.click();
+  await expect(confirmTrash).toBeVisible();
+  await page.goBack();
+  await expect(page).toHaveURL("/vault");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(button("Private")).toBeFocused();
+  await button("Private").click();
   await trash.click();
   await confirmTrash.click();
   await expect(page.getByText("Moved to Trash.")).toBeVisible();
@@ -1518,9 +1585,15 @@ test("setup refuses a weak master password and generates a passphrase offline", 
   const replacement = "synthetic-replacement-master";
   await next.fill(replacement);
   await confirmNext.fill(replacement);
-  await change.click();
+  await current.fill("wrong-current-master");
+  await change.press("Enter");
+  await expect(current).toHaveAccessibleDescription(/^Wrong master password\./);
+  await expect(current).toBeFocused();
+  await current.fill(passphrase);
+  await change.press("Enter");
   await expect(page.getByText("Master password changed.", { exact: true })).toBeVisible();
   await expect(next).toHaveValue("");
+  await expect(change).toBeFocused();
 
   await page.goto("/");
   await unlockProfile(page, replacement);

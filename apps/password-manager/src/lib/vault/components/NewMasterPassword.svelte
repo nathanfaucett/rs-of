@@ -4,9 +4,9 @@ import { Alert, Button } from "@ofsdk/ui";
 import { generatePassphrase, MINIMUM_MASTER_PASSWORD_LENGTH, masterPasswordIssue } from "$lib/vault/master-password";
 import MasterPasswordField from "./MasterPasswordField.svelte";
 
-type Props = { label: string; confirmLabel: string; value: string; disabled?: boolean };
+type Props = { label: string; confirmLabel: string; value: string; readOnly?: boolean };
 
-let { label, confirmLabel, value = $bindable(), disabled = false }: Props = $props();
+let { label, confirmLabel, value = $bindable(), readOnly = false }: Props = $props();
 let confirmation = $state("");
 let passphrase = $state("");
 let issue = $state<string>();
@@ -29,6 +29,7 @@ function clearIssues() {
 }
 
 function generate() {
+    if (readOnly) return;
     reset();
     value = passphrase = generatePassphrase();
 }
@@ -38,8 +39,8 @@ function generate() {
     <MasterPasswordField
         id="new-master-password" {label} toggleLabel="master password" autocomplete="new-password"
         description={`Use at least ${MINIMUM_MASTER_PASSWORD_LENGTH} characters. Several uncommon words work well.`}
-        bind:value {issue} {disabled} />
-    <Button variant="secondary" class="flex w-fit items-center gap-2" type="button" {disabled} onclick={generate}>
+        bind:value {issue} {readOnly} />
+    <Button variant="secondary" class="flex w-fit items-center gap-2" type="button" onclick={generate}>
         <WandSparkles class="size-4" aria-hidden="true" /> Generate passphrase
     </Button>
     {#if passphrase && value === passphrase}
@@ -50,5 +51,5 @@ function generate() {
     {/if}
     <MasterPasswordField
         id="confirm" label={confirmLabel} toggleLabel="confirmation password" autocomplete="new-password"
-        bind:value={confirmation} issue={confirmIssue} {disabled} />
+        bind:value={confirmation} issue={confirmIssue} {readOnly} />
 </div>

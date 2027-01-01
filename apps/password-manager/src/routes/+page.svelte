@@ -2,12 +2,14 @@
 import { Lock } from "@lucide/svelte";
 import { Alert, Button, buttonVariants, Card, FormField, focusFirstInvalid, Input, Page, PageHeader } from "@ofsdk/ui";
 import { isRedirect } from "@sveltejs/kit";
-import { onMount } from "svelte";
+import { onMount, tick } from "svelte";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import { application } from "$lib/auth/application.svelte";
+import { inviteNextStep } from "$lib/auth/invites";
 import { errorMessage } from "$lib/shared/messages";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import { WRONG_MASTER_PASSWORD } from "$lib/user-identity";
 import MasterPasswordField from "$lib/vault/components/MasterPasswordField.svelte";
 import NewMasterPassword from "$lib/vault/components/NewMasterPassword.svelte";
 import SharedVaultInvites from "$lib/vault/components/SharedVaultInvites.svelte";
@@ -19,11 +21,16 @@ let password = $state("");
 let newPassword = $state<NewMasterPassword>();
 let name = $state("");
 let error = $state("");
+let passwordIssue = $state<string>();
+let vaultsHeading = $state<HTMLHeadingElement>();
 let busy = $state(false);
 let unlocked = $state(false);
 let sessionVaults = $state<VaultIdentity[]>([]);
 let creating = $state<"local" | "account">();
 const view = $derived(vaultStateModule.state);
+const nextStep = $derived(
+    view.status === "select-vault" ? inviteNextStep(application.invites, view.vaults.some(vaultStateModule.isAccountVault)) : undefined
+);
 const switching = $derived(page.url.searchParams.has("switch") && vaultStateModule.canSwitchVaults());
 const setupPending = $derived(
     view.status === "setup" && application.isAuthenticated && application.accountRestore !== "ready"
@@ -41,9 +48,8 @@ const vaults = $derived(
 
 // Only the page that unlocked opens the vault, and only before the User chooses.
 const opensOnlyVault = $derived(
-    unlocked && view.status === "select-vault" && vaults.length === 1 &&
-    !vaultStateModule.accountConflict && application.inviteWaiting === false &&
-    application.vaultListFinal(view.vaults)
+    unlocked && view.status === "select-vault" && vaultStateModule.hasOnlyVault &&
+    application.inviteWaiting === false && application.vaultListFinal(view.vaults)
 );
 
 $effect(() => {
@@ -97,19 +103,32 @@ function selectVault(identity: VaultIdentity) {
 }
 
 async function submitPassword(setup: boolean, form: HTMLFormElement) {
+    if (busy) return;
     let valid = true;
+    passwordIssue = undefined;
     await run(async () => {
         if (setup) {
             valid = (await newPassword?.validate()) ?? false;
             if (!valid) return;
             await vaultStateModule.setupMasterPassword(password);
         } else {
-            await vaultStateModule.unlockProfile(password);
+            try {
+                await vaultStateModule.unlockProfile(password);
+            } catch (cause) {
+                const text = errorMessage(cause, "");
+                if (text !== WRONG_MASTER_PASSWORD) throw cause;
+                passwordIssue = text;
+                valid = false;
+                return;
+            }
             unlocked = true;
         }
         password = "";
     }, setup ? "Could not create the master password. Try again." : "Could not unlock Password Manager. Try again.");
-    if (!valid) await focusFirstInvalid(form);
+    if (!valid) return focusFirstInvalid(form);
+    await tick();
+    // The vault list takes the place of the form that had the focus.
+    vaultsHeading?.focus();
 }
 
 function submitVault() {
@@ -168,14 +187,15 @@ function startCreation(kind: "local" | "account") {
             {#if (view.status === "setup" && !setupPending) || view.status === "locked"}
                 {@const setup = view.status === "setup"}
                 <Card>
-                    <form class="flex flex-col gap-4" {@attach (form) => form.querySelector("input")?.focus()} onsubmit={(event) => { event.preventDefault(); void submitPassword(setup, event.currentTarget); }}>
+                    <form class="flex flex-col gap-4" {@attach (form) => form.querySelector("input")?.focus()} onsubmit={(event) => { event.preventDefault(); void submitPassword(setup, event.currentTarget); }} oninput={() => { passwordIssue = undefined; }}>
                         {#if setup}
-                            <NewMasterPassword bind:this={newPassword} bind:value={password} label="Master password" confirmLabel="Confirm master password" disabled={busy} />
+                            <NewMasterPassword bind:this={newPassword} bind:value={password} label="Master password" confirmLabel="Confirm master password" readOnly={busy} />
                         {:else}
-                            <MasterPasswordField id="password" label="Master password" toggleLabel="master password" autocomplete="current-password" bind:value={password} disabled={busy} />
+                            <MasterPasswordField id="password" label="Master password" toggleLabel="master password" autocomplete="current-password" bind:value={password} issue={passwordIssue} readOnly={busy} />
                         {/if}
                         <div class="flex flex-wrap gap-2">
-                            <Button variant="default" type="submit" disabled={busy}>
+                            <!-- A disabled button loses keyboard focus, so this one stays enabled while it works. -->
+                            <Button variant="default" type="submit" aria-busy={busy}>
                                 {setup ? (busy ? "Creating…" : "Create master password") : (busy ? "Unlocking…" : "Unlock")}
                             </Button>
                         </div>
@@ -184,8 +204,8 @@ function startCreation(kind: "local" | "account") {
             {:else if opensOnlyVault}
                 <p role="status">Opening vault…</p>
             {:else if view.status === "select-vault" || switching}
-                {#if !switching && application.inviteWaiting}
-                    <Alert tone="info" title="Shared vault">Another person shared a vault with you. Open an account vault, then use Switch vault to accept it.</Alert>
+                {#if !switching && nextStep}
+                    <Alert tone="info" title="Shared vault">{nextStep}</Alert>
                 {/if}
                 {#if creating}
                     <Card title={creating === "account" ? "Create an account vault" : "Create a local vault"}>
@@ -202,7 +222,7 @@ function startCreation(kind: "local" | "account") {
                         </form>
                     </Card>
                 {:else}
-                    <Card title="Your vaults">
+                    <Card title="Your vaults" bind:heading={vaultsHeading}>
                         <div class="grid gap-3">
                             {#each vaults as identity (`${identity.databaseName}:${identity.id}`)}
                                 <Button
@@ -224,8 +244,8 @@ function startCreation(kind: "local" | "account") {
                             </div>
                         </div>
                     </Card>
-                    {#if switching && application.isAuthenticated && vaultStateModule.vaultData?.subject !== LOCAL_IDENTITY_SUBJECT}
-                        <SharedVaultInvites />
+                    {#if switching && application.isAuthenticated}
+                        <SharedVaultInvites vaults={sessionVaults} />
                     {/if}
                 {/if}
             {/if}

@@ -1,12 +1,20 @@
 import { goto } from "$app/navigation";
 import { page } from "$app/state";
 import { type VaultSessionStatus, vaultTransport } from "$lib/extension/transport";
+import { errorMessage } from "$lib/shared/messages";
 import { isExtension } from "$lib/shared/runtime";
 import { returnPage, unlockPage } from "$lib/shared/state/return-page";
 import { createInactivityLock, DEFAULT_LOCK_SETTINGS, type LockSettings } from "$lib/vault/lock";
 import { clearCopiedSecret } from "$lib/vault/secrets/clipboard";
-import type { AccountCredential, AccountLink } from "$lib/vault/session";
-import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
+import {
+  ACCOUNT_VAULT_REQUIRED,
+  type AccountCredential,
+  type AccountLink,
+} from "$lib/vault/session";
+import {
+  LOCAL_IDENTITY_SUBJECT,
+  OTHER_ACCOUNT_VAULT,
+} from "$lib/vault/storage/local-shared-vaults";
 import type { VaultHandleLike } from "$lib/vault/types";
 import type { VaultIdentity } from "$lib/vault/vault";
 
@@ -95,6 +103,14 @@ function canOpenVault(identity: Pick<VaultIdentity, "subject">) {
   return isExtension || !account || subject === LOCAL_IDENTITY_SUBJECT || subject === account;
 }
 
+/** Whether this vault belongs to the signed-in account and can open here. */
+function isAccountVault(identity: Pick<VaultIdentity, "subject">) {
+  return (
+    (identity.subject ?? LOCAL_IDENTITY_SUBJECT) !== LOCAL_IDENTITY_SUBJECT &&
+    canOpenVault(identity)
+  );
+}
+
 async function setAccount(next?: string) {
   if (next === account) return;
   const previous = account;
@@ -120,15 +136,21 @@ async function openVault(opening: Promise<VaultSessionStatus> | undefined) {
   }
 }
 
-/** Open the vault when it is the only one. Read the list again, because restore can add vaults. */
+/** The vault that opens without a choice, because this session can open no other one. */
+function onlyVault(): VaultIdentity | undefined {
+  if (vaultState.status !== "select-vault" || accountConflict) return undefined;
+  const [only, ...others] = vaultState.vaults.filter(canOpenVault);
+  return others.length === 0 ? only : undefined;
+}
+
+/** Open the only vault. Read the list again, because restore can add vaults. */
 async function openOnlyVault() {
   if (vaultState.status !== "select-vault") return;
   const status = await transport.refreshStatus();
   if (vaultState.status !== "select-vault") return;
   showSelection(status);
-  if (!status.profileUnlocked || status.accountConflict) return;
-  const [only, ...others] = status.vaults.filter(canOpenVault);
-  if (only && others.length === 0) await openVault(transport.selectVault(only));
+  const only = onlyVault();
+  if (only) await openVault(transport.selectVault(only));
 }
 
 async function beginProfile(opening: Promise<VaultSessionStatus>) {
@@ -173,7 +195,7 @@ function showVaultSelector() {
     .catch((cause: unknown) => {
       vaultState = {
         status: "error",
-        message: cause instanceof Error ? cause.message : "Could not load your vaults. Try again.",
+        message: errorMessage(cause, "Could not load your vaults. Try again."),
       };
     })
     .finally(() => {
@@ -248,7 +270,7 @@ function init() {
       initialization = undefined;
       vaultState = {
         status: "error",
-        message: cause instanceof Error ? cause.message : "Could not open your vaults. Try again.",
+        message: errorMessage(cause, "Could not open your vaults. Try again."),
       };
     });
   }
@@ -281,6 +303,9 @@ export const vaultStateModule = {
   get accountConflict() {
     return accountConflict;
   },
+  get hasOnlyVault() {
+    return onlyVault() !== undefined;
+  },
   get profileUnlocked() {
     return vaultState.status === "unlocked" || vaultState.status === "select-vault";
   },
@@ -297,17 +322,17 @@ export const vaultStateModule = {
   },
   canSwitchVaults,
   captureAccountIdentity(scope: string) {
-    if (getVaultData()?.subject !== scope)
-      throw new Error("Open an account vault, then try again.");
+    if (getVaultData()?.subject !== scope) throw new Error(ACCOUNT_VAULT_REQUIRED);
     const captured = transport.captureAccountIdentity?.(scope);
     if (!captured) throw new Error("Sharing is not available on this device.");
     return captured;
   },
   canOpenVault,
+  isAccountVault,
   setAccount,
   refreshVaultSelector,
   async selectVault(identity: VaultIdentity) {
-    if (!canOpenVault(identity)) throw new Error("This vault belongs to another account.");
+    if (!canOpenVault(identity)) throw new Error(OTHER_ACCOUNT_VAULT);
     await openVault(transport.selectVault(identity));
   },
   openOnlyVault,

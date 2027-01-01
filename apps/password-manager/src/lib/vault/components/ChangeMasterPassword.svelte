@@ -2,6 +2,7 @@
   import { Alert, Button, Card, FormField, focusFirstInvalid, Input } from "@ofsdk/ui";
   import { application } from "$lib/auth/application.svelte";
   import { errorMessage } from "$lib/shared/messages";
+  import { WRONG_MASTER_PASSWORD } from "$lib/user-identity";
   import NewMasterPassword from "./NewMasterPassword.svelte";
 
   let password = $state("");
@@ -9,13 +10,14 @@
   let newPasswordFields = $state<NewMasterPassword>();
   let busy = $state(false);
   let error = $state("");
+  let passwordIssue = $state("");
   let changed = $state(false);
 
   async function submit(form: HTMLFormElement) {
     if (busy) return;
     let valid = true;
     busy = true;
-    error = "";
+    error = passwordIssue = "";
     changed = false;
     try {
       valid = (await newPasswordFields?.validate()) ?? false;
@@ -25,7 +27,11 @@
       newPasswordFields?.reset();
       changed = true;
     } catch (cause) {
-      error = errorMessage(cause, "Could not change the master password. Try again.");
+      const text = errorMessage(cause, "Could not change the master password. Try again.");
+      if (text === WRONG_MASTER_PASSWORD) {
+        passwordIssue = text;
+        valid = false;
+      } else error = text;
     } finally {
       busy = false;
       if (!valid) void focusFirstInvalid(form);
@@ -37,12 +43,13 @@
   <form class="grid gap-3" onsubmit={(event) => { event.preventDefault(); void submit(event.currentTarget); }}>
     {#if error}<Alert tone="danger">{error}</Alert>{/if}
     {#if changed}<p role="status">Master password changed.</p>{/if}
-    <FormField label="Current master password" required>
+    <FormField label="Current master password" issues={passwordIssue ? [{ message: passwordIssue }] : []} required>
       {#snippet children(control)}
-        <Input {...control} bind:value={password} type="password" autocomplete="current-password" disabled={busy} />
+        <Input {...control} bind:value={password} type="password" autocomplete="current-password" readOnly={busy} oninput={() => { passwordIssue = ""; }} />
       {/snippet}
     </FormField>
-    <NewMasterPassword bind:this={newPasswordFields} bind:value={newPassword} label="New master password" confirmLabel="Confirm new master password" disabled={busy} />
-    <Button variant="default" type="submit" disabled={busy}>Change master password</Button>
+    <NewMasterPassword bind:this={newPasswordFields} bind:value={newPassword} label="New master password" confirmLabel="Confirm new master password" readOnly={busy} />
+    <!-- A disabled button loses keyboard focus, so this one stays enabled while it works. -->
+    <Button variant="default" type="submit" aria-busy={busy}>Change master password</Button>
   </form>
 </Card>

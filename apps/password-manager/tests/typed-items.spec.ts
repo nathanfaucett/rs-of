@@ -84,9 +84,16 @@ test("creates, edits, reveals and filters typed vault items", async ({ page }) =
     await filters.click();
     await page.locator(`input[name="item-type"][value="${kind}"]`).check();
     await filters.click();
+    await expect(filters).toHaveAccessibleName("Filters and sort (1 active)");
+    await expect(filters).toHaveText("Filters and sort (1 active)");
     await expect(list.getByRole("listitem")).toHaveCount(1);
     await expect(list.getByRole("listitem")).toContainText(name);
   }
+  await filters.click();
+  await page.getByLabel("Favorites only").check();
+  await expect(filters).toHaveAccessibleName("Filters and sort (2 active)");
+  await page.getByRole("button", { name: "Clear filters" }).first().click();
+  await expect(filters).toHaveAccessibleName("Filters and sort");
 });
 
 test("shows login fields first and copies them in place", async ({ page, context }) => {

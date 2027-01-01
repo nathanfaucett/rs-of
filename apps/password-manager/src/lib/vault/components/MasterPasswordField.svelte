@@ -12,19 +12,19 @@ type Props = {
     autocomplete: HTMLInputAttributes["autocomplete"];
     description?: string;
     issue?: string | undefined;
-    disabled?: boolean;
+    readOnly?: boolean;
 };
 
-let { id, label, toggleLabel, value = $bindable(), autocomplete, description, issue, disabled = false }: Props = $props();
+let { id, label, toggleLabel, value = $bindable(), autocomplete, description, issue, readOnly = false }: Props = $props();
 let visible = $state(false);
 </script>
 
 <FormField {id} {label} {...description ? { description } : {}} issues={issue ? [{ message: issue }] : []} required>
     {#snippet children(control)}
         <div class="flex gap-2">
-            <Input {...control} bind:value type={visible ? "text" : "password"} {autocomplete} {disabled} spellcheck="false" autocapitalize="off" class="min-w-0 flex-1" />
+            <Input {...control} bind:value type={visible ? "text" : "password"} {autocomplete} {readOnly} spellcheck="false" autocapitalize="off" class="min-w-0 flex-1" />
             <Button
-                variant="ghost" size="md" class="self-end" type="button" {disabled}
+                variant="ghost" size="md" class="self-end" type="button"
                 aria-label={`${visible ? "Hide" : "Show"} ${toggleLabel}`}
                 aria-pressed={visible}
                 onclick={() => visible = !visible}>
