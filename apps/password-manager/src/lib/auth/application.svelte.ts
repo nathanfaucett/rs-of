@@ -65,7 +65,7 @@ import {
   PRIMARY_VAULT_DATABASE_NAME,
   vaultDatabaseName,
 } from "$lib/vault/storage/vault-format";
-import { joinSharedVault, listVaults } from "$lib/vault/vault";
+import { joinSharedVault, listVaults, type VaultIdentity } from "$lib/vault/vault";
 import { openSyncDatabase } from "./sync-databases";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
