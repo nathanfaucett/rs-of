@@ -996,10 +996,10 @@ pub async fn cached_table_schema<'a, T: ReadTransaction, R: RowCodec>(
         catalog.user_table_schema(name)?
     } else {
         let mut snapshot = CatalogSnapshot {
+            writes: None,
+            dropped: Vec::new(),
             tables: Vec::new(),
             fields: Vec::new(),
-            dropped: Vec::new(),
-            writes: None,
         };
         let definitions = codec.scan_table_definitions(transaction);
         pin_mut!(definitions);

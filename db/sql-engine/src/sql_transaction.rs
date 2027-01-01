@@ -72,15 +72,15 @@ impl<T: WriteTransaction> WriteTransaction for SqlTransaction<T> {
     }
 
     fn mark_derived_table(&mut self, table: &str) {
-        self.inner.mark_derived_table(table)
+        self.inner.mark_derived_table(table);
     }
 
     fn set_key_invalidation(&mut self, table: &str, key: &[u8], logical: Option<Vec<u8>>) {
-        self.inner.set_key_invalidation(table, key, logical)
+        self.inner.set_key_invalidation(table, key, logical);
     }
 
     fn set_commit_origin(&mut self, origin: btree::CommitOrigin) {
-        self.inner.set_commit_origin(origin)
+        self.inner.set_commit_origin(origin);
     }
 
     async fn commit(self) -> EngineResult<()> {

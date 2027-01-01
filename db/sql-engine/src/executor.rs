@@ -51,6 +51,7 @@ use crate::{
         lookup_table_id, lookup_table_id_with_rows, lookup_table_name,
         table_schema as schema_table_schema, table_schema_with_fields, validate_row_id,
     },
+    sql_transaction::SqlTransaction,
 };
 
 fn is_read_only(statements: &[query::Statement]) -> bool {
@@ -141,7 +142,7 @@ where
 
 pub async fn execute_in_transaction<K, R>(
     engine: &Engine<K, R>,
-    transaction: &mut crate::sql_transaction::SqlTransaction<K::WriteTransaction>,
+    transaction: &mut SqlTransaction<K::WriteTransaction>,
     statements: Vec<query::Statement>,
     changes: &mut Vec<Change>,
 ) -> EngineResult<Vec<QueryResult>>
@@ -185,7 +186,7 @@ where
 }
 
 async fn execute_query<T, R>(
-    transaction: &mut crate::sql_transaction::SqlTransaction<T>,
+    transaction: &mut SqlTransaction<T>,
     reconciler: &R,
     timestamp_provider: TimestampProvider,
     write_limits: RowWriteLimits,
