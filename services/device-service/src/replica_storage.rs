@@ -80,7 +80,7 @@ mod tests {
         env, fs, io,
         path::{Path, PathBuf},
         process,
-        time::{SystemTime, UNIX_EPOCH},
+        sync::atomic::{AtomicU32, Ordering},
     };
 
     use super::ReplicaStorage;
@@ -90,11 +90,9 @@ mod tests {
     impl Fixture {
         fn new() -> Self {
             let parent = env::temp_dir().canonicalize().expect("resolve temp dir");
-            let timestamp = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock after Unix epoch")
-                .as_nanos();
-            let path = parent.join(format!("device-replica-{}-{timestamp}", process::id()));
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let next = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = parent.join(format!("device-replica-{}-{next}", process::id()));
             fs::create_dir(&path).expect("create Replica fixture");
             Self(path)
         }

@@ -138,6 +138,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "anstyle"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
+
+[[package]]
 name = "anyhow"
 version = "1.0.105"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -979,6 +985,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap"
+version = "4.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
+dependencies = [
+ "clap_builder",
+ "clap_derive",
+]
+
+[[package]]
+name = "clap_builder"
+version = "4.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
+dependencies = [
+ "anstyle",
+ "clap_lex",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.14",
+]
+
+[[package]]
+name = "clap_lex"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "log",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1107,6 +1161,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cookie-factory"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "396de984970346b0d9e93d1415082923c679e5ae5c3ee3dcbd104f5610af126b"
+
+[[package]]
 name = "cordyceps"
 version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1161,6 +1221,12 @@ checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "crc16"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "338089f42c427b86394a5ee60ff321da23a5c89c9d89514c829687b26359fcff"
 
 [[package]]
 name = "crc32fast"
@@ -1382,8 +1448,10 @@ dependencies = [
 name = "data-node"
 version = "0.1.0"
 dependencies = [
+ "axum",
  "base64 0.22.1",
  "bytes",
+ "cli",
  "env_logger",
  "file-system",
  "futures",
@@ -1398,12 +1466,18 @@ dependencies = [
  "ofdb-sql",
  "ofdb-sync",
  "postcard",
+ "prost",
  "reqwest 0.12.28",
+ "rustls-pki-types",
  "serde",
  "serde_json",
  "storage-service",
  "tokio",
+ "tokio-stream",
  "tokio-util",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
  "uuid",
 ]
 
@@ -1549,10 +1623,14 @@ dependencies = [
 name = "device-service"
 version = "0.1.0"
 dependencies = [
+ "management-service",
  "of-idp-client",
+ "of-management-client",
  "of-model",
  "reqwest 0.12.28",
+ "serde",
  "serde_json",
+ "server-common",
 ]
 
 [[package]]
@@ -2945,8 +3023,8 @@ dependencies = [
  "management-service",
  "of-db",
  "of-idp-client",
- "of-management-client",
  "of-model",
+ "ofdb-kv",
  "ofdb-sql",
  "reqwest 0.12.28",
  "rust-argon2",
@@ -4568,6 +4646,7 @@ name = "of-db"
 version = "0.1.0"
 dependencies = [
  "iroh",
+ "ofdb-kv",
  "ofdb-sql",
  "serde",
  "serde_json",
@@ -4691,9 +4770,12 @@ name = "ofdb-kv"
 version = "0.1.0"
 dependencies = [
  "automerge",
+ "hyper-util",
  "ofdb-btree",
  "ofdb-btree-indexeddb",
  "ofdb-btree-redb",
+ "ofdb-kv-proto",
+ "ofdb-kv-server",
  "ofdb-kv-store",
  "ofdb-platform",
  "ofdb-sync",
@@ -4702,7 +4784,37 @@ dependencies = [
  "redb",
  "serde",
  "sha2 0.10.9",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower",
  "uuid",
+]
+
+[[package]]
+name = "ofdb-kv-proto"
+version = "0.1.0"
+dependencies = [
+ "ofdb-value",
+ "prost",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "uuid",
+]
+
+[[package]]
+name = "ofdb-kv-server"
+version = "0.1.0"
+dependencies = [
+ "ofdb-btree",
+ "ofdb-kv-proto",
+ "ofdb-kv-store",
+ "ofdb-value",
+ "redis-protocol",
+ "tokio",
+ "tokio-stream",
+ "tonic",
 ]
 
 [[package]]
@@ -5659,6 +5771,18 @@ checksum = "096b1dd5ec053c9c2a5a26a93aafeadf73ebcb710ea54dc3151f17a8e20535ef"
 dependencies = [
  "libc",
  "uuid",
+]
+
+[[package]]
+name = "redis-protocol"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cdba59219406899220fc4cdfd17a95191ba9c9afb719b5fa5a083d63109a9f1"
+dependencies = [
+ "cookie-factory",
+ "crc16",
+ "log",
+ "nom",
 ]
 
 [[package]]
