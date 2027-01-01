@@ -444,7 +444,8 @@ impl StoppedMember {
         let root = self.directory.path();
         let replicas = root.join("replicas");
         let databases = DatabaseRuntime::new(&root.join("databases"), &replicas);
-        let files = ScopedFileSystemRuntime::new(root.join("files"), &replicas, self.key.public());
+        let files =
+            ScopedFileSystemRuntime::new(root.join("filesystems"), &replicas, self.key.public());
         (databases.expect("databases"), files.expect("File Systems"))
     }
 
