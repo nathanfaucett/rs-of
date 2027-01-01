@@ -340,7 +340,7 @@ impl Node {
         file.to_string_lossy().into_owned()
     }
 
-    async fn start_independent(&mut self, source_roots: &[u8]) -> Vec<ApiKey> {
+    fn start_independent(&mut self, source_roots: &[u8]) -> Vec<ApiKey> {
         let addrs = [address(), address(), address()];
         self.idp = format!("https://{}", addrs[0]);
         self.device = format!("https://{}/device", addrs[1]);
@@ -392,7 +392,7 @@ impl Node {
     }
 
     async fn independent(&mut self) {
-        let capabilities = self.start_independent(&[]).await;
+        let capabilities = self.start_independent(&[]);
         let request = models::IndependentCreateRequest::new(
             "operator".into(),
             self.device.clone(),

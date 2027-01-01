@@ -80,6 +80,7 @@ struct Fixture {
 }
 
 impl Fixture {
+    #[allow(clippy::too_many_lines, reason = "one complete fixture")]
     fn new() -> Self {
         let root = env::temp_dir().join(format!("storage-filesystem-sync-{}", Id::now_v7()));
         let replicas = root.join("replicas");

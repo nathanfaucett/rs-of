@@ -327,7 +327,7 @@ impl Deployment {
         )
     }
 
-    /// Storage still answers while only the IdP is down.
+    /// Storage still answers while only the `IdP` is down.
     async fn check_idp_outage(&mut self, owner: &Browser, database: Id) {
         let open = owner.attach(database, true).await.expect("open sync");
         self.running.remove("idp");

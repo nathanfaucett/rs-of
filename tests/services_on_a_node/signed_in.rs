@@ -197,7 +197,7 @@ impl Browser {
         let url = self.files_url(files, &format!("download&path={path}"));
         let frames = FileSocket::connect(&url)
             .await
-            .map_err(|_| Error::Offline)?;
+            .map_err(|_error| Error::Offline)?;
         fetch_ordered_file(
             replica,
             path,
@@ -255,11 +255,11 @@ pub async fn exchange(replica: &Database, mut socket: SqlSocket) -> Result<(), S
 pub struct SqlSocket(Socket);
 
 impl SqlSocket {
-    async fn send_message(&mut self, message: &impl serde::Serialize) {
+    async fn send_message(&mut self, message: &(impl serde::Serialize + Sync)) {
         self.try_send(message).await.expect("send SQL message");
     }
 
-    async fn try_send(&mut self, message: &impl serde::Serialize) -> io::Result<()> {
+    async fn try_send(&mut self, message: &(impl serde::Serialize + Sync)) -> io::Result<()> {
         let payload = postcard::to_allocvec(message).expect("encode");
         let length = u32::try_from(payload.len()).expect("length");
         let mut frame = vec![1, 0];
@@ -317,7 +317,7 @@ impl OrderedFrames for FileSocket {
             .await
             .send(Message::Binary(frame.into()))
             .await
-            .map_err(|_| Error::Offline)
+            .map_err(|_error| Error::Offline)
     }
 
     async fn receive(&self, max_bytes: usize) -> Result<Vec<u8>, Error> {

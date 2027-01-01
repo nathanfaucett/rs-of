@@ -64,7 +64,7 @@ pub struct ResourceState {
 }
 
 impl ResourceState {
-    pub(crate) fn new(
+    pub(crate) const fn new(
         router: RouterState,
         resources: Resources,
         databases: Option<Arc<DatabaseRuntime>>,

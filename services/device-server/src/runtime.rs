@@ -71,7 +71,7 @@ pub async fn build_configured_router(
         (Some(node), Some(management)) => (
             Permissions::Management(Arc::new(ManagementPermissionClient::new(
                 management,
-                control_plane.clone(),
+                Arc::<HostedControlPlane>::clone(&control_plane),
             )?)),
             NodeGroupClient::connect(node).await?,
             None,
