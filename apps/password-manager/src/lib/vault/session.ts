@@ -418,11 +418,24 @@ export class VaultSession {
     return this.profile;
   }
 
+  private async opensConflictingAccount(password: string) {
+    for (const subject of this.requireProfile().conflictingAccounts) {
+      try {
+        await openUserIdentity(subject, password, false);
+        return true;
+      } catch (cause) {
+        if (!(cause instanceof IdentityPasswordError)) throw cause;
+      }
+    }
+    return false;
+  }
+
   async changeMasterPassword(current: string, next: string) {
     const request = this.generation;
     const guard = () => this.requireGeneration(request);
     const profile = this.requireProfile();
-    await requireStrongPassword(next);
+    // The repair of a conflict must use the password that the account already has.
+    if (!(await this.opensConflictingAccount(next))) await requireStrongPassword(next);
     return navigator.locks.request(profileLock, async () => {
       guard();
       const anchor = profile.identity.record.subject;

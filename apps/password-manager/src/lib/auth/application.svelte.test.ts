@@ -478,6 +478,26 @@ it("repairs an account password conflict while keeping the local vault key", asy
   );
 }, 30000);
 
+it("repairs an account password conflict when the account password is weak", async () => {
+  const localPassword = "synthetic-profile-password";
+  const weakPassword = "password1234";
+  await application.restore();
+  await vaultStateModule.setupMasterPassword(localPassword);
+  await openUserIdentity(OWNER_SCOPE, weakPassword);
+  sdk.authenticate();
+  await vi.waitFor(() => expect(vaultStateModule.accountConflict).toBe(true), { timeout: 10_000 });
+
+  await expect(application.changeMasterPassword(localPassword, "password4321")).rejects.toThrow(
+    /common|guess/
+  );
+  expect(vaultStateModule.accountConflict).toBe(true);
+  await application.changeMasterPassword(localPassword, weakPassword);
+  expect(vaultStateModule.accountConflict).toBe(false);
+  await expect(application.changeMasterPassword(weakPassword, weakPassword)).rejects.toThrow(
+    /common|guess/
+  );
+}, 30000);
+
 it("locks a logged-out local vault when sign-out has no sync attachment", async () => {
   await vaultStateModule.init();
   await vaultStateModule.setupMasterPassword("synthetic-local-password");

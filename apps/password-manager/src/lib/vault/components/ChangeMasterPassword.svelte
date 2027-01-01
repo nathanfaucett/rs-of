@@ -2,6 +2,7 @@
   import { Alert, Button, Card, FormField, focusFirstInvalid, Input } from "@ofsdk/ui";
   import { application } from "$lib/auth/application.svelte";
   import { errorMessage } from "$lib/shared/messages";
+  import { vaultStateModule } from "$lib/shared/state/vault.svelte";
   import { WRONG_MASTER_PASSWORD } from "$lib/user-identity";
   import NewMasterPassword from "./NewMasterPassword.svelte";
 
@@ -20,7 +21,8 @@
     error = passwordIssue = "";
     changed = false;
     try {
-      valid = (await newPasswordFields?.validate()) ?? false;
+      // During a conflict, a weak password is correct if it is the one of the account. The session checks that.
+      valid = (await newPasswordFields?.validate(vaultStateModule.accountConflict)) ?? false;
       if (!valid) return;
       await application.changeMasterPassword(password, newPassword);
       password = "";

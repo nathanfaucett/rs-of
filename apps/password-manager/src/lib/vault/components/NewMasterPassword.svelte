@@ -13,8 +13,8 @@ let issue = $state<string>();
 let confirmIssue = $state<string>();
 
 /** Shows what to correct. Returns true if the new master password can be used. */
-export async function validate(): Promise<boolean> {
-    issue = await masterPasswordIssue(value);
+export async function validate(acceptWeak = false): Promise<boolean> {
+    issue = acceptWeak ? undefined : await masterPasswordIssue(value);
     confirmIssue = value === confirmation ? undefined : "The passwords do not match.";
     return !issue && !confirmIssue;
 }
