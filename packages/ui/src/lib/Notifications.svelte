@@ -18,17 +18,27 @@
     import Notification from "./Notification.svelte";
 
     let { notifications }: NotificationsProps = $props();
+    let height = $state(0);
+
+    // Scroll room lets a control at the end of the page move out from under the stack.
+    $effect(() => {
+        if (notifications.items.length === 0) return;
+        const { style } = document.documentElement;
+        style.setProperty("--notifications-height", `${height}px`);
+        return () => style.removeProperty("--notifications-height");
+    });
 </script>
 
 <div
-    class="pointer-events-none fixed top-0 left-1/2 z-100000 flex w-full max-w-md -translate-x-1/2 flex-col gap-2 p-2"
+    bind:offsetHeight={height}
+    class="pointer-events-none fixed right-0 bottom-0 z-100000 flex w-full flex-col gap-2 p-2 max-lg:pb-[calc(4rem+env(safe-area-inset-bottom))] sm:max-w-md"
 >
     {#each notifications.items as notification (notification.id)}
         <div
             class="pointer-events-auto rounded-lg shadow-lg"
             animate:flip={{ duration: prefersReducedMotion.current ? 0 : 200 }}
-            in:fly={{ y: -64, duration: prefersReducedMotion.current ? 0 : 300 }}
-            out:fly={{ y: -64, duration: prefersReducedMotion.current ? 0 : 200 }}
+            in:fly={{ y: 64, duration: prefersReducedMotion.current ? 0 : 300 }}
+            out:fly={{ y: 64, duration: prefersReducedMotion.current ? 0 : 200 }}
         >
             <Notification
                 {notification}
