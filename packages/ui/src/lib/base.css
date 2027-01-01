@@ -22,6 +22,13 @@
 }
 
 @layer components {
+  /* Notifications sets the height while it covers the end of the page. */
+  #main-content::after {
+    content: "";
+    display: block;
+    height: var(--notifications-height, 0);
+  }
+
   /* Data tables: stack on narrow containers. */
   .table {
     @apply w-full caption-bottom border-collapse text-left text-sm;
