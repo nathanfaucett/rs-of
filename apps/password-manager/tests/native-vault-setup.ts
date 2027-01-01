@@ -273,7 +273,7 @@ export async function openReceivingProfile(browser: Browser, username: string, p
     await expect(
       receiver.getByText("Check the URL in Advanced server settings.", { exact: false })
     ).toBeVisible();
-    await expect(receiver.getByText(/did not answer \/storage\/health/)).toHaveCount(1);
+    await expect(receiver.getByText(/sign-in or sync is not available/)).toHaveCount(1);
     await expect(receiver.getByLabel("Sync Server URL")).toBeVisible();
     await receiver.getByLabel("Sync Server URL").fill(joinedNodeOrigin);
     await receiver.getByRole("button", { name: "Save Sync Server URL" }).click();

@@ -715,7 +715,7 @@ test("owned vaults require explicit linking and restore under one account unlock
       timeout: 60_000,
     });
     await unlockProfile(cleanPage, master);
-    await expect(cleanPage.getByRole("alert").filter({ hasText: /password/i })).toBeVisible();
+    await expect(cleanPage.getByLabel("Master password", { exact: true })).toHaveAccessibleDescription(/^Wrong master password\./);
     await unlockExistingVault(cleanPage, passwordManagerOrigin, vaultName, newMaster);
     await verifyLoginPassword(cleanPage, loginName, secret);
     await cleanPage.getByRole("button", { name: "Switch vault" }).click();

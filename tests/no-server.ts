@@ -25,7 +25,7 @@ export async function checkSettingsWithoutServer(page: Page) {
   const unreachable = page.getByText("Check the URL in Advanced server settings.", {
     exact: false,
   });
-  const problem = page.getByText(/server at|(Node|Server) unreachable/);
+  const problem = page.getByText(/server at|(Node|Server) unreachable|sign-in or sync is not available/);
 
   await page.goto("/settings");
   await expect(disconnected).toBeVisible();
