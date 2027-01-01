@@ -45,5 +45,6 @@ Import of 1,000 items took 26 seconds with no progress. The cause is not known.
 - The page shows the step and the number of saved records. A screen reader hears each new step, and a count at most every 5 seconds.
 - In the extension the worker writes the data, so the page shows the step without a count.
 - If the User leaves the page inside the app, the import continues, and the question says so. If the User closes the page or locks the vault, nothing is added. A lock now stops the batch at the next record.
-- Checks passed: lint, check, 306 unit tests, `test:offline`, `test:extension` (1 skipped), `check:docs`.
+- Checks passed after the final merge: lint, check, unit tests, `check:docs`, and the offline browser tests for import and transfer.
+- The full `test:offline` and `test:extension` suites passed earlier, after the merge with ticket 02 only. Later full runs had timeouts on the loaded machine.
 - Not run: a failed run of the new browser tests before the change, Firefox and WebKit, `test:sync`, `test:share`, `test:devices`, Android, phone width, and dark mode.
