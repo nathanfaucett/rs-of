@@ -95,7 +95,8 @@ const joinExchanges = new Map<string, () => void>();
 let pendingReleases: Connection[] = [];
 let sessionCleanup: Promise<void> = Promise.resolve();
 let authenticated = $state(false);
-let workerAuthenticated = $state(false);
+/** Undefined until the extension worker answers. */
+let workerAuthenticated = $state<boolean>();
 let workerListening = false;
 
 async function readWorkerSync() {
@@ -868,7 +869,7 @@ export const application = {
     return authenticated;
   },
   get isSignedIn() {
-    return isExtension ? workerAuthenticated : authenticated;
+    return isExtension ? workerAuthenticated === true : authenticated;
   },
   get syncStatuses() {
     return statuses;
@@ -901,6 +902,15 @@ export const application = {
   /** The vault database that this profile syncs with approved devices. */
   get roomDatabase() {
     return roomVault(deviceStatus?.room)?.databaseName;
+  },
+  /** Whether the open vault has no sync. It stays false until the sync bindings are known. */
+  get localOnly(): boolean {
+    const open = vaultStateModule.vaultData;
+    if (open?.subject !== LOCAL_IDENTITY_SUBJECT) return false;
+    if (!deviceStatus?.room && deviceStatus?.state !== "off") return false;
+    if (roomVault(deviceStatus.room)?.databaseName === open.vault.databaseName) return false;
+    // The extension syncs each of its vaults after sign-in, without an account link.
+    return !isExtension || workerAuthenticated === false;
   },
   get accountRestore() {
     return accountRestore;

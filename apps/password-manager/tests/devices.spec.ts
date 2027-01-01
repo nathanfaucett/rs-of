@@ -612,6 +612,8 @@ devices(
     await setUpMasterPassword(first, password);
     await createNamedVault(first, "Direct vault");
     await addNote(first, "Original note");
+    const localOnly = first.getByText("This vault is only on this device");
+    await expect(localOnly).toBeVisible();
     // The lock control lives in the navigation sidebar, outside the route navigation.
     await first.getByRole("button", { name: "Lock vault", exact: true }).click();
     await expect(first.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
@@ -643,6 +645,8 @@ devices(
     await expect(second.getByText("Private note: Original note", { exact: true })).toBeVisible();
 
     await openVault(first, "Direct vault", password);
+    await expect(first.getByRole("button", { name: "Original note", exact: true })).toBeVisible();
+    await expect(localOnly).toHaveCount(0);
     // Keep the real signaling path, but hide the roster's unverified presence hint.
     await first.routeWebSocket(`${server}/v1/ws`, (client) => {
       const endpoint = client.connectToServer();

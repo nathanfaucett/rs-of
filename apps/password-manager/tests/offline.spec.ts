@@ -720,6 +720,81 @@ test("one offline unlock opens two local vaults until the session locks", async 
   await expect(masterPassword).toBeVisible();
 });
 
+test("a vault that is only on this device says so until the User dismisses it", async ({
+  page,
+  context,
+}) => {
+  test.setTimeout(60_000);
+  const password = "synthetic-local-only-master";
+  const button = (name: string) => page.getByRole("button", { name, exact: true });
+  const notice = page.getByRole("region", { name: "Vault results" }).getByRole("status").filter({
+    hasText: "This vault is only on this device",
+  });
+  async function addNote(name: string) {
+    await button("New item").click();
+    await page.getByRole("menuitem", { name: "New secure note" }).click();
+    await page.getByRole("textbox", { name: "Name", exact: true }).fill(name);
+    await button("Create item").click();
+    await expect(button(name)).toBeVisible();
+  }
+
+  await page.goto("/");
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+  await context.setOffline(true);
+  await page.reload();
+  await expect(page.getByText(/data stays on this device.*cannot be reset/)).toBeVisible();
+  await setUpMasterPassword(page, password);
+  await createNamedVault(page, "First vault");
+  await expect(page.getByText("No items yet.")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+  await addNote("First note");
+  await expect(notice).toBeVisible();
+
+  for (const [link, path] of [
+    ["Export this vault", "/tools/export"],
+    ["Add a device", "/settings"],
+    ["Connect a server", "/settings"],
+  ] as const) {
+    await notice.getByRole("link", { name: link, exact: true }).click();
+    await expect(page).toHaveURL(path);
+    await page.goBack();
+    await expect(notice).toBeVisible();
+  }
+
+  for (const width of [1280, 390, 320]) {
+    await page.setViewportSize({ width, height: 740 });
+    for (const control of [
+      button("New item"),
+      page.getByRole("searchbox", { name: "Search items" }),
+      button("First note"),
+      button("Edit: First note"),
+    ]) {
+      await control.click({ trial: true });
+    }
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
+    ).toBe(true);
+  }
+
+  await notice.getByRole("button", { name: "Dismiss", exact: true }).press("Enter");
+  await expect(notice).toHaveCount(0);
+  await expect(page.getByRole("searchbox", { name: "Search items" })).toBeFocused();
+  expect((await page.reload())?.fromServiceWorker()).toBe(true);
+  await unlockProfile(page, password);
+  await button("First vault").click();
+  await expect(button("First note")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+
+  await button("Switch vault").click();
+  await createNamedVault(page, "Second vault");
+  await addNote("Second note");
+  await expect(notice).toBeVisible();
+  await button("Switch vault").click();
+  await button("First vault").click();
+  await expect(button("First note")).toBeVisible();
+  await expect(notice).toHaveCount(0);
+});
+
 test("a page opened while locked returns after unlock", async ({ page, context }) => {
   test.setTimeout(60_000);
   const password = "synthetic-return-master";

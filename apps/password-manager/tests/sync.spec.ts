@@ -620,7 +620,11 @@ test("owned vaults require explicit linking and restore under one account unlock
     await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
     await verifyLoginPassword(page, loginName, secret);
     await page.getByRole("button", { name: "Close details", exact: true }).click();
+    const localOnly = page.getByText("This vault is only on this device");
+    await expect(localOnly).toBeVisible();
     await linkLocalVault(page, passwordManagerOrigin);
+    await expect(page.getByRole("button", { name: loginName, exact: true })).toBeVisible();
+    await expect(localOnly).toHaveCount(0);
     let primary: Awaited<ReturnType<typeof client.findSqlDatabaseByCreationKey>>;
     await expect
       .poll(async () => {
