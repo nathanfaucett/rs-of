@@ -337,7 +337,10 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   await expect(warning).toBeVisible();
   await exportPassword.fill(password);
   await downloadButton.click();
-  await expect(page.getByRole("alert")).toContainText("CSV supports only logins and secure notes");
+  // Items have random IDs, so either unsupported item can come first.
+  await expect(page.getByRole("alert")).toContainText(
+    /CSV supports only logins and secure notes|CSV cannot keep passkeys/
+  );
   expect(downloads).toEqual([]);
 
   await format.selectOption("json");
@@ -423,6 +426,110 @@ test("transfers Bitwarden JSON through the unlocked local vault", async ({ page,
   } finally {
     await clean.close();
   }
+});
+
+async function startLargeImport(page: Page, count: number) {
+  await page.goto("/");
+  await setUpMasterPassword(page, largeImportPassword);
+  await createNamedVault(page, "Large import vault");
+  await openImport(page);
+  await uploadLogins(page, count);
+}
+
+async function openImport(page: Page) {
+  await page
+    .getByRole("navigation", { name: "Main navigation" })
+    .getByText("Tools", { exact: true })
+    .click();
+  await page.getByRole("link", { name: "Import items", exact: true }).click();
+}
+
+async function uploadLogins(page: Page, count: number) {
+  const items = Array.from({ length: count }, (_, index) => ({
+    type: 1,
+    name: `Login ${index}`,
+    login: { username: `user-${index}`, password: "synthetic-password" },
+  }));
+  await page.getByLabel("Bitwarden file").setInputFiles({
+    name: "large-vault.json",
+    mimeType: "application/json",
+    buffer: Buffer.from(JSON.stringify({ folders: [], items })),
+  });
+  await page.getByRole("button", { name: "Import items", exact: true }).click();
+}
+
+const largeImportPassword = "synthetic-large-import-master";
+
+test("a large import shows its progress and stays responsive", async ({ page }) => {
+  test.setTimeout(120_000);
+  await startLargeImport(page, 150);
+  await page.evaluate(() => {
+    const announced: string[] = [];
+    const status = document.querySelector("form [role=status]");
+    if (!status) throw new Error("The form has no status region");
+    new MutationObserver(() => announced.push(status.textContent ?? "")).observe(status, {
+      characterData: true,
+      childList: true,
+      subtree: true,
+    });
+    Object.assign(window, { announced });
+  });
+
+  const progress = page.getByRole("progressbar", { name: /^Saving [\d,]+ of 150 items…$/ });
+  await expect(progress).toHaveAttribute("max", "150");
+  const saved = async () => Number(await progress.getAttribute("value"));
+  const first = await saved();
+  await expect.poll(saved).toBeGreaterThan(first);
+
+  // The page still handles input while it saves the items.
+  await page.getByRole("button", { name: "Lock vault" }).last().focus();
+  await page.keyboard.press("Tab");
+  await expect(progress).toBeVisible();
+
+  await expect(page.getByText("Import complete: 150 items, 0 folders.")).toBeVisible({
+    timeout: 90_000,
+  });
+  await expect(page.getByRole("progressbar")).toHaveCount(0);
+  const announced = await page.evaluate(
+    () => (window as unknown as { announced: string[] }).announced
+  );
+  expect(announced.some((text) => /^Saving [\d,]+ of 150 items…$/.test(text))).toBe(true);
+  expect(announced.length).toBeLessThan(40);
+});
+
+test("leaving an import asks first, and a lock during it adds nothing", async ({ page }) => {
+  test.setTimeout(120_000);
+  await startLargeImport(page, 400);
+  const progress = page.getByRole("progressbar", { name: /^Saving/ });
+  await expect(progress).toBeVisible();
+
+  const dialogs: string[] = [];
+  page.on("dialog", async (dialog) => {
+    dialogs.push(dialog.type());
+    await dialog.dismiss();
+  });
+  await page.getByRole("link", { name: "Back to vault", exact: true }).click();
+  await expect.poll(() => dialogs).toEqual(["confirm"]);
+  await expect(page).toHaveURL(/\/tools\/import$/);
+  await page.evaluate(() => location.reload());
+  await expect.poll(() => dialogs).toEqual(["confirm", "beforeunload"]);
+  await expect(progress).toBeVisible();
+
+  await page.getByRole("button", { name: "Lock vault" }).last().click();
+  await unlockProfile(page, largeImportPassword);
+  expect(dialogs).toHaveLength(2);
+  await page.getByRole("button", { name: "Large import vault", exact: true }).click();
+  await expect(page).toHaveURL(/\/tools\/import$/);
+  await page.getByRole("link", { name: "Back to vault", exact: true }).click();
+  await expect(page.getByRole("button", { name: "New item", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: /^Login \d/ })).toHaveCount(0);
+
+  // The vault still accepts an import after the stopped one.
+  await openImport(page);
+  await uploadLogins(page, 1);
+  await expect(page.getByText("Import complete: 1 item, 0 folders.")).toBeVisible();
+  await page.getByRole("link", { name: "Back to vault", exact: true }).click();
+  await expect(page.getByRole("button", { name: /^Login \d/ })).toHaveCount(1);
 });
 
 test("scrolls vault items without moving search or filters", async ({ page }) => {

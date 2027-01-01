@@ -6,6 +6,7 @@ import {
   FolderSchema,
   type ItemMutation,
   type ItemSnapshot,
+  type MutationProgress,
   validateItemSnapshot,
 } from "./folder";
 import { type LockSettings, loadLockPolicy, saveLockPolicy } from "./lock";
@@ -37,7 +38,11 @@ interface VaultWrite {
 export interface VaultDatabase {
   read<T>(sql: string, parse: RowParser<T>, params: string[]): Promise<T[]>;
   write(sql: string, params: string[], guard?: () => void): Promise<void>;
-  writeBatch(statements: VaultWrite[], guard?: () => void): Promise<void>;
+  writeBatch(
+    statements: VaultWrite[],
+    guard?: () => void,
+    onProgress?: MutationProgress
+  ): Promise<void>;
   parseMeta: RowParser<VaultRow>;
   encryptedRows: EncryptedRowParsers;
   verifyExists?(id: string): Promise<void>;
@@ -343,7 +348,7 @@ export class VaultHandle implements VaultHandleLike {
     return this.readItems();
   }
 
-  async mutateItems(mutation: ItemMutation): Promise<void> {
+  async mutateItems(mutation: ItemMutation, onProgress?: MutationProgress): Promise<void> {
     const generation = this.currentGeneration();
     const current = await this.itemSnapshot();
     this.assertUnlocked(generation);
@@ -382,7 +387,7 @@ export class VaultHandle implements VaultHandleLike {
       });
     }
     await this.write(generation, () =>
-      this.database.writeBatch(statements, () => this.assertUnlocked(generation))
+      this.database.writeBatch(statements, () => this.assertUnlocked(generation), onProgress)
     );
     this.assertUnlocked(generation);
     this.invalidateSnapshot();
