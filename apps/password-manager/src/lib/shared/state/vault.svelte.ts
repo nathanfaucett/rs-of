@@ -120,6 +120,17 @@ async function openVault(opening: Promise<VaultSessionStatus> | undefined) {
   }
 }
 
+/** Open the vault when it is the only one. Read the list again, because restore can add vaults. */
+async function openOnlyVault() {
+  if (vaultState.status !== "select-vault") return;
+  const status = await transport.refreshStatus();
+  if (vaultState.status !== "select-vault") return;
+  showSelection(status);
+  if (!status.profileUnlocked || status.accountConflict) return;
+  const [only, ...others] = status.vaults.filter(canOpenVault);
+  if (only && others.length === 0) await openVault(transport.selectVault(only));
+}
+
 async function beginProfile(opening: Promise<VaultSessionStatus>) {
   watchSessionCommits();
   ++refreshRevision;
@@ -298,6 +309,7 @@ export const vaultStateModule = {
     if (!canOpenVault(identity)) throw new Error("This vault belongs to another account.");
     await openVault(transport.selectVault(identity));
   },
+  openOnlyVault,
   saveLockSettings,
   lockVault,
   showVaultSelector,

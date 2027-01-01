@@ -65,7 +65,7 @@ import {
   PRIMARY_VAULT_DATABASE_NAME,
   vaultDatabaseName,
 } from "$lib/vault/storage/vault-format";
-import { joinSharedVault, listVaults } from "$lib/vault/vault";
+import { joinSharedVault, listVaults, type VaultIdentity } from "$lib/vault/vault";
 import { openSyncDatabase } from "./sync-databases";
 
 type Attachment = ReturnType<ApplicationSdk["attachSqlDatabase"]>;
@@ -90,6 +90,7 @@ type MemberScope = {
 let deviceStatus = $state.raw<DeviceSyncStatus | undefined>(undefined);
 let sdkPromise: Promise<ApplicationSdk> | undefined;
 let startup: Promise<void> | undefined;
+let startupSettled = $state(false);
 const connections = new Map<string, Connection>();
 const joinExchanges = new Map<string, () => void>();
 let pendingReleases: Connection[] = [];
@@ -109,8 +110,8 @@ let sessionSubject = $state<string | undefined>(undefined);
 let accountScope = $state<string | undefined>();
 let accountRestore = $state<"checking" | "ready" | "error">("checking");
 let identityResource: { name: string; id: string } | undefined;
-let catalogRequest: Promise<void> | undefined;
-let catalogLoaded = false;
+let catalogRequest = $state.raw<Promise<void> | undefined>();
+let catalogLoaded = $state(false);
 let mayCreateAccountIdentity = $state(false);
 let statuses = $state.raw<Record<string, string>>({});
 let syncErrors = $state.raw<Record<string, string>>({});
@@ -121,6 +122,7 @@ let members = $state.raw<MemberScope | undefined>(undefined);
 let memberError = $state<string | null>(null);
 let invites = $state.raw<InviteView[]>([]);
 let inviteError = $state<string | null>(null);
+let invitesChecked = $state(false);
 let stopMemberWakeups: (() => void) | undefined;
 const cleanupError =
   "Sign-out is incomplete. Check browser storage and retry sign-out. Local vaults are still available.";
@@ -190,6 +192,7 @@ function getSdk() {
         catalogRequest = undefined;
         identityResource = undefined;
         invites = [];
+        invitesChecked = false;
         members = undefined;
         memberError = null;
         inviteError = null;
@@ -609,6 +612,8 @@ async function refreshInvites() {
     inviteError = null;
   } catch (cause) {
     if (current === generation) inviteFailure(cause);
+  } finally {
+    if (current === generation) invitesChecked = true;
   }
 }
 
@@ -828,10 +833,8 @@ function restore() {
     error = null;
     setupUrl = null;
     const sdk = await getSdk();
-    try {
-      await checkNodeHealth(origin);
-    } catch (cause) {
-      // Local vaults stay usable; report the Node once, without blocking startup.
+    // Local vaults stay usable; report the Node once, without blocking startup.
+    void checkNodeHealth(origin).catch((cause: unknown) => {
       notifications.add(
         "Node unreachable",
         cause instanceof Error
@@ -839,7 +842,7 @@ function restore() {
           : "Could not reach the Node this browser signs in to.",
         "error"
       );
-    }
+    });
     try {
       await sdk.restore();
     } catch (cause) {
@@ -849,11 +852,32 @@ function restore() {
       }
       throw cause;
     }
-  })().catch((cause: unknown) => {
-    startup = undefined;
-    showAuthError(cause, "Could not restore sign-in.");
-  });
+  })()
+    .catch((cause: unknown) => {
+      startup = undefined;
+      showAuthError(cause, "Could not restore sign-in.");
+    })
+    .finally(() => {
+      startupSettled = true;
+    });
   return startup;
+}
+
+/** Whether account restore can no longer add a vault to this list. */
+function vaultListFinal(vaults: readonly VaultIdentity[]): boolean {
+  // The extension worker does not restore an account catalog.
+  if (isExtension) return true;
+  if (!startupSettled) return false;
+  if (!authenticated) return true;
+  if (accountRestore !== "ready" || !catalogLoaded || catalogRequest) return false;
+  const listed = new Set(vaults.map(({ databaseName }) => databaseName));
+  return Object.entries(statuses).every(
+    ([databaseName, status]) =>
+      !isVaultDatabaseName(databaseName) ||
+      listed.has(databaseName) ||
+      status === "synced" ||
+      status === "idle"
+  );
 }
 
 export const application = {
@@ -911,6 +935,7 @@ export const application = {
   get accountRestore() {
     return accountRestore;
   },
+  vaultListFinal,
   restoreAccountVaults,
   async createAccountVault(name: string) {
     await vaultStateModule.createAccountVault(name, openAccountIdentity);
@@ -949,6 +974,11 @@ export const application = {
   },
   get invites(): readonly InviteView[] {
     return invites;
+  },
+  /** Whether an invite waits, or undefined before the first check of this sign-in. */
+  get inviteWaiting(): boolean | undefined {
+    if (!authenticated) return false;
+    return invitesChecked ? invites.some(({ state }) => state !== "claimed") : undefined;
   },
   get inviteError() {
     return inviteError;
@@ -1009,8 +1039,12 @@ export const application = {
   },
   async handleSigninCallback(url: URL) {
     if (isExtension) throw new Error("Use the extension sign-in callback.");
-    await (await getSdk()).handleSigninCallback(url);
-    startup = Promise.resolve();
+    try {
+      await (await getSdk()).handleSigninCallback(url);
+      startup = Promise.resolve();
+    } finally {
+      startupSettled = true;
+    }
   },
   async signout() {
     if (isExtension) {

@@ -19,6 +19,7 @@ let newPassword = $state<NewMasterPassword>();
 let name = $state("");
 let error = $state("");
 let busy = $state(false);
+let unlocked = $state(false);
 let sessionVaults = $state<VaultIdentity[]>([]);
 let creating = $state<"local" | "account">();
 const view = $derived(vaultStateModule.state);
@@ -36,6 +37,17 @@ const vaults = $derived(
         (!vaultStateModule.accountConflict || (identity.subject ?? LOCAL_IDENTITY_SUBJECT) === LOCAL_IDENTITY_SUBJECT)
     )
 );
+
+// Only the page that unlocked opens the vault, and only before the User chooses.
+const opensOnlyVault = $derived(
+    unlocked && view.status === "select-vault" && vaults.length === 1 &&
+    !vaultStateModule.accountConflict && application.inviteWaiting === false &&
+    application.vaultListFinal(view.vaults)
+);
+
+$effect(() => {
+    if (opensOnlyVault && !busy) void run(openOnlyVault, "Could not open the vault.");
+});
 
 onMount(() => {
     if (switching) {
@@ -70,6 +82,19 @@ async function run(action: () => Promise<void>, failure: string) {
     }
 }
 
+async function openOnlyVault() {
+    try {
+        await vaultStateModule.openOnlyVault();
+    } finally {
+        unlocked = false;
+    }
+}
+
+function selectVault(identity: VaultIdentity) {
+    unlocked = false;
+    void run(() => vaultStateModule.selectVault(identity), "Could not open the vault.");
+}
+
 async function submitPassword(setup: boolean, form: HTMLFormElement) {
     let valid = true;
     await run(async () => {
@@ -77,7 +102,10 @@ async function submitPassword(setup: boolean, form: HTMLFormElement) {
             valid = (await newPassword?.validate()) ?? false;
             if (!valid) return;
             await vaultStateModule.setupMasterPassword(password);
-        } else await vaultStateModule.unlockProfile(password);
+        } else {
+            await vaultStateModule.unlockProfile(password);
+            unlocked = true;
+        }
         password = "";
     }, setup ? "Could not create the master password." : "Could not unlock Password Manager.");
     if (!valid) await focusFirstInvalid(form);
@@ -98,6 +126,7 @@ function submitVault() {
 function startCreation(kind: "local" | "account") {
     error = "";
     name = "";
+    unlocked = false;
     creating = kind;
 }
 </script>
@@ -151,7 +180,12 @@ function startCreation(kind: "local" | "account") {
                         </div>
                     </form>
                 </Card>
+            {:else if opensOnlyVault}
+                <p role="status">Opening vault…</p>
             {:else if view.status === "select-vault" || switching}
+                {#if !switching && application.inviteWaiting}
+                    <Alert tone="info" title="Shared vault">Another User shared a vault with you. Open an account vault, then use Switch vault to accept it.</Alert>
+                {/if}
                 {#if creating}
                     <Card title={creating === "account" ? "Create an account vault" : "Create a local vault"}>
                         <form class="flex flex-col gap-4" onsubmit={(event) => { event.preventDefault(); submitVault(); }}>
@@ -173,7 +207,7 @@ function startCreation(kind: "local" | "account") {
                                 <Button
                                     variant="secondary" type="button" class="h-auto min-h-10 justify-start whitespace-normal break-all text-left"
                                     disabled={busy}
-                                    onclick={() => void run(() => vaultStateModule.selectVault(identity), "Could not open the vault.")}>
+                                    onclick={() => selectVault(identity)}>
                                     {identity.label}
                                     {#if vaults.some((other) => other.id !== identity.id && other.label === identity.label)}
                                         <span class="text-xs text-muted-foreground">ID: {identity.id}</span>

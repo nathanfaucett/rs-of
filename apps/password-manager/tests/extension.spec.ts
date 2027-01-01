@@ -35,10 +35,9 @@ async function createVaultInPopup(popup: Page, name: string): Promise<void> {
   await expect(popup).toHaveURL(/\/vault$/, { timeout: 60000 });
 }
 
-async function unlockVaultInPopup(popup: Page, name: string): Promise<void> {
+async function unlockVaultInPopup(popup: Page): Promise<void> {
   await popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
   await popup.getByRole("button", { name: "Unlock", exact: true }).click();
-  await popup.getByRole("button", { name, exact: true }).click();
   await expect(popup).toHaveURL(/\/vault$/, { timeout: 60000 });
 }
 
@@ -192,7 +191,7 @@ test("an unpacked extension update preserves vault items and the lock setting", 
     }));
     expect(installed.version).not.toBe("0.0.0");
     expect(installed).toEqual({ version: manifest.version, id: previous.extensionId });
-    await unlockVaultInPopup(updated.popup, "Update vault");
+    await unlockVaultInPopup(updated.popup);
     await updated.popup.getByText("Retained login", { exact: true }).first().click();
     await expect(updated.popup.getByText("retained-user", { exact: true }).last()).toBeVisible();
     await updated.popup.getByRole("link", { name: "Settings", exact: true }).click();
@@ -359,7 +358,6 @@ test("a vault can be created, used, and unlocked in the extension", async ({
     await popup.getByRole("complementary").getByRole("button", { name: "Lock vault" }).click();
     await popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
     await popup.getByRole("button", { name: "Unlock", exact: true }).click();
-    await popup.getByRole("button", { name: "Extension vault", exact: true }).click();
     await expect(popup).toHaveURL(/\/vault\/new\?kind=login$/);
 
     // Client-side routing works from the extension page.
@@ -379,7 +377,7 @@ test("a vault can be created, used, and unlocked in the extension", async ({
     );
     expect(wrong).toMatchObject({ ok: false, error: expect.stringContaining("Wrong password") });
     await expect(popup.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
-    await unlockVaultInPopup(popup, "Extension vault");
+    await unlockVaultInPopup(popup);
     expect(errors).toEqual([]);
   } finally {
     await context.close();
@@ -505,7 +503,7 @@ test("a vault created in the popup survives a popup close and reopen", async ({
     ).toBeVisible({
       timeout: 30000,
     });
-    await unlockVaultInPopup(reopened.page, "Survives close");
+    await unlockVaultInPopup(reopened.page);
     await expect(reopened.page.getByRole("button", { name: "Lock vault" })).toBeVisible();
     expect(reopened.errors).toEqual([]);
   } finally {
@@ -956,7 +954,7 @@ test("a trusted same-document submit saves only on confirmation and keeps update
     const vault = unlocked.page;
     await expect(vault.getByText("Saved fixture login", { exact: true }).first()).toBeVisible();
     await vault.getByRole("button", { name: "Lock vault" }).click();
-    await unlockVaultInPopup(vault, "Save vault");
+    await unlockVaultInPopup(vault);
     await vault.getByText("Saved fixture login", { exact: true }).first().click();
     await expect(vault.getByText(username, { exact: true }).last()).toBeVisible();
     await expect(vault.locator("#move-destination option:checked")).toHaveText("Fixture folder");
@@ -1354,7 +1352,7 @@ test("browser-session unlock survives popup closure and real worker stop", async
     await expect(locked.getByText("Saved after worker restart", { exact: true })).toHaveCount(0);
     expect(await readBoundSnapshot(locked, resumed)).toMatchObject({ ok: false });
     // Close the whole browser with a live unlock, not after a manual lock.
-    await unlockVaultInPopup(locked, "Eviction vault");
+    await unlockVaultInPopup(locked);
   } finally {
     await context.close();
   }
@@ -1363,7 +1361,7 @@ test("browser-session unlock survives popup closure and real worker stop", async
     await expect(
       restarted.popup.getByRole("heading", { name: "Unlock Password Manager" })
     ).toBeVisible();
-    await unlockVaultInPopup(restarted.popup, "Eviction vault");
+    await unlockVaultInPopup(restarted.popup);
   } finally {
     await restarted.context.close();
   }
