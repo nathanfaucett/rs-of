@@ -2,17 +2,22 @@
 import { ArrowLeft } from "@lucide/svelte";
 import { Button, PageHeader } from "@ofsdk/ui";;
 
-import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
+import { leavePage } from "$lib/shared/state/leave-page";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import SecretEditor from "$lib/vault/secrets/components/SecretEditor.svelte";
+import { itemPage, reportMissingItem } from "$lib/vault/secrets/item-page";
 
-let { data, params } = $props();
+let { params } = $props();
 let vaultData = $derived(vaultStateModule.vaultData);
-let recordId = $derived<string | null>(data?.id ?? params.id);
 
 function returnToVault() {
-    void goto(resolve("/vault"));
+    leavePage(resolve("/vault"), itemPage(params.id));
+}
+
+function reportMissing() {
+    reportMissingItem();
+    leavePage(resolve("/vault"));
 }
 </script>
 
@@ -28,15 +33,9 @@ function returnToVault() {
                     </Button>
                 {/snippet}
             </PageHeader>
-            {#if recordId}
-                {#key recordId}
-                    <SecretEditor vault={vaultData.vault} recordId={recordId} onExit={returnToVault} />
-                {/key}
-            {:else}
-                <div class="flex items-center justify-center h-64">
-                    <p class="text-muted-foreground">Loading item...</p>
-                </div>
-            {/if}
+            {#key params.id}
+                <SecretEditor vault={vaultData.vault} recordId={params.id} onSaved={(id) => leavePage(itemPage(id))} onCancel={returnToVault} onMissing={reportMissing} />
+            {/key}
         </div>
     {:else}
         <p class="text-center text-muted-foreground">Loading vault...</p>

@@ -1,55 +1,40 @@
 <script lang="ts">
-	import type { ResourceMemberRole } from "@ofsdk/sdk";
-	import { Alert, Button, Card } from "@ofsdk/ui";
+	import { Alert, Card } from "@ofsdk/ui";
+	import { onMount } from "svelte";
 	import { application } from "$lib/auth/application.svelte";
-	import type { InviteView } from "$lib/auth/invites";
+	import { inviteNextStep } from "$lib/auth/invites";
+	import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+	import type { VaultIdentity } from "$lib/vault/vault";
+	import SharedVaultInvite from "./SharedVaultInvite.svelte";
 
-	let busy = $state(false);
+	let { vaults }: { vaults: readonly VaultIdentity[] } = $props();
 
-	const roles: { value: ResourceMemberRole; label: string }[] = [
-		{ value: "read-only", label: "Read only" },
-		{ value: "read-write", label: "Read and write" },
-	];
-	const stateLabels: Record<InviteView["state"], string> = {
-		pending: "Waiting for the owner to share the vault key",
-		keyed: "Waiting for the owner to share the vault key",
-		ready: "Ready to open",
-		claimed: "Joined",
-	};
+	const open = $derived(vaultStateModule.vaultData);
+	const canAccept = $derived(!!open && vaultStateModule.isAccountVault(open));
+	const nextStep = $derived(
+		canAccept ? undefined : inviteNextStep(application.invites, vaults.some(vaultStateModule.isAccountVault))
+	);
 
-	async function accept() {
-		if (busy) return;
-		busy = true;
-		try {
-			await application.acceptInvites();
-		} finally {
-			busy = false;
-		}
+	onMount(() => void application.refreshInvites());
+
+	function sharesOwner(ownerSubject: string) {
+		return application.invites.filter((invite) => invite.ownerSubject === ownerSubject).length > 1;
 	}
 </script>
 
 {#if application.invites.length > 0}
 	<Card
 		title="Shared vaults"
-		description="Another User shared a vault with you. Accept it with your current unlock. The server stores the vault key only in encrypted form."
+		description="Check the owner's sharing ID before you accept an invite. The vault name appears after the vault opens."
 	>
 		<div class="grid gap-3">
 			{#if application.inviteError}<Alert tone="danger">{application.inviteError}</Alert>{/if}
+			{#if nextStep}<Alert tone="info">{nextStep}</Alert>{/if}
 			<ul class="grid gap-2">
 				{#each application.invites as invite (invite.resourceId)}
-					<li class="rounded-lg border border-border px-3 py-2">
-						<p class="text-sm font-medium">A vault another User shared with you</p>
-						<p class="text-sm text-muted-foreground">
-							{roles.find((entry) => entry.value === invite.role)?.label ?? invite.role} ·
-							{stateLabels[invite.state]}
-						</p>
-						<p class="break-all text-xs text-muted-foreground">Resource: {invite.resourceId}</p>
-					</li>
+					<SharedVaultInvite {invite} showId={sharesOwner(invite.ownerSubject)} {canAccept} />
 				{/each}
 			</ul>
-			<Button variant="default" size="md" type="button" disabled={busy} onclick={() => void accept()}>
-				{busy ? "Working…" : "Accept vault"}
-			</Button>
 		</div>
 	</Card>
 {/if}

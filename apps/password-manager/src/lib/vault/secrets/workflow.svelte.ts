@@ -1,9 +1,11 @@
 import { CommitError } from "@ofsdk/sql";
 import { SvelteDate } from "svelte/reactivity";
 import * as v from "valibot";
+import { errorMessage } from "$lib/shared/messages";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import type { VaultHandleLike } from "$lib/vault/types";
 import { type Folder, StaleItemMutationError } from "../folder";
+import { createFilterState } from "./filter-state.svelte";
 import { type Secret, SecretSchema, secretKindLabels } from "./secret";
 
 import {
@@ -21,17 +23,20 @@ class UnacknowledgedStorageWriteError extends Error {
   }
 }
 
-export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike }) {
+export function createLocalSecretWorkflow({
+  vault,
+  filters = createFilterState(),
+}: {
+  vault: VaultHandleLike;
+  filters?: ReturnType<typeof createFilterState>;
+}) {
   let items = $state.raw<Secret[]>([]);
   let folders = $state.raw<Folder[]>([]);
-  let folderFilter = $state("all");
   let editor = $state<{
     record: EditableSecret | null;
     draft: SecretDraft;
-    confirmPassword: string;
   } | null>(null);
   let pendingSave: EditableSecret | null = null;
-  let selectedId = $state<string | null>(null);
   let ready = $state(false);
   let loadError = $state<string | null>(null);
   let error = $state<string | null>(null);
@@ -43,14 +48,8 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
 
   const dirty = $derived(
     !!editor &&
-      (JSON.stringify(editor.draft) !==
-        JSON.stringify(createSecretDraft(editor.record, editor.draft.kind)) ||
-        editor.confirmPassword !== initialConfirmation(editor.record))
-  );
-  const detail = $derived(
-    active && ready && !loadError
-      ? (items.find((record) => record.id === selectedId && !record.deletedAt) ?? null)
-      : null
+      JSON.stringify(editor.draft) !==
+        JSON.stringify(createSecretDraft(editor.record, editor.draft.kind))
   );
 
   async function refreshData(): Promise<boolean> {
@@ -64,11 +63,11 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
       ready = true;
       loadError = null;
       if (
-        folderFilter !== "all" &&
-        folderFilter !== "unfiled" &&
-        !folders.some((folder) => folder.id === folderFilter)
+        filters.folder !== "all" &&
+        filters.folder !== "unfiled" &&
+        !folders.some((folder) => folder.id === filters.folder)
       )
-        folderFilter = "unfiled";
+        filters.folder = "unfiled";
       return true;
     } catch (cause) {
       if (active && generation === refreshGeneration && !pendingSave) loadError = message(cause);
@@ -89,8 +88,6 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     loadError = null;
     items = [];
     folders = [];
-    folderFilter = "all";
-    selectedId = null;
     editor = null;
     pendingSave = null;
     error = null;
@@ -106,21 +103,15 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     if (retiredVault === vault) dispose();
   });
   void refreshData();
-  function initialConfirmation(record: EditableSecret | null) {
-    return record?.kind === "login" ? (record.secret ?? "") : "";
-  }
   function edit(value: Secret | null = null, kind: EditableKind = "login") {
     if (!canEdit()) return;
     if (value?.deletedAt) return;
     const record = value ? v.parse(SecretSchema, value) : null;
-    selectedId = record?.id ?? null;
     const draft = createSecretDraft(record, kind);
-    // Pre-fill confirm password when editing an existing login
     pendingSave = null;
     editor = {
       record,
       draft,
-      confirmPassword: initialConfirmation(record),
     };
     error = null;
     notice = "";
@@ -157,7 +148,6 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     notice = "";
     busy = true;
     editor = null;
-    selectedId = null;
     let expected: Secret | null = null;
     try {
       if (action === "purge") {
@@ -179,7 +169,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
       if (!active) return;
       if (!(await refreshData()))
         throw new Error(
-          "Write outcome could not be reconciled. Refresh and verify before retrying."
+          "Could not confirm the change. Refresh and check the item before you try again."
         );
       if (!active) return;
       const stored = items.find((record) => record.id === current.id);
@@ -207,12 +197,11 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
         : [];
     },
     get folderFilter() {
-      return folderFilter;
+      return filters.folder;
     },
     setFolderFilter(value: string) {
       if (!canEdit()) return;
-      folderFilter = value;
-      selectedId = null;
+      filters.folder = value;
       editor = null;
     },
     createFolder(name: string) {
@@ -227,19 +216,13 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     moveItem(id: string, folderId: string | null) {
       return folderAction(() => vault.moveItems([id], folderId), "Item moved.");
     },
-    get detail() {
-      return detail;
+    /** The item with this ID, null if the vault does not have it, or undefined while that is unknown. */
+    item(id: string): Secret | null | undefined {
+      if (!active || !ready || loadError) return undefined;
+      return items.find((record) => record.id === id && !record.deletedAt) ?? null;
     },
     get dirty() {
       return dirty;
-    },
-    open(id: string | null) {
-      if (!canEdit()) return;
-      editor = null;
-      pendingSave = null;
-      selectedId = id;
-      error = null;
-      notice = "";
     },
     get busy() {
       return busy;
@@ -264,16 +247,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
       return ready && items.some((record) => !record.deletedAt);
     },
     get records() {
-      return active && ready && !loadError
-        ? items.filter(
-            (record) =>
-              !record.deletedAt &&
-              (folderFilter === "all" ||
-                (folderFilter === "unfiled"
-                  ? record.folderId == null
-                  : record.folderId === folderFilter))
-          )
-        : [];
+      return active && ready && !loadError ? items.filter((record) => !record.deletedAt) : [];
     },
     get trashRecords() {
       return active && ready && !loadError ? items.filter((record) => !!record.deletedAt) : [];
@@ -295,20 +269,12 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
       error = null;
       notice = "";
     },
-    async save(draft: SecretDraft) {
-      if (!canEdit() || !editor || draft.kind !== editor.draft.kind) return false;
+    /** Returns the ID of the saved item, or null if the save is not confirmed. */
+    async save(draft: SecretDraft): Promise<string | null> {
+      if (!canEdit() || !editor || draft.kind !== editor.draft.kind) return null;
       error = null;
       notice = "";
       const previous = editor.record;
-      if (
-        draft.kind === "login" &&
-        draft.secret &&
-        draft.secret !== (previous?.kind === "login" ? previous.secret : undefined) &&
-        (!editor.confirmPassword || draft.secret !== editor.confirmPassword)
-      ) {
-        error = "Passwords do not match. Confirm the password before saving.";
-        return false;
-      }
       const pending = pendingSave;
       const result = constructSecret(
         previous,
@@ -320,13 +286,13 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
         const fieldIssue = result.issues.find((issue) => issue.message.startsWith("Custom field "));
         if (fieldIssue) {
           error = fieldIssue.message;
-          return false;
+          return null;
         }
         error =
           draft.kind === "sshKey" && !draft.sshKey.privateKey.trim()
             ? "Enter an SSH private key."
             : `Invalid ${secretKindLabels[draft.kind]}: A name is required; check the fields.`;
-        return false;
+        return null;
       }
       busy = true;
       try {
@@ -337,7 +303,7 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
         if (!pending) {
           if (previous) {
             vault.invalidateItemsCache();
-            if (!(await refreshData()) || !active) return false;
+            if (!(await refreshData()) || !active) return null;
             if (
               !sameSecret(
                 items.find((record) => record.id === previous.id),
@@ -349,25 +315,23 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
           try {
             await vault.encryptAndStore(JSON.stringify(value));
           } catch (cause) {
-            if (!active) return false;
+            if (!active) return null;
             if (!(cause instanceof CommitError)) throw cause;
           }
-          if (!active) return false;
+          if (!active) return null;
           pendingSave = value;
         }
         vault.invalidateItemsCache();
         if (!(await refreshData())) throw new UnacknowledgedStorageWriteError();
-        if (!active) return false;
+        if (!active) return null;
         const stored = items.find((record) => record.id === value.id);
         if (!sameSecret(stored, value)) throw new UnacknowledgedStorageWriteError();
         editor = null;
         pendingSave = null;
-        selectedId = value.id;
-        notice = "Saved.";
-        return true;
+        return value.id;
       } catch (cause) {
         if (active) error = message(cause);
-        return false;
+        return null;
       } finally {
         if (active) busy = false;
       }
@@ -375,7 +339,6 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     async refresh() {
       if (!active || busy || (!ready && !loadError)) return;
       if (!pendingSave) editor = null;
-      selectedId = null;
       busy = true;
       refreshing = true;
       error = null;
@@ -404,7 +367,7 @@ function sameSecret(left: Secret | undefined, right: Secret): boolean {
 }
 
 function message(cause: unknown): string {
-  return cause instanceof Error ? cause.message : "Local vault operation failed";
+  return errorMessage(cause, "Could not complete this action. Try again.");
 }
 
 function newSecretId(): string {

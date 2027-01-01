@@ -38,7 +38,7 @@ fn next_uuid(timestamp_provider: TimestampProvider) -> EngineResult<Uuid> {
 use crate::{
     Change, EngineError, EngineResult, RowWriteLimits,
     change::{apply_local_change, apply_local_mutation},
-    codec::RowCodec,
+    codec::{MutationMode, RowCodec},
     engine::{Engine, TimestampProvider},
     index::{indexes_for_table, lookup as index_lookup, rebuild_table},
     kernel::{Kernel, ReadTransaction, WriteTransaction},
@@ -51,6 +51,7 @@ use crate::{
         lookup_table_id, lookup_table_id_with_rows, lookup_table_name,
         table_schema as schema_table_schema, table_schema_with_fields, validate_row_id,
     },
+    sql_transaction::SqlTransaction,
 };
 
 fn is_read_only(statements: &[query::Statement]) -> bool {
@@ -141,10 +142,9 @@ where
 
 pub async fn execute_in_transaction<K, R>(
     engine: &Engine<K, R>,
-    transaction: &mut K::WriteTransaction,
+    transaction: &mut SqlTransaction<K::WriteTransaction>,
     statements: Vec<query::Statement>,
     changes: &mut Vec<Change>,
-    catalog: &mut Option<CatalogSnapshot>,
 ) -> EngineResult<Vec<QueryResult>>
 where
     K: Kernel,
@@ -152,14 +152,10 @@ where
 {
     let read_only = is_read_only(&statements);
     if !read_only {
-        *catalog = None;
-        ensure_schema(transaction, engine.reconciler.as_ref()).await?;
+        ensure_schema(&mut transaction.inner, engine.reconciler.as_ref()).await?;
     }
     let mut results = Vec::with_capacity(statements.len());
     for statement in statements {
-        if !read_only {
-            *catalog = None;
-        }
         let result = match statement {
             query::Statement::Query(query) => {
                 execute_query(
@@ -169,13 +165,13 @@ where
                     engine.row_write_limits(),
                     changes,
                     query,
-                    catalog,
                 )
                 .await
             }
             query::Statement::DataDefinition(ddl) => {
+                transaction.catalog = None;
                 execute_ddl(
-                    transaction,
+                    &mut transaction.inner,
                     engine.reconciler.as_ref(),
                     engine.timestamp_provider,
                     changes,
@@ -190,13 +186,12 @@ where
 }
 
 async fn execute_query<T, R>(
-    transaction: &mut T,
+    transaction: &mut SqlTransaction<T>,
     reconciler: &R,
     timestamp_provider: TimestampProvider,
     write_limits: RowWriteLimits,
     changes: &mut Vec<Change>,
     query: Query,
-    catalog: &mut Option<CatalogSnapshot>,
 ) -> EngineResult<QueryResult>
 where
     T: WriteTransaction,
@@ -209,8 +204,25 @@ where
         Query::Delete(delete) => Some(&delete.from.table),
         Query::Select(_) => None,
     };
-    if target.is_some_and(|table| catalog_table_for_storage(table).is_some()) {
-        return Err(EngineError::InvalidQuery("Catalog tables are read-only"));
+    if let Some(table) = target {
+        if catalog_table_for_storage(table).is_some() {
+            return Err(EngineError::InvalidQuery("Catalog tables are read-only"));
+        }
+        if transaction.catalog.is_none() {
+            cached_table_schema(
+                &transaction.inner,
+                reconciler,
+                table,
+                &mut transaction.catalog,
+            )
+            .await?;
+        }
+        transaction
+            .catalog
+            .as_mut()
+            .expect("loaded catalog")
+            .prepare_write(&transaction.inner, reconciler)
+            .await?;
     }
     match query {
         Query::Insert(insert) => {
@@ -240,7 +252,15 @@ where
             .await
         }
         Query::Select(select) => {
-            execution_stage(|| select_rows(transaction, reconciler, select, catalog)).await
+            execution_stage(|| {
+                select_rows(
+                    &transaction.inner,
+                    reconciler,
+                    select,
+                    &mut transaction.catalog,
+                )
+            })
+            .await
         }
         Query::Update(update) => {
             execution_stage(|| {
@@ -1063,7 +1083,7 @@ async fn catalog_put<T: WriteTransaction, R: RowCodec>(
         id,
         &row,
         &fields,
-        false,
+        MutationMode::Write,
         None,
     )
     .await
@@ -1147,16 +1167,6 @@ where
         None => next_uuid(timestamp_provider)?,
     };
     let table = lookup_table_name(transaction, reconciler, &schema.name).await?;
-    if row_is_deleted(reconciler, transaction, &table, row).await? {
-        return Err(EngineError::InvalidQuery("Primary key was deleted"));
-    }
-    if reconciler
-        .get_row(transaction, &table, &row)
-        .await?
-        .is_some()
-    {
-        return Err(EngineError::InvalidQuery("Primary key already exists"));
-    }
     let changed_columns: Vec<_> = (0..row_value.values.len()).collect();
     apply_local_mutation(
         transaction,
@@ -1167,7 +1177,7 @@ where
         row,
         &row_value,
         &changed_columns,
-        false,
+        MutationMode::Insert,
         Some(write_limits),
     )
     .await?;
@@ -1203,19 +1213,6 @@ where
         vec![Row::new(result)],
         columns,
     ))
-}
-
-async fn row_is_deleted<T, R>(
-    reconciler: &R,
-    transaction: &T,
-    table: &str,
-    row: Uuid,
-) -> EngineResult<bool>
-where
-    T: ReadTransaction,
-    R: RowCodec,
-{
-    reconciler.row_is_deleted(transaction, table, &row).await
 }
 
 #[allow(
@@ -1401,7 +1398,7 @@ where
                     row_id,
                     &existing,
                     &changed_columns,
-                    false,
+                    MutationMode::Write,
                     Some(write_limits),
                 )
                 .await?;
@@ -1503,7 +1500,7 @@ where
             id,
             &row,
             &changed_columns,
-            false,
+            MutationMode::Write,
             Some(write_limits),
         )
         .await?;
@@ -1754,7 +1751,7 @@ where
         row_id,
         &row,
         &changed_columns,
-        true,
+        MutationMode::Resolve,
         Some(write_limits),
     )
     .await?;

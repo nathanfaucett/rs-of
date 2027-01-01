@@ -1,6 +1,10 @@
 import { expect, type Page } from "@playwright/test";
 
-export async function retryFailedCallback(page: Page) {
+export async function retryFailedCallback(page: Page, app: "logger" | "password-manager") {
+  await page.addInitScript(
+    (key) => localStorage.setItem(key, "https://server.test"),
+    `${app}.node-origin`
+  );
   let requests = 0;
   const initial = Promise.withResolvers<void>();
   const pending = Promise.withResolvers<void>();
@@ -27,7 +31,7 @@ export async function retryFailedCallback(page: Page) {
   await expect(status.filter({ hasText: "Opening sign-in" })).toBeVisible();
   await expect(retry).toBeDisabled();
   pending.resolve();
-  await expect(alert).toContainText("Finish Node setup");
+  await expect(alert).toContainText(/Finish (Node|server) setup/);
   await expect(retry).toBeEnabled();
   expect(requests).toBe(2);
 }

@@ -49,6 +49,6 @@ it("refuses a protected key copied from another vault", async () => {
   }
 
   await expect(unlockVaultById("master password", targetId)).rejects.toThrow(
-    "No protected key for this User and vault."
+    "You do not have access to this vault."
   );
 }, 20000);

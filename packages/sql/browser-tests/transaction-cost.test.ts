@@ -262,10 +262,11 @@ test("read snapshots avoid table-existence probes and multi-row writes batch wit
   expect(result.batchStats.readwrite).toBe(1);
   expect(result.batchStats.tablesStoreTouches).toBe(1);
   expect(result.batchStats.readonlyTablesTouches).toBe(0);
-  // 25 rows * 5 exact point reads inside sql-engine/automerge (metadata_deleted x4 + merge_row changes.get);
-  // btree-indexeddb Transaction::insert adds 0 per-key readonly pre-reads (previously 150).
-  expect(result.batchStats.pointGetsOnRecordsInReadonly).toBeGreaterThan(0);
-  expect(result.batchStats.pointGetsOnRecordsInReadonly).toBeLessThanOrEqual(125);
+  // One history range per row and four catalog scans for the whole batch.
+  expect(result.batchStats.pointGetsOnRecordsInReadonly).toBe(0);
+  expect(result.batchStats.readonly - result.batchStats.metaOnlyInspect).toBeLessThanOrEqual(
+    25 + 4
+  );
   expect(result.commitsAfterInsert).toBe(1);
 
   expect(result.commitsAfterNoop).toBe(0);

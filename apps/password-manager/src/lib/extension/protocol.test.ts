@@ -367,11 +367,9 @@ describe("response messages", () => {
 
 describe("failure answers", () => {
   it("carries the error message and no vault data", () => {
-    expect(
-      encodeFailure(new Error("Wrong password or damaged User identity private key."))
-    ).toEqual({
+    expect(encodeFailure(new Error("Wrong master password. Try again."))).toEqual({
       ok: false,
-      error: "Wrong password or damaged User identity private key.",
+      error: "Wrong master password. Try again.",
     });
   });
 

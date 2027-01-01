@@ -62,7 +62,7 @@ const sdk = vi.hoisted(() => ({
 vi.mock("$app/paths", () => ({ resolve: (path: string) => path }));
 vi.mock("$app/navigation", () => ({ goto: vi.fn(async () => {}) }));
 vi.mock("$env/dynamic/public", () => ({
-  env: { PUBLIC_SIGNALING_URL: "ws://127.0.0.1:9", PUBLIC_STUN_SERVERS: "none" },
+  env: { PUBLIC_UNIFIED_ORIGIN: "http://127.0.0.1:9", PUBLIC_STUN_SERVERS: "none" },
 }));
 
 // The real SDK runs device sync here. Only sign-in and Storage are replaced.
@@ -641,6 +641,23 @@ it("fails closed without attaching when an authenticated session is missing veri
   } finally {
     sdk.onCallback = undefined;
     await application.signout();
+    await clearLoggerWorkspaces();
+  }
+});
+
+it("signs out after another tab removes the saved server", async () => {
+  const { env } = await import("$env/dynamic/public");
+  const origin = env["PUBLIC_UNIFIED_ORIGIN"];
+  sdk.publishSession?.({ status: "authenticated", generation: 50, identity: defaultIdentity });
+  expect(application.isAuthenticated).toBe(true);
+  env["PUBLIC_UNIFIED_ORIGIN"] = undefined;
+  try {
+    expect(application.nodeOrigin).toBeUndefined();
+    await application.signout();
+    expect(application.logoutError).toBeNull();
+    expect(application.isAuthenticated).toBe(false);
+  } finally {
+    if (origin !== undefined) env["PUBLIC_UNIFIED_ORIGIN"] = origin;
     await clearLoggerWorkspaces();
   }
 });

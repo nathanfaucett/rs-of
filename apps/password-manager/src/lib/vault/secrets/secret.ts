@@ -10,6 +10,14 @@ export const UriMatchType = {
 } as const;
 export type UriMatchType = (typeof UriMatchType)[keyof typeof UriMatchType];
 export const UriMatchTypeSchema = v.picklist(Object.values(UriMatchType));
+export const uriMatchLabels = {
+  domain: "Domain",
+  host: "Host",
+  startsWith: "Starts with",
+  exact: "Exact",
+  regex: "Regex",
+  never: "Never",
+} satisfies Record<UriMatchType, string>;
 export const FieldType = {
   Text: "text",
   Hidden: "hidden",

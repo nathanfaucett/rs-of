@@ -5,7 +5,7 @@ const worker = self as unknown as ServiceWorkerGlobalScope;
 const prefix = `logger-app-${base || "/"}-`;
 const cacheName = `${prefix}${version}`;
 const shell = `${base}/`;
-const assets = [...new Set([shell, ...build, ...files])];
+const assets = [...new Set([shell, `${base}/app/env.js`, ...build, ...files])];
 
 async function checkDeployment(): Promise<void> {
   const response = await fetch(`${base}/app/version.json`, {

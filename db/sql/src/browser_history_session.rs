@@ -345,6 +345,25 @@ where
     Ok(())
 }
 
+/// Rejects a validator that changed `view`, a candidate over `database`. The view reads through
+/// to the database, so a write since its revision `local` also moves it. That is a conflict.
+async fn check_validated<E>(
+    database: &Database,
+    local: HistoryRevision,
+    view: &Database,
+    revision: HistoryRevision,
+) -> Result<(), ReplicaError<E>> {
+    if view.history_revision().await? == revision {
+        return Ok(());
+    }
+    if database.history_revision().await? != local {
+        return Err(ReplicaError::Publication(SyncError::DestinationChanged));
+    }
+    Err(ReplicaError::Protocol(
+        "Validation changed the staged SQL candidate",
+    ))
+}
+
 /// Restores an empty replica. Nothing local needs reconciliation: the delta is the whole
 /// peer history. The next round uploads what a migration of it changed.
 async fn restore_pristine<P, V, F>(
@@ -391,6 +410,7 @@ struct Candidate {
 impl Candidate {
     async fn new<P, V, F>(
         database: &Database,
+        local: HistoryRevision,
         peer: &P,
         delta: &RemoteDelta,
         records: &[HistoryRecord<'_>],
@@ -403,13 +423,13 @@ impl Candidate {
     {
         let staged = if database.schema_differs(delta).await? {
             // The runner needs every row of the peer, so this round copies both histories.
-            let (local, remote) = database.delta_copies(delta).await?;
+            let (copy, remote) = database.delta_copies(delta).await?;
             let remote = remote.into_memory_database().await?;
             peer.migrate(remote.clone())
                 .await
                 .map_err(ReplicaError::Peer)?;
-            let local = local.into_memory_database().await?;
-            local.stage_history(&remote, records).await?
+            let copy = copy.into_memory_database().await?;
+            copy.stage_history(&remote, records).await?
         } else {
             database.stage_delta(delta, records).await?
         };
@@ -417,11 +437,7 @@ impl Candidate {
         let view = database.candidate(staged).await?;
         let revision = view.history_revision().await?;
         validate(view.clone()).await.map_err(ReplicaError::Peer)?;
-        if view.history_revision().await? != revision {
-            return Err(ReplicaError::Protocol(
-                "Validation changed the staged SQL candidate",
-            ));
-        }
+        check_validated(database, local, &view, revision).await?;
         Ok(Self {
             view,
             revision,
@@ -518,9 +534,8 @@ async fn save_journal<P: HistoryReplicaPeer>(
         .replace_initial_restore_tag_checked(previous, bytes.clone(), || activity(peer))
         .await?
     {
-        return Err(ReplicaError::Protocol(
-            "Another SQL sync changed the publication journal",
-        ));
+        // Another sync of this database finished first. The next round reads its journal.
+        return Err(ReplicaError::Publication(SyncError::DestinationChanged));
     }
     Ok(bytes)
 }
@@ -722,7 +737,8 @@ where
                 .collect(),
             ..RemoteDelta::default()
         };
-        candidate = Candidate::new::<P, V, F>(database, peer, &delta, records, validate).await?;
+        candidate =
+            Candidate::new::<P, V, F>(database, expected, peer, &delta, records, validate).await?;
     }
     // The next round reconciles again. Nothing is recorded as agreed.
     Err(ReplicaError::Publication(SyncError::DestinationChanged))
@@ -846,8 +862,15 @@ impl HistorySession<'_> {
                 .collect();
             restore_pristine(self, peer, delta, records, &validate).await?;
         } else if revisions.local != pinned {
-            let candidate =
-                Candidate::new::<P, V, F>(database, peer, &delta, records, &validate).await?;
+            let candidate = Candidate::new::<P, V, F>(
+                database,
+                revisions.local,
+                peer,
+                &delta,
+                records,
+                &validate,
+            )
+            .await?;
             // The view reads through local data, so read it before a local write can land.
             agreed = candidate.view.manifest().await.map_err(from_engine)?;
             if candidate.revision != pinned {
@@ -1000,6 +1023,7 @@ impl HistorySession<'_> {
             )
             .await
             .map_err(|error| ReplicaError::Peer(exchange_error(error)))?;
+        let local = self.database.history_revision().await?;
         let candidate = if publication.is_some() {
             let delta = RemoteDelta {
                 units: stage
@@ -1021,11 +1045,7 @@ impl HistorySession<'_> {
         validate(candidate.clone())
             .await
             .map_err(ReplicaError::Peer)?;
-        if candidate.history_revision().await? != revision {
-            return Err(ReplicaError::Protocol(
-                "Validation changed the staged SQL candidate",
-            ));
-        }
+        check_validated(self.database, local, &candidate, revision).await?;
         let next = Checkpoint::new(
             Vec::new(),
             None,

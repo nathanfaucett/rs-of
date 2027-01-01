@@ -17,14 +17,14 @@ export default defineConfig(({ command, mode, isPreview }) => {
   const portless = PORTLESS_URL?.match(
     /^https:\/\/((?:[a-z0-9-]+\.)*)logger\.localhost(:[0-9]+)?$/
   );
-  if (command === "serve" && !isPreview && portless) {
+  if (command === "serve" && !isPreview) {
     const env: Record<string, string | undefined> = loadEnv(
       mode,
       envDir ?? fileURLToPath(new URL(".", import.meta.url)),
       "PUBLIC_"
     );
-    const suffix = `${portless[2] ?? ""}`;
-    const prefix = portless[1] ?? "";
+    const suffix = portless ? (portless[2] ?? "") : ":1355";
+    const prefix = portless?.[1] ?? "";
     const unified = env["PUBLIC_UNIFIED_ORIGIN"] ?? `https://${prefix}unified.localhost${suffix}`;
     const defaults = {
       PUBLIC_UNIFIED_ORIGIN: unified,

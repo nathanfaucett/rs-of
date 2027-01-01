@@ -36,18 +36,20 @@ it("creates one usable identity per User and reopens it without replacing the ke
 it("rejects a wrong password without changing the identity", async () => {
   const subject = crypto.randomUUID();
   const { record } = await openUserIdentity(subject, password);
-  await expect(openUserIdentity(subject, "wrong password")).rejects.toThrow("Wrong password");
+  await expect(openUserIdentity(subject, "wrong password")).rejects.toThrow(
+    "Wrong master password"
+  );
   expect((await openUserIdentity(subject, password)).record).toEqual(record);
 });
 
 it.each([
-  ["salt = 'AA=='", "Invalid Password Manager User identity"],
-  ["algorithm = 'PBKDF2-SHA-256'", "Invalid Password Manager User identity"],
-  ["iterations = 1", "Invalid Password Manager User identity"],
-  ["public_key = 'AA=='", "Invalid Password Manager User identity"],
-  ["nonce = 'AA=='", "Invalid Password Manager User identity"],
-  ["ciphertext = 'AA=='", "Invalid Password Manager User identity"],
-  ["created_at = '2000-01-01T00:00:00.000Z'", "Wrong password"],
+  ["salt = 'AA=='", "master password data on this device is damaged"],
+  ["algorithm = 'PBKDF2-SHA-256'", "master password data on this device is damaged"],
+  ["iterations = 1", "master password data on this device is damaged"],
+  ["public_key = 'AA=='", "master password data on this device is damaged"],
+  ["nonce = 'AA=='", "master password data on this device is damaged"],
+  ["ciphertext = 'AA=='", "master password data on this device is damaged"],
+  ["created_at = '2000-01-01T00:00:00.000Z'", "Wrong master password"],
 ])("refuses a retained identity with %s", async (tamper, message) => {
   const subject = crypto.randomUUID();
   await openUserIdentity(subject, password);
@@ -67,12 +69,12 @@ it("changes only the encrypted private key and keeps the same RSA keypair", asyn
   const { publicKey, record: before } = await openUserIdentity(subject, password);
   const newPassword = "new identity test password";
   await expect(changeUserIdentityPassword(subject, "wrong", newPassword)).rejects.toThrow(
-    "Wrong password"
+    "Wrong master password"
   );
   expect((await openUserIdentity(subject, password)).record).toEqual(before);
 
   await changeUserIdentityPassword(subject, password, newPassword);
-  await expect(openUserIdentity(subject, password)).rejects.toThrow("Wrong password");
+  await expect(openUserIdentity(subject, password)).rejects.toThrow("Wrong master password");
   const { privateKey, record: after } = await openUserIdentity(subject, newPassword);
   expect(after.ciphertext).not.toBe(before.ciphertext);
   expect(after.nonce).not.toBe(before.nonce);

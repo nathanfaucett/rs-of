@@ -8,7 +8,8 @@ export default defineConfig({
   outputDir: "../../.tmp/logger-offline-results",
   use: { baseURL: url, browserName: "chromium" },
   webServer: {
-    command: "vite preview --host 127.0.0.1 --port 4173 --strictPort",
+    command: "node ../pages/tests/server.mjs",
+    env: { PORT: "4173", ROOT_APP: "logger" },
     url,
     reuseExistingServer: false,
   },

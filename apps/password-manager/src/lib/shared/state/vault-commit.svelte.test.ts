@@ -166,7 +166,6 @@ it("does not publish an in-flight refresh after the workflow is disposed", async
   await pending.promise;
   await Promise.resolve();
   expect(workflow.records).toEqual([]);
-  expect(workflow.detail).toBeNull();
   await vault.close();
 });
 
@@ -189,7 +188,6 @@ it("does not publish an in-flight refresh after the vault locks", async () => {
   await refresh;
 
   expect(workflow.records).toEqual([]);
-  expect(workflow.detail).toBeNull();
   workflow.dispose();
 });
 
@@ -207,7 +205,6 @@ it("discards rendered items and drafts and routes to the selector on lock", asyn
     await expect
       .poll(() => workflow.records)
       .toEqual([expect.objectContaining({ id: secret.id, notes: "Stored plaintext" })]);
-    workflow.open(secret.id);
     workflow.edit(secret);
     const editor = workflow.editor;
     if (!editor) throw new Error("Expected the secret draft");
@@ -219,11 +216,11 @@ it("discards rendered items and drafts and routes to the selector on lock", asyn
     expect(workflow.records).toEqual([]);
     expect(workflow.trashRecords).toEqual([]);
     expect(workflow.editor).toBeNull();
-    expect(workflow.detail).toBeNull();
+    expect(workflow.item(secret.id)).toBeUndefined();
     expect(workflow.canEdit).toBe(false);
     expect(vaultStateModule.vaultData).toBeNull();
     expect(vaultStateModule.state.status).toBe("locked");
-    expect(goto).toHaveBeenLastCalledWith("/");
+    expect(goto).toHaveBeenLastCalledWith("/", { replaceState: true });
   } finally {
     workflow.dispose();
   }
@@ -262,8 +259,7 @@ it("refreshes the unlocked view after incoming history is applied in the current
     await expect
       .poll(() => workflow.records)
       .toEqual([expect.objectContaining({ id: incoming.id, name: "Incoming history" })]);
-    workflow.open(incoming.id);
-    await expect.poll(() => workflow.detail).toMatchObject({ name: "Incoming history" });
+    await expect.poll(() => workflow.item(incoming.id)).toMatchObject({ name: "Incoming history" });
   } finally {
     workflow.dispose();
     if (closeReplicaVault) await closeReplicaVault();
@@ -292,8 +288,9 @@ it("refreshes the unlocked view after a local commit in the current runtime", as
       await expect
         .poll(() => workflow.records)
         .toEqual([expect.objectContaining({ name: "Incoming history" })]);
-      workflow.open(incoming.id);
-      await expect.poll(() => workflow.detail).toMatchObject({ name: "Incoming history" });
+      await expect
+        .poll(() => workflow.item(incoming.id))
+        .toMatchObject({ name: "Incoming history" });
     } finally {
       await writer.close();
     }

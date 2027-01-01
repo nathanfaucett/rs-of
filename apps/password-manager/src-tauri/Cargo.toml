@@ -26,7 +26,12 @@ autofill = { path = "autofill", default-features = false }
 
 [target.'cfg(target_os = "android")'.dependencies]
 jni = { version = "0.21", default-features = false }
+
+[target.'cfg(any(target_os = "android", target_os = "linux"))'.dependencies]
 tauri-plugin-clipboard-manager = { version = "2.5", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+sha2 = { version = "0.11", default-features = false }
 
 [target.'cfg(target_os = "ios")'.dependencies]
 objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSFileManager", "NSString", "NSURL"] }

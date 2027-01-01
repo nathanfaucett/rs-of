@@ -1,29 +1,36 @@
 <script lang="ts">
-import { Eye, EyeOff, Lock, WandSparkles } from "@lucide/svelte";
+import { Lock } from "@lucide/svelte";
 import { Alert, Button, buttonVariants, Card, FormField, focusFirstInvalid, Input, Page, PageHeader } from "@ofsdk/ui";
 import { isRedirect } from "@sveltejs/kit";
-import { onMount } from "svelte";
+import { onMount, tick } from "svelte";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import { application } from "$lib/auth/application.svelte";
+import { inviteNextStep } from "$lib/auth/invites";
+import { errorMessage } from "$lib/shared/messages";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
+import { WRONG_MASTER_PASSWORD } from "$lib/user-identity";
+import MasterPasswordField from "$lib/vault/components/MasterPasswordField.svelte";
+import NewMasterPassword from "$lib/vault/components/NewMasterPassword.svelte";
 import SharedVaultInvites from "$lib/vault/components/SharedVaultInvites.svelte";
-import { generatePassword } from "$lib/vault/secrets/generate-password";
-import { ACCOUNT_PASSWORD_CONFLICT, MINIMUM_MASTER_PASSWORD_LENGTH } from "$lib/vault/session";
+import { ACCOUNT_PASSWORD_CONFLICT } from "$lib/vault/session";
 import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 import type { VaultIdentity } from "$lib/vault/vault";
 
 let password = $state("");
-let mismatch = $state(false);
-let confirmation = $state("");
-let showPassword = $state(false);
-let showConfirmation = $state(false);
+let newPassword = $state<NewMasterPassword>();
 let name = $state("");
 let error = $state("");
+let passwordIssue = $state<string>();
+let vaultsHeading = $state<HTMLHeadingElement>();
 let busy = $state(false);
+let unlocked = $state(false);
 let sessionVaults = $state<VaultIdentity[]>([]);
 let creating = $state<"local" | "account">();
 const view = $derived(vaultStateModule.state);
+const nextStep = $derived(
+    view.status === "select-vault" ? inviteNextStep(application.invites, view.vaults.some(vaultStateModule.isAccountVault)) : undefined
+);
 const switching = $derived(page.url.searchParams.has("switch") && vaultStateModule.canSwitchVaults());
 const setupPending = $derived(
     view.status === "setup" && application.isAuthenticated && application.accountRestore !== "ready"
@@ -38,6 +45,16 @@ const vaults = $derived(
         (!vaultStateModule.accountConflict || (identity.subject ?? LOCAL_IDENTITY_SUBJECT) === LOCAL_IDENTITY_SUBJECT)
     )
 );
+
+// Only the page that unlocked opens the vault, and only before the User chooses.
+const opensOnlyVault = $derived(
+    unlocked && view.status === "select-vault" && vaultStateModule.hasOnlyVault &&
+    application.inviteWaiting === false && application.vaultListFinal(view.vaults)
+);
+
+$effect(() => {
+    if (opensOnlyVault && !busy) void run(openOnlyVault, "Could not open the vault. Try again.");
+});
 
 onMount(() => {
     if (switching) {
@@ -54,7 +71,7 @@ async function refreshSwitchList() {
     try {
         sessionVaults = await vaultStateModule.refreshVaults();
     } catch (cause) {
-        error = cause instanceof Error ? cause.message : "Failed to load vaults.";
+        error = errorMessage(cause, "Could not load your vaults. Reload the page to try again.");
     }
 }
 
@@ -66,25 +83,52 @@ async function run(action: () => Promise<void>, failure: string) {
         await action();
     } catch (cause) {
         if (isRedirect(cause)) throw cause;
-        error = cause instanceof Error ? cause.message : failure;
+        error = errorMessage(cause, failure);
     } finally {
         busy = false;
     }
 }
 
-function submitPassword(setup: boolean, form: HTMLFormElement) {
-    mismatch = setup && password !== confirmation;
-    if (mismatch) {
-        error = "";
-        void focusFirstInvalid(form);
-        return;
+async function openOnlyVault() {
+    try {
+        await vaultStateModule.openOnlyVault();
+    } finally {
+        unlocked = false;
     }
-    void run(async () => {
-        if (setup) await vaultStateModule.setupMasterPassword(password);
-        else await vaultStateModule.unlockProfile(password);
-        password = confirmation = "";
-        showPassword = showConfirmation = false;
-    }, setup ? "Could not create the master password." : "Could not unlock Password Manager.");
+}
+
+function selectVault(identity: VaultIdentity) {
+    unlocked = false;
+    void run(() => vaultStateModule.selectVault(identity), "Could not open the vault. Try again.");
+}
+
+async function submitPassword(setup: boolean, form: HTMLFormElement) {
+    if (busy) return;
+    let valid = true;
+    passwordIssue = undefined;
+    await run(async () => {
+        if (setup) {
+            valid = (await newPassword?.validate()) ?? false;
+            if (!valid) return;
+            await vaultStateModule.setupMasterPassword(password);
+        } else {
+            try {
+                await vaultStateModule.unlockProfile(password);
+            } catch (cause) {
+                const text = errorMessage(cause, "");
+                if (text !== WRONG_MASTER_PASSWORD) throw cause;
+                passwordIssue = text;
+                valid = false;
+                return;
+            }
+            unlocked = true;
+        }
+        password = "";
+    }, setup ? "Could not create the master password. Try again." : "Could not unlock Password Manager. Try again.");
+    if (!valid) return focusFirstInvalid(form);
+    await tick();
+    // The vault list takes the place of the form that had the focus.
+    vaultsHeading?.focus();
 }
 
 function submitVault() {
@@ -96,44 +140,18 @@ function submitVault() {
         }
         creating = undefined;
         name = "";
-    }, "Could not create the vault.");
+    }, "Could not create the vault. Try again.");
 }
 
 function startCreation(kind: "local" | "account") {
     error = "";
     name = "";
+    unlocked = false;
     creating = kind;
-}
-
-function generateMasterPassword() {
-    password = confirmation = generatePassword();
-    showPassword = true;
 }
 </script>
 
 <svelte:head><title>{title === "Password Manager" ? title : `${title} | Password Manager`}</title></svelte:head>
-
-{#snippet passwordInput(id: string, label: string, setup: boolean, confirm: boolean)}
-    <FormField {id} {label} issues={confirm && mismatch ? [{ message: "The passwords do not match." }] : []} description={setup && !confirm ? `Use at least ${MINIMUM_MASTER_PASSWORD_LENGTH} characters.` : undefined} required>
-        {#snippet children(control)}
-            {@const visible = confirm ? showConfirmation : showPassword}
-            <div class="flex gap-2">
-                {#if confirm}
-                    <Input {...control} bind:value={confirmation} type={visible ? "text" : "password"} autocomplete="new-password" disabled={busy} class="flex-1" />
-                {:else}
-                    <Input {...control} {@attach (element) => element.focus()} bind:value={password} minlength={setup ? MINIMUM_MASTER_PASSWORD_LENGTH : undefined} type={visible ? "text" : "password"} autocomplete={setup ? "new-password" : "current-password"} disabled={busy} class="flex-1" />
-                {/if}
-                <Button
-                    variant="ghost" size="md" class="self-end" type="button" disabled={busy}
-                    aria-label={`${visible ? "Hide" : "Show"} ${confirm ? "confirmation password" : "master password"}`}
-                    aria-pressed={visible}
-                    onclick={() => { if (confirm) showConfirmation = !showConfirmation; else showPassword = !showPassword; }}>
-                    {#if visible}<EyeOff class="size-5" />{:else}<Eye class="size-5" />{/if}
-                </Button>
-            </div>
-        {/snippet}
-    </FormField>
-{/snippet}
 
 <a href="#main-content" class="sr-only focus:not-sr-only focus:fixed focus:left-4 focus:top-4 focus:z-50 focus:rounded-lg focus:bg-card focus:p-3">Skip to content</a>
 <main id="main-content" tabindex="-1" class="min-h-0 grow overflow-auto px-2 py-6 sm:py-10">
@@ -149,7 +167,7 @@ function generateMasterPassword() {
             {/if}
             <PageHeader
                 title={title}
-                description={view.status === "setup" && !setupPending ? "Use one master password to unlock your vaults. Keep it safe. It cannot be reset." : undefined}
+                description={view.status === "setup" && !setupPending ? "Your data stays on this device unless you set up sync. Use one master password to unlock your vaults. Keep it safe. It cannot be reset." : undefined}
             />
             {#if application.logoutError}<Alert tone="danger">{application.logoutError}</Alert>{/if}
             {#if error}<Alert tone="danger">{error}</Alert>{/if}
@@ -162,31 +180,33 @@ function generateMasterPassword() {
                 {:else if application.accountRestore === "checking"}
                     <p role="status">Restoring account vaults…</p>
                 {:else}
-                    <Alert tone="danger">Could not restore the account identity. Cached vaults remain available.</Alert>
+                    <Alert tone="danger">Could not restore your account vaults. You can still open the vaults on this device. Check your connection, then try again.</Alert>
                     <Button variant="secondary" type="button" onclick={() => void application.restoreAccountVaults()}>Retry account restore</Button>
                 {/if}
             {/if}
             {#if (view.status === "setup" && !setupPending) || view.status === "locked"}
                 {@const setup = view.status === "setup"}
                 <Card>
-                    <form class="flex flex-col gap-4" oninput={() => mismatch = false} onsubmit={(event) => { event.preventDefault(); submitPassword(setup, event.currentTarget); }}>
-                        {@render passwordInput("password", "Master password", setup, false)}
+                    <form class="flex flex-col gap-4" {@attach (form) => form.querySelector("input")?.focus()} onsubmit={(event) => { event.preventDefault(); void submitPassword(setup, event.currentTarget); }} oninput={() => { passwordIssue = undefined; }}>
                         {#if setup}
-                            {@render passwordInput("confirm", "Confirm master password", true, true)}
+                            <NewMasterPassword bind:this={newPassword} bind:value={password} label="Master password" confirmLabel="Confirm master password" readOnly={busy} />
+                        {:else}
+                            <MasterPasswordField id="password" label="Master password" toggleLabel="master password" autocomplete="current-password" bind:value={password} issue={passwordIssue} readOnly={busy} />
                         {/if}
                         <div class="flex flex-wrap gap-2">
-                            {#if setup}
-                                <Button variant="secondary" class="flex items-center gap-2" type="button" disabled={busy} onclick={generateMasterPassword}>
-                                    <WandSparkles class="size-4" aria-hidden="true" /> Generate password
-                                </Button>
-                            {/if}
-                            <Button variant="default" type="submit" disabled={busy}>
+                            <!-- A disabled button loses keyboard focus, so this one stays enabled while it works. -->
+                            <Button variant="default" type="submit" aria-busy={busy}>
                                 {setup ? (busy ? "Creating…" : "Create master password") : (busy ? "Unlocking…" : "Unlock")}
                             </Button>
                         </div>
                     </form>
                 </Card>
+            {:else if opensOnlyVault}
+                <p role="status">Opening vault…</p>
             {:else if view.status === "select-vault" || switching}
+                {#if !switching && nextStep}
+                    <Alert tone="info" title="Shared vault">{nextStep}</Alert>
+                {/if}
                 {#if creating}
                     <Card title={creating === "account" ? "Create an account vault" : "Create a local vault"}>
                         <form class="flex flex-col gap-4" onsubmit={(event) => { event.preventDefault(); submitVault(); }}>
@@ -202,13 +222,13 @@ function generateMasterPassword() {
                         </form>
                     </Card>
                 {:else}
-                    <Card title="Your vaults">
+                    <Card title="Your vaults" bind:heading={vaultsHeading}>
                         <div class="grid gap-3">
                             {#each vaults as identity (`${identity.databaseName}:${identity.id}`)}
                                 <Button
                                     variant="secondary" type="button" class="h-auto min-h-10 justify-start whitespace-normal break-all text-left"
                                     disabled={busy}
-                                    onclick={() => void run(() => vaultStateModule.selectVault(identity), "Could not open the vault.")}>
+                                    onclick={() => selectVault(identity)}>
                                     {identity.label}
                                     {#if vaults.some((other) => other.id !== identity.id && other.label === identity.label)}
                                         <span class="text-xs text-muted-foreground">ID: {identity.id}</span>
@@ -224,13 +244,13 @@ function generateMasterPassword() {
                             </div>
                         </div>
                     </Card>
-                    {#if switching && application.isAuthenticated && vaultStateModule.vaultData?.subject !== LOCAL_IDENTITY_SUBJECT}
-                        <SharedVaultInvites />
+                    {#if switching && application.isAuthenticated}
+                        <SharedVaultInvites vaults={sessionVaults} />
                     {/if}
                 {/if}
             {/if}
             {#if !switching && (!creating || !vaultStateModule.profileUnlocked)}
-                <div><a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/settings")}>Sync and device settings</a></div>
+                <div><a class={buttonVariants({ variant: "secondary", size: "md" })} href={resolve("/settings")}>Sync and devices</a></div>
             {/if}
         {/if}
     </Page>
