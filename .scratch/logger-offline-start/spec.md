@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: open
+Work status: resolved
 
 Milestone: M2 (offline applications) in the [product goal](../../docs/goal.md)
 
