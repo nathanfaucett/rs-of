@@ -1402,7 +1402,7 @@ it("signs out after another tab removes the saved server", async () => {
   sdk.authenticate();
   const { env } = await import("$env/dynamic/public");
   const origin = env["PUBLIC_UNIFIED_ORIGIN"];
-  delete env["PUBLIC_UNIFIED_ORIGIN"];
+  env["PUBLIC_UNIFIED_ORIGIN"] = undefined;
   try {
     expect(application.nodeOrigin).toBeUndefined();
     await application.signout();

@@ -51,7 +51,7 @@ function vaultLabel(database: string) {
 
 <svelte:head><title>Sync and devices settings | Password Manager</title></svelte:head>
 
-<Card>
+<div id="devices"><Card>
 	{#if loadFailed}
 		<Alert tone="warning">Could not check which vault will sync.</Alert>
 		<Button variant="secondary" onclick={refresh}>Retry vault list</Button>
@@ -62,26 +62,23 @@ function vaultLabel(database: string) {
 	{:else}
 		<DeviceSettings database={selected} label={vaultLabel(selected)} />
 	{/if}
-</Card>
-<SyncServerSettings account={application} normalizeOrigin={normalizeNodeOrigin} signedIn={application.isSignedIn} showAdvanced={isExtension}>
+</Card></div>
+<div id="sync-server"><SyncServerSettings account={application} normalizeOrigin={normalizeNodeOrigin} signedIn={application.isSignedIn} showAdvanced={isExtension}>
   <SyncStatus compact={false} />
   {#if !application.isSignedIn}
     <p class="text-sm text-muted-foreground">Signing in does not upload your local vault. To sync it, link it to your account.</p>
   {/if}
-  {#each Object.keys(application.syncErrors) as database (database)}
+  {#each Object.entries(application.syncErrors) as [database, error] (database)}
     {@const label = vaultLabel(database)}
     <Alert tone="danger">
       {#if isIdentityDatabaseName(database)}
-        Account sync stopped.
-      {:else if label}
-        {label}: Server sync stopped. Your edits stay on this device.
+        Account sync stopped. {error}
       {:else}
-        Server sync stopped.
+        {label ? `${label}: ` : ""}Server sync stopped. {error} Your edits stay on this device.
       {/if}
-      Check your connection and account access, then sign in again.
     </Alert>
   {/each}
-</SyncServerSettings>
+</SyncServerSettings></div>
 {#if vaultData?.subject === LOCAL_IDENTITY_SUBJECT && application.isAuthenticated}
-	<LinkVault label={vaultLabel(vaultData.vault.databaseName)} />
+	<div id="link-vault"><LinkVault label={vaultLabel(vaultData.vault.databaseName)} /></div>
 {/if}

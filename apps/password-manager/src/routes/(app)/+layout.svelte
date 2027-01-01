@@ -8,7 +8,9 @@
 	import NavSidebar from "./layout/NavSidebar.svelte";
 	import PageError from "./layout/PageError.svelte";
 
-	afterNavigate(() => document.getElementById("main-content")?.scrollTo(0, 0));
+	afterNavigate(({ to }) => {
+		if (!to?.url.hash) document.getElementById("main-content")?.scrollTo(0, 0);
+	});
 
 	let { children }: LayoutProps = $props();
 	let vaultData = $derived(vaultStateModule.vaultData);

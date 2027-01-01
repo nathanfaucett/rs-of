@@ -26,6 +26,11 @@ describe("syncSummary", () => {
     expect(syncSummary(off, { status: "synced", active: false }).text).toBe("Only on this device");
   });
 
+  it("does not guess before the sync paths are known", () => {
+    expect(syncSummary(off, off, true).text).toBe("Checking sync");
+    expect(syncSummary(off, { status: "error", active: false }, true).text).toBe("Needs attention");
+  });
+
   it("shows work on either path", () => {
     expect(syncSummary(on("syncing"), on("synced")).text).toBe("Syncing");
     expect(syncSummary(on("synced"), on("connecting")).text).toBe("Connecting");

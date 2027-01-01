@@ -20,6 +20,8 @@
         directActive?: boolean;
         /** True when this profile is signed in to a Sync Server. */
         cloudActive?: boolean;
+        /** True until the app knows which channels are active. */
+        checking?: boolean;
         /** The sync settings. Shows one combined status that links there, for navigation. */
         href?: string;
         /** Approved devices, for the combined status. */
@@ -44,6 +46,7 @@
         cloudError,
         directActive = false,
         cloudActive = false,
+        checking = false,
         href,
         devices = 0,
         parts,
@@ -73,6 +76,7 @@
         syncSummary(
             { status: direct, active: directActive },
             { status: cloud, active: cloudActive },
+            checking,
         ),
     );
     /** Each channel keeps its own idle icon; transient states share one spinner. */
@@ -81,13 +85,13 @@
             label: "Device sync",
             status: direct,
             idleIcon: ArrowLeftRight,
-            title: `Device sync: ${text(direct, directActive ? "Waiting for devices" : "Off")}`,
+            title: `Device sync: ${text(direct, checking ? "Checking…" : directActive ? "Waiting for devices" : "Off")}`,
         },
         {
             label: "Server sync",
             status: cloud,
             idleIcon: Cloud,
-            title: `Server sync: ${cloud === "error" && cloudError ? cloudError : text(cloud, cloudActive ? "Waiting for the server" : "Off")}`,
+            title: `Server sync: ${cloud === "error" && cloudError ? cloudError : text(cloud, checking ? "Checking…" : cloudActive ? "Waiting for the server" : "Off")}`,
         },
     ]);
 </script>

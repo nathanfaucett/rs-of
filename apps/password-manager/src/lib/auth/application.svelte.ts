@@ -81,6 +81,7 @@ type Connection = {
   attachment?: Attachment;
   attaching?: Promise<void>;
 };
+type SyncChannels = { devices: boolean; server: boolean };
 /** The vault these member views belong to. The unlock state is not part of the scope. */
 type MemberScope = {
   vaultId: string;
@@ -890,6 +891,22 @@ function vaultListFinal(vaults: readonly VaultIdentity[]): boolean {
   );
 }
 
+/**
+ * The channels that sync the open vault, or any vault of this profile. Undefined until the saved
+ * device binding and the sign-in are known.
+ */
+function syncChannels(scope: "vault" | "profile"): SyncChannels | undefined {
+  const open = scope === "vault" ? vaultStateModule.vaultData : null;
+  if (!deviceStatus?.room && deviceStatus?.state !== "off") return undefined;
+  const roomName = roomVault(deviceStatus.room)?.databaseName;
+  const devices = open ? roomName === open.vault.databaseName : roomName !== undefined;
+  // The extension syncs each of its vaults after sign-in, without an account link.
+  if (isExtension)
+    return workerAuthenticated === undefined ? undefined : { devices, server: workerAuthenticated };
+  if (open) return { devices, server: open.subject !== LOCAL_IDENTITY_SUBJECT };
+  return authenticated || startupSettled ? { devices, server: authenticated } : undefined;
+}
+
 export const application = {
   get isAuthenticated() {
     return authenticated;
@@ -933,15 +950,7 @@ export const application = {
   get roomDatabase() {
     return roomVault(deviceStatus?.room)?.databaseName;
   },
-  /** Whether the open vault has no sync. It stays false until the sync bindings are known. */
-  get localOnly(): boolean {
-    const open = vaultStateModule.vaultData;
-    if (open?.subject !== LOCAL_IDENTITY_SUBJECT) return false;
-    if (!deviceStatus?.room && deviceStatus?.state !== "off") return false;
-    if (roomVault(deviceStatus.room)?.databaseName === open.vault.databaseName) return false;
-    // The extension syncs each of its vaults after sign-in, without an account link.
-    return !isExtension || workerAuthenticated === false;
-  },
+  syncChannels,
   get accountRestore() {
     return accountRestore;
   },
@@ -1024,6 +1033,7 @@ export const application = {
   refreshMembers,
   refreshVaultSync,
   acceptInvite,
+  refreshInvites,
   restore,
   async signin() {
     await restore();

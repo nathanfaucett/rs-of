@@ -15,11 +15,19 @@ export function isSyncProblem(status: SyncChannelStatus): boolean {
   return status === "error" || status === "signaling" || status === "blocked";
 }
 
-/** One status for both channels. A problem on either channel is always shown. */
-export function syncSummary(direct: SyncChannel, cloud: SyncChannel): SyncSummary {
+/**
+ * One status for both channels. A problem on either channel is always shown. `checking` is true
+ * until the app knows which channels are active.
+ */
+export function syncSummary(
+  direct: SyncChannel,
+  cloud: SyncChannel,
+  checking = false
+): SyncSummary {
   if (isSyncProblem(direct.status) || isSyncProblem(cloud.status)) {
     return { state: "problem", text: "Needs attention" };
   }
+  if (checking) return { state: "busy", text: "Checking sync" };
   const used = [direct, cloud].filter(({ active }) => active).map(({ status }) => status);
   if (used.length === 0) return { state: "local", text: "Only on this device" };
   if (used.includes("syncing")) return { state: "busy", text: "Syncing" };

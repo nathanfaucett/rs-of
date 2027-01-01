@@ -3,6 +3,8 @@
 
 	export interface AlertProps {
 		tone?: AlertTone;
+		/** False keeps screen readers from announcing a message that stays on the page. */
+		live?: boolean;
 		title?: string;
 		children?: import("svelte").Snippet;
 		actions?: import("svelte").Snippet;
@@ -17,7 +19,7 @@
 	import { alertBodyVariants, alertContentVariants, alertIconVariants, alertTitleVariants, alertVariants } from "./alert-variants";
 	import { cn } from "./util/cn";
 
-	let { tone = "info", title, children, actions }: AlertProps = $props();
+	let { tone = "info", live = true, title, children, actions }: AlertProps = $props();
 
 	const icons = {
 		info: Info,
@@ -28,7 +30,7 @@
 	const Icon = $derived(icons[tone]);
 </script>
 
-<div class={cn(alertVariants({ tone }))} role={tone === "danger" ? "alert" : "status"}>
+<div class={cn(alertVariants({ tone }))} role={!live ? "note" : tone === "danger" ? "alert" : "status"}>
 	<Icon class={cn(alertIconVariants({ tone }))} aria-hidden="true" />
 	<div class={cn(alertContentVariants())}>
 		{#if title}<p class={cn(alertTitleVariants())}>{title}</p>{/if}
