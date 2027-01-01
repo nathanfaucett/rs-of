@@ -18,7 +18,11 @@ export function unlockPage(): string {
 export async function returnPage(): Promise<string> {
   const address = page.url.searchParams.get(RETURN_PARAMETER);
   const url = address ? URL.parse(address, page.url) : null;
-  // `match` refuses other origins and unknown pages.
-  const route = url && (await match(url));
-  return url && route?.id.startsWith(APP_ROUTES) ? url.pathname + url.search : resolve("/vault");
+  try {
+    // `match` refuses other origins and unknown pages. It throws for a damaged percent code.
+    if (url && (await match(url))?.id.startsWith(APP_ROUTES)) return url.pathname + url.search;
+  } catch {
+    // Open the vault.
+  }
+  return resolve("/vault");
 }
