@@ -650,7 +650,7 @@ it("signs out after another tab removes the saved server", async () => {
   const origin = env["PUBLIC_UNIFIED_ORIGIN"];
   sdk.publishSession?.({ status: "authenticated", generation: 50, identity: defaultIdentity });
   expect(application.isAuthenticated).toBe(true);
-  delete env["PUBLIC_UNIFIED_ORIGIN"];
+  env["PUBLIC_UNIFIED_ORIGIN"] = undefined;
   try {
     expect(application.nodeOrigin).toBeUndefined();
     await application.signout();
