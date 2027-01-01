@@ -29,7 +29,7 @@ const revealLabel = $derived(`${revealed ? "Hide" : "Show"} ${label}`);
                 {/if}
                 {@render actions?.()}
                 <!-- A fieldset starts its positioning area at the middle of the legend. -->
-                <CopyButton {label} {value} messageClass="-top-2.5 right-0" />
+                <CopyButton {label} {value} secret={protectedValue} messageClass="-top-2.5 right-0" />
             </div>
         {/if}
     </div>

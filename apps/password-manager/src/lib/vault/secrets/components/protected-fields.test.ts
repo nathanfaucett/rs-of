@@ -1,6 +1,7 @@
-import { FormField, type FormFieldContext } from "@ofsdk/ui";
-import { createRawSnippet, flushSync, mount, unmount } from "svelte";
-import { afterEach, expect, it, vi } from "vitest";
+import { FormField, type FormFieldContext, Input, Textarea } from "@ofsdk/ui";
+import { createRawSnippet, flushSync, mount, tick, unmount } from "svelte";
+import { SvelteMap } from "svelte/reactivity";
+import { afterEach, assert, expect, it, vi } from "vitest";
 import PasswordInput from "./PasswordInput.svelte";
 import ProtectedValue from "./ProtectedValue.svelte";
 
@@ -58,20 +59,20 @@ function feedback(label: string) {
 it("gives each protected control an exact label, unique descriptions, and independent reveal", () => {
   document.body.append(target);
   field("first", "Password");
-  field("second", "Confirm password");
+  field("second", "Card number");
   flushSync();
   const inputs = [...target.querySelectorAll("input")];
   expect(inputs.map((input) => input.labels?.[0]?.textContent?.trim())).toEqual([
     "Password",
-    "Confirm password",
+    "Card number",
   ]);
   const ids = inputs.flatMap((input) => input.getAttribute("aria-describedby")?.split(" ") ?? []);
   expect(new Set(ids).size).toBe(4);
   expect(ids.map((id) => document.getElementById(id)?.textContent?.trim())).toEqual([
     "Help for Password",
     "Issue for Password",
-    "Help for Confirm password",
-    "Issue for Confirm password",
+    "Help for Card number",
+    "Issue for Card number",
   ]);
   expect(inputs.map((input) => input.type)).toEqual(["password", "password"]);
   expect(button("Show Password").getAttribute("aria-pressed")).toBe("false");
@@ -103,3 +104,34 @@ it("reports clipboard denial and success without leaking the value or exception"
   expect(target.textContent).not.toContain(secret);
   expect(target.textContent).not.toContain("PRIVATE-CLIPBOARD-ERROR");
 });
+
+it.each([Input, Textarea])(
+  "shows a bound value that changes after the User types",
+  async (Control) => {
+    document.body.append(target);
+    const bound = new SvelteMap([["value", ""]]);
+    components.push(
+      mount(Control, {
+        target,
+        props: {
+          get value() {
+            return bound.get("value") ?? "";
+          },
+          set value(next) {
+            bound.set("value", next ?? "");
+          },
+        },
+      })
+    );
+    await tick();
+    const input = target.querySelector<HTMLInputElement | HTMLTextAreaElement>("input, textarea");
+    assert(input);
+    input.value = "typed-value";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await tick();
+    expect(bound.get("value")).toBe("typed-value");
+    bound.set("value", "generated-value");
+    await tick();
+    expect(input.value).toBe("generated-value");
+  }
+);

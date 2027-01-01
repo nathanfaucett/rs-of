@@ -28,7 +28,6 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
   let editor = $state<{
     record: EditableSecret | null;
     draft: SecretDraft;
-    confirmPassword: string;
   } | null>(null);
   let pendingSave: EditableSecret | null = null;
   let selectedId = $state<string | null>(null);
@@ -43,9 +42,8 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
 
   const dirty = $derived(
     !!editor &&
-      (JSON.stringify(editor.draft) !==
-        JSON.stringify(createSecretDraft(editor.record, editor.draft.kind)) ||
-        editor.confirmPassword !== initialConfirmation(editor.record))
+      JSON.stringify(editor.draft) !==
+        JSON.stringify(createSecretDraft(editor.record, editor.draft.kind))
   );
   const detail = $derived(
     active && ready && !loadError
@@ -106,21 +104,16 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
     if (retiredVault === vault) dispose();
   });
   void refreshData();
-  function initialConfirmation(record: EditableSecret | null) {
-    return record?.kind === "login" ? (record.secret ?? "") : "";
-  }
   function edit(value: Secret | null = null, kind: EditableKind = "login") {
     if (!canEdit()) return;
     if (value?.deletedAt) return;
     const record = value ? v.parse(SecretSchema, value) : null;
     selectedId = record?.id ?? null;
     const draft = createSecretDraft(record, kind);
-    // Pre-fill confirm password when editing an existing login
     pendingSave = null;
     editor = {
       record,
       draft,
-      confirmPassword: initialConfirmation(record),
     };
     error = null;
     notice = "";
@@ -300,15 +293,6 @@ export function createLocalSecretWorkflow({ vault }: { vault: VaultHandleLike })
       error = null;
       notice = "";
       const previous = editor.record;
-      if (
-        draft.kind === "login" &&
-        draft.secret &&
-        draft.secret !== (previous?.kind === "login" ? previous.secret : undefined) &&
-        (!editor.confirmPassword || draft.secret !== editor.confirmPassword)
-      ) {
-        error = "Passwords do not match. Confirm the password before saving.";
-        return false;
-      }
       const pending = pendingSave;
       const result = constructSecret(
         previous,
