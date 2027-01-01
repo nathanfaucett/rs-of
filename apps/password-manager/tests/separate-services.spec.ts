@@ -56,15 +56,9 @@ test("an open page syncs again after each part of a separate deployment was down
     await edit();
   };
   const outages = [
-    { name: "idp", begin: () => before("idp") },
     {
-      // Storage checks the User again while a session is open. An outage is not a denial.
-      name: "idp",
-      begin: () => Promise.all([services.stopDuringSync("idp"), edit()]),
-    },
-    { name: "node", begin: () => before("node") },
-    {
-      // Each retry fails at once, so the page uses them all before Storage returns.
+      // Each retry fails at once, so the page uses them all before Storage returns. This is the
+      // first outage, because settling an earlier one can make the next check find a change.
       name: "storage",
       begin: async () => {
         await before("storage");
@@ -72,6 +66,13 @@ test("an open page syncs again after each part of a separate deployment was down
         await page.waitForTimeout(90_000);
       },
     },
+    { name: "idp", begin: () => before("idp") },
+    {
+      // Storage checks the User again while a session is open. An outage is not a denial.
+      name: "idp",
+      begin: () => Promise.all([services.stopDuringSync("idp"), edit()]),
+    },
+    { name: "node", begin: () => before("node") },
   ] as const;
   for (const [index, { name, begin }] of outages.entries()) {
     await begin();
