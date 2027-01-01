@@ -18,7 +18,7 @@ export class NodeSetupRequiredError extends Error {
   override name = "NodeSetupRequiredError";
 
   constructor() {
-    super("Finish Node setup before signing in.");
+    super("Finish server setup, then sign in.");
   }
 }
 
@@ -70,9 +70,7 @@ export async function discoverNodeServices(nodeOrigin: string) {
     }
   } catch (error) {
     if (error instanceof NodeSetupRequiredError) throw error;
-    throw new Error(
-      `Node at ${nodeOrigin} is unavailable or returned an invalid setup descriptor.`
-    );
+    throw new Error(`The server at ${nodeOrigin} did not answer or is not a Sync Server.`);
   }
 }
 

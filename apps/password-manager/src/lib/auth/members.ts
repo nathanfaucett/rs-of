@@ -10,6 +10,11 @@ import type {
 const SQL_GRANTS: ResourceKind = "sql";
 const EMPTY_KEY = "";
 
+export const roleLabels: Record<ResourceMemberRole, string> = {
+  "read-only": "Read only",
+  "read-write": "Read and write",
+};
+
 /** One member of a vault, as the owner's application shows it. */
 export type MemberView = {
   subject: string;
@@ -42,9 +47,7 @@ export async function memberResourceId(
 ): Promise<string> {
   const resource = await storage.findSqlDatabaseByCreationKey(databaseName);
   if (!resource) {
-    throw new Error(
-      "This vault has no synchronized Resource yet. Sign in and let it sync before you invite a member."
-    );
+    throw new Error("This vault is not on your server yet. Wait until it syncs, then try again.");
   }
   return resource.id;
 }
@@ -127,11 +130,19 @@ export async function wrapMemberKeys(
   return { wrapped, failure };
 }
 
-/** The members the server still reports, plus the revoked members the server no longer lists. */
-export function mergeMembers(previous: readonly MemberView[], next: readonly MemberView[]) {
+/**
+ * The members the server still reports, plus the revoked members the server no longer lists.
+ * A member whose revoke is in progress stays listed until the revoke ends.
+ */
+export function mergeMembers(
+  previous: readonly MemberView[],
+  next: readonly MemberView[],
+  revokingSubject?: string
+) {
   const retained = previous.filter(
     (member) =>
-      member.state === "revoked" && !next.some((entry) => entry.subject === member.subject)
+      (member.state === "revoked" || member.subject === revokingSubject) &&
+      !next.some((entry) => entry.subject === member.subject)
   );
   return [...next, ...retained].sort((left, right) => left.subject.localeCompare(right.subject));
 }

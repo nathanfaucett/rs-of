@@ -17,8 +17,8 @@ use std::{
 use automerge::{AutoCommit, ROOT, ReadDoc, legacy::Key, transaction::Transactable};
 use btree_automerge::{DocumentChangeKey, DocumentType, hash_heads};
 use engine::{
-    DocumentDigest, Engine, EngineResult, InMemoryKernel, Kernel, ReadTransaction, RowCodec,
-    RowReconciler, WriteTransaction,
+    DocumentDigest, Engine, EngineError, EngineResult, InMemoryKernel, Kernel, MutationMode,
+    ReadTransaction, RowCodec, RowReconciler, WriteTransaction,
 };
 use engine_automerge::{AutomergeRowCodec, RowMetadata, RowSummary};
 use futures::{Stream, StreamExt, executor::block_on, pin_mut};
@@ -864,7 +864,7 @@ fn single_load_mutate_row_batch_apply_changes_and_compaction_invalidation() {
                 row_id,
                 &Row::new(vec![Value::Uuid(row_id), Value::from("v1")]),
                 &[1],
-                false,
+                MutationMode::Write,
                 None,
             )
             .await
@@ -1239,5 +1239,106 @@ fn tombstone_merge_is_commutative_for_concurrent_edit_and_delete() {
             lsum.metadata.tombstone.expect("claims").value_for("body"),
             Some(&Value::from("edited"))
         );
+    });
+}
+
+#[test]
+fn writes_reuse_all_four_catalog_tables() {
+    block_on(async {
+        let kernel = CountingKernel::default();
+        let engine = Engine::new(kernel.clone(), AutomergeRowCodec::new());
+        engine.translate_and_execute(
+            "CREATE TABLE items (id UUID PRIMARY KEY, label TEXT); CREATE INDEX labels ON items (label)",
+            &SqlTranslator,
+        ).await.expect("indexed table");
+        let mut tx = engine.transaction().await.expect("write transaction");
+        for (expected, sql) in [
+            (1, "INSERT INTO items (label) VALUES ('one')"),
+            (0, "INSERT INTO items (label) VALUES ('two'), ('three')"),
+            (
+                0,
+                "INSERT INTO items (label) VALUES ('four'); INSERT INTO items (label) VALUES ('five')",
+            ),
+            (0, "UPDATE items SET label = 'changed'"),
+            (0, "DELETE FROM items"),
+        ] {
+            kernel.reset();
+            tx.translate_and_execute(sql, &SqlTranslator)
+                .await
+                .expect("write");
+            let counts = kernel.counts.lock().expect("counts lock").clone();
+            for table in ["tables", "table_fields", "indices", "index_fields"] {
+                let reads: usize = [&counts.get_bytes, &counts.scan_bytes, &counts.scan_ranges]
+                    .into_iter()
+                    .filter_map(|map| map.get(table))
+                    .sum();
+                assert_eq!(reads, expected, "{sql} reads {table}");
+            }
+        }
+        tx.commit().await.expect("commit");
+    });
+}
+
+#[test]
+fn insert_preserves_existing_rows_and_tombstones_on_uuid_collision() {
+    block_on(async {
+        let kernel = InMemoryKernel::new();
+        let codec = AutomergeRowCodec::new();
+        let engine = Engine::new(kernel.clone(), AutomergeRowCodec::new());
+        let results = engine
+            .translate_and_execute(
+                "CREATE TABLE items (id UUID PRIMARY KEY, label TEXT);
+             INSERT INTO items (label) VALUES ('original') RETURNING id",
+                &SqlTranslator,
+            )
+            .await
+            .expect("seed row");
+        let id = *results[1].rows[0].values[0].as_uuid().expect("row id");
+        for (deleted, message) in [
+            (false, "Primary key already exists"),
+            (true, "Primary key was deleted"),
+        ] {
+            if deleted {
+                engine
+                    .translate_and_execute("DELETE FROM items", &SqlTranslator)
+                    .await
+                    .expect("delete row");
+            }
+            let mut tx = kernel.write_transaction().await.expect("write transaction");
+            let before = AutomergeRowCodec::read_row_summary(&tx, "items", &id)
+                .await
+                .expect("read summary")
+                .expect("stored summary");
+            assert_eq!(before.metadata.deleted, deleted);
+            let error = codec
+                .mutate_row(
+                    &mut tx,
+                    "items",
+                    id,
+                    &Row::new(vec![Value::Uuid(id), Value::from("replacement")]),
+                    &[0, 1],
+                    MutationMode::Insert,
+                    None,
+                )
+                .await
+                .expect_err("reject reused UUID");
+            assert!(matches!(error, EngineError::InvalidQuery(reason) if reason == message));
+            assert_eq!(
+                AutomergeRowCodec::read_row_summary(&tx, "items", &id)
+                    .await
+                    .expect("read unchanged summary"),
+                Some(before)
+            );
+            assert_eq!(
+                codec
+                    .get_row_state(&tx, "items", &id)
+                    .await
+                    .expect("read unchanged row"),
+                Some((
+                    Row::new(vec![Value::Uuid(id), Value::from("original")]),
+                    deleted
+                ))
+            );
+        }
     });
 }

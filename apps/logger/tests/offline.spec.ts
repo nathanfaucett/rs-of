@@ -1,6 +1,44 @@
 import { expect, type Page, test } from "@playwright/test";
 import { retryFailedCallback } from "../../../tests/callback.js";
 import { failNextSave } from "../../../tests/local-save-fault.js";
+import { checkSettingsWithoutServer } from "../../../tests/no-server.js";
+import { checkLoggerOfflineRoutes } from "./offline-routes.js";
+
+test("Logger routes start offline with an empty HTTP cache", async ({ page, context }) => {
+  await checkLoggerOfflineRoutes(page, context);
+});
+
+test("missing startup file reports incomplete offline setup", async ({ page }) => {
+  await page.addInitScript(() => {
+    const postMessage = ServiceWorker.prototype.postMessage;
+    ServiceWorker.prototype.postMessage = function (
+      this: ServiceWorker,
+      message: unknown,
+      options?: StructuredSerializeOptions
+    ) {
+      if (message !== "offline-status") return postMessage.call(this, message, options);
+      // The app has loaded env.js. Damage its stored copy just before the readiness check.
+      void caches.keys().then(async (names) => {
+        for (const name of names) await (await caches.open(name)).delete("/app/env.js");
+        postMessage.call(this, message, options);
+      });
+    } as typeof postMessage;
+  });
+  await page.goto("/");
+  await expect(page.getByText("Offline assets missing", { exact: true })).toBeVisible();
+  await expect(page.getByText("Ready for offline use", { exact: true })).toHaveCount(0);
+  await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
+
+  // Keep the network on to prove the worker does not fill the damaged copy.
+  const response = await page.evaluate(async () => {
+    const asset = await fetch("/app/env.js");
+    return { status: asset.status, message: await asset.text() };
+  });
+  expect(response.status).toBe(503);
+  expect(response.message).toBe(
+    "Offline assets are missing. Connect and retry offline setup. Do not clear Logger storage."
+  );
+});
 
 /** Selecting a tile or card opens the record; edit and delete live in that dialog. */
 async function openEntry(page: Page, text: string) {
@@ -38,6 +76,70 @@ test("signed-out startup reports readiness, not a reconnect", async ({ page, con
   await expect(reconnect).toBeVisible();
 });
 
+/** Reloads and waits until the page has asked the worker about its cache and had time to report it. */
+async function reloadAndCheckOffline(page: Page) {
+  await page.reload();
+  await page.waitForFunction(() => document.documentElement.dataset["offlineChecked"] === "true");
+}
+
+/** Marks the page when the worker answers its offline check. */
+function markOfflineCheck() {
+  const postMessage = ServiceWorker.prototype.postMessage;
+  ServiceWorker.prototype.postMessage = function (
+    this: ServiceWorker,
+    message: unknown,
+    options?: StructuredSerializeOptions
+  ) {
+    const { port1, port2 } = new MessageChannel();
+    postMessage.call(this, message, options);
+    port1.onmessage = () =>
+      setTimeout(() => {
+        document.documentElement.dataset["offlineChecked"] = "true";
+      }, 500);
+    postMessage.call(this, message, { transfer: [port2] });
+  } as typeof postMessage;
+}
+
+test("offline readiness is announced once, and problems are announced each time", async ({
+  page,
+}) => {
+  const ready = page.getByText("Ready for offline use", { exact: true });
+  await page.addInitScript(markOfflineCheck);
+  await page.goto("/");
+  await expect(ready).toBeVisible();
+
+  await reloadAndCheckOffline(page);
+  // Check at once: a retried check would pass after the message expires.
+  expect(await ready.count()).toBe(0);
+
+  await page.evaluate(async () => {
+    for (const name of await caches.keys()) {
+      const cache = await caches.open(name);
+      for (const asset of await cache.keys()) {
+        if (asset.url.endsWith(".png")) await cache.delete(asset);
+      }
+    }
+  });
+  for (let load = 0; load < 2; load += 1) {
+    await reloadAndCheckOffline(page);
+    await expect(page.getByText("Offline assets missing", { exact: true })).toBeVisible();
+    expect(await ready.count()).toBe(0);
+  }
+
+  await page.addInitScript(() => {
+    const register = ServiceWorkerContainer.prototype.register;
+    ServiceWorkerContainer.prototype.register = async function (...args) {
+      const registration = await register.apply(this, args);
+      Object.defineProperty(registration, "waiting", { value: registration.active });
+      return registration;
+    };
+  });
+  for (let load = 0; load < 2; load += 1) {
+    await page.reload();
+    await expect(page.getByText("Offline update ready", { exact: true })).toBeVisible();
+  }
+});
+
 test("offline setup failure keeps local data and explains how to retry", async ({ page }) => {
   await page.goto("/");
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
@@ -54,6 +156,8 @@ test("offline setup failure keeps local data and explains how to retry", async (
   await expect(
     page.getByText(/^Local storage is denied.*reload to retry.*Do not clear existing Logger data/)
   ).toBeVisible();
+  await page.reload();
+  await expect(page.getByText("Offline setup failed", { exact: true })).toBeVisible();
   await expect(page.getByText("Back online", { exact: true })).toHaveCount(0);
   await expect(page.getByRole("heading", { name: "Diary" })).toBeVisible();
 });
@@ -68,7 +172,7 @@ test("a user can create a Log and Entries fully offline and reload from the serv
   expect((await page.reload())?.fromServiceWorker()).toBe(true);
   await page.waitForFunction(() => navigator.serviceWorker.controller !== null);
   await expect(
-    page.getByRole("status", { name: "Cloud sync: Local only", exact: true }).first()
+    page.getByRole("link", { name: "Sync status: Only on this device", exact: true })
   ).toBeVisible();
 
   // Create a Log from a built-in template while offline.
@@ -411,8 +515,14 @@ test("a camera-captured photo follows the same offline path as a selected photo"
   ).toBeVisible();
 });
 
+test("Settings without a server is calm, and a saved server can be checked and removed", async ({
+  page,
+}) => {
+  await checkSettingsWithoutServer(page);
+});
+
 test("failed callback allows one retry and a return to local work", async ({ page }) => {
-  await retryFailedCallback(page);
+  await retryFailedCallback(page, "logger");
   await page.getByRole("link", { name: "Continue with local logs" }).click();
   await expect(page.getByRole("button", { name: "New Log" })).toBeVisible();
   await page.goto("/settings");

@@ -29,7 +29,7 @@ pub struct CatalogCache(Mutex<State>);
 #[derive(Debug)]
 struct Snapshot {
     digest: [u8; 32],
-    rows: Vec<(Uuid, Row, bool)>,
+    rows: Vec<(Uuid, Row, bool, bool)>,
     bytes: usize,
 }
 
@@ -48,7 +48,7 @@ impl CatalogSnapshots {
         digest.finalize().into()
     }
 
-    pub fn get(&self, table: &str, digest: &[u8; 32]) -> Option<Vec<(Uuid, Row, bool)>> {
+    pub fn get(&self, table: &str, digest: &[u8; 32]) -> Option<Vec<(Uuid, Row, bool, bool)>> {
         self.0
             .lock()
             .expect("catalog snapshot cache lock")
@@ -57,12 +57,13 @@ impl CatalogSnapshots {
             .map(|snapshot| snapshot.rows.clone())
     }
 
-    pub fn insert(&self, table: &str, digest: [u8; 32], rows: Vec<(Uuid, Row, bool)>) {
+    pub fn insert(&self, table: &str, digest: [u8; 32], rows: Vec<(Uuid, Row, bool, bool)>) {
         let Ok(encoded) = postcard::to_allocvec(&rows) else {
             return;
         };
-        let bytes =
-            size_of_val(&digest) + encoded.len() + rows.len() * size_of::<(Uuid, Row, bool)>();
+        let bytes = size_of_val(&digest)
+            + encoded.len()
+            + rows.len() * size_of::<(Uuid, Row, bool, bool)>();
         if bytes > MAX_BYTES {
             return;
         }

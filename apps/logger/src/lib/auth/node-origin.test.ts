@@ -20,13 +20,13 @@ describe("normalizeNodeOrigin behavior through saveNodeOrigin", () => {
   it("rejects paths, credentials, and non-URLs", () => {
     expect(() => saveNodeOrigin("https://node.example.com/setup")).toThrow(/without a path/);
     expect(() => saveNodeOrigin("https://user:pass@node.example.com")).toThrow(/credentials/);
-    expect(() => saveNodeOrigin("not a url")).toThrow(/valid Node URL/);
+    expect(() => saveNodeOrigin("not a url")).toThrow(/valid server URL/);
   });
 });
 
 describe("stored override", () => {
   it("round-trips through storage and falls back after a clear", () => {
-    expect(nodeOrigin(undefined)).toBe("https://unified.localhost:1355");
+    expect(nodeOrigin(undefined)).toBeUndefined();
     saveNodeOrigin("https://node.example.com");
     expect(nodeOrigin(undefined)).toBe("https://node.example.com");
     expect(nodeOrigin("https://env.example.com")).toBe("https://node.example.com");

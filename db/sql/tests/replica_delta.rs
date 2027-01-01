@@ -173,6 +173,8 @@ struct Peer {
     writes: AtomicUsize,
     /// A replica that is written after each pull session, and the number of writes.
     typing: Option<(Database, usize)>,
+    /// A replica whose journal another sync changes during the next pull.
+    shared: Mutex<Option<Database>>,
     /// Edits made to the peer, one before each later pull session.
     churn: AtomicUsize,
     pulls: AtomicUsize,
@@ -195,6 +197,7 @@ impl Peer {
             published: AtomicBool::new(false),
             writes: AtomicUsize::new(0),
             typing: None,
+            shared: Mutex::new(None),
             churn: AtomicUsize::new(0),
             pulls: AtomicUsize::new(0),
             stalled: false,
@@ -273,6 +276,16 @@ impl HistoryReplicaPeer for Peer {
         let references = self.references;
         if matches!(intent, ReplicaIntent::Pull { .. }) {
             self.write_between_pulls().await;
+            let shared = self.shared.lock().expect("unpoisoned journal owner").take();
+            if let Some(local) = shared {
+                let journal = br#"[{},{"other scope":["destination","client"]}]"#.to_vec();
+                let previous = local.initial_restore_tag().await.expect("read the journal");
+                let changed = local
+                    .replace_initial_restore_tag_checked(previous, journal, || Ok(()))
+                    .await
+                    .expect("change the journal");
+                assert!(changed);
+            }
         }
         let publication = match intent {
             ReplicaIntent::Pull { .. } if self.stalled => return Ok(serve_stalled_page().await),
@@ -886,6 +899,82 @@ async fn local_writes_during_every_pull_end_the_round_as_a_conflict() {
             let error = reconcile(&local, &peer).await.expect_err("never settles");
 
             assert!(error.contains("DestinationChanged"), "{error}");
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn another_sync_of_the_same_replica_ends_the_round_as_a_conflict() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, mut peer) = replicas(4).await;
+            execute(&local, "INSERT INTO items VALUES ('local', 'x')").await;
+            peer.shared = Mutex::new(Some(local.clone()));
+
+            let error = reconcile(&local, &peer)
+                .await
+                .expect_err("the journal moved");
+            assert!(error.contains("DestinationChanged"), "{error}");
+
+            reconcile(&local, &peer).await.expect("retry");
+            assert_converged(&local, &peer.remote).await;
+        })
+        .await;
+}
+
+/// Runs one round whose validator writes to `written`, or to its candidate.
+async fn reconcile_writing(
+    local: &Database,
+    peer: &Peer,
+    written: Option<&Database>,
+) -> Result<Option<String>, String> {
+    local
+        .history_session()
+        .reconcile_replica(
+            peer,
+            "scope".into(),
+            "user".into(),
+            Some("destination".into()),
+            RECORDS,
+            |candidate| async move {
+                let target = written.unwrap_or(&candidate);
+                execute(target, "INSERT INTO items VALUES ('during', 'x')").await;
+                Ok(())
+            },
+        )
+        .await
+        .map_err(|error| format!("{error:?}"))
+}
+
+#[tokio::test]
+async fn a_local_write_during_validation_ends_the_round_as_a_conflict() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, peer) = replicas(4).await;
+            execute(&peer.remote, "INSERT INTO items VALUES ('remote', 'x')").await;
+
+            let error = reconcile_writing(&local, &peer, Some(&local))
+                .await
+                .expect_err("local history moved");
+            assert!(error.contains("DestinationChanged"), "{error}");
+
+            reconcile(&local, &peer).await.expect("retry");
+            assert_converged(&local, &peer.remote).await;
+        })
+        .await;
+}
+
+#[tokio::test]
+async fn a_validator_that_writes_to_its_candidate_is_rejected() {
+    LocalSet::new()
+        .run_until(async {
+            let (local, peer) = replicas(4).await;
+            execute(&peer.remote, "INSERT INTO items VALUES ('remote', 'x')").await;
+
+            let error = reconcile_writing(&local, &peer, None)
+                .await
+                .expect_err("the candidate changed");
+            assert!(error.contains("Validation changed"), "{error}");
         })
         .await;
 }

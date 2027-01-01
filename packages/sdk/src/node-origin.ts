@@ -1,11 +1,9 @@
 /**
- * The Node origin the app signs in to. Defaults to the build-time
- * `PUBLIC_UNIFIED_ORIGIN`, but a person can point this browser profile at a
+ * The Node origin the app signs in to, if there is one. A build can supply it in
+ * `PUBLIC_UNIFIED_ORIGIN`, and a person can point this browser profile at a
  * different Node from Settings. `discover()` in @ofsdk/sdk requires an origin,
  * so the override rejects paths, credentials, and non-HTTPS (except loopback).
  */
-
-const defaultOrigin = "https://unified.localhost:1355";
 
 export function normalizeNodeOrigin(value: string): string {
   const input = value.trim();
@@ -13,33 +11,33 @@ export function normalizeNodeOrigin(value: string): string {
   try {
     url = new URL(input);
   } catch {
-    throw new Error("Enter a valid Node URL, such as https://node.example.com");
+    throw new Error("Enter a valid server URL, such as https://server.example.com");
   }
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if (!(url.protocol === "https:" || (url.protocol === "http:" && loopback))) {
-    throw new Error("Use https for the Node URL. http works only for a local Node.");
+    throw new Error("Use https for the server URL. http works only for a server on this device.");
   }
   if (url.username || url.password) {
-    throw new Error("The Node URL cannot contain credentials");
+    throw new Error("The server URL cannot contain credentials. Remove the username and password.");
   }
   if (url.pathname !== "/" || url.search || url.hash) {
-    throw new Error("Enter the Node origin only, without a path");
+    throw new Error("Enter only the server address, without a path");
   }
   return url.origin;
 }
 
 export function createNodeOriginPreference(storageKey: string) {
-  /** The Node this browser profile is configured to use, override or default. */
-  function nodeOrigin(envValue?: string): string {
+  /** The saved Node or the Node of the build. Undefined when neither is set and valid. */
+  function nodeOrigin(envValue?: string): string | undefined {
     return loadNodeOrigin() ?? defaultNodeOrigin(envValue);
   }
 
-  function defaultNodeOrigin(envValue?: string): string {
-    if (!envValue) return defaultOrigin;
+  function defaultNodeOrigin(envValue?: string): string | undefined {
+    if (!envValue) return undefined;
     try {
       return normalizeNodeOrigin(envValue);
     } catch {
-      return defaultOrigin;
+      return undefined;
     }
   }
 

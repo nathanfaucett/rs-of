@@ -35,10 +35,9 @@ async function createVaultInPopup(popup: Page, name: string): Promise<void> {
   await expect(popup).toHaveURL(/\/vault$/, { timeout: 60000 });
 }
 
-async function unlockVaultInPopup(popup: Page, name: string): Promise<void> {
+async function unlockVaultInPopup(popup: Page): Promise<void> {
   await popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
   await popup.getByRole("button", { name: "Unlock", exact: true }).click();
-  await popup.getByRole("button", { name, exact: true }).click();
   await expect(popup).toHaveURL(/\/vault$/, { timeout: 60000 });
 }
 
@@ -51,6 +50,16 @@ test("the extension page requires master password setup without offline setup er
   try {
     await expect(popup.getByRole("heading", { name: "Create master password" })).toBeVisible();
     await expect(popup.getByRole("button", { name: "Create new vault" })).toHaveCount(0);
+    const password = popup.getByLabel("Master password", { exact: true });
+    await password.fill("passwordpassword");
+    await popup.getByLabel("Confirm master password", { exact: true }).fill("passwordpassword");
+    await popup.getByRole("button", { name: "Create master password", exact: true }).click();
+    await expect(password).toHaveAccessibleDescription(/Avoid repeated words/);
+    expect(
+      await popup.evaluate(() =>
+        chrome.runtime.sendMessage({ type: "vault:setup", password: "passwordpassword" })
+      )
+    ).toMatchObject({ ok: false, error: expect.stringContaining("Avoid repeated words") });
     expect(
       await popup.evaluate(() =>
         chrome.runtime.sendMessage({
@@ -163,6 +172,7 @@ test("an unpacked extension update preserves vault items and the lock setting", 
     await previous.popup.getByRole("button", { name: "Create item" }).click();
     await expect(previous.popup.getByText("Retained login", { exact: true }).first()).toBeVisible();
     await previous.popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await previous.popup.getByRole("link", { name: "Security", exact: true }).click();
     await previous.popup.getByLabel("Lock after inactivity").selectOption("0");
     await previous.popup.getByRole("button", { name: "Save lock settings" }).click();
     await expect(previous.popup.getByText("Lock settings saved.")).toBeVisible();
@@ -181,10 +191,11 @@ test("an unpacked extension update preserves vault items and the lock setting", 
     }));
     expect(installed.version).not.toBe("0.0.0");
     expect(installed).toEqual({ version: manifest.version, id: previous.extensionId });
-    await unlockVaultInPopup(updated.popup, "Update vault");
+    await unlockVaultInPopup(updated.popup);
     await updated.popup.getByText("Retained login", { exact: true }).first().click();
     await expect(updated.popup.getByText("retained-user", { exact: true }).last()).toBeVisible();
     await updated.popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await updated.popup.getByRole("link", { name: "Security", exact: true }).click();
     await expect(updated.popup.getByLabel("Lock after inactivity")).toHaveValue("0");
   } finally {
     await updated.context.close();
@@ -211,7 +222,7 @@ test("transfers password-protected Bitwarden JSON between extension profiles", a
       .getByText("Tools", { exact: true })
       .click();
     await popup.getByRole("link", { name: "Export vault" }).click();
-    await popup.getByLabel("File format").selectOption("encrypted");
+    await expect(popup.getByLabel("File format")).toHaveValue("encrypted");
     await popup.getByLabel("Vault master password").fill(masterPassword);
     await popup.getByLabel("Export password", { exact: true }).fill(filePassword);
     await popup.getByLabel("Confirm export password").fill(filePassword);
@@ -320,9 +331,11 @@ test("Sync Server sign-in is reachable before creating a vault", async ({
 }, testInfo) => {
   const { context, popup } = await launchExtension(testInfo.outputPath("profile"));
   try {
-    await popup.getByRole("link", { name: "Sync and device settings" }).click();
+    await popup.getByRole("link", { name: "Sync and devices" }).click();
     await expect(popup.getByRole("button", { name: "Sign in to sync" })).toBeVisible();
     await expect(popup.getByLabel("Sync Server URL")).toBeVisible();
+    await expect(popup.getByText("Not connected", { exact: true })).toBeVisible();
+    await expect(popup.getByText("Check the URL", { exact: false })).toHaveCount(0);
   } finally {
     await context.close();
   }
@@ -339,9 +352,20 @@ test("a vault can be created, used, and unlocked in the extension", async ({
     await createVaultInPopup(popup, "Extension vault");
     await expect(popup.getByRole("link", { name: "New login" })).toBeVisible({ timeout: 30000 });
 
+    // Lock keeps the page of this window for the next unlock.
+    await popup.getByRole("link", { name: "New login" }).click();
+    await expect(popup).toHaveURL(/\/vault\/new\?kind=login$/);
+    await popup.getByRole("complementary").getByRole("button", { name: "Lock vault" }).click();
+    await popup.getByLabel("Master password", { exact: true }).fill(masterPassword);
+    await popup.getByRole("button", { name: "Unlock", exact: true }).click();
+    await expect(popup).toHaveURL(/\/vault\/new\?kind=login$/);
+
     // Client-side routing works from the extension page.
     await popup.getByRole("link", { name: "Settings", exact: true }).click();
     await expect(popup).toHaveURL(/\/settings$/);
+    // Shared vaults are managed in the web app only.
+    const sections = popup.getByRole("navigation", { name: "Settings sections" });
+    await expect(sections.getByRole("link")).toHaveText(["Sync and devices", "Security"]);
 
     // The vault persists in extension IndexedDB and can be unlocked again.
     await popup.getByRole("complementary").getByRole("button", { name: "Lock vault" }).click();
@@ -351,9 +375,12 @@ test("a vault can be created, used, and unlocked in the extension", async ({
     const wrong = await popup.evaluate(() =>
       chrome.runtime.sendMessage({ type: "vault:unlock", password: "wrong-password" })
     );
-    expect(wrong).toMatchObject({ ok: false, error: expect.stringContaining("Wrong password") });
+    expect(wrong).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Wrong master password"),
+    });
     await expect(popup.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
-    await unlockVaultInPopup(popup, "Extension vault");
+    await unlockVaultInPopup(popup);
     expect(errors).toEqual([]);
   } finally {
     await context.close();
@@ -479,7 +506,7 @@ test("a vault created in the popup survives a popup close and reopen", async ({
     ).toBeVisible({
       timeout: 30000,
     });
-    await unlockVaultInPopup(reopened.page, "Survives close");
+    await unlockVaultInPopup(reopened.page);
     await expect(reopened.page.getByRole("button", { name: "Lock vault" })).toBeVisible();
     expect(reopened.errors).toEqual([]);
   } finally {
@@ -534,7 +561,7 @@ test("master password confirmation is bound to the current worker session", asyn
       );
     expect(await confirm("wrong-password")).toMatchObject({
       ok: false,
-      error: expect.stringContaining("Wrong password"),
+      error: expect.stringContaining("Wrong master password"),
     });
     expect(await confirm(masterPassword)).toEqual({ type: "vault:confirmMasterPassword" });
     expect(await sessionBinding(popup)).toEqual(binding);
@@ -698,6 +725,8 @@ test("the popup opens the full extension app in a tab", async ({
     await popup.goto(popupUrl);
     await expect(popup).toHaveURL(/\/vault$/);
     await expect(popup.getByRole("button", { name: "Lock vault" })).toBeVisible();
+    const syncStatus = popup.getByRole("link", { name: "Sync status: Only on this device" });
+    await expect(syncStatus.getByText("Only on this device")).toBeInViewport({ ratio: 1 });
     const tabOpened = context.waitForEvent("page");
     await popup.getByRole("link", { name: "Open full app in a tab" }).click();
     const tab = await tabOpened;
@@ -736,7 +765,6 @@ test("the in-page menu matches and fills only after a choice, including under st
     await popup.getByLabel("Name", { exact: true }).fill("Fixture account");
     await popup.getByLabel("Username", { exact: true }).fill("fixture-user");
     await popup.getByLabel("Password", { exact: true }).fill("fixture-password");
-    await popup.getByLabel("Confirm password", { exact: true }).fill("fixture-password");
     await popup.getByRole("button", { name: "Add website" }).click();
     await popup.getByLabel("Website 1", { exact: true }).fill(`${fixtures.origin}/csp-login`);
     await popup.getByLabel("Match rule 1").selectOption("exact");
@@ -859,7 +887,6 @@ test("a trusted same-document submit saves only on confirmation and keeps update
     await popup.getByRole("link", { name: "New login" }).click();
     await popup.getByLabel("Name", { exact: true }).fill("Unrelated vault item");
     await popup.getByLabel("Password", { exact: true }).fill("unrelated-fixture-password");
-    await popup.getByLabel("Confirm password", { exact: true }).fill("unrelated-fixture-password");
     await popup.getByRole("button", { name: "Create item" }).click();
     await expect(popup.getByText("Unrelated vault item", { exact: true }).first()).toBeVisible();
 
@@ -930,7 +957,7 @@ test("a trusted same-document submit saves only on confirmation and keeps update
     const vault = unlocked.page;
     await expect(vault.getByText("Saved fixture login", { exact: true }).first()).toBeVisible();
     await vault.getByRole("button", { name: "Lock vault" }).click();
-    await unlockVaultInPopup(vault, "Save vault");
+    await unlockVaultInPopup(vault);
     await vault.getByText("Saved fixture login", { exact: true }).first().click();
     await expect(vault.getByText(username, { exact: true }).last()).toBeVisible();
     await expect(vault.locator("#move-destination option:checked")).toHaveText("Fixture folder");
@@ -1056,7 +1083,6 @@ test("popup suggests logins for the active site and only fills a matching URL", 
     await popup.getByLabel("Name", { exact: true }).fill("Quick fixture account");
     await popup.getByLabel("Username", { exact: true }).fill("quick-user");
     await popup.getByLabel("Password", { exact: true }).fill("quick-password");
-    await popup.getByLabel("Confirm password", { exact: true }).fill("quick-password");
     await popup.getByRole("button", { name: "Add website" }).click();
     await popup.getByLabel("Website 1", { exact: true }).fill(`${fixtures.origin}/login`);
     await popup.getByLabel("Match rule 1").selectOption("exact");
@@ -1068,6 +1094,19 @@ test("popup suggests logins for the active site and only fills a matching URL", 
     const items = popup.getByRole("list", { name: "Items", exact: true });
     const fill = items.getByRole("button", { name: "Fill: Quick fixture account" });
     const suggestions = popup.getByRole("region", { name: "Autofill" });
+    await context.grantPermissions(["clipboard-read", "clipboard-write"]);
+    for (const [name, value] of [
+      ["username", "quick-user"],
+      ["password", "quick-password"],
+    ]) {
+      const copy = items.getByRole("button", { name: `Copy ${name}: Quick fixture account` });
+      await expect(copy).toBeInViewport({ ratio: 1 });
+      await copy.press("Enter");
+      await expect.poll(() => popup.evaluate(() => navigator.clipboard.readText())).toBe(value);
+    }
+    await expect(fill).toBeInViewport({ ratio: 1 });
+    await expect(popup.getByText("quick-password")).toHaveCount(0);
+    await expect(popup.getByRole("button", { name: "Close details" })).toHaveCount(0);
     const { page } = await openFixturePage(context, fixtures.origin, "/csp-login");
     await page.bringToFront();
     // Playwright's extension page stands in for the popup; the fixture tab stays active.
@@ -1128,6 +1167,7 @@ test("the worker locks at the inactivity deadline and the fill menu asks to unlo
     const version = await cdp.send("Browser.getVersion");
     console.log(`Extension lock acceptance: ${version.product}`);
     await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup.getByRole("link", { name: "Security", exact: true }).click();
     await popup.getByLabel("Lock after inactivity").selectOption("1");
     await popup.getByRole("button", { name: "Save lock settings" }).click();
     await expect(popup.getByText("Lock settings saved.")).toBeVisible();
@@ -1262,11 +1302,11 @@ test("browser-session unlock survives popup closure and real worker stop", async
     await popup.getByRole("link", { name: "New login" }).click();
     await popup.getByLabel("Name", { exact: true }).fill("Resume account");
     await popup.getByLabel("Password", { exact: true }).fill("resume-test-secret");
-    await popup.getByLabel("Confirm password", { exact: true }).fill("resume-test-secret");
     await popup.getByRole("button", { name: "Create item" }).click();
     await expect(popup.getByText("Resume account", { exact: true }).first()).toBeVisible();
     const stale = await sessionBinding(popup);
     await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup.getByRole("link", { name: "Security", exact: true }).click();
     await popup.getByLabel("Lock after inactivity").selectOption("0");
     await popup.getByRole("button", { name: "Save lock settings" }).click();
     await expect(popup.getByText("Lock settings saved.")).toBeVisible();
@@ -1315,7 +1355,7 @@ test("browser-session unlock survives popup closure and real worker stop", async
     await expect(locked.getByText("Saved after worker restart", { exact: true })).toHaveCount(0);
     expect(await readBoundSnapshot(locked, resumed)).toMatchObject({ ok: false });
     // Close the whole browser with a live unlock, not after a manual lock.
-    await unlockVaultInPopup(locked, "Eviction vault");
+    await unlockVaultInPopup(locked);
   } finally {
     await context.close();
   }
@@ -1324,7 +1364,7 @@ test("browser-session unlock survives popup closure and real worker stop", async
     await expect(
       restarted.popup.getByRole("heading", { name: "Unlock Password Manager" })
     ).toBeVisible();
-    await unlockVaultInPopup(restarted.popup, "Eviction vault");
+    await unlockVaultInPopup(restarted.popup);
   } finally {
     await restarted.context.close();
   }
@@ -1338,6 +1378,7 @@ test("timed unlock resumes before the deadline but expires with the worker stopp
   try {
     await createVaultInPopup(popup, "Timed restart vault");
     await popup.getByRole("link", { name: "Settings", exact: true }).click();
+    await popup.getByRole("link", { name: "Security", exact: true }).click();
     await popup.getByLabel("Lock after inactivity").selectOption("1");
     await popup.getByRole("button", { name: "Save lock settings" }).click();
     await expect(popup.getByText("Lock settings saved.")).toBeVisible();

@@ -35,7 +35,7 @@ it("authenticates an empty vault after close and reopen", async () => {
   const vault = await createVault("original-password", name);
   const id = vault.id;
   await vault.close();
-  await expect(unlockVaultById("wrong-password", id)).rejects.toThrow("Wrong password");
+  await expect(unlockVaultById("wrong-password", id)).rejects.toThrow("Wrong master password");
   const reopened = await unlockVaultById("original-password", id);
   try {
     expect(await reopened.loadSecrets()).toEqual([]);
@@ -47,7 +47,7 @@ it("authenticates an empty vault after close and reopen", async () => {
 it("confirms the master password without changing the active vault session", async () => {
   const session = new VaultSession();
   try {
-    await session.setupMasterPassword("master-password");
+    await session.setupMasterPassword("synthetic-session-master");
     const started = await session.createVault("Confirmation vault");
     const handle = session.handle();
     assert(handle);
@@ -55,9 +55,11 @@ it("confirms the master password without changing the active vault session", asy
     const stop = handle.onCommit(onCommit);
     try {
       await expect(handle.confirmMasterPassword("wrong-password")).rejects.toThrow(
-        "Wrong password"
+        "Wrong master password"
       );
-      await expect(handle.confirmMasterPassword("master-password")).resolves.toBeUndefined();
+      await expect(
+        handle.confirmMasterPassword("synthetic-session-master")
+      ).resolves.toBeUndefined();
       expect(session.handle()).toBe(handle);
       expect(await session.status()).toEqual(started);
       expect(onCommit).not.toHaveBeenCalled();
@@ -66,9 +68,11 @@ it("confirms the master password without changing the active vault session", asy
       stop();
     }
 
-    const confirmation = expect(handle.confirmMasterPassword("master-password")).rejects.toThrow();
+    const confirmation = expect(
+      handle.confirmMasterPassword("synthetic-session-master")
+    ).rejects.toThrow();
     await Promise.all([confirmation, session.lockVault()]);
-    await expect(handle.confirmMasterPassword("master-password")).rejects.toThrow(
+    await expect(handle.confirmMasterPassword("synthetic-session-master")).rejects.toThrow(
       "Vault is locked"
     );
   } finally {
@@ -79,7 +83,7 @@ it("confirms the master password without changing the active vault session", asy
 it("invalidates and notifies once for a committed write owned by the session watcher", async () => {
   const session = new VaultSession();
   try {
-    await session.setupMasterPassword("master-password");
+    await session.setupMasterPassword("synthetic-session-master");
     await session.createVault("Single commit watcher");
     const handle = session.handle();
     assert(handle);

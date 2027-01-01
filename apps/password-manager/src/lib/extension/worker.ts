@@ -1,9 +1,10 @@
 import { createInactivityLock, type LockSettings } from "$lib/vault/lock";
 import { constructSecret, createSecretDraft } from "$lib/vault/secrets/secret-draft";
+import { webUrl } from "$lib/vault/secrets/web-url";
 import { VaultSession, type VaultSessionStatus } from "$lib/vault/session";
 import { LOCAL_IDENTITY_SUBJECT } from "$lib/vault/storage/local-shared-vaults";
 import type { ItemSnapshot, VaultHandleLike } from "$lib/vault/types";
-import { matchAutofillItems, webUrl } from "./autofill-match";
+import { matchAutofillItems } from "./autofill-match";
 import {
   decodeRequest,
   decodeResponse,

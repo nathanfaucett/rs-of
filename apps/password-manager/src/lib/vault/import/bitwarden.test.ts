@@ -364,6 +364,26 @@ it("rejects other CSV headers without exposing column names", () => {
   );
 });
 
+it("gives the same reason to refuse CSV export for any item order", () => {
+  const { items, folders } = parseBitwardenJson(
+    file([login, note, { type: 3, name: "Card", card }])
+  );
+  const reversed = [...items].reverse();
+  for (const ordered of [items, reversed]) {
+    expect(() => encodeBitwardenCsv({ folders, items: ordered })).toThrow(
+      "only logins and secure notes"
+    );
+  }
+
+  const csv = parseBitwardenCsv(
+    `${currentHeader}\n,,login,First,=1,,,,,,,\n,,login,Second,,,,,,,,`
+  );
+  csv.items[1]?.history.push({ secret: "example", changedAt: date });
+  for (const ordered of [csv.items, [...csv.items].reverse()]) {
+    expect(() => encodeBitwardenCsv({ folders: [], items: ordered })).toThrow("password history");
+  }
+});
+
 it("omits Trash from CSV but rejects active history, formulas, and empty folders", () => {
   const snapshot = parseBitwardenCsv(`${currentHeader}\n${csvLogin}\n,,login,Trash,,,,,,,,`);
   const [active, trash] = snapshot.items;

@@ -66,7 +66,7 @@
 {/snippet}
 
 {#snippet footer()}
-	<SyncStatus />
+	<div class="px-3 pt-3"><SyncStatus showDevices /></div>
 	{#if vault}
 		<div class="grid gap-2 p-3">
 			{@render switchVault(false)}
@@ -83,6 +83,7 @@
 {/snippet}
 
 {#snippet headerActions()}
+	<div class="max-w-30"><SyncStatus /></div>
 	{@render switchVault(true)}
 	{#if vault}
 		<Button

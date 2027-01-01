@@ -1,6 +1,7 @@
 import { type ApplicationSdk, createBrowserApplicationSdk } from "@ofsdk/sdk";
 import { normalizeNodeOrigin } from "$lib/auth/node-origin";
 import { openSyncDatabase, syncDatabaseNames } from "$lib/auth/sync-databases";
+import { syncErrorMessage } from "$lib/shared/messages";
 
 import { claimSyncOwner, readSyncSession, saveSyncSession } from "./sync-session-store";
 
@@ -64,7 +65,8 @@ async function openSdk(node: string, saved: Record<string, string>) {
     },
     onSyncStatus(next) {
       statuses = { ...statuses, [next.databaseName]: next.status };
-      if (next.status === "error") errors = { ...errors, [next.databaseName]: next.error.message };
+      if (next.status === "error")
+        errors = { ...errors, [next.databaseName]: syncErrorMessage(next.error) };
       else delete errors[next.databaseName];
       announce();
     },
@@ -140,7 +142,7 @@ async function exchange() {
       options = await openSyncDatabase(name);
     } catch (cause) {
       statuses = { ...statuses, [name]: "error" };
-      errors = { ...errors, [name]: cause instanceof Error ? cause.message : String(cause) };
+      errors = { ...errors, [name]: syncErrorMessage(cause) };
       announce();
       continue;
     }
@@ -162,7 +164,10 @@ async function exchange() {
 
 let pendingWake: Promise<void> | undefined;
 function reportSyncFailure() {
-  errors = { ...errors, sync: "Could not start sync. Check the Sync Server connection." };
+  errors = {
+    ...errors,
+    sync: "Could not start sync. Check your connection, then open Settings to try again.",
+  };
   announce();
 }
 
