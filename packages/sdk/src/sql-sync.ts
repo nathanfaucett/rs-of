@@ -281,7 +281,8 @@ export function watchSqlSync(
     storage: options.storage,
     id: () => (active() && !running ? established : undefined),
     changed(revision) {
-      if (revision !== watermark) wake();
+      // An answer also shows that an outage ended. It can have left local work unsent.
+      if (retryOnWake || revision !== watermark) wake();
     },
     denied(error) {
       report({ status: "error", error });

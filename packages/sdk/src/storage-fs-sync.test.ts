@@ -407,6 +407,47 @@ it("restores the retry budget on a local edit that arrives between retries", asy
   }
 });
 
+it("syncs at the next freshness check after an outage outlasts the retries", async () => {
+  vi.useFakeTimers();
+  const document = Object.assign(new EventTarget(), { visibilityState: "visible" });
+  vi.stubGlobal("document", document);
+  const controller = new AbortController();
+  const fileSystem = new FakeFileSystem();
+  const statuses = vi.fn();
+  let online = true;
+  const whenOnline = <T>(value: T) => {
+    if (!online) throw new StorageOperationError(503, "unavailable");
+    return value;
+  };
+  try {
+    watchStorageFileSystem(
+      { fileSystem: fileSystem as unknown as FileSystem, onStatus: statuses },
+      {
+        ensureFileSystem: async () => whenOnline({ id: "resource" }),
+        getFileSystemWatermark: async () => whenOnline("initial"),
+        openFileSystemSync: async (_id: string, target: FileSystemSyncTarget) =>
+          whenOnline(fakeConnection(target)),
+      } as unknown as StorageClient,
+      controller.signal,
+      () => {},
+      new StorageFreshness()
+    );
+    await vi.advanceTimersByTimeAsync(100);
+    expect(statuses).toHaveBeenLastCalledWith({ status: "synced" });
+    online = false;
+    fileSystem.listener?.();
+    await vi.advanceTimersByTimeAsync(180_000);
+    expect(statuses).toHaveBeenLastCalledWith(expect.objectContaining({ status: "error" }));
+    online = true;
+    await vi.advanceTimersByTimeAsync(61_000);
+    expect(statuses).toHaveBeenLastCalledWith({ status: "synced" });
+  } finally {
+    controller.abort();
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  }
+});
+
 it.each([
   ["rejected", 2],
   ["denied", 1],

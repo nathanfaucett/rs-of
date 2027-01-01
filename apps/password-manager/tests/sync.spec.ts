@@ -428,8 +428,8 @@ test("an open page syncs edits from an outage after the server returns", async (
     await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
     await expect(synced).toHaveCount(0);
     await outage.start();
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
-    await expect(synced).toBeVisible({ timeout: 90_000 });
+    // The page gets no browser event. Its own retry or freshness check finds the server.
+    await expect(synced).toBeVisible({ timeout: 150_000 });
     const before = remote;
     remote = await waitForRemote(
       client,
