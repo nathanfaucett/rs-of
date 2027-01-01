@@ -37,7 +37,7 @@ Native replication in Unified follows the group. Selection stays in Storage for 
 
 Validation, on Linux loopback with unoptimized builds and a 16 MiB test stack:
 
-- Nine tests in `services/data-node/tests/device_service.rs` drive the HTTP API with real Nodes. They cover joining, key comparison, rejection, a Node that leaves early, one permission for each operation, the Storage read, names and rules that reach the other Node, and the Node that the services use.
+- Nine tests in `services/data-node/tests/device_service/main.rs` drive the HTTP API with real Nodes. They cover joining, key comparison, rejection, a Node that leaves early, one permission for each operation, the Storage read, names and rules that reach the other Node, and the Node that the services use.
 - `removing_a_connected_node_stops_its_live_sync` removes a Node after both directions carried live SQL writes. For ten seconds no later write passes in either direction. A third Node gets the later write and learns the removal.
 - The eight Unified composition tests pass with a longer startup gate.
 - A Management browser test covers the Devices page with a mocked API.

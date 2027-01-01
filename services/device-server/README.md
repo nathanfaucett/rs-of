@@ -12,7 +12,7 @@ cargo test --locked -p device-server --test local
 
 The test starts the local Device runtime with its Node.
 
-A standalone `device-server` runs its own Node in `<data_dir>/node`. The [data Node guide](../data-node/README.md#add-a-node) shows how to add another Node and which network settings it needs. The [Device API tests](../data-node/tests/device_service.rs) join real Nodes through this API.
+A standalone `device-server` runs its own Node in `<data_dir>/node`. The [data Node guide](../data-node/README.md#add-a-node) shows how to add another Node and which network settings it needs. The [Device API tests](../data-node/tests/device_service/main.rs) join real Nodes through this API.
 
 For deployment, see the [separate composition](../../docs/deployment.md#separate-services). See [OpenAPI](../../openapi/) for HTTP contracts.
 
