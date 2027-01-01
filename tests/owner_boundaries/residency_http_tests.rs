@@ -454,11 +454,24 @@ async fn residency_denials_preserve_mode_and_cleanup_fences() {
             .expect("denials preserve Full"),
         storage_server::fs::Residency::Full
     );
-    fixture
+    let heads = fixture.file().await.history_heads().await;
+    let heads = heads.expect("history");
+    let entry = fixture
         .files
-        .remove_local_copy(&fixture.scope, fixture.resource)
+        .catalog_entry(&fixture.scope, fixture.resource)
         .await
-        .expect("owner local-copy retirement");
+        .expect("catalog")
+        .expect("entry");
+    let retired = fixture
+        .files
+        .retire_copy(
+            &fixture.scope,
+            fixture.resource,
+            Some((&entry, &heads)),
+            async { Some(()) },
+        )
+        .await;
+    assert!(retired.expect("retire local copy"));
     assert_eq!(
         put(&fixture, &write, "full").await.status(),
         reqwest::StatusCode::CONFLICT

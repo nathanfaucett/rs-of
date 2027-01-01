@@ -257,6 +257,7 @@ fn device(member: Member) -> Result<Device, ErrorResponse> {
         },
         public_key: member.public_key,
         name: member.name,
+        holds_data_outside_rule: member.holds_data_outside_rule,
         services_node: member.local,
     })
 }

@@ -46,6 +46,8 @@ pub use client::Client;
     all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
 ))]
 pub use database::Database;
+#[cfg(all(feature = "sync", feature = "redb"))]
+pub use database::ExclusiveHistory;
 pub use error::{Error, ErrorKind};
 #[cfg(feature = "sync")]
 pub use history::{

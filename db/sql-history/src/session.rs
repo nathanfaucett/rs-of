@@ -4775,6 +4775,54 @@ where
         .await
 }
 
+/// Returns whether retained history already contains every change of `units`.
+/// Nothing is applied. An uncertain answer is `false`.
+///
+/// # Errors
+///
+/// Returns an error if row history cannot be read or decoded.
+pub async fn contains_sync_state_for<K, R>(
+    engine: &Engine<K, R>,
+    units: Vec<SyncStateUnit>,
+) -> Result<bool, EngineError>
+where
+    K: Kernel,
+    R: SyncRowCodec,
+{
+    engine
+        .read_transaction(|codec, transaction| {
+            Box::pin(async move {
+                for unit in units {
+                    let SyncKey::Row { table, row } = &unit.key;
+                    let Some(state) = codec
+                        .export_state(transaction, table, *row, usize::MAX)
+                        .await?
+                    else {
+                        return Ok(false);
+                    };
+                    let metadata = codec.export_metadata(transaction, table, *row).await?;
+                    if codec
+                        .snapshot_extends(
+                            transaction,
+                            table,
+                            *row,
+                            &unit.state,
+                            &unit.metadata,
+                            &state,
+                            &metadata,
+                        )
+                        .await?
+                        != Some(true)
+                    {
+                        return Ok(false);
+                    }
+                }
+                Ok(true)
+            })
+        })
+        .await
+}
+
 async fn export_transaction_history<T, R>(
     codec: &R,
     transaction: &T,

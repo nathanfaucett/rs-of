@@ -760,100 +760,92 @@ async fn fetch_write_sync_and_publish_faults_keep_metadata_and_earlier_files() {
 
 #[tokio::test]
 async fn retirement_drains_admitted_native_write_and_cancelled_drain_retries() {
-    for projected in [false, true] {
-        for cancel in [false, true] {
-            let root = root();
-            let catalog = Arc::new(crate::FileSystemCatalog::open(&root).expect("catalog"));
-            let resource = catalog.create(None).await.expect("resource");
-            if projected {
-                catalog
-                    .mark_projected(resource.id)
-                    .await
-                    .expect("projection");
-            }
-            let before = catalog.snapshot().await.expect("catalog snapshot");
-            let filesystem = catalog
-                .open_filesystem(resource.id, 1_u8)
-                .await
-                .expect("native copy");
-            filesystem
-                .set_residency("", Residency::Full)
-                .await
-                .expect("full");
-            let retiring_catalog = Arc::clone(&catalog);
-            let retirement = Arc::new(Mutex::new(Some(Box::pin(async move {
-                retiring_catalog.remove_managed_copy(resource.id).await
-            }))));
-            let pending = Arc::clone(&retirement);
-            *filesystem.content_action.lock().expect("action lock") = Some((
-                ContentStep::Metadata,
-                Box::new(move || {
-                    let mut pending = pending.lock().expect("retirement future");
-                    let future = pending.as_mut().expect("unpolled retirement");
-                    let mut context = Context::from_waker(Waker::noop());
-                    assert!(
-                        future.as_mut().poll(&mut context).is_pending(),
-                        "retirement must drain the admitted write"
-                    );
-                    if cancel {
-                        pending.take();
-                    }
-                }),
-            ));
-            let written = filesystem
-                .write("file", b"admitted write finishes")
-                .await
-                .expect("admitted write commits through retirement gate");
-            assert!(matches!(
-                filesystem.read("file").await,
-                Err(Error::PermissionDenied)
-            ));
-            let local_root = root
-                .join("filesystems")
-                .join(resource.id.as_uuid().to_string());
-            assert_eq!(
-                fs::read(
-                    local_root
-                        .join(".data")
-                        .join(written.meta.file_id.to_string())
-                        .join(written.meta.revision.to_string())
-                )
-                .expect("admitted content committed"),
-                b"admitted write finishes"
-            );
-            let future = retirement.lock().expect("retirement future").take();
-            if let Some(future) = future {
-                future.await.expect("drain completes");
-            } else {
+    for cancel in [false, true] {
+        let root = root();
+        let catalog = Arc::new(crate::FileSystemCatalog::open(&root).expect("catalog"));
+        let resource = catalog.create(None).await.expect("resource");
+        let before = catalog.snapshot().await.expect("catalog snapshot");
+        let filesystem = catalog
+            .open_filesystem(resource.id, 1_u8)
+            .await
+            .expect("native copy");
+        filesystem
+            .set_residency("", Residency::Full)
+            .await
+            .expect("full");
+        let retiring_catalog = Arc::clone(&catalog);
+        let retirement = Arc::new(Mutex::new(Some(Box::pin(async move {
+            retiring_catalog.remove_managed_copy(resource.id).await
+        }))));
+        let pending = Arc::clone(&retirement);
+        *filesystem.content_action.lock().expect("action lock") = Some((
+            ContentStep::Metadata,
+            Box::new(move || {
+                let mut pending = pending.lock().expect("retirement future");
+                let future = pending.as_mut().expect("unpolled retirement");
+                let mut context = Context::from_waker(Waker::noop());
                 assert!(
-                    local_root.exists(),
-                    "cancelled drain does not claim physical completion"
+                    future.as_mut().poll(&mut context).is_pending(),
+                    "retirement must drain the admitted write"
                 );
-                catalog
-                    .remove_managed_copy(resource.id)
-                    .await
-                    .expect("retry cancelled drain");
-            }
-            assert!(!local_root.exists());
-            assert_eq!(catalog.snapshot().await.expect("catalog intact"), before);
-            assert!(matches!(
-                catalog.open_filesystem(resource.id, 1_u8).await,
-                Err(Error::PermissionDenied)
-            ));
-            drop(filesystem);
-            drop(catalog);
-            let reopened = crate::FileSystemCatalog::open(&root).expect("restart");
-            assert!(matches!(
-                reopened.open_filesystem(resource.id, 1_u8).await,
-                Err(Error::PermissionDenied)
-            ));
-            reopened
+                if cancel {
+                    pending.take();
+                }
+            }),
+        ));
+        let written = filesystem
+            .write("file", b"admitted write finishes")
+            .await
+            .expect("admitted write commits through retirement gate");
+        assert!(matches!(
+            filesystem.read("file").await,
+            Err(Error::PermissionDenied)
+        ));
+        let local_root = root
+            .join("filesystems")
+            .join(resource.id.as_uuid().to_string());
+        assert_eq!(
+            fs::read(
+                local_root
+                    .join(".data")
+                    .join(written.meta.file_id.to_string())
+                    .join(written.meta.revision.to_string())
+            )
+            .expect("admitted content committed"),
+            b"admitted write finishes"
+        );
+        let future = retirement.lock().expect("retirement future").take();
+        if let Some(future) = future {
+            future.await.expect("drain completes");
+        } else {
+            assert!(
+                local_root.exists(),
+                "cancelled drain does not claim physical completion"
+            );
+            catalog
                 .remove_managed_copy(resource.id)
                 .await
-                .expect("restart retry");
-            drop(reopened);
-            fs::remove_dir_all(root).expect("cleanup");
+                .expect("retry cancelled drain");
         }
+        assert!(!local_root.exists());
+        assert_eq!(catalog.snapshot().await.expect("catalog intact"), before);
+        assert!(matches!(
+            catalog.open_filesystem(resource.id, 1_u8).await,
+            Err(Error::PermissionDenied)
+        ));
+        drop(filesystem);
+        drop(catalog);
+        let reopened = crate::FileSystemCatalog::open(&root).expect("restart");
+        assert!(matches!(
+            reopened.open_filesystem(resource.id, 1_u8).await,
+            Err(Error::PermissionDenied)
+        ));
+        reopened
+            .remove_managed_copy(resource.id)
+            .await
+            .expect("restart retry");
+        drop(reopened);
+        fs::remove_dir_all(root).expect("cleanup");
     }
 }
 

@@ -20,7 +20,6 @@ use uuid::Uuid;
 use crate::Error;
 
 const CATALOG_PREFIX: &str = "catalog:";
-const PROJECTED_PREFIX: &str = "projected:";
 const CATALOG_TABLE: &str = "filesystem_catalog";
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, Hash, Ord, PartialEq, PartialOrd, Serialize)]
@@ -52,10 +51,6 @@ impl FileSystemId {
 
     fn key(&self) -> String {
         format!("{}{}", CATALOG_PREFIX, self.0)
-    }
-
-    fn projected_key(&self) -> String {
-        format!("{}{}", PROJECTED_PREFIX, self.0)
     }
 }
 
@@ -313,59 +308,13 @@ impl FileSystemCatalog {
         transaction.commit().await.map_err(metadata_error)
     }
 
-    /// Marks an existing projection as selected.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the projection transaction fails.
-    #[allow(
-        clippy::significant_drop_tightening,
-        reason = "commit consumes the transaction"
-    )]
-    pub async fn mark_projected_selected(&self, id: FileSystemId) -> Result<bool, Error> {
-        let mut transaction = self.client.transaction().await.map_err(metadata_error)?;
-        let key = id.projected_key();
-        let exists = transaction
-            .get(&key)
-            .await
-            .map_err(metadata_error)?
-            .is_some();
-        if exists {
-            transaction
-                .set(&key, Value::Integer(1), None)
-                .await
-                .map_err(metadata_error)?;
-        }
-        transaction.commit().await.map_err(metadata_error)?;
-        Ok(exists)
-    }
-
-    /// Records a projected filesystem.
+    /// Forgets a live Resource without a tombstone, so that it can arrive again.
     ///
     /// # Errors
     ///
     /// Returns an error if the metadata write fails.
-    pub async fn mark_projected(&self, id: FileSystemId) -> Result<(), Error> {
-        self.client
-            .set(&id.projected_key(), Value::Integer(1), None)
-            .await
-            .map_err(metadata_error)
-    }
-
-    /// Lists selected projected filesystem identifiers.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for metadata storage or identifier decoding failures.
-    pub async fn projected_selected(&self) -> Result<Vec<FileSystemId>, Error> {
-        self.client
-            .scan_prefix(PROJECTED_PREFIX)
-            .await
-            .map_err(metadata_error)?
-            .into_iter()
-            .filter(|(_, value)| value == &Value::Integer(1))
-            .map(|(key, _)| projected_id(&key))
-            .collect()
+    pub async fn forget(&self, id: FileSystemId) -> Result<(), Error> {
+        self.client.delete(&id.key()).await.map_err(metadata_error)
     }
 
     /// Permanently retires this device's managed copy without changing catalog identity or
@@ -398,42 +347,7 @@ impl FileSystemCatalog {
             let root = format!("{}:{}", self.namespace, id.0);
             crate::browser::remove_root(root).await?;
         }
-        self.mark_projected_removed(id).await
-    }
-
-    /// Records completed local removal without changing the Resource's catalog entry.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the projection transaction fails.
-    pub async fn mark_projected_removed(&self, id: FileSystemId) -> Result<(), Error> {
-        let mut transaction = self.client.transaction().await.map_err(metadata_error)?;
-        let key = id.projected_key();
-        if transaction
-            .get(&key)
-            .await
-            .map_err(metadata_error)?
-            .is_some()
-        {
-            transaction
-                .set(&key, Value::Integer(0), None)
-                .await
-                .map_err(metadata_error)?;
-        }
-        transaction.commit().await.map_err(metadata_error)
-    }
-
-    /// Retires a selected projection using the same owner lifecycle as created copies.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if projection lookup or managed-copy cleanup fails.
-    pub async fn evict_projected_copy(&self, id: FileSystemId) -> Result<bool, Error> {
-        if !self.projected_selected().await?.contains(&id) {
-            return Ok(false);
-        }
-        self.remove_managed_copy(id).await?;
-        Ok(true)
+        Ok(())
     }
 
     /// Returns all catalog entries, including tombstones.
@@ -522,14 +436,6 @@ fn decode_value(value: Value) -> Result<CatalogEntry, Error> {
         return Err(metadata_error("catalog value is not a blob"));
     };
     postcard::from_bytes(&bytes).map_err(metadata_error)
-}
-
-fn projected_id(key: &str) -> Result<FileSystemId, Error> {
-    let id = key
-        .strip_prefix(PROJECTED_PREFIX)
-        .and_then(|rest| Uuid::parse_str(rest).ok())
-        .ok_or(Error::InvalidResourceId)?;
-    Ok(FileSystemId(id))
 }
 
 fn metadata_error(error: impl Display) -> Error {

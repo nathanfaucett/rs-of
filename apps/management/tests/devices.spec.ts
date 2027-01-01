@@ -7,6 +7,7 @@ const own = {
   name: "My Node",
   rule: everything,
   servicesNode: true,
+  holdsDataOutsideRule: false as boolean | undefined,
 };
 const invitationId = "0198c0de-0000-7000-8000-000000000002";
 const joiningKey = "b".repeat(64);
@@ -62,6 +63,7 @@ async function serveDevices(page: Page, issuer: string) {
           name: "Office",
           rule: body.rule,
           servicesNode: false,
+          holdsDataOutsideRule: undefined,
         },
       ];
     } else if (method === "DELETE") state.devices = [own];
@@ -100,6 +102,19 @@ test("an administrator invites, confirms and removes a Node", async ({ page, bas
 
   const officeRow = page.getByRole("row", { name: /Office/ });
   await expect(officeRow).toContainText("Limited (Applications: 1)");
+  await expect(officeRow).toContainText("Not confirmed by the device yet");
+  const warning = page.getByText("Office still holds data outside its rule.");
+  await expect(warning).toHaveCount(0);
+  const report = (holdsDataOutsideRule: boolean) => {
+    state.devices = state.devices.map((device) =>
+      device.id === invitationId ? { ...device, holdsDataOutsideRule } : device
+    );
+  };
+  report(true);
+  await expect(warning).toBeVisible();
+  report(false);
+  await expect(warning).toHaveCount(0);
+  await expect(officeRow).not.toContainText("Not confirmed by the device yet");
   await officeRow.getByRole("button", { name: "Remove device" }).click();
   await page
     .getByRole("alertdialog")

@@ -16,6 +16,12 @@ use serde::{Deserialize, Serialize};
 /// Device : A trusted Node of the Installation.
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
+    /// Whether the Node still holds data that its Sync Rule does not include. It frees the data when another Node holds a copy. Absent until the Node reports for its current rule.
+    #[serde(
+        rename = "holdsDataOutsideRule",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub holds_data_outside_rule: Option<bool>,
     #[serde(rename = "id")]
     pub id: String,
     #[serde(rename = "name")]
@@ -41,6 +47,7 @@ impl Device {
         services_node: bool,
     ) -> Self {
         Self {
+            holds_data_outside_rule: None,
             id,
             name,
             public_key,

@@ -33,8 +33,21 @@ An administrator can limit a Node with a Sync Rule, when adding it or later. The
 - Both Nodes check the rules of both before they send or apply data. A Node learns no identifier of a Resource outside its rule from the other Nodes.
 - A rule change stops exchanges that are no longer allowed, including one in progress. The Node that the administrator uses applies it at once. Other Nodes apply it when they learn of it.
 - A Node with a rule learns the group, but never sends group changes, and other Nodes refuse them.
-- After a rule becomes narrower, the Node keeps the data that it already has.
+- After a rule becomes narrower, the Node deletes its copies outside the rule. This is local: other Nodes keep the Resource, and no Tombstone is made. If the rule becomes wider, the Resource syncs back.
 - Two Nodes that both have a rule do not sync with each other. Each needs a Node without a rule.
+
+### How a Node frees a copy
+
+1. The limited Node shows a connected full Node its exact history of one Resource. The claim names the group revision, which binds the answer to the current rules and members.
+2. The full Node confirms only if its own copy contains all of this history. For a File System it also reads every current file again and checks its digest. A Passthrough copy or a missing file does not confirm. If the Resource is deleted on the limited Node, the full Node must know the Tombstone.
+3. The limited Node blocks writes to its copy, and compares the history and the group revision again. If one of them changed, the copy stays. If not, it records the decision on disk.
+4. It deletes the copy and forgets the Resource. A deleted Resource keeps its Tombstone.
+
+A Node that stops before the decision is on disk still has a complete copy, and starts again. A Node that stops later completes the deletion at the next start and does not need another Node.
+
+Without a confirmation the copy stays, and **Devices** shows a warning for that Node. The Node tries again when the group changes and at least every 30 seconds. Data that did not sync before the rule became narrower cannot sync while the rule excludes it. Make the rule wider until the data syncs, then set it again.
+
+The name of a database or KV store does not sync yet. A copy whose name the full Node does not know stays. Resource Grants on the Node stay.
 
 The Node checks both keys locally, reconciles group history and checks membership before it exchanges Resource identities or data. After a removal, members that learn it stop exchanges with the removed Node, including an exchange in progress. A disconnected Node can still trust a removed key until it learns the removal. Removal leaves existing copies on disk.
 

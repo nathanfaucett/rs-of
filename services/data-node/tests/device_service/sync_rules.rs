@@ -1,37 +1,10 @@
 //! What a Sync Rule lets a Node send and get.
 
-use std::time::{Duration, Instant};
-
-use axum::http::{Method, StatusCode};
-use serde_json::{Value, json};
 use storage_service::ResourceOwner;
-use tokio::time::sleep;
 
-use crate::support::{Member, Resources, Services, everything, on_large_stack, owner};
-
-const QUIET: Duration = Duration::from_secs(6);
-
-fn rule(applications: &[&ResourceOwner], users: &[&ResourceOwner]) -> Value {
-    json!({
-        "applications": applications.iter().map(|owner| owner.application_id).collect::<Vec<_>>(),
-        "users": users.iter().map(|owner| &owner.user_sub).collect::<Vec<_>>(),
-    })
-}
-
-async fn set_rule(services: &Services, member: &Member, rule: Value) {
-    let path = format!("/devices/{}/rule", member.id);
-    let (status, body) = services.admin(Method::PUT, &path, rule).await;
-    assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
-}
-
-/// Keeps checking while exchanges that could break the condition have time to run.
-async fn stays(what: &str, mut check: impl AsyncFnMut() -> bool) {
-    let end = Instant::now() + QUIET;
-    while Instant::now() < end {
-        assert!(check().await, "{what}");
-        sleep(Duration::from_millis(250)).await;
-    }
-}
+use crate::support::{
+    Member, Resources, Services, everything, on_large_stack, owner, rule, set_rule, stays,
+};
 
 #[test]
 fn a_node_without_a_rule_gets_every_resource() {
@@ -87,13 +60,13 @@ fn a_rule_limits_a_node_to_matching_resources() {
         })
         .await;
 
-        set_rule(&services, &member, rule(&[&one], &[])).await;
+        set_rule(&services, &member.id, rule(&[&one], &[])).await;
         only_application.arrives(&member.node, "first").await;
         stays("a Resource of another Application", async || {
             only_user.unknown_to(&member).await
         })
         .await;
-        set_rule(&services, &member, rule(&[], &[&one])).await;
+        set_rule(&services, &member.id, rule(&[], &[&one])).await;
         only_user.arrives(&member.node, "first").await;
         member.stop().await;
         services.stop().await;
@@ -115,7 +88,7 @@ fn a_changed_rule_applies_to_a_live_exchange() {
             resources.arrives(&services.node, "from the member").await;
         }
 
-        set_rule(&services, &member, rule(&[&kept.owner], &[])).await;
+        set_rule(&services, &member.id, rule(&[&kept.owner], &[])).await;
         for resources in [&kept, &dropped] {
             resources.write(&services.node, "late to the member").await;
             resources.write(&member.node, "late from the member").await;
@@ -130,10 +103,10 @@ fn a_changed_rule_applies_to_a_live_exchange() {
         .await;
         assert!(
             dropped.holds(&member.node, "to the member").await,
-            "a narrower rule keeps the data on the Node"
+            "the Node freed a write that no other Node holds"
         );
 
-        set_rule(&services, &member, everything()).await;
+        set_rule(&services, &member.id, everything()).await;
         dropped.arrives(&member.node, "late to the member").await;
         dropped
             .arrives(&services.node, "late from the member")
@@ -217,6 +190,7 @@ fn a_node_applies_its_rule_when_the_other_node_ignores_it() {
         shared.arrives(&services.node, "third").await;
         stays("data outside the rule", async || {
             offered.unknown_to(&member).await
+                && outside.holds(&member.node, "first").await
                 && outside.absent(&member.node, "offered").await
                 && outside.absent(&services.node, "withheld").await
         })

@@ -29,6 +29,8 @@ mod transport;
 
 mod content;
 mod content_adapter;
+#[cfg(not(target_arch = "wasm32"))]
+mod exclusive;
 mod root;
 
 #[cfg(all(target_arch = "wasm32", feature = "browser"))]
@@ -40,6 +42,8 @@ mod browser_sync;
 
 pub use content_adapter::{ContentAdapter, ContentRevision};
 pub use error::Error;
+#[cfg(not(target_arch = "wasm32"))]
+pub use exclusive::ExclusiveFileSystem;
 pub use file_meta::{FileEntryMeta, FileKind, FileMeta};
 pub use ofdb_kv::{SyncConfig, SyncRole};
 
