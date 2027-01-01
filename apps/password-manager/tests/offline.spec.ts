@@ -817,7 +817,7 @@ test("one sync status in words opens the sync settings on every layout", async (
     await status.focus();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/\/settings$/);
-    await expect(page.getByRole("status", { name: "Cloud sync: Local only" })).toBeVisible();
+    await expect(page.getByRole("status", { name: "Server sync: Off" })).toBeVisible();
     expect(
       await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)
     ).toBe(true);

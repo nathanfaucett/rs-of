@@ -39,7 +39,7 @@ test("each connection server can be replaced, and an unreachable one blocks pair
   await page.getByRole("button", { name: "Save Sync Server URL" }).click();
   await expect(node).toBeFocused();
   await expect(node).toHaveAttribute("aria-invalid", "true");
-  await expect(node).toHaveAccessibleDescription(/Enter and save.*Enter the Node origin only/);
+  await expect(node).toHaveAccessibleDescription(/Enter and save.*Enter only the server address/);
   await node.fill(replacement);
   await page.getByRole("button", { name: "Save Sync Server URL" }).click();
   await expect(signIn).toBeEnabled();

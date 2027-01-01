@@ -11,17 +11,17 @@ export function normalizeNodeOrigin(value: string): string {
   try {
     url = new URL(input);
   } catch {
-    throw new Error("Enter a valid Node URL, such as https://node.example.com");
+    throw new Error("Enter a valid server URL, such as https://server.example.com");
   }
   const loopback = ["localhost", "127.0.0.1", "[::1]"].includes(url.hostname);
   if (!(url.protocol === "https:" || (url.protocol === "http:" && loopback))) {
-    throw new Error("Use https for the Node URL. http works only for a local Node.");
+    throw new Error("Use https for the server URL. http works only for a server on this device.");
   }
   if (url.username || url.password) {
-    throw new Error("The Node URL cannot contain credentials");
+    throw new Error("The server URL cannot contain credentials. Remove the username and password.");
   }
   if (url.pathname !== "/" || url.search || url.hash) {
-    throw new Error("Enter the Node origin only, without a path");
+    throw new Error("Enter only the server address, without a path");
   }
   return url.origin;
 }

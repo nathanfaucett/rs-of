@@ -9,6 +9,8 @@ import {
   type Session,
 } from "@ofsdk/sdk";
 import type { Database } from "@ofsdk/sql";
+import { DatabaseOperationError } from "@ofsdk/storage-client";
+import { SyncError } from "@ofsdk/storage-sync-client";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import { openUserIdentity, userIdentityDatabaseName } from "$lib/user-identity";
@@ -465,7 +467,9 @@ it("repairs an account password conflict while keeping the local vault key", asy
   expect(vaultStateModule.accountConflict).toBe(false);
   await application.createAccountVault("Account vault");
   await vaultStateModule.lockVault();
-  await expect(vaultStateModule.unlockProfile(localPassword)).rejects.toThrow("Wrong password");
+  await expect(vaultStateModule.unlockProfile(localPassword)).rejects.toThrow(
+    "Wrong master password"
+  );
   await vaultStateModule.unlockProfile(accountPassword);
   await vaultStateModule.selectVault(local);
   expect(await vaultStateModule.vaultData?.vault.loadSecrets()).toHaveLength(1);
@@ -681,16 +685,16 @@ it("refuses a blank member subject and a duplicate or self invite", async () => 
 it("reports a failed invite to the form, but not a failed refresh after a sent invite", async () => {
   await startSharedVault("synthetic-invite-failure-password");
 
-  storage.putResourceGrant.mockRejectedValueOnce(new Error("Server unavailable"));
-  await expect(application.inviteMember(MEMBER_SUBJECT)).rejects.toThrow("Server unavailable");
+  storage.putResourceGrant.mockRejectedValueOnce(new DatabaseOperationError(503));
+  await expect(application.inviteMember(MEMBER_SUBJECT)).rejects.toThrow(DatabaseOperationError);
   expect(storage.grants()).toEqual([]);
 
   storage.listOwnedResourceGrants
     .mockResolvedValueOnce([])
-    .mockRejectedValueOnce(new Error("Refresh failed"));
+    .mockRejectedValueOnce(new DatabaseOperationError(503));
   await application.inviteMember(MEMBER_SUBJECT);
   expect(storage.grants()).toMatchObject([{ memberSubject: MEMBER_SUBJECT, state: "pending" }]);
-  expect(application.memberError).toBe("Refresh failed");
+  expect(application.memberError).toBe("Your server could not do this. Try again later.");
 });
 
 it("shows the member list with role and state, and a keyed grant is visible to the owner", async () => {
@@ -1136,9 +1140,9 @@ it("reports a failed invite to its caller and still accepts another invite", asy
   sdk.authenticate(MEMBER_SUBJECT);
   await vi.waitFor(() => expect(application.invites).toHaveLength(2));
   await unlockMemberAccount("synthetic-failed-invite-password");
-  storage.submitResourceGrantPublicKey.mockRejectedValueOnce(new Error("503 Unavailable"));
+  storage.submitResourceGrantPublicKey.mockRejectedValueOnce(new DatabaseOperationError(403));
 
-  await expect(application.acceptInvite(OTHER_RESOURCE_ID)).rejects.toThrow("503 Unavailable");
+  await expect(application.acceptInvite(OTHER_RESOURCE_ID)).rejects.toThrow(DatabaseOperationError);
   await application.acceptInvite(RESOURCE_ID);
 
   expect(application.invites.map(({ resourceId, state }) => [resourceId, state])).toEqual([
@@ -1226,12 +1230,12 @@ it("shows the server's denial for a read-only member's write and keeps the local
   if (!reportSyncStatus) throw new Error("Expected the SDK sync status callback");
   reportSyncStatus({
     status: "error",
-    error: new Error("Storage denied this batch: this member has read-only access"),
+    error: new SyncError("auth", "Sync authorization rejected"),
     databaseName: vault.databaseName,
   });
 
   expect(application.syncStatuses[vault.databaseName]).toBe("error");
-  expect(application.syncError).toContain("read-only");
+  expect(application.syncError).toContain("read-only access");
   const [secret] = await unlocked.loadSecrets();
   if (!secret) throw new Error("Expected the local edit to stay in the vault");
   expect(await unlocked.decryptSecret(secret)).toContain("Member note");
@@ -1278,10 +1282,10 @@ it("denies a revoked member's later exchange and still unlocks the local copy of
   if (!reportSyncStatus) throw new Error("Expected the SDK sync status callback");
   reportSyncStatus({
     status: "error",
-    error: new Error("Storage denied this exchange: this member's grant was revoked"),
+    error: new SyncError("auth", "Sync authorization rejected"),
     databaseName: vault.databaseName,
   });
-  expect(application.syncError).toContain("revoked");
+  expect(application.syncError).toContain("access ended");
 
   await application.signout();
   const onlineDescriptor = Object.getOwnPropertyDescriptor(navigator, "onLine");

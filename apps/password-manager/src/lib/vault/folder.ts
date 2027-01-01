@@ -15,7 +15,7 @@ export interface ItemSnapshot {
 }
 export class StaleItemMutationError extends Error {
   constructor() {
-    super("Vault changed. Refresh and verify records before retrying.");
+    super("This vault changed. Check the item, then try again.");
   }
 }
 
@@ -44,7 +44,7 @@ export function validateItemSnapshot(input: ItemSnapshot): ItemSnapshot {
     return { items, folders };
   } catch {
     throw new Error(
-      "Malformed vault snapshot. No partial records or folders were loaded. Do not clear browser data."
+      "Some vault data is damaged, so no items or folders were opened. Do not clear browser data. Lock and open the vault to try again."
     );
   }
 }

@@ -168,7 +168,7 @@ export function createLocalSecretWorkflow({
       if (!active) return;
       if (!(await refreshData()))
         throw new Error(
-          "Write outcome could not be reconciled. Refresh and verify before retrying."
+          "Could not confirm the change. Refresh and check the item before you try again."
         );
       if (!active) return;
       const stored = items.find((record) => record.id === current.id);
@@ -375,7 +375,7 @@ function sameSecret(left: Secret | undefined, right: Secret): boolean {
 }
 
 function message(cause: unknown): string {
-  return cause instanceof Error ? cause.message : "Local vault operation failed";
+  return cause instanceof Error ? cause.message : "Could not complete this action. Try again.";
 }
 
 function newSecretId(): string {

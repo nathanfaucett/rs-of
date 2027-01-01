@@ -6,6 +6,7 @@ import { onMount } from "svelte";
 import { resolve } from "$app/paths";
 import { page } from "$app/state";
 import { application } from "$lib/auth/application.svelte";
+import { errorMessage } from "$lib/shared/messages";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
 import MasterPasswordField from "$lib/vault/components/MasterPasswordField.svelte";
 import NewMasterPassword from "$lib/vault/components/NewMasterPassword.svelte";
@@ -52,7 +53,7 @@ async function refreshSwitchList() {
     try {
         sessionVaults = await vaultStateModule.refreshVaults();
     } catch (cause) {
-        error = cause instanceof Error ? cause.message : "Failed to load vaults.";
+        error = errorMessage(cause, "Could not load your vaults. Reload the page to try again.");
     }
 }
 
@@ -64,7 +65,7 @@ async function run(action: () => Promise<void>, failure: string) {
         await action();
     } catch (cause) {
         if (isRedirect(cause)) throw cause;
-        error = cause instanceof Error ? cause.message : failure;
+        error = errorMessage(cause, failure);
     } finally {
         busy = false;
     }
@@ -79,7 +80,7 @@ async function submitPassword(setup: boolean, form: HTMLFormElement) {
             await vaultStateModule.setupMasterPassword(password);
         } else await vaultStateModule.unlockProfile(password);
         password = "";
-    }, setup ? "Could not create the master password." : "Could not unlock Password Manager.");
+    }, setup ? "Could not create the master password. Try again." : "Could not unlock Password Manager. Try again.");
     if (!valid) await focusFirstInvalid(form);
 }
 
@@ -92,7 +93,7 @@ function submitVault() {
         }
         creating = undefined;
         name = "";
-    }, "Could not create the vault.");
+    }, "Could not create the vault. Try again.");
 }
 
 function startCreation(kind: "local" | "account") {
@@ -131,7 +132,7 @@ function startCreation(kind: "local" | "account") {
                 {:else if application.accountRestore === "checking"}
                     <p role="status">Restoring account vaults…</p>
                 {:else}
-                    <Alert tone="danger">Could not restore the account identity. Cached vaults remain available.</Alert>
+                    <Alert tone="danger">Could not restore your account vaults. You can still open the vaults on this device. Check your connection, then try again.</Alert>
                     <Button variant="secondary" type="button" onclick={() => void application.restoreAccountVaults()}>Retry account restore</Button>
                 {/if}
             {/if}
@@ -173,7 +174,7 @@ function startCreation(kind: "local" | "account") {
                                 <Button
                                     variant="secondary" type="button" class="h-auto min-h-10 justify-start whitespace-normal break-all text-left"
                                     disabled={busy}
-                                    onclick={() => void run(() => vaultStateModule.selectVault(identity), "Could not open the vault.")}>
+                                    onclick={() => void run(() => vaultStateModule.selectVault(identity), "Could not open the vault. Try again.")}>
                                     {identity.label}
                                     {#if vaults.some((other) => other.id !== identity.id && other.label === identity.label)}
                                         <span class="text-xs text-muted-foreground">ID: {identity.id}</span>

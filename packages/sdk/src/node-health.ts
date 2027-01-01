@@ -34,7 +34,7 @@ export async function checkNodeHealth(origin: string): Promise<void> {
   }
   if (parts.length === 0) return;
   throw new Error(
-    `The Node at ${origin} ${parts.join(" and ")}. ` +
-      "Check that the Node is running, that Node setup is complete, and that the Node allows this app's origin."
+    `The server at ${origin} ${parts.join(" and ")}. ` +
+      "Check that the server is running, that its setup is complete, and that it allows this app's address."
   );
 }

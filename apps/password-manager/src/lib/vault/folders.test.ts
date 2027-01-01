@@ -147,9 +147,9 @@ it("rejects the complete snapshot when a later encrypted folder has the wrong id
   } finally {
     // client is managed by SharedDb
   }
-  await expect(vault.readItems()).rejects.toThrow("No partial records or folders");
+  await expect(vault.readItems()).rejects.toThrow("no items or folders were opened");
   await expect(vault.createFolder("Must not write")).rejects.toThrow(
-    "No partial records or folders"
+    "no items or folders were opened"
   );
   await vault.close();
 }, 15000);

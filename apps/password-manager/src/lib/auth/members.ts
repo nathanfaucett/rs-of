@@ -42,9 +42,7 @@ export async function memberResourceId(
 ): Promise<string> {
   const resource = await storage.findSqlDatabaseByCreationKey(databaseName);
   if (!resource) {
-    throw new Error(
-      "This vault has no synchronized Resource yet. Sign in and let it sync before you invite a member."
-    );
+    throw new Error("This vault is not on your server yet. Wait until it syncs, then try again.");
   }
   return resource.id;
 }

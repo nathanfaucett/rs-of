@@ -44,7 +44,7 @@ export function useOfflineNotices({
           case "incomplete":
             notifications.add(
               "Offline assets missing",
-              `Connect and reload to retry. If this continues, close all app tabs and reopen the app. Do not clear ${storage} storage.`,
+              `Connect and reload to retry. If this continues, close all app tabs and reopen the app. Do not clear ${storage} data.`,
               "warning"
             );
             break;
@@ -89,7 +89,7 @@ function isFirstReady(key: string): boolean {
 
 function offlineError(cause: unknown, storage: string): string {
   if (cause instanceof DOMException && cause.name === "QuotaExceededError") {
-    return `Storage is full. Free space outside this app, then reload to retry. Do not delete ${storage} storage.`;
+    return `This device has no free space. Free space outside this app, then reload to retry. Do not delete ${storage} data.`;
   }
   if (
     cause instanceof DOMException &&
@@ -97,5 +97,5 @@ function offlineError(cause: unknown, storage: string): string {
   ) {
     return `Local storage is denied. Allow site storage and use a normal browser profile, then reload to retry. Do not clear existing ${storage} data.`;
   }
-  return `Connect, allow site storage, free space if needed, then reload to retry. Close all app tabs to finish an update. Do not clear ${storage} storage.`;
+  return `Connect, allow site storage, free space if needed, then reload to retry. Close all app tabs to finish an update. Do not clear ${storage} data.`;
 }

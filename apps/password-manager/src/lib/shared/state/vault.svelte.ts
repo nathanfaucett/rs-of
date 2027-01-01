@@ -35,7 +35,7 @@ const commitListeners = new Set<() => void>();
 const vaultRetirementListeners = new Set<(vault: VaultHandleLike) => void>();
 const inactivity = createInactivityLock(() => void lockVault());
 const transport = vaultTransport(() => {
-  if (inactivity.check()) throw new Error("The session is locked.");
+  if (inactivity.check()) throw new Error("Password Manager is locked. Unlock it to continue.");
 });
 
 function canSwitchVaults() {
@@ -75,7 +75,7 @@ async function requestPersistentStorage() {
 function activate(status: VaultSessionStatus) {
   const vault = transport.handle();
   if (!status.unlocked || !vault || transport.status().generation !== status.generation) {
-    throw new Error("The vault did not open.");
+    throw new Error("The vault did not open. Try again.");
   }
   retireVault();
   accountConflict = status.accountConflict ?? false;
@@ -125,7 +125,7 @@ async function beginProfile(opening: Promise<VaultSessionStatus>) {
   ++refreshRevision;
   const status = await opening;
   if (!status.profileUnlocked || transport.status().generation !== status.generation) {
-    throw new Error("The session changed.");
+    throw new Error("Password Manager was locked. Unlock it, then try again.");
   }
   if (!isExtension) inactivity.start(status.lockSettings ?? DEFAULT_LOCK_SETTINGS);
   showSelection(status);
@@ -162,7 +162,7 @@ function showVaultSelector() {
     .catch((cause: unknown) => {
       vaultState = {
         status: "error",
-        message: cause instanceof Error ? cause.message : "Failed to load vaults.",
+        message: cause instanceof Error ? cause.message : "Could not load your vaults. Try again.",
       };
     })
     .finally(() => {
@@ -237,7 +237,7 @@ function init() {
       initialization = undefined;
       vaultState = {
         status: "error",
-        message: cause instanceof Error ? cause.message : "Failed to open vaults.",
+        message: cause instanceof Error ? cause.message : "Could not open your vaults. Try again.",
       };
     });
   }
@@ -286,7 +286,8 @@ export const vaultStateModule = {
   },
   canSwitchVaults,
   captureAccountIdentity(scope: string) {
-    if (getVaultData()?.subject !== scope) throw new Error("Unlock an account vault first.");
+    if (getVaultData()?.subject !== scope)
+      throw new Error("Open an account vault, then try again.");
     const captured = transport.captureAccountIdentity?.(scope);
     if (!captured) throw new Error("Sharing is not available on this device.");
     return captured;

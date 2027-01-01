@@ -55,7 +55,7 @@
             case "error":
                 return "Needs attention";
             case "signaling":
-                return "Signaling server unreachable";
+                return "Connection server unreachable";
             case "blocked":
                 return "Devices could not connect";
             case "connecting":
@@ -78,16 +78,16 @@
     /** Each channel keeps its own idle icon; transient states share one spinner. */
     const channels = $derived([
         {
-            label: "Direct sync",
+            label: "Device sync",
             status: direct,
             idleIcon: ArrowLeftRight,
-            title: `Direct sync: ${text(direct, directActive ? "Waiting for devices" : "Not used")}`,
+            title: `Device sync: ${text(direct, directActive ? "Waiting for devices" : "Off")}`,
         },
         {
-            label: "Cloud sync",
+            label: "Server sync",
             status: cloud,
             idleIcon: Cloud,
-            title: `Cloud sync: ${cloud === "error" && cloudError ? cloudError : text(cloud, cloudActive ? "Waiting for the server" : "Local only")}`,
+            title: `Server sync: ${cloud === "error" && cloudError ? cloudError : text(cloud, cloudActive ? "Waiting for the server" : "Off")}`,
         },
     ]);
 </script>

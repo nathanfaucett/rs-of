@@ -4,6 +4,7 @@ import { onMount } from "svelte";
 import { goto } from "$app/navigation";
 import { resolve } from "$app/paths";
 import { application } from "$lib/auth/application.svelte";
+import { errorMessage } from "$lib/shared/messages";
 
 let error = $state("");
 let complete = $state("");
@@ -19,7 +20,7 @@ async function completeSignin() {
     complete = "Sign in successful. Redirecting…";
     await goto(resolve("/"), { replaceState: true });
   } catch (cause) {
-    error = cause instanceof Error && cause.message ? cause.message : "Authentication failed";
+    error = errorMessage(cause, "Could not sign in. Try again.");
   }
 }
 

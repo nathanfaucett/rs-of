@@ -31,7 +31,7 @@ export function recordSharedVault(
       existing.subject !== binding.subject ||
       existing.vaultId !== binding.vaultId
     )
-      throw new Error("This vault is already bound to another Resource or User.");
+      throw new Error("This vault already belongs to another account or shared vault.");
   });
 }
 

@@ -20,7 +20,7 @@ describe("normalizeNodeOrigin behavior through saveNodeOrigin", () => {
   it("rejects paths, credentials, and non-URLs", () => {
     expect(() => saveNodeOrigin("https://node.example.com/setup")).toThrow(/without a path/);
     expect(() => saveNodeOrigin("https://user:pass@node.example.com")).toThrow(/credentials/);
-    expect(() => saveNodeOrigin("not a url")).toThrow(/valid Node URL/);
+    expect(() => saveNodeOrigin("not a url")).toThrow(/valid server URL/);
   });
 });
 

@@ -71,7 +71,7 @@ async function verifyOrigin() {
     ready = true;
     endpointError = "";
   } catch (cause) {
-    endpointError = cause instanceof Error ? cause.message : "Could not reach the sync server.";
+    endpointError = cause instanceof Error ? cause.message : "Could not reach the Sync Server.";
     advanced = true;
   }
   return ready;
@@ -111,7 +111,7 @@ async function saveOrigin(event: SubmitEvent) {
     endpointError = "";
     saved = true;
   } catch (cause) {
-    saveError = cause instanceof Error ? cause.message : "Could not save the sync server URL.";
+    saveError = cause instanceof Error ? cause.message : "Could not save the Sync Server URL.";
   } finally {
     busy = false;
     if (saveError && form instanceof HTMLFormElement) await focusFirstInvalid(form);
@@ -167,7 +167,7 @@ async function signOut() {
       <form bind:this={originForm} class="mt-2 grid gap-1 text-sm" onsubmit={saveOrigin}>
         <FormField
           label="Sync Server URL"
-          description={locked ? "Sign out to change the sync server." : "Enter and save the URL of the server you want to sign in to."}
+          description={locked ? "Sign out to change the Sync Server." : "Enter and save the URL of the server you want to sign in to."}
           issues={saveError ? [{ message: saveError }] : []}
           disabled={locked || busy || accountBusy}
           required
@@ -206,7 +206,7 @@ async function signOut() {
     {#if account.error && account.error !== endpointError}<Alert tone="warning">{account.error}</Alert>{/if}
     {#if account.logoutError}<Alert tone="danger">{account.logoutError}</Alert>{/if}
     {#if account.setupUrl}
-      <a class="text-sm font-medium text-primary underline-offset-4 hover:underline" href={account.setupUrl}>Finish Node Setup</a>
+      <a class="text-sm font-medium text-primary underline-offset-4 hover:underline" href={account.setupUrl}>Finish server setup</a>
     {/if}
     <div bind:this={accountActions}>
       {#if locked}

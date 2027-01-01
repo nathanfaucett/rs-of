@@ -140,7 +140,7 @@ export class VaultHandle implements VaultHandleLike {
   get name(): string {
     this.assertUnlocked();
     const name = this.unlockedName;
-    if (!name) throw new Error("Vault is locked.");
+    if (!name) throw new Error("Vault is locked. Unlock it to continue.");
     return name;
   }
 
@@ -160,7 +160,7 @@ export class VaultHandle implements VaultHandleLike {
   async wrapVaultKey(memberPublicKey: string): Promise<string> {
     this.assertUnlocked();
     const vaultKey = this.unlockedVaultKeyBytes;
-    if (!vaultKey) throw new Error("Vault is locked.");
+    if (!vaultKey) throw new Error("Vault is locked. Unlock it to continue.");
     const generation = this.lockGeneration;
     const wrapped = await wrapVaultKeyToMember(
       { id: this.vaultId, createdAt: this.vaultCreatedAt },
@@ -174,7 +174,7 @@ export class VaultHandle implements VaultHandleLike {
   /** Key material for trusted extension session storage only. */
   exportResumeKey(): string {
     this.assertUnlocked();
-    if (!this.unlockedVaultKeyBytes) throw new Error("Vault is locked.");
+    if (!this.unlockedVaultKeyBytes) throw new Error("Vault is locked. Unlock it to continue.");
     return toBase64(this.unlockedVaultKeyBytes);
   }
 
@@ -203,7 +203,7 @@ export class VaultHandle implements VaultHandleLike {
       this.unlockedVaultKey === undefined ||
       (generation !== undefined && generation !== this.lockGeneration)
     ) {
-      throw new Error("Vault is locked.");
+      throw new Error("Vault is locked. Unlock it to continue.");
     }
   }
 
@@ -215,7 +215,7 @@ export class VaultHandle implements VaultHandleLike {
   private get key(): CryptoKey {
     this.assertUnlocked();
     const key = this.unlockedVaultKey;
-    if (!key) throw new Error("Vault is locked.");
+    if (!key) throw new Error("Vault is locked. Unlock it to continue.");
     return key;
   }
 
@@ -253,7 +253,7 @@ export class VaultHandle implements VaultHandleLike {
         const parsed = v.parse(SecretSchema, JSON.parse(plaintext));
         if (parsed.id !== secret.id) {
           throw new Error(
-            "Malformed vault snapshot. No partial records or folders were loaded. Do not clear browser data."
+            "Some vault data is damaged, so no items or folders were opened. Do not clear browser data. Lock and open the vault to try again."
           );
         }
         return parsed;
@@ -284,7 +284,7 @@ export class VaultHandle implements VaultHandleLike {
         const folder = v.parse(FolderSchema, JSON.parse(plaintext));
         if (folder.id !== folderRow.id) {
           throw new Error(
-            "Malformed vault snapshot. No partial records or folders were loaded. Do not clear browser data."
+            "Some vault data is damaged, so no items or folders were opened. Do not clear browser data. Lock and open the vault to try again."
           );
         }
         return folder;
@@ -521,7 +521,9 @@ export class VaultHandle implements VaultHandleLike {
         candidate?.fill(0);
       }
     }
-    throw new Error("No matching protected key for this User and vault.");
+    throw new Error(
+      "You do not have access to this vault. If another person shared it, ask them for a new invite."
+    );
   }
 
   async rewrapMasterPassword(currentPassword: string, newPassword: string): Promise<void> {
@@ -623,7 +625,8 @@ export async function unlockEncryptedVault(
     typeof credential === "string"
       ? await openUserIdentity(subject, credential, false)
       : credential;
-  if (identity.record.subject !== subject) throw new Error("Vault identity does not match.");
+  if (identity.record.subject !== subject)
+    throw new Error("This vault belongs to another account.");
   const { privateKey } = identity;
   const protectedKeys = await readVaultProtectedKeys(database, id);
   for (const { ciphertext } of protectedKeys) {
@@ -631,7 +634,9 @@ export async function unlockEncryptedVault(
     if (!vaultKey) continue;
     return openWithVaultKey(database, row, vaultKey, subject, databaseName, watchCommits);
   }
-  throw new Error("No protected key for this User and vault.");
+  throw new Error(
+    "You do not have access to this vault. If another person shared it, ask them for a new invite."
+  );
 }
 
 export async function resumeEncryptedVault(

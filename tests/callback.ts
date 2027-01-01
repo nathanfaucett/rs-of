@@ -31,7 +31,7 @@ export async function retryFailedCallback(page: Page, app: "logger" | "password-
   await expect(status.filter({ hasText: "Opening sign-in" })).toBeVisible();
   await expect(retry).toBeDisabled();
   pending.resolve();
-  await expect(alert).toContainText("Finish Node setup");
+  await expect(alert).toContainText(/Finish (Node|server) setup/);
   await expect(retry).toBeEnabled();
   expect(requests).toBe(2);
 }

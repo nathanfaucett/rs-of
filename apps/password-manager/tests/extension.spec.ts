@@ -377,7 +377,10 @@ test("a vault can be created, used, and unlocked in the extension", async ({
     const wrong = await popup.evaluate(() =>
       chrome.runtime.sendMessage({ type: "vault:unlock", password: "wrong-password" })
     );
-    expect(wrong).toMatchObject({ ok: false, error: expect.stringContaining("Wrong password") });
+    expect(wrong).toMatchObject({
+      ok: false,
+      error: expect.stringContaining("Wrong master password"),
+    });
     await expect(popup.getByRole("heading", { name: "Unlock Password Manager" })).toBeVisible();
     await unlockVaultInPopup(popup, "Extension vault");
     expect(errors).toEqual([]);
@@ -560,7 +563,7 @@ test("master password confirmation is bound to the current worker session", asyn
       );
     expect(await confirm("wrong-password")).toMatchObject({
       ok: false,
-      error: expect.stringContaining("Wrong password"),
+      error: expect.stringContaining("Wrong master password"),
     });
     expect(await confirm(masterPassword)).toEqual({ type: "vault:confirmMasterPassword" });
     expect(await sessionBinding(popup)).toEqual(binding);

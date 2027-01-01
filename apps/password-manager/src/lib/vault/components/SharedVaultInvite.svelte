@@ -3,6 +3,7 @@
 	import { Alert, Button } from "@ofsdk/ui";
 	import { application } from "$lib/auth/application.svelte";
 	import type { InviteView } from "$lib/auth/invites";
+	import { errorMessage } from "$lib/shared/messages";
 
 	let { invite, showId }: { invite: InviteView; showId: boolean } = $props();
 
@@ -32,7 +33,7 @@
 		try {
 			await application.acceptInvite(invite.resourceId);
 		} catch (cause) {
-			error = cause instanceof Error ? cause.message : "Could not accept this invite.";
+			error = errorMessage(cause, "Could not accept this invite. Try again.");
 		} finally {
 			busy = false;
 		}

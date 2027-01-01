@@ -26,7 +26,7 @@ async function claim(
       existing.remoteName !== binding.remoteName ||
       (existing.resourceId && existing.resourceId !== binding.resourceId))
   ) {
-    throw new Error("This vault already belongs to another account or Resource.");
+    throw new Error("This vault already belongs to another account or shared vault.");
   }
   await settings.set(settingKey(databaseName), binding);
 }

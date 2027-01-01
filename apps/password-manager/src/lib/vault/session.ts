@@ -252,7 +252,7 @@ export class VaultSession {
     const status = await this.openProfile(identity, request, undefined, key);
     if (!active) return status;
     if ((active.identity.subject ?? LOCAL_IDENTITY_SUBJECT) !== LOCAL_IDENTITY_SUBJECT) {
-      throw new Error("This vault belongs to another identity.");
+      throw new Error("This vault belongs to another account.");
     }
     return this.open(resumeVault(active.identity, active.key, false), status.generation);
   }
@@ -303,7 +303,7 @@ export class VaultSession {
     const identity = profile.identities.get(subject);
     if (identity) return identity;
     if (profile.conflictingAccounts.has(subject)) throw new Error(ACCOUNT_PASSWORD_CONFLICT);
-    if (!profile.password) throw new Error("This vault belongs to another identity.");
+    if (!profile.password) throw new Error("This vault belongs to another account.");
     try {
       const opened = await openUserIdentity(subject, profile.password, false);
       this.requireGeneration(request);
@@ -325,7 +325,7 @@ export class VaultSession {
     const verified = await openUserIdentity(identity.record.subject, password, false);
     guard();
     if (verified.record.publicKey !== identity.record.publicKey) {
-      throw new Error("The profile identity changed. Lock and unlock Password Manager.");
+      throw new Error("Your master password data changed. Lock and unlock Password Manager.");
     }
     return password;
   }
@@ -359,7 +359,7 @@ export class VaultSession {
     guard();
     const account = this.requireProfile().identities.get(scope);
     if (!account || this.unlocked?.handle.subject !== scope) {
-      throw new Error("Unlock an account vault first.");
+      throw new Error("Open an account vault, then try again.");
     }
     return {
       publicKey: account.record.publicKey,

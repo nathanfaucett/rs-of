@@ -58,7 +58,7 @@ worker.addEventListener("fetch", (event) => {
       return (
         (await cache.match(path)) ??
         new Response(
-          "Offline assets are missing. Connect and retry offline setup. Do not clear vault storage.",
+          "Offline assets are missing. Connect and retry offline setup. Do not clear vault data.",
           { status: 503, headers: { "Content-Type": "text/plain" } }
         )
       );

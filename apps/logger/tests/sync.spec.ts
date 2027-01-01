@@ -860,7 +860,7 @@ test("Logger restores a photo after the source browser closes and merges offline
       await expect.poll(() => downloadBlocked).toBe(true);
       await photoProfile.page.getByRole("link", { name: "Settings", exact: true }).click();
       await expect(photoProfile.page.getByText("Images: Syncing…")).toBeVisible();
-      await expect(photoProfile.page.getByText("Cloud sync: Synced")).toHaveCount(0);
+      await expect(photoProfile.page.getByText("Server sync: Synced")).toHaveCount(0);
       await photoProfile.page.getByRole("link", { name: /^Meals/ }).click();
       await expect(
         photoProfile.page.getByRole("link", { name: "Sync status: Syncing", exact: true })
@@ -1907,9 +1907,7 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
     const count = sessions.length;
     await other.bringToFront();
     await other.evaluate(() => window.dispatchEvent(new Event("online")));
-    await expect(
-      other.getByRole("status", { name: "Cloud sync: Local only" }).first()
-    ).toBeVisible();
+    await expect(other.getByRole("status", { name: "Server sync: Off" }).first()).toBeVisible();
     expect(sessions).toHaveLength(count);
 
     await stallStorage(page);
@@ -1926,9 +1924,7 @@ test("a Room claim and restart leave signed-in Storage exchange stopped", async 
       await expect(current.getByRole("button", { name: "Sign out", exact: true })).toBeVisible();
       await current.bringToFront();
       await current.evaluate(() => window.dispatchEvent(new Event("online")));
-      await expect(
-        current.getByRole("status", { name: "Cloud sync: Local only" }).first()
-      ).toBeVisible();
+      await expect(current.getByRole("status", { name: "Server sync: Off" }).first()).toBeVisible();
     }
     await page.waitForTimeout(1500);
     expect(sessions).toHaveLength(count);

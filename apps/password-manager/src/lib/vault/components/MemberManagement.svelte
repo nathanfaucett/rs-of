@@ -4,6 +4,7 @@
 	import { onMount, untrack } from "svelte";
 	import { application } from "$lib/auth/application.svelte";
 	import type { MemberView } from "$lib/auth/members";
+	import { errorMessage } from "$lib/shared/messages";
 
 	let subject = $state("");
 	let inviteError = $state("");
@@ -20,8 +21,8 @@
 	];
 	const stateLabels: Record<MemberView["state"], string> = {
 		pending: "Invite sent",
-		keyed: "Public key received",
-		ready: "Vault key shared",
+		keyed: "Invite accepted",
+		ready: "Access given",
 		claimed: "Joined",
 		revoked: "Revoked",
 	};
@@ -39,7 +40,7 @@
 			await application.inviteMember(subject);
 			subject = "";
 		} catch (cause) {
-			inviteError = cause instanceof Error ? cause.message : "Could not send the invite. Try again.";
+			inviteError = errorMessage(cause, "Could not send the invite. Try again.");
 			void focusFirstInvalid(form);
 		} finally {
 			busy = false;

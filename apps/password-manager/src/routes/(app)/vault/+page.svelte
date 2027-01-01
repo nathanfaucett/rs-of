@@ -16,8 +16,8 @@ let vaultData = $derived(vaultStateModule.vaultData);
 	{#if vaultData}
 		<h1 class="sr-only">Vault items</h1>
 		{#if application.syncError}
-			<Alert tone="danger" title="The server refused this change"
-				>{application.syncError} Your edit stays in this vault on this device, but the shared copy does not have it.</Alert
+			<Alert tone="danger" title="Server sync stopped"
+				>{application.syncError} Your edits stay on this device.</Alert
 			>
 		{/if}
 		<div class="min-h-0 min-w-0 flex-1 overflow-hidden">

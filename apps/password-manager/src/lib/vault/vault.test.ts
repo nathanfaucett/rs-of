@@ -35,7 +35,7 @@ it("authenticates an empty vault after close and reopen", async () => {
   const vault = await createVault("original-password", name);
   const id = vault.id;
   await vault.close();
-  await expect(unlockVaultById("wrong-password", id)).rejects.toThrow("Wrong password");
+  await expect(unlockVaultById("wrong-password", id)).rejects.toThrow("Wrong master password");
   const reopened = await unlockVaultById("original-password", id);
   try {
     expect(await reopened.loadSecrets()).toEqual([]);
@@ -55,7 +55,7 @@ it("confirms the master password without changing the active vault session", asy
     const stop = handle.onCommit(onCommit);
     try {
       await expect(handle.confirmMasterPassword("wrong-password")).rejects.toThrow(
-        "Wrong password"
+        "Wrong master password"
       );
       await expect(
         handle.confirmMasterPassword("synthetic-session-master")

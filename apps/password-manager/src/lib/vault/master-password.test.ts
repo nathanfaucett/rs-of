@@ -65,7 +65,7 @@ describe("master password rule in the vault session", () => {
       expect((await session.unlockProfile("password")).profileUnlocked).toBe(true);
       await session.changeMasterPassword("password", strongPassword);
       await session.lockVault();
-      await expect(session.unlockProfile("password")).rejects.toThrow("Wrong password");
+      await expect(session.unlockProfile("password")).rejects.toThrow("Wrong master password");
       expect((await session.unlockProfile(strongPassword)).profileUnlocked).toBe(true);
     } finally {
       session.dispose();

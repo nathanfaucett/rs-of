@@ -43,6 +43,7 @@ import {
 } from "$lib/auth/node-origin";
 import { requirePristineVault, roomDatabase, roomVault } from "$lib/devices/room-vault";
 import { listenToWorker, sendRequest } from "$lib/extension/client";
+import { errorMessage, syncErrorMessage } from "$lib/shared/messages";
 import { isExtension } from "$lib/shared/runtime";
 import { notifications } from "$lib/shared/state/notifications.svelte";
 import { vaultStateModule } from "$lib/shared/state/vault.svelte";
@@ -123,7 +124,7 @@ let invites = $state.raw<InviteView[]>([]);
 let inviteError = $state<string | null>(null);
 let stopMemberWakeups: (() => void) | undefined;
 const cleanupError =
-  "Sign-out is incomplete. Check browser storage and retry sign-out. Local vaults are still available.";
+  "Sign-out is incomplete. Let this site keep data in the browser, then retry sign-out. Local vaults are still available.";
 
 /** The server that the User saved or that this build supplies. */
 function configuredOrigin() {
@@ -339,17 +340,22 @@ async function openAccountIdentity(password: CryptoKey, requireSession: () => vo
   const scope = accountScope;
   const current = generation;
   if (!scope || accountRestore !== "ready")
-    throw new Error("Restore the account identity before continuing.");
+    throw new Error(
+      "Your account vaults are not restored. Select Retry account restore, then try again."
+    );
   const guard = () => {
     requireSession();
-    if (scope !== accountScope || current !== generation) throw new Error("The account changed.");
+    if (scope !== accountScope || current !== generation)
+      throw new Error("The signed-in account changed. Try again.");
   };
   if (mayCreateAccountIdentity) {
     const storage = await memberStorage();
     const name = await userIdentityDatabaseName(scope);
     if (await storage.findSqlDatabaseByCreationKey(name)) {
       void restoreAccountVaults();
-      throw new Error("An account identity already exists. Restore it before continuing.");
+      throw new Error(
+        "Your server already has a master password for this account. Wait until your account vaults are ready, then try again."
+      );
     }
   }
   const identity = await openUserIdentity(scope, password, mayCreateAccountIdentity, guard);
@@ -563,7 +569,10 @@ function writeMembers(scope: MemberScope, entries: MemberView[]) {
 }
 
 function memberFailure(cause: unknown) {
-  memberError = cause instanceof Error ? cause.message : "Could not reach the vault members.";
+  memberError = errorMessage(
+    cause,
+    "Could not load the vault members. Reload the page to try again."
+  );
 }
 
 function startMemberWakeups() {
@@ -595,7 +604,7 @@ function visibleMembers() {
 
 /** The server's denial for one database, kept until the next exchange reports a status. */
 function syncFailure(status: ApplicationSyncStatus): string | undefined {
-  return status.status === "error" ? status.error.message : undefined;
+  return status.status === "error" ? syncErrorMessage(status.error) : undefined;
 }
 
 /** Lists the grants the server addresses to this User, without any password. */
@@ -613,7 +622,7 @@ async function refreshInvites() {
 }
 
 function inviteFailure(cause: unknown) {
-  inviteError = cause instanceof Error ? cause.message : "Could not reach the shared vaults.";
+  inviteError = errorMessage(cause, "Could not load your invites. Reload the page to try again.");
 }
 
 /** Opens the shared vault of one grant, and restores it first when this device does not have it. */
@@ -629,12 +638,15 @@ async function openSharedVault(databaseName: string, vaultId: string, guard: () 
     try {
       if (connections.has(databaseName)) globalThis.dispatchEvent(new Event("online"));
       await trackDatabases();
-      if (!connections.has(databaseName)) throw new Error("Could not attach the shared vault.");
+      if (!connections.has(databaseName))
+        throw new Error("Could not start sync for this vault. Reload the page, then try again.");
       await exchange.promise;
       guard();
       vault = await find();
       if (!vault)
-        throw new Error(syncErrors[databaseName] ?? "The shared vault is not on the server yet.");
+        throw new Error(
+          syncErrors[databaseName] ?? "This vault is not on your server yet. Try again later."
+        );
     } finally {
       joinExchanges.delete(databaseName);
     }
@@ -699,7 +711,7 @@ function refreshMembers() {
 async function ownedMemberResource(storage: ScopedStorage, databaseName: string) {
   const binding = await accountVault(databaseName);
   if (!binding || binding.subject !== accountScope)
-    throw new Error("Link the vault to this account first.");
+    throw new Error("Link this vault to your account first.");
   return binding.resourceId ?? memberResourceId(storage, binding.remoteName);
 }
 
@@ -737,9 +749,7 @@ async function readAndWrapMembers() {
     memberError =
       failure === undefined
         ? null
-        : failure instanceof Error
-          ? failure.message
-          : "Could not wrap a member key.";
+        : errorMessage(failure, "Could not give a member access. Reload the page to try again.");
   } catch (cause) {
     memberFailure(cause);
   }
@@ -803,10 +813,10 @@ async function revokeMember(memberSubject: string) {
 function showAuthError(cause: unknown, fallback: string) {
   if (cause instanceof NodeSetupRequiredError) {
     setupUrl = env["PUBLIC_NODE_SETUP_URL"] ?? null;
-    error = "Finish Node setup before signing in to sync. You can still use local vaults.";
+    error = "Finish server setup, then sign in to sync. You can still use local vaults.";
   } else {
     setupUrl = null;
-    error = cause instanceof Error ? cause.message : fallback;
+    error = errorMessage(cause, fallback);
   }
 }
 
@@ -831,12 +841,10 @@ function restore() {
     try {
       await checkNodeHealth(origin);
     } catch (cause) {
-      // Local vaults stay usable; report the Node once, without blocking startup.
+      // Local vaults stay usable; report the server once, without blocking startup.
       notifications.add(
-        "Node unreachable",
-        cause instanceof Error
-          ? cause.message
-          : "Could not reach the Node this browser signs in to.",
+        "Server unreachable",
+        errorMessage(cause, "Could not reach your server. Check your connection, then try again."),
         "error"
       );
     }
@@ -961,7 +969,7 @@ export const application = {
   },
   setNodeOrigin(value: string) {
     if (authenticated || workerAuthenticated)
-      throw new Error("Sign out before changing the Node URL.");
+      throw new Error("Sign out before you change the Sync Server URL.");
     saveNodeOrigin(value);
     sdkPromise = undefined;
     startup = undefined;
@@ -971,7 +979,7 @@ export const application = {
   },
   resetNodeOrigin() {
     if (authenticated || workerAuthenticated)
-      throw new Error("Sign out before changing the Node URL.");
+      throw new Error("Sign out before you change the Sync Server URL.");
     clearNodeOrigin();
     sdkPromise = undefined;
     startup = undefined;

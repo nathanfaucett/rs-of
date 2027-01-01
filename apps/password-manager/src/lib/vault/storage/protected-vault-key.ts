@@ -89,10 +89,10 @@ async function importMemberPublicKey(memberPublicKey: string): Promise<CryptoKey
       "encrypt",
     ]);
   } catch (cause) {
-    throw new Error("The member's public key is not a valid key.", { cause });
+    throw new Error("This invite is damaged. Revoke it, then invite the person again.", { cause });
   }
   if ((key.algorithm as RsaHashedKeyAlgorithm).modulusLength !== 2048) {
-    throw new Error("The member's public key is not a 2048-bit RSA key.");
+    throw new Error("This invite is damaged. Revoke it, then invite the person again.");
   }
   return key;
 }

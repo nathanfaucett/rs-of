@@ -514,7 +514,7 @@ test("two Users share one vault and sync it directly and through Storage", async
     await memberProfile.page.unroute(grantRoute);
     const inviteCard = memberProfile.page.getByRole("region", { name: "Shared vaults" });
     await captureLayouts(memberProfile.page, "invites", inviteCard);
-    await showMemberState(ownerProfile, `${READ_WRITE} · Vault key shared`);
+    await showMemberState(ownerProfile, `${READ_WRITE} · Access given`);
     await wake(memberProfile.page);
     await expect(chosen).toContainText("The owner gave you access.", { timeout: 90_000 });
     await chosen.getByRole("button", { name: "Open vault", exact: true }).click();

@@ -68,18 +68,15 @@ function vaultLabel(database: string) {
   {#if !application.isSignedIn}
     <p class="text-sm text-muted-foreground">Signing in does not upload your local vault. To sync it, link it to your account.</p>
   {/if}
-  {#if isExtension && application.isSignedIn}
-    <p role="status">Storage sync: {application.syncStatus}</p>
-  {/if}
   {#each Object.keys(application.syncErrors) as database (database)}
     {@const label = vaultLabel(database)}
     <Alert tone="danger">
       {#if isIdentityDatabaseName(database)}
-        Account identity sync stopped.
+        Account sync stopped.
       {:else if label}
-        {label}: Storage sync stopped. Saved edits remain on this device.
+        {label}: Server sync stopped. Your edits stay on this device.
       {:else}
-        Storage sync stopped.
+        Server sync stopped.
       {/if}
       Check your connection and account access, then sign in again.
     </Alert>
