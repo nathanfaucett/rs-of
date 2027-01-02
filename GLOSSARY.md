@@ -109,6 +109,9 @@ A retained identity for one KV value lifecycle, including deletion and later rec
 **File System**:
 Local-first replicated storage of paths, file metadata, and content.
 
+**File Client**:
+The public handle for path reads, path changes, and explicit transactions in one File System.
+
 **File Entry**:
 Metadata for one path, including its stable file identity and content revision.
 

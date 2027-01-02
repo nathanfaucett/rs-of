@@ -5,7 +5,7 @@ This guide describes current behavior. Start at the highest level that fits your
 | Level              | Responsibility                                                                                                                                                                                              | Entry point                                                                                                                      |
 | ------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------- |
 | Rust facade        | Validates history, stages changes, and applies complete batches atomically. A failed session can leave earlier batches committed.                                                                           | [SQL or KV Database](../db/README.md), or the [File System facade](../fs/README.md).                                             |
-| TypeScript wrapper | Runs the Rust owner session through WASM over caller-supplied byte frames. It does not discover peers or retry.                                                                                             | SQL or KV `synchronizeHistory`, or File System `exchangeMetadata`.                                                               |
+| TypeScript wrapper | Runs the Rust owner session through WASM over caller-supplied byte frames. It does not discover peers or retry.                                                                                             | SQL or KV `synchronizeHistory`, or File System `attach` and `exchangeMetadata`.                                                  |
 | SDK                | Provides approved direct-peer transport, or obtains scoped Storage authorization and handles transport, scheduling, and publication receipts for named SQL sync. It does not interpret application records. | [Direct peer transport](../packages/sdk/direct-peer-transport.md) or [named SQL sync](../packages/sdk/README.md#named-sql-sync). |
 | Application        | Owns the data format, domain validation, consent, and when to start, wake, or stop sync. It chooses the local store and refreshes its views.                                                                | Use the bootstrap pattern below.                                                                                                 |
 
@@ -54,7 +54,7 @@ try {
 }
 ```
 
-Use a fresh channel for another round. Lost admission prevents later guarded applies; it does not undo a committed batch. KV uses the same wrapper role and transport shape. File System metadata uses `fileSystem.exchangeMetadata(peerId, connection, connection.role)`; file bytes transfer separately. See [bound SQL and KV cost and capacity](../db/design.md#bound-sql-and-kv-cost-and-capacity) for measured sizes and protocol limits.
+Use a fresh channel for another round. Lost admission prevents later guarded applies; it does not undo a committed batch. KV uses the same wrapper role and transport shape. File System metadata uses `attachment.exchangeMetadata(connection, connection.role)` on `await fileSystem.attach(peerId)`; file bytes transfer separately. See [bound SQL and KV cost and capacity](../db/design.md#bound-sql-and-kv-cost-and-capacity) for measured sizes and protocol limits.
 
 ## Bootstrap an application store
 

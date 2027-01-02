@@ -12,10 +12,11 @@ revision.
 
 ## Main export
 
-`FileSystem` opens a named file system and provides file, directory, scan,
-revision, residency, and lifecycle operations. The package also exports the
-`Entry`, `FileMeta`, `Residency`, and `ScanPage` types from the generated
-WASM declarations. If you omit the limit in `scan`, the File System uses its
+`FileSystem` is the control handle. It owns open, close, Residency, change
+subscription, and synchronization. `fileSystem.client()` returns a `FileClient`
+for file, directory, scan, revision, and transaction operations. The package
+also exports the `Entry`, `FileMeta`, `Residency`, and `ScanPage` types from the
+generated WASM declarations. If you omit the limit in `scan`, the File System uses its
 default page size of 256 entries.
 
 ## Usage
@@ -27,14 +28,43 @@ import { FileSystem } from "@ofsdk/file-system";
 
 const fileSystem = await FileSystem.openLocal("example");
 try {
-  await fileSystem.createDir("documents");
-  await fileSystem.write("documents/hello.txt", new TextEncoder().encode("Hello, world!"));
-  const content = await fileSystem.read("documents/hello.txt");
+  const files = fileSystem.client();
+  await files.createDir("documents");
+  await files.write("documents/hello.txt", new TextEncoder().encode("Hello, world!"));
+  const content = await files.read("documents/hello.txt");
   console.log(new TextDecoder().decode(content)); // Hello, world!
 } finally {
   fileSystem.close();
 }
 ```
+
+`FileSystem.inMemory()` opens an empty local-only File System that is lost on
+close. `FileSystem.connect(adapter)` uses a caller-supplied `FileOperations`
+adapter for a remote File System. The package supplies no adapter and no wire
+protocol. Residency, change subscription, and synchronization are `unsupported`
+on a remote File System. `client.withDeadline(milliseconds)` limits only calls to
+the adapter. A `timeout` error does not show whether a remote change committed.
+
+### Transactions
+
+```ts
+const transaction = await files.transaction();
+try {
+  await transaction.write("documents/a.txt", a);
+  await transaction.rename("documents/b.txt", "documents/c.txt");
+  await transaction.commit();
+} finally {
+  transaction.close();
+}
+```
+
+All changes commit together or not at all. Reads in the transaction see its
+staged changes. An open transaction does not block other writers; if another
+change commits first, `commit()` fails and you start again. If a
+remote `commit()` exceeds the deadline, the error has `outcome: "unknown"`:
+read again before you retry.
+
+### Change notification
 
 `onMetadataChange(listener)` observes coalesced local metadata changes in this
 browser File System, including incoming history applied locally. The callback
@@ -62,13 +92,16 @@ root for local-only data; placeholder provider IDs are not valid for sync. The a
 local root, peer, and connection scopes. A `PeerConnection` satisfies
 `SyncTransport`; its required `canApply` check also guards local publication. An omitted callback rejects before transport use. Supply `() => true` only for an explicit liveness-only decision.
 
-1. Open a dedicated metadata connection. Call `exchangeMetadata(remotePeerId,
+1. Call `const attachment = await fileSystem.attach(remotePeerId)`. The
+   attachment keeps the metadata and content progress with that peer. Close it
+   when synchronization stops. It also closes with its File System.
+2. Open a dedicated metadata connection. Call `attachment.exchangeMetadata(
    connection, connection.role)` with an approved SDK connection. For a custom
    transport, pass `"initiator"` on one end and `"responder"` on the other. After both finish, close the connection. An entry
    can now exist even when `read(path)` fails because the bytes are not local.
-2. Open a separate file-session connection with a distinct scope. On the
-   provider, call `serveFile(path, remotePeerId, connection)` for the approved
-   path. On the receiver, call `fetchFile(path, remotePeerId, connection)`. The
+3. Open a separate file-session connection with a distinct scope. On the
+   provider, call `attachment.serveFile(path, connection)` for the approved
+   path. On the receiver, call `attachment.fetchFile(path, connection)`. The
    pull requests the revision named by the receiver's metadata. After it succeeds,
    use `read(path)` to read local content.
 
@@ -122,7 +155,10 @@ offline reopen, and digest rejection and retry during sync.
 
 Use the error `kind` field to distinguish failures such as `validation`,
 `rejected`, `denied`,
-`unsupported`, `limit-exceeded`, and `storage`. Do not parse messages.
+`unsupported`, `timeout`, `limit-exceeded`, and `storage`. Do not parse messages.
+
+Each rejection of a `SyncAttachment` also has `retryable`. The value `false`
+means that a new session fails again until data, limits, or access change.
 
 ## Directory conflicts
 
