@@ -1261,3 +1261,7 @@ mod initial_restore;
 mod staged_history;
 #[cfg(feature = "validated-history")]
 pub use staged_history::{HistoryRecord, StagedHistory};
+
+#[cfg(feature = "validated-history")]
+#[path = "settle_conflicts.rs"]
+mod settle_conflicts;

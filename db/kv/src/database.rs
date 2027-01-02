@@ -279,7 +279,7 @@ impl Database {
         Self::open_native(path.as_ref(), "ofdb-kv", false)
     }
 
-    /// Opens a durable KV database with a specific table name.
+    /// Opens a durable KV database with a specific table name. An empty file is a new database.
     ///
     /// # Errors
     ///
@@ -287,7 +287,8 @@ impl Database {
     #[cfg(feature = "redb")]
     pub fn open_with_table(path: impl AsRef<Path>, table: impl AsRef<str>) -> Result<Self, Error> {
         let path = path.as_ref();
-        Self::open_native(path, table.as_ref(), !path.exists())
+        let create = path.metadata().map_or(true, |file| file.len() == 0);
+        Self::open_native(path, table.as_ref(), create)
     }
 
     /// Opens an existing durable KV database with a specific table without creating it.
