@@ -25,14 +25,14 @@ test("browser file system wakes a local change subscriber on writes", async ({ p
       wakeups += 1;
     });
     try {
-      await files.write("note.txt", new Uint8Array([1, 2, 3]));
+      await files.client().write("note.txt", new Uint8Array([1, 2, 3]));
       afterWrite = await waitForWake(0);
-      await files.delete("note.txt");
+      await files.client().delete("note.txt");
       afterDelete = await waitForWake(afterWrite);
       // A write after the subscription ends does not wake the old listener.
       unsubscribe();
-      await files.createDir("later");
-      await files.write("later/note.txt", new Uint8Array([4]));
+      await files.client().createDir("later");
+      await files.client().write("later/note.txt", new Uint8Array([4]));
       await new Promise((resolve) => setTimeout(resolve, 250));
       repeated = wakeups > afterDelete;
     } finally {
@@ -60,17 +60,16 @@ test("browser content checkpoint selects a replacement without a full scan", asy
     const fs = await FileSystem.open("content-checkpoint", {
       peerId: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
     });
-    await fs.write("a", Uint8Array.of(1));
-    await fs.write("b", Uint8Array.of(2));
-    const cursor = await fs.openContentCursor();
+    await fs.client().write("a", Uint8Array.of(1));
+    await fs.client().write("b", Uint8Array.of(2));
+    const sync = await fs.attach("peer");
     try {
-      await fs.selectContent(cursor, false);
-      cursor.acknowledge();
-      const replacement = await fs.write("b", Uint8Array.of(3));
-      const selection = await fs.selectContent(cursor, false);
+      await sync.selectContent(false);
+      sync.acknowledge();
+      const replacement = await fs.client().write("b", Uint8Array.of(3));
+      const selection = await sync.selectContent(false);
       return { selection, revision: replacement.meta.revision };
     } finally {
-      cursor.free();
       fs.close();
     }
   });
@@ -90,17 +89,17 @@ test("browser content reconciliation returns bounded pages after reopen", async 
     };
     const fs = await FileSystem.open("content-pages", options);
     for (let index = 0; index < 70; index++) {
-      await fs.write(`file-${String(index).padStart(2, "0")}`, Uint8Array.of(index));
+      await fs.client().write(`file-${String(index).padStart(2, "0")}`, Uint8Array.of(index));
     }
-    await fs.delete("file-63");
+    await fs.client().delete("file-63");
     fs.close();
     const reopened = await FileSystem.open("content-pages", options);
-    const cursor = await reopened.openContentCursor();
+    const sync = await reopened.attach("peer");
     try {
-      const first = await reopened.selectContent(cursor, false);
-      const second = await reopened.selectContent(cursor, false);
-      cursor.acknowledge();
-      const idle = await reopened.selectContent(cursor, false);
+      const first = await sync.selectContent(false);
+      const second = await sync.selectContent(false);
+      sync.acknowledge();
+      const idle = await sync.selectContent(false);
       return {
         first: { visited: first.visited, more: first.more },
         second: { visited: second.visited, more: second.more },
@@ -108,7 +107,6 @@ test("browser content reconciliation returns bounded pages after reopen", async 
         idle: idle.visited,
       };
     } finally {
-      cursor.free();
       reopened.close();
     }
   });

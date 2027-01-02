@@ -213,7 +213,7 @@ impl FileSystemCatalog {
         #[cfg(all(target_arch = "wasm32", feature = "browser"))]
         {
             let root = format!("{}:{}", self.namespace, id.0);
-            crate::FileSystem::open_browser(root, node_id).await
+            crate::FileSystem::open_browser(root, node_id, None).await
         }
         #[cfg(all(target_arch = "wasm32", not(feature = "browser")))]
         {

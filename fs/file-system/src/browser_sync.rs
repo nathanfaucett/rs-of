@@ -8,7 +8,7 @@ use core::time::Duration;
 use js_sys::{Promise, Uint8Array};
 use wasm_bindgen::prelude::*;
 
-use crate::{Error, OperationControl, OrderedFrames};
+use crate::{Error, OperationControl, OrderedFrames, SyncError};
 
 #[wasm_bindgen(typescript_custom_section)]
 const FRAME_TRANSPORT: &str = r#"
@@ -45,15 +45,15 @@ impl FrameTransport {
 
 pub async fn run_with_deadline<T>(
     control: &OperationControl<String>,
-    exchange: impl Future<Output = Result<T, Error>>,
-) -> Result<T, Error> {
+    exchange: impl Future<Output = Result<T, SyncError>>,
+) -> Result<T, SyncError> {
     let mut exchange = core::pin::pin!(exchange);
     tokio::select! {
         biased;
         () = ofdb_platform::sleep(Duration::from_secs(120)) => {
             control.cancel();
             let _ = exchange.await;
-            Err(Error::Cancelled)
+            Err(Error::Cancelled.into())
         }
         result = &mut exchange => result,
     }
