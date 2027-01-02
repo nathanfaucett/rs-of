@@ -132,25 +132,25 @@ Use the public Rust facade and public browser package as the primary conformance
 
 Good tests exercise observable lifecycle and operation behavior rather than implementation fields or internal handles:
 
-| Scenario | Acceptance |
-|---|---|
-| Embedded open and client lifecycle | Opening a root creates one usable control handle and derived clients. Closing a client leaves unrelated clients usable. Closing the control handle rejects stale clients and new calls. |
-| Embedded path operations | One client creates directories and files, reads and writes content, scans pages, renames and deletes paths, and preserves revision behavior. |
-| Operation transaction | A transaction pins one revision, stages multiple mutations, commits atomically, and rolls back staged mutations on rollback or failure. |
-| Independent client handles | Two clients share the same local state and publish local metadata changes. A stale client is rejected after root close or retirement. |
-| Native and browser parity | Equivalent mutations produce the same entries, revisions, directories, tombstones, and operation errors on supported native and browser backends. |
-| Remote operation contract | An embedded and remote adapter implement the same public operations and expose the same stable error categories. A deadline changes only waiting behavior and never proves an uncertain mutation was rolled back. |
-| Metadata and content separation | Metadata exchange can advertise a revision before content exists. `read()` fails for missing content, and a valid fetch makes the exact revision available. |
-| Admission and authorization | A sync session cannot apply metadata or publish content after admission is lost. Storage and peer callers authorize scope before session publication. |
-| Interrupted sync | Interrupted metadata, content upload, content download, and final receipt can leave earlier batches committed. A fresh session converges and does not restore deleted data. |
-| Residency | Root or subtree promotion retains bytes; Passthrough metadata remains readable when bytes are missing; no operation silently changes Residency. |
-| Directory conflicts | Concurrent directory and file states keep one navigable view and preserve the `.offs-conflict` rule when both arrive. |
-| Retirement | Retiring an immutable path records a permanent marker. Ordinary delete permits reuse. Retirement remains effective after sync. |
-| Exclusive browser root | Concurrent opens share or reject the root consistently. A reload does not exceed the exclusive Web Lock contract. |
-| SDK direct sync | One SDK attachment exchanges metadata and content on approved direct peers and reports status without exposing peer protocol frames to the application. |
-| SDK Storage sync | One SDK attachment maps to one exact Storage Resource, validates authorization, and detaches before the local root closes. |
-| Public declarations | Rustdoc, generated browser declarations, and wrapper exports expose `FileSystem` and `FileClient` with no obsolete combined operation methods. |
-| Cost | Routine metadata sync reads only the required ranges. Missing content sync transfers only the current revisions. Directory and metadata operations do not read all file bytes. |
+| Scenario                           | Acceptance                                                                                                                                                                                                        |
+| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Embedded open and client lifecycle | Opening a root creates one usable control handle and derived clients. Closing a client leaves unrelated clients usable. Closing the control handle rejects stale clients and new calls.                           |
+| Embedded path operations           | One client creates directories and files, reads and writes content, scans pages, renames and deletes paths, and preserves revision behavior.                                                                      |
+| Operation transaction              | A transaction pins one revision, stages multiple mutations, commits atomically, and rolls back staged mutations on rollback or failure.                                                                           |
+| Independent client handles         | Two clients share the same local state and publish local metadata changes. A stale client is rejected after root close or retirement.                                                                             |
+| Native and browser parity          | Equivalent mutations produce the same entries, revisions, directories, tombstones, and operation errors on supported native and browser backends.                                                                 |
+| Remote operation contract          | An embedded and remote adapter implement the same public operations and expose the same stable error categories. A deadline changes only waiting behavior and never proves an uncertain mutation was rolled back. |
+| Metadata and content separation    | Metadata exchange can advertise a revision before content exists. `read()` fails for missing content, and a valid fetch makes the exact revision available.                                                       |
+| Admission and authorization        | A sync session cannot apply metadata or publish content after admission is lost. Storage and peer callers authorize scope before session publication.                                                             |
+| Interrupted sync                   | Interrupted metadata, content upload, content download, and final receipt can leave earlier batches committed. A fresh session converges and does not restore deleted data.                                       |
+| Residency                          | Root or subtree promotion retains bytes; Passthrough metadata remains readable when bytes are missing; no operation silently changes Residency.                                                                   |
+| Directory conflicts                | Concurrent directory and file states keep one navigable view and preserve the `.offs-conflict` rule when both arrive.                                                                                             |
+| Retirement                         | Retiring an immutable path records a permanent marker. Ordinary delete permits reuse. Retirement remains effective after sync.                                                                                    |
+| Exclusive browser root             | Concurrent opens share or reject the root consistently. A reload does not exceed the exclusive Web Lock contract.                                                                                                 |
+| SDK direct sync                    | One SDK attachment exchanges metadata and content on approved direct peers and reports status without exposing peer protocol frames to the application.                                                           |
+| SDK Storage sync                   | One SDK attachment maps to one exact Storage Resource, validates authorization, and detaches before the local root closes.                                                                                        |
+| Public declarations                | Rustdoc, generated browser declarations, and wrapper exports expose `FileSystem` and `FileClient` with no obsolete combined operation methods.                                                                    |
+| Cost                               | Routine metadata sync reads only the required ranges. Missing content sync transfers only the current revisions. Directory and metadata operations do not read all file bytes.                                    |
 
 Run focused native and browser tests before package-wide tests. Use low limits for boundary tests and production limits for final browser and native conformance tests.
 
@@ -175,7 +175,6 @@ SQL and KV establish the pattern: `Database` owns storage lifecycle and synchron
 `FileSystem` is the owning embedded-or-remote handle. `FileClient` is independent from transport and SDK policy. Synchronization is owned by `FileSystem` and remains independent from peer discovery and scheduling.
 
 The SDK owns direct sync and signed-in Storage orchestration. It can compose the core handles but must not replace or hide their public contracts.
-
 
 ## Comments
 
