@@ -40,7 +40,7 @@ export function writeImages(page: Page, set: string, seed: number, minBytes = 1)
         const bytes = new Uint8Array(await jpeg.arrayBuffer());
         const path = `images/${set}/${i}.jpg`;
         files.push(await window.fingerprint(path, bytes));
-        await window.fs.write(path, bytes);
+        await window.fs.client().write(path, bytes);
         total += bytes.byteLength;
       }
       return files;
@@ -54,7 +54,7 @@ export async function expectFiles(page: Page, files: PhotoFingerprint[]) {
     async (paths) => {
       const fingerprints = [];
       for (const path of paths) {
-        fingerprints.push(await window.fingerprint(path, await window.fs.read(path)));
+        fingerprints.push(await window.fingerprint(path, await window.fs.client().read(path)));
       }
       return fingerprints;
     },

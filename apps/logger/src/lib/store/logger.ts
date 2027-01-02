@@ -582,11 +582,11 @@ export class LoggerStore {
     if (!attachment) return undefined;
     return this.trackAttachment(async () => {
       try {
-        const fs = await openAttachmentsFileSystem(this.attachmentsName);
-        if (!(await fs.hasContent(attachment.path))) {
+        const files = (await openAttachmentsFileSystem(this.attachmentsName)).client();
+        if (!(await files.hasContent(attachment.path))) {
           return { attachment, content: undefined, status: "pending" as const };
         }
-        const bytes = await fs.read(attachment.path);
+        const bytes = await files.read(attachment.path);
         return {
           attachment,
           content: new Blob([bytes.buffer as ArrayBuffer], { type: attachment.mediaType }),
@@ -849,10 +849,10 @@ export class LoggerStore {
                 reference.fieldId !== attachment.fieldId ||
                 reference.path !== attachment.path ||
                 !(await this.trackAttachment(async () => {
-                  const fs = await openAttachmentsFileSystem(this.attachmentsName);
+                  const files = (await openAttachmentsFileSystem(this.attachmentsName)).client();
                   return (
-                    (await fs.hasContent(attachment.path)) &&
-                    (await fs.contentIsCurrent(attachment.path, revision))
+                    (await files.hasContent(attachment.path)) &&
+                    (await files.revision(attachment.path)) === revision
                   );
                 }))
               ) {

@@ -17,9 +17,9 @@ export type {
   ScanPage,
   SyncError,
 } from "../pkg/file_system_wasm.js";
-export type { FileClient } from "./client.js";
+export { FileClient } from "./client.js";
 export type { CommitError } from "./error.js";
 export { FileSystem } from "./file-system.js";
 export type { FileOperations, FileTransactionOperations } from "./operations.js";
-export type { SyncAttachment, SyncRole } from "./sync.js";
-export type { FileTransaction } from "./transaction.js";
+export { SyncAttachment, type SyncRole } from "./sync.js";
+export { FileTransaction } from "./transaction.js";

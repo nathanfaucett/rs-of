@@ -18,7 +18,8 @@ await client.executeRaw(
 );
 
 // File System: photos
-const photos = await FileSystem.open(app.name("photos"), { peerId: await app.deviceId() });
+const files = await FileSystem.open(app.name("photos"), { peerId: await app.deviceId() });
+const photos = files.client();
 
 // KV: settings for this device
 const newestFirst = async () => (await app.local.get<boolean>("newest-first")) ?? false;
@@ -78,7 +79,7 @@ await showNotes();
 // Device sync
 const sync = app.syncDevices({
   sql: [{ database, records: [{ table: "notes", identity: "id", envelope: ["text", "photo"] }] }],
-  files: [{ fileSystem: photos, onSync: () => void showNotes().catch(() => {}) }],
+  files: [{ fileSystem: files, onSync: () => void showNotes().catch(() => {}) }],
 });
 sync.watch(({ state, stores }) => {
   element("status").textContent = [

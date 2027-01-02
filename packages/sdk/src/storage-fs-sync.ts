@@ -1,4 +1,4 @@
-import type { FileSystem, SyncTransport } from "@ofsdk/file-system";
+import type { FileSystem, SyncAttachment, SyncTransport } from "@ofsdk/file-system";
 import type { FileSystemSyncTarget, StorageClient } from "@ofsdk/storage-client";
 import { StorageOperationError } from "@ofsdk/storage-client";
 import type { FileSystemSyncStatus } from "./fs-sync.js";
@@ -43,7 +43,7 @@ export function watchStorageFileSystem(
   let pending = false;
   let running: Promise<void> | undefined;
   let verifyAll = false;
-  let content: Awaited<ReturnType<FileSystem["openContentCursor"]>> | undefined;
+  let attachment: SyncAttachment | undefined;
   let metadataCheckpoint: string | undefined;
   let resourceId: string | undefined;
   let watermark: string | undefined;
@@ -65,10 +65,11 @@ export function watchStorageFileSystem(
   async function round(verify: boolean) {
     onStatus?.({ status: "connecting" });
     const remoteName = name ?? fileSystem.storageName;
+    if (remoteName === undefined) throw new Error("File System name is required");
     const { id } = await client.ensureFileSystem(remoteName, attempt());
     requireActive();
     if (resourceId !== id) {
-      releaseContent();
+      releaseAttachment();
       resourceId = id;
       metadataCheckpoint = undefined;
       watermark = undefined;
@@ -87,12 +88,10 @@ export function watchStorageFileSystem(
         // The exchange checks authorization and can proceed without a sample.
       }
     }
-    content ??= await fileSystem.openContentCursor();
-    const cursor = content;
+    attachment ??= await fileSystem.attach(`storage:${id}`);
+    const attached = attachment;
     requireActive();
-    cursor.begin();
     onStatus?.({ status: "syncing" });
-    const peer = `storage:${id}`;
     async function session(
       target: FileSystemSyncTarget,
       exchange: (frames: SyncTransport) => Promise<void>,
@@ -120,7 +119,7 @@ export function watchStorageFileSystem(
       await session(
         checkpoint ? { mode: "metadata", checkpoint } : { mode: "metadata" },
         async (frames) => {
-          await fileSystem.exchangeMetadata(peer, frames, "initiator", cursor);
+          await attached.exchangeMetadata(frames, "initiator");
           const next = new TextDecoder().decode(await frames.receive());
           if (!/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(next)) {
             throw new StorageOperationError(400, "Invalid Storage File System metadata checkpoint");
@@ -142,7 +141,7 @@ export function watchStorageFileSystem(
           async (frames) => {
             let first: Uint8Array | undefined = await frames.receive();
             if (isDone(first)) return;
-            await fileSystem.serveFile(path, peer, {
+            await attached.serveFile(path, {
               ...frames,
               async receive() {
                 const frame = first;
@@ -158,7 +157,7 @@ export function watchStorageFileSystem(
         await session(
           { mode: "download", path },
           async (frames) => {
-            await fileSystem.fetchFileFrom(path, peer, frames);
+            await attached.fetchFile(path, frames);
             await frames.send(done);
           },
           batchSignal
@@ -169,13 +168,13 @@ export function watchStorageFileSystem(
     let failure: { cause: unknown } | undefined;
     let more: boolean | undefined;
     do {
-      const selection = await fileSystem.selectContent(cursor, verify);
+      const selection = await attached.selectContent(verify);
       const { files, full } = selection;
       more = selection.more;
       requireActive();
       // An edit during metadata exchange may not have reached Storage. Reconcile
       // it before accepting a receipt for a path whose server revision may differ.
-      if (cursor.local_changed()) {
+      if (attached.localChanged()) {
         pending = true;
         return false;
       }
@@ -192,7 +191,7 @@ export function watchStorageFileSystem(
               requireActive();
               const kind = syncFailure(cause);
               if (kind === "access") throw cause;
-              if (!(await fileSystem.contentIsCurrent(path, revision))) {
+              if (!(await attached.isCurrent(path, revision))) {
                 pending = true;
                 return;
               }
@@ -206,7 +205,7 @@ export function watchStorageFileSystem(
       }
     } while (more && !failure);
     if (failure) throw failure.cause;
-    cursor.acknowledge();
+    attached.acknowledge();
     watermark = before;
     detected = undefined;
     return true;
@@ -255,7 +254,7 @@ export function watchStorageFileSystem(
       }
     } finally {
       running = undefined;
-      if (!active()) releaseContent();
+      if (!active()) releaseAttachment();
     }
   }
 
@@ -267,9 +266,9 @@ export function watchStorageFileSystem(
     running ??= Promise.resolve().then(drain);
   }
 
-  function releaseContent() {
-    content?.free();
-    content = undefined;
+  function releaseAttachment() {
+    attachment?.close();
+    attachment = undefined;
   }
 
   function check() {
@@ -290,7 +289,7 @@ export function watchStorageFileSystem(
     unwatchLocal = undefined;
     unwatchRemote?.();
     unwatchRemote = undefined;
-    if (!running) releaseContent();
+    if (!running) releaseAttachment();
   };
   try {
     unwatchLocal = fileSystem.onMetadataChange(sync);

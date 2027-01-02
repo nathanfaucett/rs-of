@@ -9,6 +9,7 @@ import { StorageFreshness } from "./storage-freshness.js";
 import { watchStorageFileSystem } from "./storage-fs-sync.js";
 
 class FakeFileSystem {
+  readonly storageName = "files";
   entries = new Map<string, { revision: string; hasContent: boolean }>();
   listener: (() => void) | undefined;
   editDuringMetadata: (() => void) | undefined;
@@ -30,18 +31,21 @@ class FakeFileSystem {
 
   private selected: Map<string, string> | undefined;
 
-  async openContentCursor() {
-    return {
-      begin() {},
-      local_changed: () => this.localChange,
-      acknowledge: () => {
-        this.selected = new Map([...this.entries].map(([path, entry]) => [path, entry.revision]));
-      },
-      free() {},
-    };
+  async attach() {
+    return this;
   }
 
-  async selectContent(_cursor: unknown, full: boolean) {
+  localChanged() {
+    return this.localChange;
+  }
+
+  acknowledge() {
+    this.selected = new Map([...this.entries].map(([path, entry]) => [path, entry.revision]));
+  }
+
+  close() {}
+
+  async selectContent(full: boolean) {
     return {
       files: [...this.entries]
         .filter(([path, entry]) => full || this.selected?.get(path) !== entry.revision)
@@ -52,7 +56,7 @@ class FakeFileSystem {
 
   async serveFile() {}
 
-  async fetchFileFrom() {}
+  async fetchFile() {}
 }
 
 const checkpoint = "00000000-0000-7000-8000-000000000001";

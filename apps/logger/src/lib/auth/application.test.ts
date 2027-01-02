@@ -108,7 +108,10 @@ vi.mock("$lib/store/attachments", async (importOriginal) => {
     if (!pending) {
       pending = (async () => {
         const fs = await FileSystem.open(`test-${root}`, { peerId: testPeerId });
-        await fs.createDir(attachmentsDir).catch(() => {});
+        await fs
+          .client()
+          .createDir(attachmentsDir)
+          .catch(() => {});
         return fs;
       })();
       handles.set(root, pending);
@@ -129,17 +132,17 @@ vi.mock("$lib/store/attachments", async (importOriginal) => {
       bytes: Uint8Array,
       root = imagesName
     ) {
-      await (await openAttachmentsFileSystem(root)).write(attachment.path, bytes);
+      await (await openAttachmentsFileSystem(root)).client().write(attachment.path, bytes);
     },
     async readAttachmentContent(path: string, root = imagesName) {
       try {
-        return await (await openAttachmentsFileSystem(root)).read(path);
+        return await (await openAttachmentsFileSystem(root)).client().read(path);
       } catch {
         return undefined;
       }
     },
     async retireAttachmentPath(path: string, root = imagesName) {
-      await (await openAttachmentsFileSystem(root)).retireFile(path);
+      await (await openAttachmentsFileSystem(root)).client().retireFile(path);
     },
   };
 });

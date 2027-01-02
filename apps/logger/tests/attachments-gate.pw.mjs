@@ -134,25 +134,30 @@ async function openFileSystem(page, peerId) {
       const { FileSystem } = await import("/packages/file-system/esm/index.js");
       const { hex } = await import("/packages/sdk/esm/peer-identity.js");
       window.fs = await FileSystem.open(name, { peerId });
-      const select = fs.selectContent.bind(fs);
-      fs.selectContent = async (...args) => {
-        const result = await select(...args);
-        work.visited += result.visited;
-        return result;
-      };
-      const fetch = fs.fetchFileFrom.bind(fs);
-      fs.fetchFileFrom = (path, peer, frames) => {
-        work.requests++;
-        if (!window.interruptContent) return fetch(path, peer, frames);
-        return fetch(path, peer, {
-          ...frames,
-          async receive() {
-            await frames.receive();
-            window.interruptContent = false;
-            controller.abort();
-            throw new Error("Test interrupted the content response");
-          },
-        });
+      const attach = fs.attach.bind(fs);
+      fs.attach = async (peer) => {
+        const sync = await attach(peer);
+        const select = sync.selectContent.bind(sync);
+        sync.selectContent = async (verify) => {
+          const result = await select(verify);
+          work.visited += result.visited;
+          return result;
+        };
+        const fetch = sync.fetchFile.bind(sync);
+        sync.fetchFile = (path, frames) => {
+          work.requests++;
+          if (!window.interruptContent) return fetch(path, frames);
+          return fetch(path, {
+            ...frames,
+            async receive() {
+              await frames.receive();
+              window.interruptContent = false;
+              controller.abort();
+              throw new Error("Test interrupted the content response");
+            },
+          });
+        };
+        return sync;
       };
       window.fingerprint = async (path, bytes) => ({
         path,
@@ -339,13 +344,13 @@ test("one idle approved peer write transfers bytes without a manual wake", async
   await join(peers, keys);
   await attachFileSystems(peers.pages);
 
-  await source.evaluate(() => fs.write("one-sided.txt", new Uint8Array([7, 13])));
+  await source.evaluate(() => fs.client().write("one-sided.txt", new Uint8Array([7, 13])));
   await expect
     .poll(
       () =>
         target.evaluate(async () => {
           try {
-            return [...(await fs.read("one-sided.txt"))];
+            return [...(await fs.client().read("one-sided.txt"))];
           } catch {
             return null;
           }
@@ -363,10 +368,10 @@ test("approved peers visit only changed files and recover current bytes after re
   const keys = await Promise.all(peers.pages.map(prepare));
   await Promise.all(peers.pages.map((page, i) => openFileSystem(page, keys[i])));
   await source.evaluate(async () => {
-    await fs.createDir("images");
-    for (let i = 0; i < 160; i++) await fs.write(`images/${i}.jpg`, Uint8Array.of(i));
-    await fs.createDir("album");
-    await fs.write("album/cover.jpg", Uint8Array.of(159));
+    await fs.client().createDir("images");
+    for (let i = 0; i < 160; i++) await fs.client().write(`images/${i}.jpg`, Uint8Array.of(i));
+    await fs.client().createDir("album");
+    await fs.client().write("album/cover.jpg", Uint8Array.of(159));
   });
   await join(peers, keys);
   const started = performance.now();
@@ -403,20 +408,22 @@ test("approved peers visit only changed files and recover current bytes after re
     [0, 0],
   ]);
   const changed = await round("one edit", () =>
-    source.evaluate(() => fs.write("images/0.jpg", Uint8Array.of(9, 8)))
+    source.evaluate(() => fs.client().write("images/0.jpg", Uint8Array.of(9, 8)))
   );
   expect(changed.reduce((sum, entry) => sum + entry.requests, 0)).toBe(1);
   expect(changed.every(({ visited }) => visited > 0 && visited < 20)).toBe(true);
-  expect(await target.evaluate(async () => [...(await fs.read("images/0.jpg"))])).toEqual([9, 8]);
+  expect(await target.evaluate(async () => [...(await fs.client().read("images/0.jpg"))])).toEqual([
+    9, 8,
+  ]);
 
   await target.evaluate(() => {
     window.interruptContent = true;
   });
-  await source.evaluate(() => fs.write("images/0.jpg", Uint8Array.of(1, 2, 3)));
+  await source.evaluate(() => fs.client().write("images/0.jpg", Uint8Array.of(1, 2, 3)));
   await target.waitForFunction(() => window.interruptContent === false, undefined, {
     timeout: 20_000,
   });
-  await expect(target.evaluate(() => fs.read("images/0.jpg"))).rejects.toThrow();
+  await expect(target.evaluate(() => fs.client().read("images/0.jpg"))).rejects.toThrow();
   await Promise.all(peers.pages.map(disconnect));
   await Promise.all(
     peers.pages.map(async (page, i) => {
@@ -425,19 +432,25 @@ test("approved peers visit only changed files and recover current bytes after re
     })
   );
   await source.evaluate(async () => {
-    await fs.rename("album", "moved");
-    await fs.write("images/0.jpg", Uint8Array.of(4, 6));
+    await fs.client().rename("album", "moved");
+    await fs.client().write("images/0.jpg", Uint8Array.of(4, 6));
   });
-  await target.evaluate(() => fs.write("other.jpg", Uint8Array.of(7, 3)));
+  await target.evaluate(() => fs.client().write("other.jpg", Uint8Array.of(7, 3)));
   await join(peers, keys);
   await attachFileSystems(peers.pages);
-  expect(await target.evaluate(async () => [...(await fs.read("images/0.jpg"))])).toEqual([4, 6]);
-  expect(await source.evaluate(async () => [...(await fs.read("other.jpg"))])).toEqual([7, 3]);
-  await expect(target.evaluate(() => fs.read("album/cover.jpg"))).rejects.toThrow();
-  expect(await target.evaluate(async () => [...(await fs.read("moved/cover.jpg"))])).toEqual([159]);
+  expect(await target.evaluate(async () => [...(await fs.client().read("images/0.jpg"))])).toEqual([
+    4, 6,
+  ]);
+  expect(await source.evaluate(async () => [...(await fs.client().read("other.jpg"))])).toEqual([
+    7, 3,
+  ]);
+  await expect(target.evaluate(() => fs.client().read("album/cover.jpg"))).rejects.toThrow();
+  expect(
+    await target.evaluate(async () => [...(await fs.client().read("moved/cover.jpg"))])
+  ).toEqual([159]);
 
-  await round("delete", () => source.evaluate(() => fs.delete("images/0.jpg")));
-  await expect(target.evaluate(() => fs.read("images/0.jpg"))).rejects.toThrow();
+  await round("delete", () => source.evaluate(() => fs.client().delete("images/0.jpg")));
+  await expect(target.evaluate(() => fs.client().read("images/0.jpg"))).rejects.toThrow();
   await Promise.all(peers.pages.map(disconnect));
 });
 
@@ -461,7 +474,14 @@ test("approved Chromium peers restore a JPEG corpus, add images, merge offline a
     expect(bytes).toBeGreaterThan(CORPUS_MIB * MIB);
     expect(new Set(files.map(({ sha256 }) => sha256)).size).toBe(files.length);
     await expectFiles(source, files);
-    expect(await target.evaluate(() => fs.scan("").then(({ entries }) => entries))).toEqual([]);
+    expect(
+      await target.evaluate(() =>
+        fs
+          .client()
+          .scan("")
+          .then(({ entries }) => entries)
+      )
+    ).toEqual([]);
     return files;
   });
 
@@ -475,7 +495,7 @@ test("approved Chromium peers restore a JPEG corpus, add images, merge offline a
         return rows.map(([cell]) => cell.value);
       })
     ).toEqual([path]);
-    await expect(target.evaluate((path) => fs.read(path), path)).rejects.toThrow();
+    await expect(target.evaluate((path) => fs.client().read(path), path)).rejects.toThrow();
   });
 
   await test.step("transfer the initial corpus into the clean profile", async () => {
@@ -492,7 +512,7 @@ test("approved Chromium peers restore a JPEG corpus, add images, merge offline a
         () =>
           target.evaluate(
             (paths) =>
-              Promise.all(paths.map((path) => fs.read(path))).then(
+              Promise.all(paths.map((path) => fs.client().read(path))).then(
                 () => true,
                 () => false
               ),
@@ -513,8 +533,12 @@ test("approved Chromium peers restore a JPEG corpus, add images, merge offline a
         writeImages(source, "offline-source", 3),
         writeImages(target, "offline-target", 4),
       ]);
-      await expect(source.evaluate((path) => fs.read(path), right[0].path)).rejects.toThrow();
-      await expect(target.evaluate((path) => fs.read(path), left[0].path)).rejects.toThrow();
+      await expect(
+        source.evaluate((path) => fs.client().read(path), right[0].path)
+      ).rejects.toThrow();
+      await expect(
+        target.evaluate((path) => fs.client().read(path), left[0].path)
+      ).rejects.toThrow();
       await Promise.all(pages.map((page) => page.context().setOffline(false)));
       await join(peers, keys);
       await attachFileSystems(responderFirst);

@@ -38,18 +38,21 @@ class FakeFileSystem {
     return this.files.get(path)?.content !== undefined;
   }
 
-  async contentIsCurrent(path: string, revision: string): Promise<boolean> {
+  async isCurrent(path: string, revision: string): Promise<boolean> {
     return this.files.get(path)?.revision === revision;
   }
 
-  async openContentCursor() {
-    return {
-      begin() {},
-      local_changed: () => false,
-      acknowledge() {},
-      free() {},
-    };
+  async attach(_peer: string): Promise<this> {
+    return this;
   }
+
+  localChanged(): boolean {
+    return false;
+  }
+
+  acknowledge(): void {}
+
+  close(): void {}
 
   async selectContent() {
     return {
@@ -61,7 +64,7 @@ class FakeFileSystem {
     };
   }
 
-  async exchangeMetadata(_peer: string, frames: SyncTransport): Promise<void> {
+  async exchangeMetadata(frames: SyncTransport): Promise<void> {
     const mine = [...this.files.entries()].map(([path, file]) => [path, file.revision]);
     await frames.send(encode({ kind: "meta", files: mine }));
     const message = decode(await frames.receive());
@@ -71,7 +74,7 @@ class FakeFileSystem {
     }
   }
 
-  async fetchFileFrom(path: string, _peer: string, frames: SyncTransport): Promise<void> {
+  async fetchFile(path: string, frames: SyncTransport): Promise<void> {
     if (this.files.get(path)?.content) return;
     await frames.send(encode({ kind: "fetch", path }));
     const message = decode(await frames.receive());
@@ -82,7 +85,7 @@ class FakeFileSystem {
     });
   }
 
-  async serveFile(path: string, _peer: string, frames: SyncTransport): Promise<void> {
+  async serveFile(path: string, frames: SyncTransport): Promise<void> {
     const request = decode(await frames.receive());
     if (request.kind !== "fetch" || request.path !== path) throw new Error("path mismatch");
     const content = this.files.get(path)?.content;
@@ -328,13 +331,16 @@ describe("watchFileSystemSync", () => {
   it("retries a closed transport while the peer is still approved", async () => {
     const fs = new FakeFileSystem();
     let connections = 0;
-    const cursors = vi.spyOn(fs, "openContentCursor");
-    fs.exchangeMetadata = async (_peer, frames) => {
+    const attach = vi.spyOn(fs, "attach");
+    fs.exchangeMetadata = async (frames) => {
       if (connections === 1) {
         (frames as PeerConnection).close();
-        throw Object.assign(new Error("cannot apply"), { kind: "rejected" });
+        throw Object.assign(new Error("cannot apply"), { kind: "rejected", retryable: true });
       }
-      throw Object.assign(new Error("metadata capacity"), { kind: "limit-exceeded" });
+      throw Object.assign(new Error("metadata capacity"), {
+        kind: "limit-exceeded",
+        retryable: false,
+      });
     };
 
     vi.useFakeTimers();
@@ -352,7 +358,7 @@ describe("watchFileSystemSync", () => {
     try {
       await vi.advanceTimersByTimeAsync(60_000);
       expect(connections).toBe(2);
-      expect(cursors).toHaveBeenCalledTimes(1);
+      expect(attach).toHaveBeenCalledTimes(1);
       await fs.write("/local.txt", Uint8Array.of(1));
       await vi.advanceTimersByTimeAsync(0);
       expect(connections).toBe(3);
@@ -367,7 +373,7 @@ describe("watchFileSystemSync", () => {
     let connections = 0;
     fs.exchangeMetadata = async () => {
       await exchange(fs, connections);
-      throw Object.assign(new Error("stop"), { kind: "denied" });
+      throw Object.assign(new Error("stop"), { kind: "denied", retryable: false });
     };
     vi.useFakeTimers();
     const watcher = watchFileSystemSync(
@@ -392,7 +398,8 @@ describe("watchFileSystemSync", () => {
 
   it("retries a rejected exchange without parking the peer", async () => {
     const connections = await connectionsAfter(async (_fs, round) => {
-      if (round === 1) throw Object.assign(new Error("stale"), { kind: "rejected" });
+      if (round === 1)
+        throw Object.assign(new Error("stale"), { kind: "rejected", retryable: true });
     });
     expect(connections).toBe(2);
   });
@@ -409,7 +416,11 @@ describe("watchFileSystemSync", () => {
     let attempts = 0;
     let wake = () => {};
     fs.exchangeMetadata = async () => {
-      if (++attempts <= 22) throw Object.assign(new Error("interrupted"), { kind: "connect" });
+      if (++attempts <= 22)
+        throw Object.assign(new Error("interrupted"), {
+          kind: "connect",
+          retryable: true,
+        });
     };
     const onStatus = vi.fn();
 

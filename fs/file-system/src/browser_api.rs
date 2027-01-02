@@ -696,8 +696,19 @@ impl SyncAttachmentHandle {
         match self.files.client().revision(&path).await {
             Ok(current) => Ok(Uuid::parse_str(&revision) == Ok(current)),
             Err(Error::NotFound | Error::IsDirectory) => Ok(false),
-            Err(error) => Err(error.into()),
+            Err(error) => Err(SyncError::from(error).into()),
         }
+    }
+
+    /// Checks whether a path that the peer requested has content to serve.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an invalid path, a directory, or a storage failure.
+    #[wasm_bindgen(js_name = hasContent)]
+    pub async fn has_content(&self, path: String) -> Result<bool, JsValue> {
+        let stored = self.files.client().has_content(&path).await;
+        Ok(stored.map_err(SyncError::from)?)
     }
 
     /// Fetches the current revision from this exact connection. The peer does not need to
@@ -740,14 +751,17 @@ impl SyncAttachmentHandle {
             .files
             .content_work_after(&mut progress.changes, verify, progress.after.as_deref())
             .await?;
-        let replica = self.files.sync_replica()?;
-        let access = replica.access().await?;
+        let replica = self.files.sync_replica().map_err(SyncError::from)?;
+        let access = replica.access().await.map_err(SyncError::from)?;
         let mut files = Vec::with_capacity(work.files.len());
         for entry in &work.files {
             files.push(ContentCandidate {
                 path: &entry.path,
                 revision: entry.meta.revision,
-                has_content: access.has_entry_content(entry).await?,
+                has_content: access
+                    .has_entry_content(entry)
+                    .await
+                    .map_err(SyncError::from)?,
             });
         }
         let selection = js_value(&ContentSelection {

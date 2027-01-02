@@ -1073,7 +1073,10 @@ async function syncScaleGate(page: Page, writeAfterAttach = false) {
       onStatus(status) {
         if (status.status === "synced" && needsWrite) {
           needsWrite = false;
-          void window.fs.write("browser.bin", Uint8Array.of(0, 1, 255)).catch(outcome.reject);
+          void window.fs
+            .client()
+            .write("browser.bin", Uint8Array.of(0, 1, 255))
+            .catch(outcome.reject);
         } else if (status.status === "synced") outcome.resolve(status);
         else if (status.status === "error")
           outcome.resolve({ status: "error", message: status.error.message });
@@ -1107,7 +1110,7 @@ test("Storage verifies browser-authored and native-authored File System revision
         bearerToken: () => subjectToken as string,
       });
       const resource = await client.ensureFileSystem(
-        window.fs.storageName,
+        window.fs.storageName ?? "",
         AbortSignal.timeout(30_000)
       );
       const socket = await client.openSocket(resource.id);
@@ -1130,14 +1133,14 @@ test("Storage verifies browser-authored and native-authored File System revision
   expect(native.read).toEqual({ type: "read", content: [0, 1, 255] });
   expect(native.write.type).toBe("written");
   await syncScaleGate(page);
-  expect(await page.evaluate(async () => Array.from(await window.fs.read("native.bin")))).toEqual([
-    255, 2, 0,
-  ]);
+  expect(
+    await page.evaluate(async () => Array.from(await window.fs.client().read("native.bin")))
+  ).toEqual([255, 2, 0]);
 });
 
 async function observeContentSockets(source: Page) {
   const resource = await source.evaluate(
-    async () => (await window.gateSdk.storage().ensureFileSystem(window.fs.storageName)).id
+    async () => (await window.gateSdk.storage().ensureFileSystem(window.fs.storageName ?? "")).id
   );
   const sessions: { mode: string; path: string | null; bytes: number; setupMs?: number }[] = [];
   const observe = (socket: BrowserSocket) => {
@@ -1171,7 +1174,7 @@ async function measureScaleGate(page: Page, mode: "initial" | "verify" | "interr
       async ({ mode, wasmUrl }) => {
         const wasm = await import(wasmUrl);
         const { memory } = await wasm.default();
-        const select = window.fs.selectContent.bind(window.fs);
+        const attach = window.fs.attach.bind(window.fs);
         const NativeWebSocket = window.WebSocket;
         const setup: { start: number; end: number }[] = [];
         window.WebSocket = new Proxy(NativeWebSocket, {
@@ -1189,10 +1192,15 @@ async function measureScaleGate(page: Page, mode: "initial" | "verify" | "interr
         });
         performance.setResourceTimingBufferSize(16_384);
         let visited = 0;
-        window.fs.selectContent = async (...args) => {
-          const work = await select(...args);
-          visited += work.visited;
-          return work;
+        window.fs.attach = async (peer) => {
+          const sync = await attach(peer);
+          const select = sync.selectContent.bind(sync);
+          sync.selectContent = async (verify) => {
+            const work = await select(verify);
+            visited += work.visited;
+            return work;
+          };
+          return sync;
         };
         const result =
           Promise.withResolvers<
@@ -1254,7 +1262,7 @@ async function measureScaleGate(page: Page, mode: "initial" | "verify" | "interr
           return await result.promise;
         } finally {
           await attachment.detach();
-          window.fs.selectContent = select;
+          window.fs.attach = attach;
           window.WebSocket = NativeWebSocket;
         }
       },
@@ -1285,7 +1293,9 @@ test("signed-in Storage restores and verifies many small files after a disconnec
     await openScaleGate(page, name);
     await page.evaluate(async (count) => {
       for (let index = 0; index < count; index++) {
-        await window.fs.write(`images/${index}.bin`, Uint8Array.of(index >> 8, index & 255, 255));
+        await window.fs
+          .client()
+          .write(`images/${index}.bin`, Uint8Array.of(index >> 8, index & 255, 255));
       }
     }, count);
     const upload = await measureScaleGate(page);
@@ -1328,23 +1338,24 @@ test("signed-in Storage restores and verifies many small files after a disconnec
 
     const inspect = (target: Page) =>
       target.evaluate(async (count) => {
-        const cursor = await window.fs.openContentCursor();
+        const sync = await window.fs.attach("inspect");
         try {
           const present = new Set<string>();
           let more: boolean | undefined;
           do {
-            const selection = await window.fs.selectContent(cursor, true);
+            const selection = await sync.selectContent(true);
             for (const { path, hasContent } of selection.files) if (hasContent) present.add(path);
             more = selection.more;
           } while (more);
           const restored = [];
           for (let index = 0; index < count; index++) {
             const path = `images/${index}.bin`;
-            if (present.has(path)) restored.push([index, Array.from(await window.fs.read(path))]);
+            if (present.has(path))
+              restored.push([index, Array.from(await window.fs.client().read(path))]);
           }
           return restored;
         } finally {
-          cursor.free();
+          sync.close();
         }
       }, count);
 
@@ -1390,7 +1401,7 @@ test("signed-in File System selects incremental revisions and recovers interrupt
     const { sessions: sourceSessions, stop } = await observeContentSockets(page);
     await page.evaluate(async (count) => {
       for (let index = 0; index < count; index++) {
-        await window.fs.write(`images/${index}.jpg`, Uint8Array.of(index, 0, 255));
+        await window.fs.client().write(`images/${index}.jpg`, Uint8Array.of(index, 0, 255));
       }
     }, count);
     await page.routeWebSocket(
@@ -1409,9 +1420,9 @@ test("signed-in File System selects incremental revisions and recovers interrupt
           held = true;
           try {
             await page.evaluate(async () => {
-              await window.fs.write("in-flight.jpg", Uint8Array.of(6, 7));
-              await window.fs.rename("in-flight.jpg", "images/moved.jpg");
-              await window.fs.delete("images/1.jpg");
+              await window.fs.client().write("in-flight.jpg", Uint8Array.of(6, 7));
+              await window.fs.client().rename("in-flight.jpg", "images/moved.jpg");
+              await window.fs.client().delete("images/1.jpg");
             });
             route.close({ code: 1011, reason: "Interrupted content exchange" });
           } catch (error) {
@@ -1428,11 +1439,16 @@ test("signed-in File System selects incremental revisions and recovers interrupt
           const { memory } = await wasm.default();
           const selections: { full: boolean; files: number; visited: number }[] = [];
           const rounds: { ms: number; heapBytes: number; selections: typeof selections }[] = [];
-          const select = window.fs.selectContent.bind(window.fs);
-          window.fs.selectContent = async (...args) => {
-            const work = await select(...args);
-            selections.push({ full: work.full, files: work.files.length, visited: work.visited });
-            return work;
+          const attach = window.fs.attach.bind(window.fs);
+          window.fs.attach = async (peer) => {
+            const sync = await attach(peer);
+            const select = sync.selectContent.bind(sync);
+            sync.selectContent = async (verify) => {
+              const work = await select(verify);
+              selections.push({ full: work.full, files: work.files.length, visited: work.visited });
+              return work;
+            };
+            return sync;
           };
 
           let complete = Promise.withResolvers<void>();
@@ -1459,12 +1475,14 @@ test("signed-in File System selects incremental revisions and recovers interrupt
           try {
             await complete.promise;
             await round(() => window.dispatchEvent(new Event("focus")));
-            await round(() => window.fs.write(`images/${count - 1}.jpg`, Uint8Array.of(9, 8, 7)));
-            await round(() => window.fs.write("in-flight.jpg", new Uint8Array(96 * 1024)));
+            await round(() =>
+              window.fs.client().write(`images/${count - 1}.jpg`, Uint8Array.of(9, 8, 7))
+            );
+            await round(() => window.fs.client().write("in-flight.jpg", new Uint8Array(96 * 1024)));
             return {
               rounds,
-              latest: await window.fs.revision("images/moved.jpg"),
-              edited: await window.fs.revision(`images/${count - 1}.jpg`),
+              latest: await window.fs.client().revision("images/moved.jpg"),
+              edited: await window.fs.client().revision(`images/${count - 1}.jpg`),
             };
           } finally {
             await attachment.detach();
@@ -1502,22 +1520,26 @@ test("signed-in File System selects incremental revisions and recovers interrupt
       profile.evaluate(async (count) => {
         const files = [];
         for (let index = 0; index < count; index++) {
-          if (index !== 1) files.push(Array.from(await window.fs.read(`images/${index}.jpg`)));
+          if (index !== 1)
+            files.push(Array.from(await window.fs.client().read(`images/${index}.jpg`)));
         }
         const gone = await Promise.all(
           ["in-flight.jpg", "images/1.jpg"].map((path) =>
-            window.fs.entry(path).then(
-              () => false,
-              () => true
-            )
+            window.fs
+              .client()
+              .entry(path)
+              .then(
+                () => false,
+                () => true
+              )
           )
         );
         return {
           files,
           gone,
-          moved: Array.from(await window.fs.read("images/moved.jpg")),
-          latest: await window.fs.revision("images/moved.jpg"),
-          edited: await window.fs.revision(`images/${count - 1}.jpg`),
+          moved: Array.from(await window.fs.client().read("images/moved.jpg")),
+          latest: await window.fs.client().revision("images/moved.jpg"),
+          edited: await window.fs.client().revision(`images/${count - 1}.jpg`),
         };
       }, count);
 
