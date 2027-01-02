@@ -43,6 +43,8 @@ pub enum AccountStore {
 pub struct AccountSync {
     /// This Node freed its accounts, and did not receive all of them again yet.
     pub freed: bool,
+    /// This Node had the same accounts as another Node once. That Node can be removed later.
+    pub received: bool,
     pub peers: BTreeMap<EndpointId, PeerSync>,
 }
 
@@ -55,6 +57,42 @@ pub struct PeerSync {
     pub last_same: Option<u64>,
 }
 
+impl AccountSync {
+    /// Whether the services can use the accounts of this Node. Only the first Node of a group
+    /// starts with empty stores.
+    const fn arrived(&self, first: bool) -> bool {
+        self.received || (first && !self.freed)
+    }
+
+    /// Records a comparison with one Node.
+    pub fn compare(&mut self, id: EndpointId, name: &str, same: bool, now: u64) {
+        let known = self.peers.get(&id);
+        if known.is_some_and(|known| {
+            known.same == same
+                && known.name == name
+                && now.saturating_sub(known.compared) < SAVE_SECONDS
+        }) {
+            return;
+        }
+        let last_same = if same {
+            self.freed = false;
+            self.received = true;
+            Some(now)
+        } else {
+            known.and_then(|known| known.last_same)
+        };
+        self.peers.insert(
+            id,
+            PeerSync {
+                name: name.to_owned(),
+                compared: now,
+                same,
+                last_same,
+            },
+        );
+    }
+}
+
 pub struct AccountStores {
     /// `None` if the process that serves the accounts opened the stores. It always stays full.
     directory: Option<PathBuf>,
@@ -65,6 +103,8 @@ pub struct AccountStores {
 }
 
 const SYNC_FILE: &str = "sync.json";
+/// The saved comparison is never older than this while the other Node is connected.
+const SAVE_SECONDS: u64 = 60;
 
 impl AccountStores {
     /// Uses stores that the services of this process opened.
@@ -96,10 +136,9 @@ impl AccountStores {
     }
 
     /// A service must not write to the empty stores of a Node that joined, because it would
-    /// create other accounts. Only the first Node of a group starts with empty stores.
+    /// create other accounts.
     pub fn set_arrived(&self, first: bool, sync: &AccountSync) {
-        let received = sync.peers.values().any(|peer| peer.last_same.is_some());
-        let arrived = self.directory.is_none() || received || (first && !sync.freed);
+        let arrived = self.directory.is_none() || sync.arrived(first);
         self.arrived.store(arrived, Ordering::Release);
     }
 
@@ -417,4 +456,34 @@ pub fn now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |time| time.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use iroh::SecretKey;
+
+    use super::AccountSync;
+
+    #[test]
+    fn accounts_stay_available_after_the_node_that_sent_them_is_removed() {
+        let peer = SecretKey::generate().public();
+        let mut sync = AccountSync::default();
+        assert!(
+            sync.arrived(true),
+            "the first Node starts with empty stores"
+        );
+        sync.compare(peer, "Server", false, 1);
+        assert!(!sync.arrived(false), "another Node has other accounts");
+        sync.compare(peer, "Server", true, 2);
+        assert_eq!(sync.peers[&peer].last_same, Some(2));
+        sync.compare(peer, "Server", false, 3);
+        sync.peers.clear();
+        assert!(sync.arrived(false));
+
+        let freed = AccountSync {
+            freed: true,
+            ..AccountSync::default()
+        };
+        assert!(!freed.arrived(true), "the stores are empty again");
+    }
 }

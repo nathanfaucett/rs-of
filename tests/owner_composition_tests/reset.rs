@@ -111,7 +111,7 @@ pub(super) async fn qualify_interrupted(root: &Path, address: SocketAddr, provid
         if let Ok(bytes) = fs::read(&worker_path) {
             let worker: Value =
                 serde_json::from_slice(&bytes).expect("atomic current worker record");
-            if worker["attempted"][0] == true {
+            if worker["attempted"] == true {
                 break bytes;
             }
         }
@@ -338,7 +338,7 @@ pub(super) async fn qualify_completed(root: &Path, provider: &Provider, _issuer:
             root.join(format!("{owner}.setup-host")).display()
         )
     };
-    let mut removed = vec![
+    let removed = vec![
         (scope.clone(), client.to_owned()),
         (scope.clone(), "endpoint".into()),
         (
@@ -348,19 +348,14 @@ pub(super) async fn qualify_completed(root: &Path, provider: &Provider, _issuer:
                 .expect("IdP consumer")
                 .to_owned(),
         ),
+        (
+            scope_for("storage"),
+            storage_worker["client"]
+                .as_str()
+                .expect("Storage consumer")
+                .to_owned(),
+        ),
     ];
-    removed.extend(
-        storage_worker["clients"]
-            .as_array()
-            .expect("Storage references")
-            .iter()
-            .map(|id| {
-                (
-                    scope_for("storage"),
-                    id.as_str().expect("Storage consumer").to_owned(),
-                )
-            }),
-    );
     let unrelated = provider
         .snapshot()
         .into_iter()

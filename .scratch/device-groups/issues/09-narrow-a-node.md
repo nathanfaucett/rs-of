@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: implemented; 08 added the accounts and keys
+Work status: resolved
 
 Blocked by: 05
 

@@ -592,14 +592,14 @@ impl NodeGroup {
     }
 
     /// Whether this Node started the group, so that its first accounts do not come from
-    /// another Node. Member IDs are in the order of their creation.
+    /// another Node.
     pub async fn is_first(&self) -> bool {
-        self.first(&*self.state.lock().await)
-    }
-
-    fn first(&self, state: &State) -> bool {
-        let first = state.group.members().min_by_key(|(id, _)| *id);
-        first.is_some_and(|(_, device)| device.key == self.local.to_string())
+        let local = self.local.to_string();
+        let state = self.state.lock().await;
+        state
+            .group
+            .first()
+            .is_some_and(|device| device.key == local)
     }
 
     fn has_current_accounts(&self, state: &State, device: &Device) -> Option<bool> {

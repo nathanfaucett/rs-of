@@ -8,6 +8,7 @@ use ofdb_sql::Database;
 use serde::Deserialize;
 use setup::independent_reset::IndependentReset;
 
+use crate::independent_create::CONSUMER_CLIENTS;
 use crate::{config::app_config::AppConfig, provisioning::OwnerProvisioner};
 
 #[derive(Deserialize)]
@@ -62,7 +63,7 @@ pub async fn reset_independent(
                         || !references.inventory_attempted
                         || !references.secret_attempted
                         || references.endpoint.is_none()
-                        || references.registrations.len() != 3))
+                        || references.registrations.len() != CONSUMER_CLIENTS))
                 || (!references.domain_attempted && Path::new(&config.data_dir).try_exists()?)
             {
                 return Err(io::Error::other("invalid retained IdP reset inventory"));

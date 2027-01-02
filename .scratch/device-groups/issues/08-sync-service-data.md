@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: implemented; the security review is open
+Work status: resolved
 
 Blocked by: 05, 06, and 07
 
@@ -119,3 +119,11 @@ Passed on this branch, with only the affected targets:
 `pnpm check:docs` has one error: the example in `packages/net/README.md` needs the WASM build of `@ofsdk/net`, which was not built here. This branch does not change that file.
 
 Not run, left to CI: the full Rust, browser, sync and application suites, `system_create`, CRAP and coverage.
+
+### Security review
+
+The exchange rule, the release of accounts, the conflict rules and the encrypted keys passed the review. The review changed this:
+
+- A Node remembers that it received all accounts. Before, it forgot this when the failed Node was removed, and then it refused the services.
+- A removed first Node stays the first Node of its group. Before, a Node that never received accounts could count as the first one and serve empty stores.
+- The setup and the reset of separate services expected the Clients from before this ticket. New Installations did not become ready, and a reset failed.

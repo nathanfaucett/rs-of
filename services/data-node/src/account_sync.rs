@@ -18,7 +18,7 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
-    account_stores::{ACCOUNT_STORES, AccountStore, AccountStores, PeerSync, now},
+    account_stores::{ACCOUNT_STORES, AccountStore, AccountStores, now},
     data_protocol::PeerConnections,
     database_protocol::{
         AuthorizedTransport, FrameAuthorizer, KV_STREAM_FRAME_BYTES, check_apply, kv_sync_error,
@@ -33,8 +33,6 @@ use crate::{
 
 pub const ACCOUNT_STREAM: u8 = 5;
 const INTERVAL: Duration = Duration::from_secs(1);
-/// The saved comparison is never older than this while the other Node is connected.
-const SAVE_SECONDS: u64 = 60;
 
 #[derive(Clone)]
 pub struct AccountExchange {
@@ -136,31 +134,7 @@ impl AccountExchange {
                 .any(|member| member.public_key == id.to_string())
         });
         for peer in peers {
-            let same = same(peer);
-            let known = sync.peers.get(&peer.id);
-            if known.is_some_and(|known| {
-                known.same == same
-                    && known.name == peer.name
-                    && now.saturating_sub(known.compared) < SAVE_SECONDS
-            }) {
-                continue;
-            }
-            let last_same = if same {
-                sync.freed = false;
-                Some(now)
-            } else {
-                known.and_then(|known| known.last_same)
-            };
-            let name = peer.name.clone();
-            sync.peers.insert(
-                peer.id,
-                PeerSync {
-                    name,
-                    compared: now,
-                    same,
-                    last_same,
-                },
-            );
+            sync.compare(peer.id, &peer.name, same(peer), now);
         }
         if sync != before {
             self.stores.save_sync(&sync)?;

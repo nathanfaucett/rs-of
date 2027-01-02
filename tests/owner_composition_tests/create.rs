@@ -787,16 +787,13 @@ async fn independent_create_child() {
         ("idp", "client"),
         ("device", "client"),
         ("device", "endpoint"),
-        ("storage", "idp"),
-        ("storage", "device"),
+        ("storage", "client"),
     ] {
         let path = root.join(format!("{owner}.setup-host/worker.json"));
         let before = fs::read(&path).expect("retained owner record");
         let record: serde_json::Value = serde_json::from_slice(&before).expect("record");
         let client = match slot {
             "endpoint" => Some("endpoint"),
-            "idp" => record["clients"][0].as_str(),
-            "device" => record["clients"][1].as_str(),
             _ => record["client"].as_str(),
         }
         .expect("exact protected owner slot");
@@ -958,7 +955,7 @@ async fn independent_create_child() {
     let before =
         fs::read(root.join("storage.setup-host/worker.json")).expect("retained Storage record");
     let record: serde_json::Value = serde_json::from_slice(&before).expect("record JSON");
-    let client = record["clients"][0].as_str().expect("retained Client");
+    let client = record["client"].as_str().expect("retained Client");
     let provider = idp_service::repo::RawKeyringRepo::new(format!(
         "independent-setup:{}",
         root.join("storage.setup-host").display()

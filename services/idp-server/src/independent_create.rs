@@ -19,6 +19,9 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{config::app_config::AppConfig, provisioning::OwnerProvisioner, runtime::IdpRuntime};
 
+/// The Clients of the Device and the Storage service that a completed setup registers.
+pub const CONSUMER_CLIENTS: usize = 2;
+
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Record {
@@ -64,7 +67,7 @@ impl Record {
                     || !self.inventory_attempted
                     || !self.secret_attempted
                     || self.endpoint.is_none()
-                    || self.registrations.len() != 3))
+                    || self.registrations.len() != CONSUMER_CLIENTS))
         {
             return Err(io::Error::other(
                 "invalid retained independent IdP evidence",

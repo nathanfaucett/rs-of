@@ -315,7 +315,7 @@ async fn operation_runtime(
         "independent-setup:{}",
         root.join("storage.setup-host").display()
     );
-    let id = record["clients"][0].as_str().expect("Client");
+    let id = record["client"].as_str().expect("Client");
     let secret =
         idp_service::setup_credentials::load_setup_secret(&scope, id).expect("protected secret");
     let idp = storage_server::IdpClient::new(&intent.idp, id, &secret, &intent.issuer, &intent.idp)

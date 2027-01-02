@@ -57,7 +57,7 @@ Two Nodes can change the same record before they sync, for example during a netw
 | Two passwords for one User                                | Neither password works. An administrator sets a new one                                   |
 | Two secrets for one Client                                | Neither secret works. An administrator sets a new one                                     |
 | Lists of a Client, such as redirect URIs, scopes, grants  | Only entries that both Nodes have                                                         |
-| The same user name for two new Users                      | The newer account stays. The other account is deleted                                     |
+| The same user name given to two Users                     | The newer account stays. The older account is deleted, also if it was only renamed        |
 | The same email address for two Users                      | The address signs in only a single User who verified it. Otherwise both use the user name |
 | Two issuer key rotations                                  | One new key stays active. Tokens that the other key signed stop working                   |
 | Two first setups of the policy                            | One setup stays. The operator of the other one gets no Installation permission            |
