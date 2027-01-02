@@ -40,6 +40,7 @@ pub struct StorageReplicationRuntime {
 }
 
 /// Starts group exchanges over the connections that Resources use.
+#[derive(Clone)]
 pub struct GroupExchange {
     pub group: Arc<NodeGroup>,
     server: Server,

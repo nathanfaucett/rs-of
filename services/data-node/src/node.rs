@@ -134,7 +134,8 @@ pub async fn sync_group(
     let mut account_changes = accounts.subscribe();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut held = BTreeMap::<ReplicaResource, AbortHandle>::new();
-    let mut content = JoinSet::new();
+    let mut exchanges = BTreeMap::<EndpointId, AbortHandle>::new();
+    let mut tasks = JoinSet::new();
     let mut stale = true;
     loop {
         if stale {
@@ -160,21 +161,22 @@ pub async fn sync_group(
                     });
                     for resource in wanted {
                         held.entry(resource).or_insert_with_key(|resource| {
-                            content.spawn(hold_content(Arc::clone(&files), resource.clone()))
+                            tasks.spawn(hold_content(Arc::clone(&files), resource.clone()))
                         });
                     }
-                    while content.try_join_next().is_some() {}
                 }
-                let targets = group.dial_targets().await;
-                let exchanges = targets.into_iter().map(|peer| exchange(&runtime, peer));
-                tokio::select! {
-                    () = shutdown.cancelled() => break,
-                    _ = futures::future::join_all(exchanges) => {}
+                // A Node that does not answer must not delay the other Nodes or local changes.
+                exchanges.retain(|_, task| !task.is_finished());
+                for peer in group.dial_targets().await {
+                    exchanges
+                        .entry(peer)
+                        .or_insert_with(|| tasks.spawn(exchange(runtime.clone(), peer)));
                 }
+                while tasks.try_join_next().is_some() {}
             }
         }
     }
-    content.shutdown().await;
+    tasks.shutdown().await;
 }
 
 /// Keeps the bytes of every current file on this Node. Metadata sync alone does not fetch them.
@@ -234,7 +236,7 @@ async fn fetch_content(
     Ok(Some(changes))
 }
 
-async fn exchange(runtime: &GroupExchange, peer: EndpointId) {
+async fn exchange(runtime: GroupExchange, peer: EndpointId) {
     match tokio::time::timeout(TIMEOUT, runtime.exchange(peer)).await {
         Ok(Ok(())) => {}
         Ok(Err(error)) => log::debug!("Group exchange with {peer} pending: {error}"),

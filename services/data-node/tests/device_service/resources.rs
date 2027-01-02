@@ -1,8 +1,14 @@
 //! Resources that are large, deleted, or in transfer when a Node stops.
 
-use storage_service::ResourceOwner;
+use std::time::Duration;
 
-use crate::support::{LargeStore, Member, Resources, Services, everything, on_large_stack, owner};
+use iroh::SecretKey;
+use storage_service::ResourceOwner;
+use tokio::time::{Instant, sleep};
+
+use crate::support::{
+    LargeStore, Member, Resources, Services, everything, on_large_stack, owner, text,
+};
 
 async fn resources(services: &Services, owner: ResourceOwner) -> Resources {
     let resources = Resources::create(&services.node, owner).await;
@@ -92,5 +98,31 @@ fn a_deletion_reaches_a_node_that_was_offline() {
         kept.arrives(&member.node, "second").await;
         member.stop().await;
         services.stop().await;
+    });
+}
+
+#[test]
+fn a_node_announces_new_resources_while_another_node_does_not_answer() {
+    on_large_stack(async || {
+        let services = Services::start().await;
+        let full = text(&services.list().await["devices"][0]["publicKey"]);
+        // Of two Nodes, the one with the smaller key starts the exchanges.
+        let key = loop {
+            let key = SecretKey::generate();
+            if key.public().to_string() < full {
+                break key;
+            }
+        };
+        let member = Member::join_with_key(&services, "Member", everything(), key).await;
+        services.stop().await;
+        for _ in 0..5 {
+            let created = Resources::create(&member.node, owner()).await;
+            let end = Instant::now() + Duration::from_secs(5);
+            while !created.announced_by(&member).await {
+                assert!(Instant::now() < end, "the Node did not announce a Resource");
+                sleep(Duration::from_millis(50)).await;
+            }
+        }
+        member.stop().await;
     });
 }

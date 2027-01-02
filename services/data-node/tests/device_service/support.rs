@@ -355,10 +355,18 @@ pub struct Member {
 
 impl Member {
     pub async fn join(services: &Services, name: &str, rule: Value) -> Self {
+        Self::join_with_key(services, name, rule, SecretKey::generate()).await
+    }
+
+    pub async fn join_with_key(
+        services: &Services,
+        name: &str,
+        rule: Value,
+        key: SecretKey,
+    ) -> Self {
         let (id, code) = services.invite().await;
         let directory = tempfile::tempdir().expect("member Node");
         let root = directory.path().to_owned();
-        let key = SecretKey::generate();
         let joining = tokio::spawn({
             let (root, key, name) = (root.clone(), key.clone(), name.to_owned());
             async move { data_node::join(&root, key, &code, &name).await }
@@ -373,9 +381,15 @@ impl Member {
 
     async fn start(id: String, key: SecretKey, directory: tempfile::TempDir) -> Self {
         let root = directory.path();
-        let group = NodeGroup::open(root, key.clone())
-            .await
-            .expect("member group");
+        let end = Instant::now() + DEADLINE;
+        // The endpoint that used this address before can close late in the same process.
+        let group = loop {
+            match NodeGroup::open(root, key.clone()).await {
+                Ok(group) => break group,
+                Err(error) => assert!(Instant::now() < end, "member group: {error}"),
+            }
+            sleep(Duration::from_millis(100)).await;
+        };
         let shutdown = CancellationToken::new();
         let node = Node::start(root, &group, shutdown.clone())
             .await
@@ -732,6 +746,16 @@ impl Resources {
         .await;
     }
 
+    /// Whether the Node tells other Nodes about all of these Resources.
+    pub async fn announced_by(&self, member: &Member) -> bool {
+        let announced = member.group.resources().await;
+        [self.sql, self.kv, self.files.as_uuid()].iter().all(|id| {
+            announced
+                .iter()
+                .any(|resource| resource.resource_id == id.to_string())
+        })
+    }
+
     /// Whether the Node knows none of these Resources, from its catalogs or from another Node.
     pub async fn unknown_to(&self, member: &Member) -> bool {
         let ids = [self.sql, self.kv, self.files.as_uuid()];
@@ -891,11 +915,19 @@ fn noise(seed: u64, len: usize) -> String {
         .collect()
 }
 
-/// The catalog arrives before the content, so a missing copy is not an error.
+/// The catalog arrives before the content, and a Node refuses a copy while it removes it. Both
+/// mean that the Node has no copy.
 fn open<T>(store: io::Result<Option<T>>) -> Option<T> {
     match store {
         Ok(store) => store,
-        Err(error) if error.kind() == ErrorKind::NotFound => None,
+        Err(error)
+            if matches!(
+                error.kind(),
+                ErrorKind::NotFound | ErrorKind::PermissionDenied
+            ) =>
+        {
+            None
+        }
         Err(error) => panic!("store: {error}"),
     }
 }
