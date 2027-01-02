@@ -589,6 +589,7 @@ async fn residency_owner_write_failure_preserves_prior_policy_and_content() {
     fixture
         .file()
         .await
+        .client()
         .write("retained.txt", b"retained content")
         .await
         .expect("existing local Full content");
@@ -615,6 +616,7 @@ async fn residency_owner_write_failure_preserves_prior_policy_and_content() {
         fixture
             .file()
             .await
+            .client()
             .read("retained.txt")
             .await
             .expect("content survives failure"),

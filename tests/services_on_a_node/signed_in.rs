@@ -2,10 +2,7 @@
 
 use std::{io, path::PathBuf, sync::Arc, time::Duration};
 
-use file_system::{
-    Error, FileSystem, OperationControl, OrderedFrames, Residency,
-    exchange_ordered_metadata_selected, fetch_ordered_file, serve_ordered_file,
-};
+use file_system::{Error, FileSystem, OperationControl, OrderedFrames, Residency, SyncError};
 use futures_util::{SinkExt, StreamExt};
 use iroh::SecretKey;
 use of_model::id::Id;
@@ -156,8 +153,7 @@ impl Browser {
         let frames = FileSocket::connect(&self.files_url(files, "metadata"))
             .await
             .expect("metadata socket");
-        Box::pin(exchange_ordered_metadata_selected(
-            replica,
+        Box::pin(replica.exchange_metadata(
             files.to_string(),
             frames.clone(),
             allow_all(),
@@ -174,15 +170,10 @@ impl Browser {
         self.metadata(files, replica).await;
         let url = self.files_url(files, &format!("upload&path={path}"));
         let frames = FileSocket::connect(&url).await.expect("upload socket");
-        serve_ordered_file(
-            replica,
-            path,
-            files.to_string(),
-            frames.clone(),
-            allow_all(),
-        )
-        .await
-        .expect("upload");
+        replica
+            .serve_file(path, files.to_string(), frames.clone(), allow_all())
+            .await
+            .expect("upload");
         assert_eq!(frames.receive(1).await.expect("published"), [0]);
     }
 
@@ -198,16 +189,12 @@ impl Browser {
         let frames = FileSocket::connect(&url)
             .await
             .map_err(|_error| Error::Offline)?;
-        fetch_ordered_file(
-            replica,
-            path,
-            files.to_string(),
-            frames.clone(),
-            allow_all(),
-        )
-        .await?;
+        replica
+            .fetch_file(path, files.to_string(), frames.clone(), allow_all())
+            .await
+            .map_err(SyncError::into_cause)?;
         frames.send(vec![0]).await?;
-        replica.read(path).await
+        replica.client().read(path).await
     }
 }
 

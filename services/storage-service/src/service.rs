@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use file_system::{Entry, FileKind, FileSystem, OpenRequest};
+use file_system::{Entry, FileClient, FileKind, FileSystem, OpenRequest};
 use of_model::storage::{
     contract::{
         request::StorageRequest,
@@ -79,6 +79,7 @@ where
         chunk_size: usize,
     ) -> Result<file_system::ReadStream, StorageServiceError> {
         self.file_system
+            .client()
             .stream(path, chunk_size)
             .await
             .map_err(StorageServiceError::FileSystem)
@@ -190,6 +191,7 @@ where
                 ))?;
             let revision = self
                 .file_system
+                .client()
                 .revision(path)
                 .await
                 .map_err(StorageServiceError::FileSystem)?;
@@ -237,6 +239,7 @@ where
             ));
         }
         self.file_system
+            .client()
             .stream(path, chunk_size)
             .await
             .map_err(StorageServiceError::FileSystem)
@@ -276,6 +279,7 @@ mod policy_tests {
             .await
             .expect("Full");
         filesystem
+            .client()
             .write("original.txt", b"retain metadata")
             .await
             .expect("source");
@@ -297,8 +301,8 @@ mod policy_tests {
             })
             .await
             .unwrap_err();
-        filesystem.entry("original.txt").await.unwrap();
-        filesystem.entry("renamed.txt").await.unwrap_err();
+        filesystem.client().entry("original.txt").await.unwrap();
+        filesystem.client().entry("renamed.txt").await.unwrap_err();
         drop(service);
         drop(filesystem);
         fs::remove_dir_all(root).expect("remove fixture");
@@ -323,17 +327,18 @@ where
         }
         _ => {}
     }
+    let files = file_system.client();
     match request {
         StorageRequest::Read { path } => Ok(StorageResponse::Read {
-            content: file_system
+            content: files
                 .read(&path)
                 .await
                 .map_err(StorageServiceError::FileSystem)?,
         }),
         StorageRequest::Write { path, content } => Ok(StorageResponse::Written {
             entry: storage_entry(
-                file_system,
-                file_system
+                &files,
+                files
                     .write(&path, &content)
                     .await
                     .map_err(StorageServiceError::FileSystem)?,
@@ -341,14 +346,14 @@ where
             .await?,
         }),
         StorageRequest::Append { path, content } => {
-            file_system
+            files
                 .append(&path, &content)
                 .await
                 .map_err(StorageServiceError::FileSystem)?;
             Ok(StorageResponse::Appended {
                 entry: storage_entry(
-                    file_system,
-                    file_system
+                    &files,
+                    files
                         .entry(&path)
                         .await
                         .map_err(StorageServiceError::FileSystem)?,
@@ -357,7 +362,7 @@ where
             })
         }
         StorageRequest::Delete { path } => {
-            file_system
+            files
                 .delete(&path)
                 .await
                 .map_err(StorageServiceError::FileSystem)?;
@@ -365,8 +370,8 @@ where
         }
         StorageRequest::CreateDir { path } => Ok(StorageResponse::DirectoryCreated {
             entry: storage_entry(
-                file_system,
-                file_system
+                &files,
+                files
                     .create_dir(&path)
                     .await
                     .map_err(StorageServiceError::FileSystem)?,
@@ -374,7 +379,7 @@ where
             .await?,
         }),
         StorageRequest::Rename { from, to } => {
-            file_system
+            files
                 .rename(&from, &to)
                 .await
                 .map_err(StorageServiceError::FileSystem)?;
@@ -382,8 +387,8 @@ where
         }
         StorageRequest::Entry { path } => Ok(StorageResponse::Entry {
             entry: storage_entry(
-                file_system,
-                file_system
+                &files,
+                files
                     .entry(&path)
                     .await
                     .map_err(StorageServiceError::FileSystem)?,
@@ -392,12 +397,12 @@ where
         }),
         StorageRequest::List { path } => {
             let mut entries = Vec::new();
-            for entry in file_system
+            for entry in files
                 .list(&path)
                 .await
                 .map_err(StorageServiceError::FileSystem)?
             {
-                entries.push(storage_entry(file_system, entry).await?);
+                entries.push(storage_entry(&files, entry).await?);
             }
             Ok(StorageResponse::Listed { entries })
         }
@@ -424,14 +429,14 @@ where
 }
 
 async fn storage_entry<PeerId>(
-    file_system: &FileSystem<PeerId>,
+    files: &FileClient<PeerId>,
     entry: Entry<PeerId>,
 ) -> Result<StorageEntry, StorageServiceError>
 where
     PeerId: Clone + fmt::Debug + Ord + Serialize + DeserializeOwned + Send + Sync + 'static,
 {
     let size = if entry.meta.kind == FileKind::File {
-        file_system
+        files
             .read(&entry.path)
             .await
             .map_err(StorageServiceError::FileSystem)?

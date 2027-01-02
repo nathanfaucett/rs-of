@@ -243,7 +243,11 @@ impl StorageProtocolHandler {
             .open_resource(&namespace, filesystem_id)
             .await
             .map_err(std::io::Error::other)?;
-        *changes = Some(file_system.subscribe_metadata_changes());
+        *changes = Some(
+            file_system
+                .subscribe_metadata_changes()
+                .map_err(std::io::Error::other)?,
+        );
         self.run_sync(file_system, transport, resource, connection, &session)
             .await
     }

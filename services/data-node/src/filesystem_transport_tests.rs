@@ -198,10 +198,15 @@ async fn delivered_read_chunk_then_channel_closure_is_not_successful_eof() {
             .await
             .expect("enable local peer content");
         filesystem
+            .client()
             .write("file", b"complete content")
             .await
             .expect("write peer file");
-        let entry = filesystem.entry("file").await.expect("read peer entry");
+        let entry = filesystem
+            .client()
+            .entry("file")
+            .await
+            .expect("read peer entry");
         let (close_tx, close_rx) = tokio::sync::oneshot::channel();
         let peer = tokio::spawn(async move {
             async fn send_message(
@@ -407,6 +412,7 @@ async fn cancelled_sync_closes_its_peer_stream_and_releases_local_filesystem() {
             .await
             .expect("responder full residency");
         initiator_fs
+            .client()
             .write("before-cancel.txt", b"sync is active")
             .await
             .expect("write before sync");
@@ -425,7 +431,12 @@ async fn cancelled_sync_closes_its_peer_stream_and_releases_local_filesystem() {
         };
         tokio::time::timeout(Duration::from_secs(3), async {
             loop {
-                if responder_fs.entry("before-cancel.txt").await.is_ok() {
+                if responder_fs
+                    .client()
+                    .entry("before-cancel.txt")
+                    .await
+                    .is_ok()
+                {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -447,11 +458,13 @@ async fn cancelled_sync_closes_its_peer_stream_and_releases_local_filesystem() {
             .expect("peer sync exits without an error");
 
         initiator_fs
+            .client()
             .write("still-usable.txt", b"ok")
             .await
             .expect("canceled sync releases local filesystem");
         assert_eq!(
             initiator_fs
+                .client()
                 .read("still-usable.txt")
                 .await
                 .expect("read local file"),
@@ -572,14 +585,16 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
             .await
             .expect("right full residency");
 
-        left.write("shared.txt", b"before")
+        left.client()
+            .write("shared.txt", b"before")
             .await
             .expect("write initial content");
 
         // More than 1 MiB in metadata keys alone; no content transfer is needed.
         let suffix = "x".repeat(8192);
         for index in 0..132 {
-            left.create_dir(&format!("{index:03}{suffix}"))
+            left.client()
+                .create_dir(&format!("{index:03}{suffix}"))
                 .await
                 .expect("create large metadata fixture");
         }
@@ -597,7 +612,7 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
 
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {
-                if right.list("").await.expect("list replica").len() == 133 {
+                if right.client().list("").await.expect("list replica").len() == 133 {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(50)).await;
@@ -607,6 +622,7 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
         .expect("metadata larger than the old frame cap replicated");
         assert!(
             !right
+                .client()
                 .has_content("shared.txt")
                 .await
                 .expect("inspect content availability")
@@ -640,18 +656,20 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
             .await
             .expect("write remote file");
         assert_eq!(
-            left.read("shared.txt")
+            left.client()
+                .read("shared.txt")
                 .await
                 .expect("read updated local file"),
             b"after!"
         );
 
         right
+            .client()
             .write("responder.txt", b"responder-only change")
             .await
             .expect("write on the responder");
         tokio::time::timeout(Duration::from_secs(5), async {
-            while left.entry("responder.txt").await.is_err() {
+            while left.client().entry("responder.txt").await.is_err() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
         })
@@ -666,8 +684,8 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
             (&right, &left, "one-responder-edit"),
         ] {
             take_loads();
-            writer.create_dir(path).await.expect("one edit");
-            while reader.entry(path).await.is_err() {
+            writer.client().create_dir(path).await.expect("one edit");
+            while reader.client().entry(path).await.is_err() {
                 tokio::time::sleep(Duration::from_millis(20)).await;
             }
             let after = quiet_bytes(&connection).await;
@@ -694,12 +712,14 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
             );
         assert_eq!(denied_write.kind(), std::io::ErrorKind::PermissionDenied);
         assert_eq!(
-            left.read("shared.txt")
+            left.client()
+                .read("shared.txt")
                 .await
                 .expect("read retained peer content"),
             b"after!"
         );
-        left.write("revoked.txt", b"must not replicate")
+        left.client()
+            .write("revoked.txt", b"must not replicate")
             .await
             .expect("write after revocation");
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -710,7 +730,7 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
         .await
         .expect("revoked frame is checked");
         tokio::time::sleep(Duration::from_millis(50)).await;
-        right.entry("revoked.txt").await.unwrap_err();
+        right.client().entry("revoked.txt").await.unwrap_err();
 
         tokio::time::timeout(Duration::from_secs(5), async {
             assert!(
@@ -725,7 +745,8 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
         .await
         .expect("revoked sync tasks close naturally");
 
-        left.write("offline.txt", b"offline progress")
+        left.client()
+            .write("offline.txt", b"offline progress")
             .await
             .expect("write without a sync session");
         allowed.store(true, Ordering::SeqCst);
@@ -760,7 +781,7 @@ async fn syncs_metadata_and_remote_file_sessions_over_one_stream() {
             tokio::spawn(async move { retry_right.run_sync(&right, allow_all()).await })
         };
         tokio::time::timeout(Duration::from_secs(5), async {
-            while right.entry("offline.txt").await.is_err() {
+            while right.client().entry("offline.txt").await.is_err() {
                 tokio::task::yield_now().await;
             }
         })
@@ -903,6 +924,7 @@ async fn shutdown_during_live_multichunk_file_read_closes_stream() {
             .await
             .expect("responder full residency");
         initiator_fs
+            .client()
             .write("multi-chunk.bin", &vec![0xA5; 1024 * 1024])
             .await
             .expect("write file larger than one response chunk");
@@ -922,7 +944,7 @@ async fn shutdown_during_live_multichunk_file_read_closes_stream() {
         };
         tokio::time::timeout(Duration::from_secs(5), async {
             loop {
-                if responder_fs.entry("multi-chunk.bin").await.is_ok() {
+                if responder_fs.client().entry("multi-chunk.bin").await.is_ok() {
                     break;
                 }
                 tokio::time::sleep(Duration::from_millis(10)).await;
@@ -962,11 +984,13 @@ async fn shutdown_during_live_multichunk_file_read_closes_stream() {
             .expect("peer sync task joins")
             .expect("peer sync exits cleanly");
         responder_fs
+            .client()
             .write("still-usable.txt", b"ok")
             .await
             .expect("peer filesystem remains usable");
         assert_eq!(
             responder_fs
+                .client()
                 .read("still-usable.txt")
                 .await
                 .expect("read peer-local file"),

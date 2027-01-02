@@ -2,7 +2,6 @@ use std::{io, sync::Arc, time::Duration};
 
 use file_system::{
     Error, FileFuture, FileSystem, FileSystemId, OperationControl, OrderedFrames, RemoteOperation,
-    exchange_ordered_metadata_selected, fetch_ordered_file, serve_ordered_file,
 };
 use iroh::EndpointId;
 use of_model::id::Id;
@@ -533,7 +532,7 @@ async fn exchange_files(
 ) -> Result<(), Error> {
     // This alias identifies the session to the File System, not a Device or a provider.
     let peer = EndpointId::from_bytes(&[0; 32]).expect("valid session alias");
-    let transfer: FileFuture<'_, Result<(), Error>> = match &open.session {
+    let transfer: FileFuture<'_, Result<(), file_system::SyncError>> = match &open.session {
         Session::FileMetadata { caller, checkpoint } => {
             let holder = Holder {
                 owner: open.owner.clone(),
@@ -542,23 +541,15 @@ async fn exchange_files(
             };
             return metadata(store, fs, holder, *checkpoint, peer, frames, control).await;
         }
-        Session::FileUpload { path } => Box::pin(fetch_ordered_file(
-            fs,
-            path,
-            peer,
-            frames.clone(),
-            control.clone(),
-        )),
-        Session::FileDownload { path } => Box::pin(serve_ordered_file(
-            fs,
-            path,
-            peer,
-            frames.clone(),
-            control.clone(),
-        )),
+        Session::FileUpload { path } => {
+            Box::pin(fs.fetch_file(path, peer, frames.clone(), control.clone()))
+        }
+        Session::FileDownload { path } => {
+            Box::pin(fs.serve_file(path, peer, frames.clone(), control.clone()))
+        }
         _ => return Err(Error::InvalidPath),
     };
-    transfer.await?;
+    transfer.await.map_err(file_system::SyncError::into_cause)?;
     if matches!(open.session, Session::FileUpload { .. }) {
         return frames.send(DONE.to_vec()).await;
     }
@@ -589,10 +580,14 @@ async fn metadata(
     };
     let (retry, mut changes) = match cached {
         Some((token, changes)) => (Some(token), changes),
-        None => (None, fs.content_changes().await?),
+        None => (
+            None,
+            fs.content_changes()
+                .await
+                .map_err(file_system::SyncError::into_cause)?,
+        ),
     };
-    let exchanged = Box::pin(exchange_ordered_metadata_selected(
-        fs,
+    let exchanged = Box::pin(fs.exchange_metadata(
         peer,
         frames.clone(),
         control.clone(),
@@ -600,7 +595,8 @@ async fn metadata(
         kv_sync_config(),
         Some(&mut changes),
     ))
-    .await;
+    .await
+    .map_err(file_system::SyncError::into_cause);
     if let Err(error) = exchanged {
         if let Some(token) = retry
             && matches!(

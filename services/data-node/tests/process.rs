@@ -228,6 +228,7 @@ impl Resources {
         fs.open_resource(&self.owner, self.files)
             .await
             .expect("open files")
+            .client()
             .write(marker, marker.as_bytes())
             .await
             .expect("write files");
@@ -254,7 +255,7 @@ impl Resources {
                 held[1] &= value == Some(ofdb_kv::Value::Bool(true));
             }
             if let Some(files) = &files {
-                let content = files.read(marker).await;
+                let content = files.client().read(marker).await;
                 held[2] &= content.is_ok_and(|content| content == marker.as_bytes());
             }
         }

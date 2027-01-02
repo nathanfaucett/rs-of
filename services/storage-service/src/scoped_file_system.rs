@@ -880,7 +880,7 @@ where
         clippy::future_not_send,
         reason = "Send is conditional on the caller's namespace type; preserve the public API"
     )]
-    pub async fn set_resource_residency<S: StorageNamespace>(
+    pub async fn set_resource_residency<S: StorageNamespace + Sync>(
         &self,
         scope: &S,
         resource_id: FileSystemId,
@@ -909,7 +909,7 @@ where
         mut check: F,
     ) -> Result<(), E>
     where
-        S: StorageNamespace,
+        S: StorageNamespace + Sync,
         F: FnMut() -> U,
         U: Future<Output = Result<(), E>>,
         E: From<String>,
@@ -1413,6 +1413,7 @@ mod tests {
             .await
             .expect("open Replica");
         handle
+            .client()
             .write("saved.txt", b"before")
             .await
             .expect("write retained content");
@@ -1427,6 +1428,7 @@ mod tests {
             .await
             .expect_err("unavailable root blocks creation");
         handle
+            .client()
             .write("new.txt", b"must not persist")
             .await
             .expect_err("unavailable root blocks writes");
@@ -1443,7 +1445,11 @@ mod tests {
         fs::remove_dir(&replicas).expect("remove replacement directory");
         fs::rename(&offline, &replicas).expect("restore configured volume");
         assert_eq!(
-            handle.read("saved.txt").await.expect("unchanged original"),
+            handle
+                .client()
+                .read("saved.txt")
+                .await
+                .expect("unchanged original"),
             b"before"
         );
         drop(handle);
@@ -1483,6 +1489,7 @@ mod tests {
             .open_resource(&scope, resource.id)
             .await
             .expect("initialize Replica")
+            .client()
             .write("saved.txt", b"retained")
             .await
             .expect("retained data");
@@ -1502,6 +1509,7 @@ mod tests {
                 .open_resource(&scope, resource.id)
                 .await
                 .expect("reopen restored Replica")
+                .client()
                 .read("saved.txt")
                 .await
                 .expect("retained bytes"),
@@ -1621,6 +1629,7 @@ mod tests {
             .await
             .expect("filesystem");
         filesystem
+            .client()
             .write("saved.txt", b"durable local content")
             .await
             .expect("write file");
@@ -1666,6 +1675,7 @@ mod tests {
         );
         assert_eq!(
             filesystem
+                .client()
                 .read("saved.txt")
                 .await
                 .expect("retained content"),
@@ -1936,6 +1946,7 @@ mod tests {
     }
 
     #[tokio::test]
+    #[allow(clippy::too_many_lines, reason = "one scenario")]
     async fn a_freed_copy_can_arrive_again_but_revokes_old_scoped_session() {
         let root = env::temp_dir().join(format!("fs-generation-{}", Id::now_v7()));
         let scope = Namespace {
@@ -1951,7 +1962,10 @@ mod tests {
             .open_resource(&scope, resource.id)
             .await
             .expect("old owner");
-        old.write("old.txt", b"old copy").await.expect("Full write");
+        old.client()
+            .write("old.txt", b"old copy")
+            .await
+            .expect("Full write");
         let replica = replica_directory(&root, &scope, resource.id);
         assert!(replica.is_dir());
         let session = ScopedStorageService::open_resource(&runtime, scope, resource.id)
@@ -1960,17 +1974,23 @@ mod tests {
         let confirmed = old.history_heads().await.expect("history");
         let entry = runtime.catalog_entry(&scope, resource.id).await;
         let entry = entry.expect("catalog").expect("entry");
-        old.write("late.txt", b"late").await.expect("late write");
+        old.client()
+            .write("late.txt", b"late")
+            .await
+            .expect("late write");
         let retired = runtime
             .retire_copy(&scope, resource.id, Some((&entry, &confirmed)), async {
                 Some(())
             })
             .await;
         assert!(!retired.expect("check"), "a later write keeps the copy");
-        assert_eq!(old.read("late.txt").await.expect("usable"), b"late");
+        assert_eq!(
+            old.client().read("late.txt").await.expect("usable"),
+            b"late"
+        );
         free(&runtime, &scope, resource.id).await;
         assert!(!replica.exists());
-        old.write("denied.txt", b"no").await.unwrap_err();
+        old.client().write("denied.txt", b"no").await.unwrap_err();
         runtime
             .open_resource(&scope, resource.id)
             .await
@@ -1984,15 +2004,21 @@ mod tests {
             .await
             .expect("fresh generation");
         fresh
+            .client()
             .write("new.txt", b"new copy")
             .await
             .expect("fresh owner writes");
         assert!(replica.is_dir());
-        old.write("new.txt", b"stale overwrite")
+        old.client()
+            .write("new.txt", b"stale overwrite")
             .await
             .expect_err("old owner cannot write at the reused path");
         assert_eq!(
-            fresh.read("new.txt").await.expect("unmodified new copy"),
+            fresh
+                .client()
+                .read("new.txt")
+                .await
+                .expect("unmodified new copy"),
             b"new copy"
         );
         assert!(
@@ -2025,10 +2051,10 @@ mod tests {
             .await
             .expect("durable generation");
         assert_eq!(
-            fresh.read("new.txt").await.expect("fresh content"),
+            fresh.client().read("new.txt").await.expect("fresh content"),
             b"new copy"
         );
-        fresh.read("old.txt").await.unwrap_err();
+        fresh.client().read("old.txt").await.unwrap_err();
         drop(fresh);
         drop(reopened);
         fs::remove_dir_all(root).expect("fixture cleanup");
@@ -2136,6 +2162,7 @@ mod tests {
             .await
             .expect("owner");
         owner
+            .client()
             .write("cached.txt", b"must not fall back")
             .await
             .expect("Full content");
@@ -2178,6 +2205,7 @@ mod tests {
             .await
             .expect("Full copy");
         filesystem
+            .client()
             .write("local.txt", b"local")
             .await
             .expect("Full writes");
@@ -2185,7 +2213,11 @@ mod tests {
             .set_resource_residency(&scope, resource.id, file_system::Residency::Passthrough)
             .await
             .expect("local residency choice");
-        filesystem.write("denied.txt", b"no").await.unwrap_err();
+        filesystem
+            .client()
+            .write("denied.txt", b"no")
+            .await
+            .unwrap_err();
         drop(filesystem);
         drop(runtime);
         let reopened = standalone(&root).expect("offline reopen");
@@ -2197,9 +2229,13 @@ mod tests {
             filesystem.residency("").expect("persisted residency"),
             file_system::Residency::Passthrough
         );
-        filesystem.write("denied.txt", b"no").await.unwrap_err();
+        filesystem
+            .client()
+            .write("denied.txt", b"no")
+            .await
+            .unwrap_err();
         assert!(
-            filesystem.read("local.txt").await.is_err(),
+            filesystem.client().read("local.txt").await.is_err(),
             "no reachable Full peer; do not pretend cached content is available"
         );
         drop(filesystem);
@@ -2226,6 +2262,7 @@ mod tests {
             .await
             .expect("projected filesystem opens");
         projected
+            .client()
             .write("cached.txt", b"local copy")
             .await
             .expect("write projected content");
@@ -2357,7 +2394,7 @@ mod tests {
             .open_resource(&namespace, first.id)
             .await
             .expect_err("deleted resource cannot reopen");
-        first_fs.list("").await.unwrap();
+        first_fs.client().list("").await.unwrap();
         drop(first_fs);
         drop(runtime);
 

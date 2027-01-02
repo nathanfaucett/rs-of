@@ -18,7 +18,12 @@ pub async fn allows(filesystem: &FileSystem<EndpointId>, operation: &RemoteOpera
                 let Some(path) = path.as_deref() else {
                     return false;
                 };
-                full(path) || filesystem.is_directory(path).await.unwrap_or(false)
+                full(path)
+                    || filesystem
+                        .client()
+                        .is_directory(path)
+                        .await
+                        .unwrap_or(false)
             }
             FileOperation::Read { .. } | FileOperation::Write { .. } => {
                 path.as_deref().is_some_and(full)
