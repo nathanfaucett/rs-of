@@ -9,8 +9,6 @@ use idp_service::{
     repo::EncryptedKeys,
 };
 use management_service::service::MANAGEMENT_APPLICATION_URI;
-use of_model::contract::principal_type::PrincipalType;
-use of_model::id::Id;
 use of_model::idp::contract::client_credentials_grant_request::ClientCredentialsGrantRequest;
 use of_model::idp::contract::error_code::ErrorCode;
 use of_model::idp::contract::error_response::ErrorResponse;
@@ -65,18 +63,7 @@ impl PermissionTokenIssuer for LocalTokenIssuer {
                 .validate_access_token(&token.access_token.0, MANAGEMENT_APPLICATION_URI)
                 .await
                 .map_err(|_err| unavailable())?;
-            let service_subject = claims.sub.parse::<Id>().map_err(|_err| unavailable())?;
-            if claims.principal_type != PrincipalType::Client
-                || claims.client_id != client_id
-                || claims.scope != [MANAGEMENT_PERMISSION_EVALUATE_SCOPE]
-                || service_subject.is_nil()
-            {
-                return Err(unavailable());
-            }
-            Ok(PermissionToken {
-                access_token: token.access_token,
-                service_subject,
-            })
+            PermissionToken::from_claims(token.access_token, &claims, client_id)
         })
     }
 }

@@ -3,14 +3,17 @@ use std::{convert::Infallible, io, sync::Arc};
 use data_node::resources::{
     Event, Exchange, ResourceStore, Resources, Stopped,
     api::{
-        Create, Delete, Done, Failure, FindByCreationKey, GetGrant, List, Open, PutGrant, Resolve,
-        Session,
+        Create, Delete, Done, Ensure, Failure, FindByCreationKey, GetGrant, GetResidency, List,
+        Open, PutGrant, Resolve, Session, Watermark,
     },
 };
 use db::Service;
 use of_model::{
     id::Id,
-    server::storage::sql::{SqlResponse, SqlStatement, SqlValue},
+    server::storage::{
+        residency::ResidencyMode,
+        sql::{SqlResponse, SqlStatement, SqlValue},
+    },
     storage::resource_catalog::ResourceKind,
 };
 use ofdb_sql::{Database, SessionConfig, SyncRole, SyncTransport};
@@ -183,6 +186,7 @@ fn storage_uses_resources_that_its_node_holds() {
         grants_resolve_members(&storage, &owner, created.id).await;
         sessions_keep_to_the_allowed_operations(&storage, &owner, created.id).await;
         browsers_exchange_history(&storage, &owner, created.id).await;
+        watermarks_follow_the_resource(&storage, &owner, created.id).await;
 
         node.stop();
         let node = Node::start(root.path());
@@ -258,6 +262,58 @@ async fn grants_resolve_members(storage: &Resources, owner: &ResourceOwner, id: 
             .expect("lookup")
             .is_none()
     );
+}
+
+async fn watermarks_follow_the_resource(storage: &Resources, owner: &ResourceOwner, sql_id: Id) {
+    let watermark = |kind, id| {
+        storage.call(Watermark {
+            owner: owner.clone(),
+            kind,
+            id,
+        })
+    };
+    let before = watermark(SQL, sql_id).await.expect("SQL watermark");
+    assert_eq!(watermark(SQL, sql_id).await.expect("no change"), before);
+    let insert = sql("INSERT INTO notes (id) VALUES ('watermark')");
+    execute(storage, open(owner, sql_id, insert))
+        .await
+        .expect("insert");
+    assert_ne!(watermark(SQL, sql_id).await.expect("change"), before);
+    let delete = sql("DELETE FROM notes WHERE id = 'watermark'");
+    execute(storage, open(owner, sql_id, delete))
+        .await
+        .expect("delete");
+    watermark(ResourceKind::Kv, sql_id)
+        .await
+        .expect_err("a KV store has no watermark");
+
+    let ensure = || Ensure {
+        owner: owner.clone(),
+        kind: ResourceKind::FileSystem,
+        key: "Files".into(),
+        name: None,
+    };
+    let files = storage.call(ensure()).await.expect("File System").id;
+    assert_eq!(storage.call(ensure()).await.expect("same name").id, files);
+    let current = watermark(ResourceKind::FileSystem, files).await;
+    assert!(current.expect("File System watermark").is_some());
+    let residency = storage.call(GetResidency {
+        owner: owner.clone(),
+        id: files,
+    });
+    assert!(matches!(
+        residency.await.expect("residency"),
+        ResidencyMode::Full
+    ));
+    let deleted = storage.call(Delete {
+        owner: owner.clone(),
+        kind: ResourceKind::FileSystem,
+        id: files,
+    });
+    assert!(deleted.await.expect("delete"));
+    watermark(ResourceKind::FileSystem, files)
+        .await
+        .expect_err("a deleted File System has no watermark");
 }
 
 async fn sessions_keep_to_the_allowed_operations(

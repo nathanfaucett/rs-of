@@ -5,11 +5,15 @@ use file_system::{
     exchange_ordered_metadata_selected, fetch_ordered_file, serve_ordered_file,
 };
 use iroh::EndpointId;
+use of_model::id::Id;
 use ofdb_sql::{
     Database, SessionConfig, SyncRole, SyncTransport,
     history::{HistoryPublication, SyncError},
 };
-use storage_service::scoped_file_system::CONTENT_UNAVAILABLE_PREFIX;
+use storage_service::{
+    ResourceOwner, database_runtime::DatabaseRuntime,
+    scoped_file_system::CONTENT_UNAVAILABLE_PREFIX,
+};
 use tokio::{
     sync::mpsc,
     time::{Instant, sleep_until, timeout, timeout_at},
@@ -176,10 +180,6 @@ const fn receipt_failure<E>(error: &SyncError<E>) -> Failure {
     }
 }
 
-#[allow(
-    clippy::significant_drop_tightening,
-    reason = "the transaction stays open until the response fits its limits"
-)]
 async fn sql(store: &ResourceStore, open: Open, mut access: Access) -> Result<Done, Failure> {
     let databases = store.databases().map_err(|_| Failure::Unavailable)?;
     if let Session::SqlExecute(statements) = open.session {
@@ -187,35 +187,7 @@ async fn sql(store: &ResourceStore, open: Open, mut access: Access) -> Result<Do
         if (batch.reads && !open.read) || (batch.writes && !open.write) {
             return Err(Failure::Denied);
         }
-        let local = || {
-            databases
-                .require_local_copy(&open.owner, open.id)
-                .map_err(|error| fenced(&error))
-        };
-        let database = databases
-            .open_existing(&open.owner, open.id)
-            .map_err(|error| fenced(&error))?
-            .ok_or(Failure::NotFound)?;
-        // Storage answers over the network, so no transaction can be open.
-        access
-            .check(batch.writes)
-            .await
-            .map_err(|_| Failure::Denied)?;
-        let client = database.client();
-        let mut transaction = client.transaction().await.map_err(statements::failure)?;
-        transaction
-            .set_read_limits(MAX_READ_ROWS, MAX_READ_BYTES)
-            .await
-            .map_err(|_| Failure::Unavailable)?;
-        local()?;
-        let results = transaction
-            .execute(batch.statements)
-            .await
-            .map_err(statements::failure)?;
-        let response = statements::response(results)?;
-        local()?;
-        transaction.commit().await.map_err(statements::failure)?;
-        return Ok(Done::Executed(response));
+        return execute(databases, &open.owner, open.id, batch, access).await;
     }
     let database = match open.session {
         Session::SqlReceipt(_) | Session::SqlSettle(_) => {
@@ -277,6 +249,48 @@ async fn sql(store: &ResourceStore, open: Open, mut access: Access) -> Result<Do
             .map_err(|error| receipt_failure(&error)),
         _ => Err(Failure::Malformed),
     }
+}
+
+#[allow(
+    clippy::significant_drop_tightening,
+    reason = "the transaction stays open until the response fits its limits"
+)]
+async fn execute(
+    databases: &DatabaseRuntime,
+    owner: &ResourceOwner,
+    id: Id,
+    batch: statements::Batch,
+    access: Access,
+) -> Result<Done, Failure> {
+    let local = || {
+        databases
+            .require_local_copy(owner, id)
+            .map_err(|error| fenced(&error))
+    };
+    let database = databases
+        .open_existing(owner, id)
+        .map_err(|error| fenced(&error))?
+        .ok_or(Failure::NotFound)?;
+    // Storage answers over the network, so no transaction can be open.
+    access
+        .check(batch.writes)
+        .await
+        .map_err(|_| Failure::Denied)?;
+    let client = database.client();
+    let mut transaction = client.transaction().await.map_err(statements::failure)?;
+    transaction
+        .set_read_limits(MAX_READ_ROWS, MAX_READ_BYTES)
+        .await
+        .map_err(|_| Failure::Unavailable)?;
+    local()?;
+    let results = transaction
+        .execute(batch.statements)
+        .await
+        .map_err(statements::failure)?;
+    let response = statements::response(results)?;
+    local()?;
+    transaction.commit().await.map_err(statements::failure)?;
+    Ok(Done::Executed(response))
 }
 
 async fn publish(

@@ -70,54 +70,23 @@ impl ResourceStore {
             Operation::Create(call) => {
                 encode(self.create(&call.owner, call.kind, call.name).await?)
             }
-            Operation::Ensure(call) => encode(match call.kind {
-                ResourceKind::Sql => self
-                    .databases()?
-                    .ensure(&call.owner, &call.key, call.name)?,
-                ResourceKind::FileSystem => resource(
-                    self.files()?
-                        .ensure_resource_by_name(&call.owner, call.key)
-                        .await?,
-                ),
-                ResourceKind::Kv => return Err(io::ErrorKind::Unsupported.into()),
-            }),
+            Operation::Ensure(call) => encode(
+                self.ensure(&call.owner, call.kind, call.key, call.name)
+                    .await?,
+            ),
             Operation::FindByCreationKey(call) => encode(
                 self.databases()?
                     .get_by_creation_key(&call.owner, &call.key)?,
             ),
             Operation::List(call) => encode(self.list(&call.owner, call.kind).await?),
-            Operation::Delete(call) => encode(match call.kind {
-                ResourceKind::Sql => self.databases()?.delete(&call.owner, call.id)?,
-                ResourceKind::Kv => self.databases()?.delete_kv(&call.owner, call.id)?,
-                ResourceKind::FileSystem => self
-                    .files()?
-                    .delete_resource(&call.owner, file_system_id(call.id)?)
-                    .await
-                    .map_err(io::Error::other)?,
-            }),
+            Operation::Delete(call) => encode(self.delete(&call.owner, call.kind, call.id).await?),
             Operation::Watermark(call) => {
                 encode(self.watermark(&call.owner, call.kind, call.id).await?)
             }
-            Operation::GetResidency(call) => {
-                let id = file_system_id(call.id)?;
-                let files = self.files()?;
-                let copy = || {
-                    files
-                        .require_local_copy(&call.owner, id)
-                        .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))
-                };
-                copy()?;
-                let files = files
-                    .open_resource(&call.owner, id)
-                    .await
-                    .map_err(io::Error::other)?;
-                let mode = match files.residency("").map_err(io::Error::other)? {
-                    file_system::Residency::Full => ResidencyMode::Full,
-                    file_system::Residency::Passthrough => ResidencyMode::Passthrough,
-                };
-                copy()?;
-                encode(mode)
-            }
+            Operation::GetResidency(call) => encode(
+                self.residency(&call.owner, file_system_id(call.id)?)
+                    .await?,
+            ),
             Operation::Files(call) => {
                 let service = ScopedStorageService::open_resource(
                     self.files()?,
@@ -290,22 +259,84 @@ impl ResourceStore {
                     database.change_watermark().map_err(io::Error::other)
                 }),
             ResourceKind::Kv => Err(io::ErrorKind::Unsupported.into()),
-            ResourceKind::FileSystem => {
-                let id = file_system_id(id)?;
-                let files = self.files()?;
-                let watermark = files
-                    .open_resource(owner, id)
-                    .await
-                    .map_err(io::Error::other)?
-                    .change_watermark()
-                    .await
-                    .map_err(io::Error::other)?;
-                files
-                    .require_local_copy(owner, id)
-                    .map_err(io::Error::other)?;
-                Ok(Some(watermark))
-            }
+            ResourceKind::FileSystem => self
+                .file_system_watermark(owner, file_system_id(id)?)
+                .await
+                .map(Some),
         }
+    }
+
+    async fn file_system_watermark(
+        &self,
+        owner: &ResourceOwner,
+        id: FileSystemId,
+    ) -> io::Result<String> {
+        let files = self.files()?;
+        let watermark = files
+            .open_resource(owner, id)
+            .await
+            .map_err(io::Error::other)?
+            .change_watermark()
+            .await
+            .map_err(io::Error::other)?;
+        files
+            .require_local_copy(owner, id)
+            .map_err(io::Error::other)?;
+        Ok(watermark)
+    }
+
+    async fn ensure(
+        &self,
+        owner: &ResourceOwner,
+        kind: ResourceKind,
+        key: String,
+        name: Option<String>,
+    ) -> io::Result<DatabaseResource> {
+        match kind {
+            ResourceKind::Sql => self.databases()?.ensure(owner, &key, name),
+            ResourceKind::FileSystem => self
+                .files()?
+                .ensure_resource_by_name(owner, key)
+                .await
+                .map(resource),
+            ResourceKind::Kv => Err(io::ErrorKind::Unsupported.into()),
+        }
+    }
+
+    async fn delete(&self, owner: &ResourceOwner, kind: ResourceKind, id: Id) -> io::Result<bool> {
+        match kind {
+            ResourceKind::Sql => self.databases()?.delete(owner, id),
+            ResourceKind::Kv => self.databases()?.delete_kv(owner, id),
+            ResourceKind::FileSystem => self
+                .files()?
+                .delete_resource(owner, file_system_id(id)?)
+                .await
+                .map_err(io::Error::other),
+        }
+    }
+
+    async fn residency(
+        &self,
+        owner: &ResourceOwner,
+        id: FileSystemId,
+    ) -> io::Result<ResidencyMode> {
+        let files = self.files()?;
+        let copy = || {
+            files
+                .require_local_copy(owner, id)
+                .map_err(|error| io::Error::new(io::ErrorKind::PermissionDenied, error))
+        };
+        copy()?;
+        let opened = files
+            .open_resource(owner, id)
+            .await
+            .map_err(io::Error::other)?;
+        let mode = match opened.residency("").map_err(io::Error::other)? {
+            file_system::Residency::Full => ResidencyMode::Full,
+            file_system::Residency::Passthrough => ResidencyMode::Passthrough,
+        };
+        copy()?;
+        Ok(mode)
     }
 }
 

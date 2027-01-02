@@ -6,7 +6,9 @@ use of_management_client::apis::{
     default_api::{EvaluatePermissionParams, evaluate_permission},
     support::Error,
 };
-use of_model::contract::{access_token::AccessToken, principal_type::PrincipalType};
+use of_model::contract::{
+    access_token::AccessToken, principal_type::PrincipalType, standard_claims::StandardClaims,
+};
 use of_model::id::Id;
 use of_model::idp::contract::error_code::ErrorCode;
 use of_model::idp::contract::error_response::ErrorResponse;
@@ -55,6 +57,33 @@ pub type PermissionTokenFuture<'a> =
 pub struct PermissionToken {
     pub access_token: AccessToken,
     pub service_subject: Id,
+}
+
+impl PermissionToken {
+    /// Accepts a validated bearer only if it is this Client's evaluation token.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the claims are for another Client, principal, audience or scope.
+    pub fn from_claims(
+        access_token: AccessToken,
+        claims: &StandardClaims,
+        client_id: &str,
+    ) -> Result<Self, ErrorResponse> {
+        let service_subject = claims.sub.parse::<Id>().map_err(|_err| unavailable())?;
+        if claims.principal_type != PrincipalType::Client
+            || claims.client_id != client_id
+            || claims.aud != MANAGEMENT_APPLICATION_URI
+            || claims.scope != [MANAGEMENT_PERMISSION_EVALUATE_SCOPE]
+            || service_subject.is_nil()
+        {
+            return Err(unavailable());
+        }
+        Ok(Self {
+            access_token,
+            service_subject,
+        })
+    }
 }
 
 #[allow(missing_debug_implementations, reason = "holds a credential")]
@@ -199,19 +228,7 @@ impl PermissionTokenIssuer for HostedControlPlane {
                 .validate_actor_token(&token.access_token.0)
                 .await
                 .map_err(|_err| unavailable())?;
-            let service_subject = claims.sub.parse::<Id>().map_err(|_err| unavailable())?;
-            if claims.principal_type != PrincipalType::Client
-                || claims.client_id != client_id
-                || claims.aud != MANAGEMENT_APPLICATION_URI
-                || claims.scope != [MANAGEMENT_PERMISSION_EVALUATE_SCOPE]
-                || service_subject.is_nil()
-            {
-                return Err(unavailable());
-            }
-            Ok(PermissionToken {
-                access_token: token.access_token,
-                service_subject,
-            })
+            PermissionToken::from_claims(token.access_token, &claims, client_id)
         })
     }
 }
@@ -225,4 +242,44 @@ fn invalid_configuration() -> io::Error {
         io::ErrorKind::InvalidInput,
         "Management permission evaluation requires an HTTPS base URI without credentials, query or fragment and an evaluator Client credential",
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use of_model::contract::{token_type::TokenType, token_use::TokenUse};
+
+    use super::*;
+
+    fn accepts(change: impl FnOnce(&mut StandardClaims)) -> bool {
+        let mut claims = StandardClaims {
+            r#type: TokenType::Bearer,
+            r#use: TokenUse::Access,
+            exp: 0,
+            iat: 0,
+            nbf: 0,
+            iss: "https://idp.test".into(),
+            aud: MANAGEMENT_APPLICATION_URI.into(),
+            client_id: "evaluator".into(),
+            sub: Id::from_u128(1).to_string(),
+            principal_type: PrincipalType::Client,
+            resource: None,
+            authorization_details: None,
+            scope: vec![MANAGEMENT_PERMISSION_EVALUATE_SCOPE.into()],
+        };
+        change(&mut claims);
+        PermissionToken::from_claims(AccessToken("token".into()), &claims, "evaluator").is_ok()
+    }
+
+    #[test]
+    fn only_the_exact_evaluation_token_is_accepted() {
+        assert!(accepts(|_| {}));
+        assert!(!accepts(|claims| claims.sub = "not an ID".into()));
+        assert!(!accepts(|claims| claims.sub = Id::nil().to_string()));
+        assert!(!accepts(|claims| claims.client_id = "other".into()));
+        assert!(!accepts(|claims| claims.aud = "other".into()));
+        assert!(!accepts(|claims| claims.scope.push("other".into())));
+        assert!(!accepts(
+            |claims| claims.principal_type = PrincipalType::User
+        ));
+    }
 }
