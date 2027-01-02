@@ -8,6 +8,7 @@ User outcome:
 Application developers can open, operate, and synchronize an independent File System with clear embedded and remote operation contracts. The SDK remains a DX wrapper and does not own core File System behavior.
 
 Scope:
+
 - Add `FileSystem` embedded and remote handle lifecycle and derived client operations.
 - Add `FileClient` for path metadata, content, scans, directories, and transactions.
 - Keep metadata and content synchronization on `FileSystem`.
@@ -15,6 +16,7 @@ Scope:
 - Remove obsolete combined public operation and sync methods.
 
 Non-goals:
+
 - No new transport discovery or scheduling.
 - No new remote service endpoint or wire protocol.
 - No persistence format or protocol version change.
@@ -22,6 +24,7 @@ Non-goals:
 - No compatibility shims or data migrations.
 
 Acceptance checks:
+
 - A native or browser caller can open a root and create a `FileClient` without a peer or sync transport.
 - A local-only root works without SDK sign-in, discovery, or network access.
 - Operation handles share the same committed state and reject stale operations after root close or retirement.
@@ -37,6 +40,7 @@ Acceptance checks:
 - Focused native and browser conformance tests pass.
 
 Dependencies:
+
 - Public Rust File System façade.
 - Browser WASM and TypeScript wrapper.
 - Approved peer and Storage transports.
@@ -49,6 +53,7 @@ Implemented the control and operation split in Rust, WASM and TypeScript. Update
 Review fixes cover transaction digest checks and savepoints, cancellation before eviction or metadata apply, late browser attachments, remote deadline cleanup and Logger open failures.
 
 Validation on the integration branch
+
 - File System passed 136 native tests, Clippy with warnings denied, and 23 Chromium tests.
 - SDK passed 316 unit tests and 48 browser tests. The initial run lacked the SQL browser bundle. All 25 affected peer tests passed after building it.
 - Logger passed 111 tests and a separate open failure and retry test.

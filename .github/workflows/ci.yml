@@ -420,7 +420,7 @@ jobs:
       - *ci-load
       - *ci-start
       - *restore-packages
-      - &restore-host-cargo
+      - &restore-e2e-cargo
         name: Restore Cargo cache
         id: cargo-cache
         uses: actions/cache/restore@v4
@@ -433,7 +433,7 @@ jobs:
           restore-keys: ${{ runner.os }}-cargo-vault-sync-${{ hashFiles('rust-toolchain.toml') }}-
       - *cache-pnpm
 
-      - &host-frontend
+      - &e2e-frontend
         name: Build frontend dependencies from this checkout
         run: |
           pnpm install --frozen-lockfile --ignore-scripts
@@ -441,9 +441,9 @@ jobs:
           pnpm rebuild wasm-pack
           pnpm frontend:prepare
 
-      - &host-chromium
+      - &e2e-chromium
         name: Install Chromium
-        run: pnpm exec playwright install --with-deps chromium
+        run: pnpm exec playwright install chromium
 
       - name: Run browser vault sync acceptance
         run: pnpm --filter @ofsdk/password-manager test:sync
@@ -476,10 +476,10 @@ jobs:
       - *ci-start
       - *restore-packages
       # The vault sync job builds the same server and saves this cache.
-      - *restore-host-cargo
+      - *restore-e2e-cargo
       - *cache-pnpm
-      - *host-frontend
-      - *host-chromium
+      - *e2e-frontend
+      - *e2e-chromium
 
       - name: Run Logger direct device acceptance
         run: |
