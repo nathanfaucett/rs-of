@@ -152,17 +152,22 @@ fn lazy_unmount(mountpoint: &Path, error: &io::Error) -> io::Result<()> {
 /// Returns an error for non-Full Residency, missing local content, an invalid mountpoint, or FUSE
 /// session setup failure. Validation does not change Residency or retained content.
 pub async fn mount<PeerId>(
-    file_system: FileSystem<PeerId>,
+    file_system: &FileSystem<PeerId>,
     mountpoint: impl AsRef<Path>,
 ) -> Result<MountGuard<PeerId>, MountError>
 where
     PeerId: Clone + fmt::Debug + Ord + Serialize + DeserializeOwned + Send + Sync + 'static,
 {
-    validate_file_system(&file_system).await?;
+    validate_file_system(file_system).await?;
     let mountpoint = prepare_mountpoint(mountpoint.as_ref())?;
     let uid = getuid().as_raw();
     let gid = getgid().as_raw();
-    let state = Arc::new(AdapterState::new(file_system, uid, gid, SystemTime::now()));
+    let state = Arc::new(AdapterState::new(
+        file_system.client(),
+        uid,
+        gid,
+        SystemTime::now(),
+    ));
     let mut options = MountOptions::default();
     options
         .uid(uid)
@@ -201,15 +206,16 @@ async fn validate_file_system<PeerId>(file_system: &FileSystem<PeerId>) -> Resul
 where
     PeerId: Clone + fmt::Debug + Ord + Serialize + DeserializeOwned + Send + Sync + 'static,
 {
+    let client = file_system.client();
     let mut pending = vec![String::new()];
     while let Some(path) = pending.pop() {
         require_full(file_system, &path)?;
-        for entry in file_system.list(&path).await? {
+        for entry in client.list(&path).await? {
             require_full(file_system, &entry.path)?;
             match entry.meta.kind {
                 file_system::FileKind::Directory => pending.push(entry.path),
                 file_system::FileKind::File => {
-                    file_system.local_content_len(&entry.path).await?;
+                    client.local_content_len(&entry.path).await?;
                 }
             }
         }

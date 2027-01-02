@@ -16,7 +16,7 @@ async fn mount_rejects_default_passthrough_without_changing_residency() {
     let file_system = FileSystem::open(&backing, 1_u8).await.expect("open");
     let retained = file_system.clone();
 
-    let result = mount(file_system, &mountpoint).await;
+    let result = mount(&file_system, &mountpoint).await;
 
     assert!(matches!(
         result,
@@ -42,17 +42,22 @@ async fn mount_rejects_nested_passthrough_without_evicting_other_content() {
         .await
         .expect("full root");
     file_system
+        .client()
         .write("root.txt", b"retained")
         .await
         .expect("write");
-    file_system.create_dir("nested").await.expect("directory");
+    file_system
+        .client()
+        .create_dir("nested")
+        .await
+        .expect("directory");
     file_system
         .set_residency("nested", Residency::Passthrough)
         .await
         .expect("nested passthrough");
     let retained = file_system.clone();
 
-    let result = mount(file_system, &mountpoint).await;
+    let result = mount(&file_system, &mountpoint).await;
 
     assert!(matches!(
         result,
@@ -63,7 +68,7 @@ async fn mount_rejects_nested_passthrough_without_evicting_other_content() {
         Residency::Passthrough
     );
     assert_eq!(
-        retained.read("root.txt").await.expect("content"),
+        retained.client().read("root.txt").await.expect("content"),
         b"retained"
     );
     fs::remove_dir_all(backing).expect("backing cleanup");
@@ -81,6 +86,7 @@ async fn mount_rejects_incomplete_full_content_without_changing_revision() {
         .await
         .expect("full root");
     let entry = file_system
+        .client()
         .write("file.txt", b"missing")
         .await
         .expect("write");
@@ -93,7 +99,7 @@ async fn mount_rejects_incomplete_full_content_without_changing_revision() {
     .expect("remove retained revision");
     let retained = file_system.clone();
 
-    let result = mount(file_system, &mountpoint).await;
+    let result = mount(&file_system, &mountpoint).await;
 
     assert!(matches!(
         result,
@@ -104,11 +110,15 @@ async fn mount_rejects_incomplete_full_content_without_changing_revision() {
         Residency::Full
     );
     assert_eq!(
-        retained.revision("file.txt").await.expect("revision"),
+        retained
+            .client()
+            .revision("file.txt")
+            .await
+            .expect("revision"),
         entry.meta.revision
     );
     assert!(matches!(
-        retained.local_content_len("file.txt").await,
+        retained.client().local_content_len("file.txt").await,
         Err(Error::ContentUnavailable)
     ));
     fs::remove_dir_all(backing).expect("backing cleanup");
@@ -124,19 +134,20 @@ async fn mount_rejects_the_nonempty_backing_root_as_mountpoint() {
         .await
         .expect("full root");
     file_system
+        .client()
         .write("file.txt", b"retained")
         .await
         .expect("write");
     let retained = file_system.clone();
 
-    let result = mount(file_system, &backing).await;
+    let result = mount(&file_system, &backing).await;
 
     assert!(matches!(
         result,
         Err(MountError::Io(error)) if error.kind() == io::ErrorKind::InvalidInput
     ));
     assert_eq!(
-        retained.read("file.txt").await.expect("content"),
+        retained.client().read("file.txt").await.expect("content"),
         b"retained"
     );
     fs::remove_dir_all(backing).expect("backing cleanup");

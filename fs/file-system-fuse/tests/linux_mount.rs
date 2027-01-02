@@ -104,21 +104,28 @@ async fn linux_mount_supports_read_attributes_readdir_and_clean_unmount() {
         .await
         .expect("full root");
     file_system
+        .client()
         .write("root.txt", b"hello world")
         .await
         .expect("root file");
-    file_system.create_dir("dir").await.expect("directory");
     file_system
+        .client()
+        .create_dir("dir")
+        .await
+        .expect("directory");
+    file_system
+        .client()
         .write("dir/a.txt", b"nested")
         .await
         .expect("nested file");
     file_system
+        .client()
         .write("unavailable.txt", b"local")
         .await
         .expect("unavailable fixture");
 
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
     assert_eq!(guard.mountpoint(), mountpoint);
 
     let root_metadata = fs::metadata(&mountpoint).expect("root attributes");
@@ -198,6 +205,7 @@ async fn linux_mount_supports_read_attributes_readdir_and_clean_unmount() {
 
     let mut stale = File::open(mountpoint.join("root.txt")).expect("open revision");
     retained
+        .client()
         .write("root.txt", b"revised")
         .await
         .expect("external revision");
@@ -220,13 +228,18 @@ async fn linux_mount_supports_read_attributes_readdir_and_clean_unmount() {
         .set_residency("root.txt", Residency::Passthrough)
         .await
         .expect("passthrough residency");
-    let passthrough_revision = retained.revision("root.txt").await.expect("revision");
+    let passthrough_revision = retained
+        .client()
+        .revision("root.txt")
+        .await
+        .expect("revision");
     assert_eq!(
         passthrough.write_all(b"denied").unwrap_err().raw_os_error(),
         Some(libc::EROFS)
     );
     assert_eq!(
         retained
+            .client()
             .revision("root.txt")
             .await
             .expect("unchanged revision"),
@@ -234,7 +247,11 @@ async fn linux_mount_supports_read_attributes_readdir_and_clean_unmount() {
     );
     drop(passthrough);
 
-    let unavailable = retained.entry("unavailable.txt").await.expect("metadata");
+    let unavailable = retained
+        .client()
+        .entry("unavailable.txt")
+        .await
+        .expect("metadata");
     let mut file = fs::OpenOptions::new()
         .read(true)
         .write(true)
@@ -261,6 +278,7 @@ async fn linux_mount_supports_read_attributes_readdir_and_clean_unmount() {
     );
     assert_eq!(
         retained
+            .client()
             .revision("unavailable.txt")
             .await
             .expect("unavailable revision"),
@@ -290,13 +308,12 @@ async fn linux_mount_restart_persists_and_unmounts_cleanly() {
         .await
         .expect("full root");
     file_system
+        .client()
         .write("saved.txt", b"durable")
         .await
         .expect("write");
 
-    let guard = mount(file_system.clone(), &mountpoint)
-        .await
-        .expect("first mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("first mount");
     assert_eq!(
         fs::read(mountpoint.join("saved.txt")).expect("first read"),
         b"durable"
@@ -311,7 +328,7 @@ async fn linux_mount_restart_persists_and_unmounts_cleanly() {
         .set_residency("", Residency::Full)
         .await
         .expect("restore full root");
-    let guard = mount(reopened.clone(), &mountpoint)
+    let guard = mount(&reopened.clone(), &mountpoint)
         .await
         .expect("second mount");
     assert_eq!(
@@ -342,9 +359,13 @@ async fn linux_mount_creates_writes_appends_syncs_and_restarts() {
         .set_residency("", Residency::Full)
         .await
         .expect("full root");
-    file_system.create_dir("dir").await.expect("directory");
+    file_system
+        .client()
+        .create_dir("dir")
+        .await
+        .expect("directory");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
     let path = mountpoint.join("created.txt");
 
     let mut second_handle = fs::OpenOptions::new()
@@ -353,11 +374,19 @@ async fn linux_mount_creates_writes_appends_syncs_and_restarts() {
         .create_new(true)
         .open(&path)
         .expect("exclusive create");
-    let created = retained.entry("created.txt").await.expect("created entry");
+    let created = retained
+        .client()
+        .entry("created.txt")
+        .await
+        .expect("created entry");
     assert_eq!(created.meta.mode, 0o644);
     assert_eq!(created.meta.kind, file_system::FileKind::File);
     assert_eq!(
-        retained.read("created.txt").await.expect("empty create"),
+        retained
+            .client()
+            .read("created.txt")
+            .await
+            .expect("empty create"),
         b""
     );
     assert_eq!(
@@ -371,6 +400,7 @@ async fn linux_mount_creates_writes_appends_syncs_and_restarts() {
     );
     assert_eq!(
         retained
+            .client()
             .entry("created.txt")
             .await
             .expect("duplicate entry")
@@ -387,7 +417,11 @@ async fn linux_mount_creates_writes_appends_syncs_and_restarts() {
         .expect("ordinary create opens existing file");
     file.write_all(b"abcdef").expect("initial write");
     file.sync_all().expect("fsync initial write");
-    let written = retained.entry("created.txt").await.expect("written entry");
+    let written = retained
+        .client()
+        .entry("created.txt")
+        .await
+        .expect("written entry");
     assert_eq!(written.meta.file_id, created.meta.file_id);
     assert_ne!(written.meta.revision, created.meta.revision);
     second_handle
@@ -429,7 +463,11 @@ async fn linux_mount_creates_writes_appends_syncs_and_restarts() {
     drop(append);
     let expected = b"QtXYef\0\0z!stale";
     assert_eq!(fs::read(&path).expect("appended content"), expected);
-    let appended = retained.entry("created.txt").await.expect("appended entry");
+    let appended = retained
+        .client()
+        .entry("created.txt")
+        .await
+        .expect("appended entry");
     assert_eq!(appended.meta.file_id, created.meta.file_id);
 
     assert_eq!(
@@ -443,6 +481,7 @@ async fn linux_mount_creates_writes_appends_syncs_and_restarts() {
     );
     assert_eq!(
         retained
+            .client()
             .entry("created.txt")
             .await
             .expect("final duplicate")
@@ -513,18 +552,23 @@ async fn linux_mount_creates_writes_appends_syncs_and_restarts() {
         .await
         .expect("restore full root");
     assert_eq!(
-        reopened.read("created.txt").await.expect("durable bytes"),
+        reopened
+            .client()
+            .read("created.txt")
+            .await
+            .expect("durable bytes"),
         expected
     );
     assert_eq!(
         reopened
+            .client()
             .entry("created.txt")
             .await
             .expect("durable entry")
             .meta,
         appended.meta
     );
-    let guard = mount(reopened.clone(), &mountpoint)
+    let guard = mount(&reopened.clone(), &mountpoint)
         .await
         .expect("second mount");
     assert_eq!(fs::read(&path).expect("restart mount read"), expected);
@@ -548,11 +592,12 @@ async fn linux_mount_truncates_replaces_and_restarts() {
         .await
         .expect("full root");
     let original = file_system
+        .client()
         .write("file.txt", b"original contents")
         .await
         .expect("original file");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
     let path = mountpoint.join("file.txt");
 
     let mut file = fs::OpenOptions::new()
@@ -562,7 +607,11 @@ async fn linux_mount_truncates_replaces_and_restarts() {
         .open(&path)
         .expect("open with truncation");
     assert_eq!(fs::metadata(&path).expect("empty metadata").len(), 0);
-    let opened = retained.entry("file.txt").await.expect("open truncation");
+    let opened = retained
+        .client()
+        .entry("file.txt")
+        .await
+        .expect("open truncation");
     assert_eq!(opened.meta.file_id, original.meta.file_id);
     assert_ne!(opened.meta.revision, original.meta.revision);
 
@@ -612,7 +661,11 @@ async fn linux_mount_truncates_replaces_and_restarts() {
     fs::write(&path, b"editor replacement").expect("editor-style truncate and replace");
     let expected = b"editor replacement";
     assert_eq!(fs::read(&path).expect("editor replacement bytes"), expected);
-    let replaced = retained.entry("file.txt").await.expect("replacement entry");
+    let replaced = retained
+        .client()
+        .entry("file.txt")
+        .await
+        .expect("replacement entry");
     assert_eq!(replaced.meta.file_id, original.meta.file_id);
     fs::write(mountpoint.join("new.txt"), b"new file").expect("create with truncation flag");
 
@@ -625,6 +678,7 @@ async fn linux_mount_truncates_replaces_and_restarts() {
     assert_eq!(fs::read(&path).expect("chmod preserves bytes"), expected);
     assert_eq!(
         retained
+            .client()
             .revision("file.txt")
             .await
             .expect("chmod preserves revision"),
@@ -651,6 +705,7 @@ async fn linux_mount_truncates_replaces_and_restarts() {
     );
     assert_eq!(
         retained
+            .client()
             .revision("file.txt")
             .await
             .expect("timestamps preserve revision"),
@@ -666,18 +721,23 @@ async fn linux_mount_truncates_replaces_and_restarts() {
         .await
         .expect("restore full root");
     assert_eq!(
-        reopened.read("file.txt").await.expect("durable bytes"),
+        reopened
+            .client()
+            .read("file.txt")
+            .await
+            .expect("durable bytes"),
         expected
     );
     assert_eq!(
         reopened
+            .client()
             .entry("file.txt")
             .await
             .expect("durable entry")
             .meta,
         replaced.meta
     );
-    let guard = mount(reopened.clone(), &mountpoint)
+    let guard = mount(&reopened.clone(), &mountpoint)
         .await
         .expect("second mount");
     assert_eq!(fs::read(&path).expect("restart mount read"), expected);
@@ -704,21 +764,38 @@ async fn linux_mount_creates_directories_under_existing_parents() {
         .set_residency("", Residency::Full)
         .await
         .expect("full root");
-    file_system.create_dir("parent").await.expect("parent");
-    file_system.create_dir("denied").await.expect("denied");
-    file_system.create_dir("stale").await.expect("stale");
     file_system
+        .client()
+        .create_dir("parent")
+        .await
+        .expect("parent");
+    file_system
+        .client()
+        .create_dir("denied")
+        .await
+        .expect("denied");
+    file_system
+        .client()
+        .create_dir("stale")
+        .await
+        .expect("stale");
+    file_system
+        .client()
         .write("parent/file.txt", b"keep")
         .await
         .expect("existing file");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
 
     fs::create_dir(mountpoint.join("parent/nested")).expect("mkdir");
     let metadata = fs::metadata(mountpoint.join("parent/nested")).expect("mkdir attributes");
     assert!(metadata.is_dir());
     assert_eq!(metadata.permissions().mode() & 0o777, 0o755);
-    let nested = retained.entry("parent/nested").await.expect("nested entry");
+    let nested = retained
+        .client()
+        .entry("parent/nested")
+        .await
+        .expect("nested entry");
     assert_eq!(nested.meta.kind, file_system::FileKind::Directory);
     assert_eq!(nested.meta.mode, 0o755);
     assert_eq!(
@@ -746,6 +823,7 @@ async fn linux_mount_creates_directories_under_existing_parents() {
         Some(libc::ENOTDIR)
     );
     retained
+        .client()
         .delete("stale")
         .await
         .expect("external parent deletion");
@@ -756,7 +834,7 @@ async fn linux_mount_creates_directories_under_existing_parents() {
         Some(libc::ENOENT)
     );
     assert!(matches!(
-        retained.entry("stale").await,
+        retained.client().entry("stale").await,
         Err(file_system::Error::NotFound)
     ));
     retained
@@ -770,7 +848,11 @@ async fn linux_mount_creates_directories_under_existing_parents() {
         Some(libc::EROFS)
     );
     assert_eq!(
-        retained.list("denied").await.expect("denied entries"),
+        retained
+            .client()
+            .list("denied")
+            .await
+            .expect("denied entries"),
         [] as [file_system::Entry<u8>; 0]
     );
     retained
@@ -791,6 +873,7 @@ async fn linux_mount_creates_directories_under_existing_parents() {
     );
     assert_eq!(
         retained
+            .client()
             .read("parent/file.txt")
             .await
             .expect("retained bytes"),
@@ -798,6 +881,7 @@ async fn linux_mount_creates_directories_under_existing_parents() {
     );
     assert_eq!(
         retained
+            .client()
             .list("parent")
             .await
             .expect("parent entries")
@@ -826,39 +910,57 @@ async fn linux_mount_unlinks_only_regular_files() {
         .set_residency("", Residency::Full)
         .await
         .expect("full root");
-    file_system.create_dir("dir").await.expect("directory");
     file_system
+        .client()
+        .create_dir("dir")
+        .await
+        .expect("directory");
+    file_system
+        .client()
         .write("dir/file.txt", b"delete")
         .await
         .expect("file to unlink");
-    file_system.create_dir("occupied").await.expect("occupied");
     file_system
+        .client()
+        .create_dir("occupied")
+        .await
+        .expect("occupied");
+    file_system
+        .client()
         .write("occupied/child.txt", b"keep")
         .await
         .expect("child to retain");
     file_system
+        .client()
         .write("denied.txt", b"denied")
         .await
         .expect("denied file");
     file_system
+        .client()
         .write("unavailable.txt", b"unavailable")
         .await
         .expect("unavailable file");
     let deleted = file_system
+        .client()
         .entry("dir/file.txt")
         .await
         .expect("delete entry");
     let unavailable = file_system
+        .client()
         .entry("unavailable.txt")
         .await
         .expect("unavailable entry");
-    let denied = file_system.entry("denied.txt").await.expect("denied entry");
+    let denied = file_system
+        .client()
+        .entry("denied.txt")
+        .await
+        .expect("denied entry");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
 
     fs::remove_file(mountpoint.join("dir/file.txt")).expect("unlink");
     assert!(matches!(
-        retained.entry("dir/file.txt").await,
+        retained.client().entry("dir/file.txt").await,
         Err(file_system::Error::NotFound)
     ));
     assert!(
@@ -937,6 +1039,7 @@ async fn linux_mount_unlinks_only_regular_files() {
     );
     assert_eq!(
         retained
+            .client()
             .entry("denied.txt")
             .await
             .expect("denied preserved")
@@ -946,6 +1049,7 @@ async fn linux_mount_unlinks_only_regular_files() {
     assert!(denied_content.is_file());
     assert_eq!(
         retained
+            .client()
             .read("occupied/child.txt")
             .await
             .expect("child preserved"),
@@ -967,6 +1071,7 @@ async fn linux_mount_unlinks_only_regular_files() {
     );
     assert_eq!(
         retained
+            .client()
             .entry("unavailable.txt")
             .await
             .expect("unavailable preserved")
@@ -978,11 +1083,12 @@ async fn linux_mount_unlinks_only_regular_files() {
     drop(retained);
     let reopened = FileSystem::open(&backing, 1_u8).await.expect("reopen");
     assert!(matches!(
-        reopened.entry("dir/file.txt").await,
+        reopened.client().entry("dir/file.txt").await,
         Err(file_system::Error::NotFound)
     ));
     assert_eq!(
         reopened
+            .client()
             .entry("denied.txt")
             .await
             .expect("denied restart")
@@ -991,6 +1097,7 @@ async fn linux_mount_unlinks_only_regular_files() {
     );
     assert_eq!(
         reopened
+            .client()
             .read("occupied/child.txt")
             .await
             .expect("restart bytes"),
@@ -1014,33 +1121,43 @@ async fn linux_mount_removes_only_empty_directories_and_restarts() {
         .set_residency("", Residency::Full)
         .await
         .expect("full root");
-    file_system.create_dir("empty").await.expect("empty");
     file_system
+        .client()
+        .create_dir("empty")
+        .await
+        .expect("empty");
+    file_system
+        .client()
         .create_dir("tree/nested")
         .await
         .expect("nested directory");
     file_system
+        .client()
         .write("tree/file.txt", b"keep")
         .await
         .expect("child to retain");
     file_system
+        .client()
         .write("regular.txt", b"regular")
         .await
         .expect("regular file");
     file_system
+        .client()
         .create_dir("denied")
         .await
         .expect("denied directory");
     let child = file_system
+        .client()
         .entry("tree/file.txt")
         .await
         .expect("child entry");
     let nested = file_system
+        .client()
         .entry("tree/nested")
         .await
         .expect("nested entry");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
 
     assert_eq!(
         fs::remove_dir(mountpoint.join("tree"))
@@ -1049,11 +1166,16 @@ async fn linux_mount_removes_only_empty_directories_and_restarts() {
         Some(libc::ENOTEMPTY)
     );
     assert_eq!(
-        retained.read("tree/file.txt").await.expect("child bytes"),
+        retained
+            .client()
+            .read("tree/file.txt")
+            .await
+            .expect("child bytes"),
         b"keep"
     );
     assert_eq!(
         retained
+            .client()
             .entry("tree/file.txt")
             .await
             .expect("child preserved")
@@ -1062,6 +1184,7 @@ async fn linux_mount_removes_only_empty_directories_and_restarts() {
     );
     assert_eq!(
         retained
+            .client()
             .entry("tree/nested")
             .await
             .expect("nested preserved")
@@ -1121,6 +1244,7 @@ async fn linux_mount_removes_only_empty_directories_and_restarts() {
     );
     assert_eq!(
         retained
+            .client()
             .entry("denied")
             .await
             .expect("denied preserved")
@@ -1135,7 +1259,7 @@ async fn linux_mount_removes_only_empty_directories_and_restarts() {
 
     fs::remove_dir(mountpoint.join("empty")).expect("empty rmdir");
     assert!(matches!(
-        retained.entry("empty").await,
+        retained.client().entry("empty").await,
         Err(file_system::Error::NotFound)
     ));
     fs::remove_file(mountpoint.join("tree/file.txt")).expect("unlink child");
@@ -1163,15 +1287,19 @@ async fn linux_mount_removes_only_empty_directories_and_restarts() {
         .expect("restore full root");
     for path in ["empty", "tree", "tree/nested", "tree/file.txt"] {
         assert!(matches!(
-            reopened.entry(path).await,
+            reopened.client().entry(path).await,
             Err(file_system::Error::NotFound)
         ));
     }
     assert_eq!(
-        reopened.read("regular.txt").await.expect("restart bytes"),
+        reopened
+            .client()
+            .read("regular.txt")
+            .await
+            .expect("restart bytes"),
         b"regular"
     );
-    let guard = mount(reopened.clone(), &mountpoint)
+    let guard = mount(&reopened.clone(), &mountpoint)
         .await
         .expect("second mount");
     assert_eq!(
@@ -1201,18 +1329,28 @@ async fn linux_mount_directory_handles_survive_namespace_mutations() {
         .set_residency("", Residency::Full)
         .await
         .expect("full root");
-    file_system.create_dir("a").await.expect("directory a");
     file_system
+        .client()
+        .create_dir("a")
+        .await
+        .expect("directory a");
+    file_system
+        .client()
         .write("a/old.txt", b"old")
         .await
         .expect("old file");
-    file_system.create_dir("b").await.expect("directory b");
     file_system
+        .client()
+        .create_dir("b")
+        .await
+        .expect("directory b");
+    file_system
+        .client()
         .write("b/keep.txt", b"keep")
         .await
         .expect("keep");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
 
     let held_root = Directory::open(&mountpoint).expect("held root handle");
     let held_a = Directory::open(&mountpoint.join("a")).expect("held directory handle");
@@ -1286,11 +1424,12 @@ async fn linux_mount_directory_handles_survive_namespace_mutations() {
     drop(held_root);
     guard.unmount().await.expect("unmount after releases");
     assert!(matches!(
-        retained.entry("a/old.txt").await,
+        retained.client().entry("a/old.txt").await,
         Err(file_system::Error::NotFound)
     ));
     assert_eq!(
         retained
+            .client()
             .entry("a/newdir")
             .await
             .expect("new directory")
@@ -1299,7 +1438,11 @@ async fn linux_mount_directory_handles_survive_namespace_mutations() {
         file_system::FileKind::Directory
     );
     assert_eq!(
-        retained.read("b/keep.txt").await.expect("retained file"),
+        retained
+            .client()
+            .read("b/keep.txt")
+            .await
+            .expect("retained file"),
         b"keep"
     );
     drop(retained);
@@ -1342,26 +1485,34 @@ async fn linux_mount_rename_protects_open_handle_identities() {
         ("replace.txt", b"before replacement"),
         ("candidate.txt", b"replacement"),
     ] {
-        file_system.write(path, content).await.expect("handle file");
+        file_system
+            .client()
+            .write(path, content)
+            .await
+            .expect("handle file");
     }
     let mount_before = file_system
+        .client()
         .entry("mount-rename.txt")
         .await
         .expect("mount rename entry");
     let external_before = file_system
+        .client()
         .entry("external-rename.txt")
         .await
         .expect("external rename entry");
     let replace_before = file_system
+        .client()
         .entry("replace.txt")
         .await
         .expect("replace entry");
     let candidate = file_system
+        .client()
         .entry("candidate.txt")
         .await
         .expect("candidate entry");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
     let open = |name: &str| {
         fs::OpenOptions::new()
             .read(true)
@@ -1387,6 +1538,7 @@ async fn linux_mount_rename_protects_open_handle_identities() {
     );
     assert_eq!(
         retained
+            .client()
             .entry("mount-moved.txt")
             .await
             .expect("mount moved identity")
@@ -1396,24 +1548,28 @@ async fn linux_mount_rename_protects_open_handle_identities() {
     );
 
     retained
+        .client()
         .rename("external-rename.txt", "external-moved.txt")
         .await
         .expect("external rename");
     assert_read_write_error(&mut external_renamed, libc::ENOENT);
     assert_eq!(
         retained
+            .client()
             .read("external-moved.txt")
             .await
             .expect("external moved bytes"),
         b"external rename"
     );
     retained
+        .client()
         .write("external-rename.txt", b"new entry")
         .await
         .expect("recreate renamed source");
     assert_read_write_error(&mut external_renamed, libc::ESTALE);
     assert_eq!(
         retained
+            .client()
             .read("external-rename.txt")
             .await
             .expect("recreated source bytes"),
@@ -1421,6 +1577,7 @@ async fn linux_mount_rename_protects_open_handle_identities() {
     );
     assert_ne!(
         retained
+            .client()
             .entry("external-rename.txt")
             .await
             .expect("recreated source identity")
@@ -1430,6 +1587,7 @@ async fn linux_mount_rename_protects_open_handle_identities() {
     );
     assert_eq!(
         retained
+            .client()
             .read("external-moved.txt")
             .await
             .expect("original moved bytes"),
@@ -1437,22 +1595,26 @@ async fn linux_mount_rename_protects_open_handle_identities() {
     );
 
     retained
+        .client()
         .delete("delete.txt")
         .await
         .expect("external delete");
     assert_read_write_error(&mut deleted, libc::ENOENT);
     retained
+        .client()
         .delete("recreate.txt")
         .await
         .expect("delete before recreate");
     assert_read_write_error(&mut recreated, libc::ENOENT);
     retained
+        .client()
         .write("recreate.txt", b"after recreate")
         .await
         .expect("external recreate");
     assert_read_write_error(&mut recreated, libc::ESTALE);
     assert_eq!(
         retained
+            .client()
             .read("recreate.txt")
             .await
             .expect("recreated bytes"),
@@ -1460,15 +1622,18 @@ async fn linux_mount_rename_protects_open_handle_identities() {
     );
 
     retained
+        .client()
         .delete("replace.txt")
         .await
         .expect("delete before replacement");
     retained
+        .client()
         .rename("candidate.txt", "replace.txt")
         .await
         .expect("external replacement");
     assert_read_write_error(&mut replaced, libc::ESTALE);
     let replacement = retained
+        .client()
         .entry("replace.txt")
         .await
         .expect("replacement entry");
@@ -1476,6 +1641,7 @@ async fn linux_mount_rename_protects_open_handle_identities() {
     assert_ne!(replacement.meta.file_id, replace_before.meta.file_id);
     assert_eq!(
         retained
+            .client()
             .read("replace.txt")
             .await
             .expect("replacement bytes"),
@@ -1506,19 +1672,22 @@ async fn linux_mount_renames_regular_files_without_replacement() {
         .await
         .expect("full root");
     file_system
+        .client()
         .create_dir("source")
         .await
         .expect("source parent");
     file_system
+        .client()
         .create_dir("destination")
         .await
         .expect("destination parent");
     let before = file_system
+        .client()
         .write("source/café 🦀.txt", b"stable bytes")
         .await
         .expect("source file");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
 
     fs::rename(
         mountpoint.join("source/café 🦀.txt"),
@@ -1537,16 +1706,21 @@ async fn linux_mount_renames_regular_files_without_replacement() {
         Some(libc::ENOENT)
     );
     let after = retained
+        .client()
         .entry("destination/renamed 🦀.txt")
         .await
         .expect("renamed entry");
     assert_eq!(after.meta.file_id, before.meta.file_id);
     assert_eq!(
-        retained.read(&after.path).await.expect("core bytes"),
+        retained
+            .client()
+            .read(&after.path)
+            .await
+            .expect("core bytes"),
         b"stable bytes"
     );
     assert!(matches!(
-        retained.entry("source/café 🦀.txt").await,
+        retained.client().entry("source/café 🦀.txt").await,
         Err(file_system::Error::NotFound)
     ));
     assert_eq!(
@@ -1577,24 +1751,33 @@ async fn linux_mount_renames_directory_trees_and_restarts() {
         .set_residency("", Residency::Full)
         .await
         .expect("full root");
-    file_system.create_dir("target").await.expect("target");
     file_system
+        .client()
+        .create_dir("target")
+        .await
+        .expect("target");
+    file_system
+        .client()
         .create_dir("tree/empty")
         .await
         .expect("empty child");
     file_system
+        .client()
         .create_dir("tree/nested/deep")
         .await
         .expect("nested directories");
     file_system
+        .client()
         .write("tree/file.txt", b"root child")
         .await
         .expect("root child");
     file_system
+        .client()
         .write("tree/nested/leaf.txt", b"nested child")
         .await
         .expect("nested child");
     file_system
+        .client()
         .create_dir("flagged-empty")
         .await
         .expect("flagged empty directory");
@@ -1611,15 +1794,20 @@ async fn linux_mount_renames_directory_trees_and_restarts() {
         before.push((
             source,
             destination,
-            file_system.entry(source).await.expect("tracked entry"),
+            file_system
+                .client()
+                .entry(source)
+                .await
+                .expect("tracked entry"),
         ));
     }
     let flagged = file_system
+        .client()
         .entry("flagged-empty")
         .await
         .expect("flagged entry");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
 
     rename_with_flags(
         &mountpoint.join("flagged-empty"),
@@ -1631,16 +1819,21 @@ async fn linux_mount_renames_directory_trees_and_restarts() {
         .expect("directory tree rename");
 
     for (source, destination, original) in &before {
-        let moved = retained.entry(destination).await.expect("moved entry");
+        let moved = retained
+            .client()
+            .entry(destination)
+            .await
+            .expect("moved entry");
         assert_eq!(moved.meta.file_id, original.meta.file_id, "{source}");
         assert!(!moved.meta.revision.is_nil(), "{destination}");
         assert!(matches!(
-            retained.entry(source).await,
+            retained.client().entry(source).await,
             Err(file_system::Error::NotFound)
         ));
     }
     assert_eq!(
         retained
+            .client()
             .entry("target/flagged-empty")
             .await
             .expect("flagged moved entry")
@@ -1684,12 +1877,13 @@ async fn linux_mount_renames_directory_trees_and_restarts() {
         .expect("restore full root");
     assert_eq!(
         reopened
+            .client()
             .read("target/moved/nested/leaf.txt")
             .await
             .expect("restart bytes"),
         b"nested child"
     );
-    let guard = mount(reopened.clone(), &mountpoint)
+    let guard = mount(&reopened.clone(), &mountpoint)
         .await
         .expect("second mount");
     assert_eq!(
@@ -1724,53 +1918,72 @@ async fn linux_mount_rename_failures_preserve_namespace() {
         .await
         .expect("full root");
     file_system
+        .client()
         .write("source.txt", b"source")
         .await
         .expect("source file");
     file_system
+        .client()
         .write("occupied.txt", b"occupied")
         .await
         .expect("occupied file");
     file_system
+        .client()
         .create_dir("tree/nested")
         .await
         .expect("source tree");
     file_system
+        .client()
         .write("tree/nested/child.txt", b"tree child")
         .await
         .expect("tree child");
     file_system
+        .client()
         .create_dir("occupied-dir")
         .await
         .expect("occupied directory");
     file_system
+        .client()
         .write("occupied-dir/keep.txt", b"keep")
         .await
         .expect("occupied child");
     file_system
+        .client()
         .create_dir("denied-source")
         .await
         .expect("denied source");
     file_system
+        .client()
         .create_dir("denied-destination")
         .await
         .expect("denied destination");
     file_system
+        .client()
         .write("flagged.txt", b"flagged")
         .await
         .expect("flagged source");
     let unavailable = file_system
+        .client()
         .write("unavailable.txt", b"unavailable")
         .await
         .expect("unavailable source");
-    let source = file_system.entry("source.txt").await.expect("source entry");
-    let tree = file_system.entry("tree").await.expect("tree entry");
+    let source = file_system
+        .client()
+        .entry("source.txt")
+        .await
+        .expect("source entry");
+    let tree = file_system
+        .client()
+        .entry("tree")
+        .await
+        .expect("tree entry");
     let tree_child = file_system
+        .client()
         .entry("tree/nested/child.txt")
         .await
         .expect("tree child entry");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
 
     for (source_name, destination_name, error) in [
         ("source.txt", "occupied.txt", libc::EEXIST),
@@ -1852,6 +2065,7 @@ async fn linux_mount_rename_failures_preserve_namespace() {
     );
     assert_eq!(
         retained
+            .client()
             .entry("tree/nested/child.txt")
             .await
             .expect("subtree child preserved")
@@ -1893,7 +2107,7 @@ async fn linux_mount_rename_failures_preserve_namespace() {
         Some(libc::ENOENT)
     );
     assert!(matches!(
-        retained.entry("missing-parent").await,
+        retained.client().entry("missing-parent").await,
         Err(file_system::Error::NotFound)
     ));
     assert_eq!(
@@ -1948,11 +2162,11 @@ async fn linux_mount_rename_failures_preserve_namespace() {
         Some(libc::EROFS)
     );
     assert!(matches!(
-        retained.entry("denied-moved").await,
+        retained.client().entry("denied-moved").await,
         Err(file_system::Error::NotFound)
     ));
     assert!(matches!(
-        retained.entry("denied-destination/moved").await,
+        retained.client().entry("denied-destination/moved").await,
         Err(file_system::Error::NotFound)
     ));
 
@@ -1974,6 +2188,7 @@ async fn linux_mount_rename_failures_preserve_namespace() {
     );
     assert_eq!(
         retained
+            .client()
             .entry("unavailable.txt")
             .await
             .expect("unavailable source preserved")
@@ -1981,12 +2196,13 @@ async fn linux_mount_rename_failures_preserve_namespace() {
         unavailable.meta
     );
     assert!(matches!(
-        retained.entry("unavailable-moved.txt").await,
+        retained.client().entry("unavailable-moved.txt").await,
         Err(file_system::Error::NotFound)
     ));
 
     assert_eq!(
         retained
+            .client()
             .entry("source.txt")
             .await
             .expect("source preserved")
@@ -1994,11 +2210,16 @@ async fn linux_mount_rename_failures_preserve_namespace() {
         source.meta
     );
     assert_eq!(
-        retained.entry("tree").await.expect("tree preserved").meta,
+        retained
+            .client()
+            .entry("tree")
+            .await
+            .expect("tree preserved")
+            .meta,
         tree.meta
     );
     assert!(matches!(
-        retained.entry("new.txt").await,
+        retained.client().entry("new.txt").await,
         Err(file_system::Error::NotFound)
     ));
 

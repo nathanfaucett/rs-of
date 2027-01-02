@@ -754,7 +754,11 @@ pub async fn services_keep_their_data_on_a_node() {
     // File System: one Replica uploads, and an empty one restores the bytes.
     let files = owner.create_file_system("Pictures").await;
     let desktop = file_replica(root.join("desktop")).await;
-    desktop.write("photo", BYTES).await.expect("local file");
+    desktop
+        .client()
+        .write("photo", BYTES)
+        .await
+        .expect("local file");
     owner.upload(files, &desktop, "photo").await;
     let phone = file_replica(root.join("phone")).await;
     assert_eq!(

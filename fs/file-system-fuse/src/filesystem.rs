@@ -14,8 +14,7 @@ use std::{
 };
 
 use file_system::{
-    Entry, Error, FileHandle, FileKind, FileSystem, LocalFileHandle, MAX_FILE_READ_LENGTH,
-    OpenRequest,
+    Entry, Error, FileClient, FileHandle, FileKind, MAX_FILE_READ_LENGTH, OpenFile, OpenRequest,
 };
 use fuse3::{
     Errno, FileType, Result, SetAttr,
@@ -37,9 +36,9 @@ const MAX_OPEN_HANDLES: usize = 4096;
 const FOPEN_DIRECT_IO: u32 = 1;
 const NO_CACHE: Duration = Duration::ZERO;
 
-type SharedFileHandle<PeerId> = Arc<Mutex<Option<LocalFileHandle<PeerId>>>>;
+type SharedFileHandle<PeerId> = Arc<Mutex<Option<OpenFile<PeerId>>>>;
 
-type WeakFileHandle<PeerId> = Weak<Mutex<Option<LocalFileHandle<PeerId>>>>;
+type WeakFileHandle<PeerId> = Weak<Mutex<Option<OpenFile<PeerId>>>>;
 
 struct MountedFile<PeerId>
 where
@@ -53,7 +52,7 @@ pub struct AdapterState<PeerId>
 where
     PeerId: Clone + fmt::Debug + Ord + Serialize + DeserializeOwned + Send + Sync + 'static,
 {
-    file_system: FileSystem<PeerId>,
+    client: FileClient<PeerId>,
     uid: u32,
     gid: u32,
     mount_time: SystemTime,
@@ -69,14 +68,9 @@ impl<PeerId> AdapterState<PeerId>
 where
     PeerId: Clone + fmt::Debug + Ord + Serialize + DeserializeOwned + Send + Sync + 'static,
 {
-    pub fn new(
-        file_system: FileSystem<PeerId>,
-        uid: u32,
-        gid: u32,
-        mount_time: SystemTime,
-    ) -> Self {
+    pub fn new(client: FileClient<PeerId>, uid: u32, gid: u32, mount_time: SystemTime) -> Self {
         Self {
-            file_system,
+            client,
             uid,
             gid,
             mount_time,
@@ -104,7 +98,7 @@ where
     async fn insert_file(
         &self,
         path: String,
-        handle: LocalFileHandle<PeerId>,
+        handle: OpenFile<PeerId>,
     ) -> Result<(u64, SharedFileHandle<PeerId>)> {
         let mut open_files = self.open_files.lock().await;
         self.ensure_open()?;
@@ -213,7 +207,7 @@ where
         if path.is_empty() {
             return Ok(None);
         }
-        self.file_system.entry(path).await.map(Some).map_err(errno)
+        self.client.entry(path).await.map(Some).map_err(errno)
     }
 
     async fn require_directory(&self, path: &str) -> Result<()> {
@@ -232,11 +226,7 @@ where
             Some(entry) => {
                 let size = match entry.meta.kind {
                     FileKind::Directory => 0,
-                    FileKind::File => self
-                        .file_system
-                        .local_content_len(path)
-                        .await
-                        .map_err(errno)?,
+                    FileKind::File => self.client.local_content_len(path).await.map_err(errno)?,
                 };
                 (entry.meta.kind, entry.meta.mode, size)
             }
@@ -357,7 +347,7 @@ where
         } else {
             let mut handle = self
                 .state
-                .file_system
+                .client
                 .open_handle(OpenRequest {
                     path: path.clone(),
                     revision: None,
@@ -391,7 +381,7 @@ where
         }
         let handle = self
             .state
-            .file_system
+            .client
             .open_handle(OpenRequest {
                 path: path.clone(),
                 revision: None,
@@ -431,7 +421,7 @@ where
         let path = child_path(parent, name)?;
         let _mutation = self.state.mutations.lock().await;
         self.state.require_directory(&parent_path).await?;
-        let entry = match self.state.file_system.create_file(&path).await {
+        let entry = match self.state.client.create_file(&path).await {
             Ok(entry) => entry,
             Err(Error::AlreadyExists) if flags & libc::O_EXCL.unsigned_abs() != 0 => {
                 return Err(Errno::from(libc::EEXIST));
@@ -451,7 +441,7 @@ where
         };
         let handle = self
             .state
-            .file_system
+            .client
             .open_handle(OpenRequest {
                 path: path.clone(),
                 revision: Some(entry.meta.revision),
@@ -500,16 +490,12 @@ where
         let path = child_path(parent, name)?;
         let _mutation = self.state.mutations.lock().await;
         self.state.require_directory(&parent_path).await?;
-        match self.state.file_system.entry(&path).await {
+        match self.state.client.entry(&path).await {
             Ok(_entry) => return Err(Errno::from(libc::EEXIST)),
             Err(Error::NotFound) => {}
             Err(error) => return Err(errno(error)),
         }
-        self.state
-            .file_system
-            .create_dir(&path)
-            .await
-            .map_err(errno)?;
+        self.state.client.create_dir(&path).await.map_err(errno)?;
         Ok(ReplyEntry {
             ttl: NO_CACHE,
             attr: self.state.attributes(&path).await?,
@@ -529,7 +515,7 @@ where
         if entry.meta.kind == FileKind::Directory {
             return Err(Errno::from(libc::EISDIR));
         }
-        self.state.file_system.delete(&path).await.map_err(errno)
+        self.state.client.delete(&path).await.map_err(errno)
     }
 
     async fn rmdir(&self, _request: Request, parent: &OsStr, name: &OsStr) -> Result<()> {
@@ -545,7 +531,7 @@ where
         if entry.meta.kind != FileKind::Directory {
             return Err(Errno::from(libc::ENOTDIR));
         }
-        self.state.file_system.delete(&path).await.map_err(errno)
+        self.state.client.delete(&path).await.map_err(errno)
     }
 
     async fn rename(
@@ -563,11 +549,7 @@ where
         let _mutation = self.state.mutations.lock().await;
         self.state.require_directory(&origin_parent_path).await?;
         self.state.require_directory(&parent_path).await?;
-        self.state
-            .file_system
-            .rename(&from, &to)
-            .await
-            .map_err(errno)
+        self.state.client.rename(&from, &to).await.map_err(errno)
     }
 
     async fn rename2(
@@ -623,7 +605,7 @@ where
         let handle = guard.as_mut().ok_or_else(|| Errno::from(libc::EBADF))?;
         let offset = if flags & libc::O_APPEND.unsigned_abs() != 0 {
             self.state
-                .file_system
+                .client
                 .local_content_len(&path)
                 .await
                 .map_err(errno)?
@@ -683,7 +665,7 @@ where
         reject_mutation_flags(flags)?;
         let path = relative_path(path)?;
         self.state.require_directory(&path).await?;
-        let entries = self.state.file_system.list(&path).await.map_err(errno)?;
+        let entries = self.state.client.list(&path).await.map_err(errno)?;
         let mut snapshot = Vec::with_capacity(entries.len() + 2);
         snapshot.push(DirectoryEntryPlus {
             kind: FileType::Directory,
@@ -829,6 +811,9 @@ fn errno(error: Error) -> Errno {
         Error::PassthroughWrite => libc::EROFS,
         Error::PermissionDenied => libc::EACCES,
         Error::Cancelled => libc::ECANCELED,
+        Error::Closed => libc::ENODEV,
+        Error::Timeout => libc::ETIMEDOUT,
+        Error::Unsupported(_) => libc::EOPNOTSUPP,
         Error::Io(error)
             if error.raw_os_error().is_none() && error.kind() == ErrorKind::InvalidInput =>
         {
@@ -854,6 +839,7 @@ fn errno(error: Error) -> Errno {
 mod tests {
     use std::{env, fs, time::UNIX_EPOCH};
 
+    use file_system::FileSystem;
     use fuse3::Timestamp;
     use uuid::Uuid;
 
@@ -868,15 +854,17 @@ mod tests {
             .await
             .expect("full residency");
         let source = file_system
+            .client()
             .write("source", b"source")
             .await
             .expect("source");
         let occupied = file_system
+            .client()
             .write("occupied", b"occupied")
             .await
             .expect("occupied");
         let adapter = FuseFileSystem::new(Arc::new(AdapterState::new(
-            file_system.clone(),
+            file_system.client(),
             0,
             0,
             UNIX_EPOCH,
@@ -901,6 +889,7 @@ mod tests {
             assert!(matches!(result, Err(error) if error == Errno::from(libc::ENOSYS)));
             assert_eq!(
                 file_system
+                    .client()
                     .entry("source")
                     .await
                     .expect("source preserved")
@@ -909,6 +898,7 @@ mod tests {
             );
             assert_eq!(
                 file_system
+                    .client()
                     .entry("occupied")
                     .await
                     .expect("destination preserved")
@@ -917,11 +907,16 @@ mod tests {
             );
         }
         assert_eq!(
-            file_system.read("source").await.expect("source bytes"),
+            file_system
+                .client()
+                .read("source")
+                .await
+                .expect("source bytes"),
             b"source"
         );
         assert_eq!(
             file_system
+                .client()
                 .read("occupied")
                 .await
                 .expect("destination bytes"),
@@ -939,8 +934,12 @@ mod tests {
             .set_residency("", file_system::Residency::Full)
             .await
             .expect("full residency");
-        let original = file_system.write("file", b"original").await.expect("write");
-        let state = Arc::new(AdapterState::new(file_system.clone(), 0, 0, UNIX_EPOCH));
+        let original = file_system
+            .client()
+            .write("file", b"original")
+            .await
+            .expect("write");
+        let state = Arc::new(AdapterState::new(file_system.client(), 0, 0, UNIX_EPOCH));
         let adapter = FuseFileSystem::new(state);
         let timestamp = Some(Timestamp::new(1, 0));
         let requests = [
@@ -982,11 +981,15 @@ mod tests {
                 .await;
             assert!(matches!(result, Err(error) if error == Errno::from(libc::ENOSYS)));
             assert_eq!(
-                file_system.read("file").await.expect("old bytes"),
+                file_system.client().read("file").await.expect("old bytes"),
                 b"original"
             );
             assert_eq!(
-                file_system.revision("file").await.expect("old revision"),
+                file_system
+                    .client()
+                    .revision("file")
+                    .await
+                    .expect("old revision"),
                 original.meta.revision
             );
         }
@@ -1005,7 +1008,10 @@ mod tests {
             .await
             .expect("size with lock context");
         assert_eq!(reply.attr.size, 4);
-        assert_eq!(file_system.read("file").await.expect("new bytes"), b"orig");
+        assert_eq!(
+            file_system.client().read("file").await.expect("new bytes"),
+            b"orig"
+        );
         drop(adapter);
         fs::remove_dir_all(root).expect("cleanup");
     }
@@ -1018,8 +1024,12 @@ mod tests {
             .set_residency("", file_system::Residency::Full)
             .await
             .expect("full residency");
-        file_system.write("file", b"content").await.expect("write");
-        let state = Arc::new(AdapterState::new(file_system.clone(), 0, 0, UNIX_EPOCH));
+        file_system
+            .client()
+            .write("file", b"content")
+            .await
+            .expect("write");
+        let state = Arc::new(AdapterState::new(file_system.client(), 0, 0, UNIX_EPOCH));
         let adapter = FuseFileSystem::new(Arc::clone(&state));
         state.close_all().await;
 

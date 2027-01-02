@@ -30,7 +30,7 @@ use tokio::{
 use file_system::{
     CatalogEntry, FileFuture, FileHandle, FileHandleId, FileOperation, FileResponse,
     FileServiceError, FileSessionService, MAX_FILE_READ_LENGTH, MAX_FILESYSTEM_SYNC_FRAME_SIZE,
-    OpenRequest, OrderedFrames, ScanPage, SessionRequest,
+    OpenRequest, OrderedFrames, ScanPage, SessionRequest, SyncError,
 };
 
 use crate::{replica_access::Access, sync_limits::SESSION_TIMEOUT};
@@ -176,7 +176,12 @@ impl IrohFileTransport {
         fs: &file_system::FileSystem<EndpointId>,
         control: file_system::OperationControl<EndpointId>,
     ) -> Result<(), file_system::Error> {
-        let sessions = fs.file_sessions(self.clone(), control.clone()).run();
+        let sessions = async {
+            fs.file_sessions(self.clone(), control.clone())
+                .run()
+                .await
+                .map_err(SyncError::into_cause)
+        };
         let metadata = self.run_metadata(fs, &control);
         tokio::pin!(sessions, metadata);
         let (result, metadata_result) = tokio::select! {
@@ -209,7 +214,7 @@ impl IrohFileTransport {
         control: &file_system::OperationControl<EndpointId>,
     ) -> Result<(), file_system::Error> {
         use ofdb_kv::SyncRole;
-        let mut changes = fs.subscribe_metadata_changes();
+        let mut changes = fs.subscribe_metadata_changes()?;
         let mut wake = self.inner.metadata_wake.subscribe();
         let mut config = crate::sync_limits::kv_sync_config();
         config.max_frame_bytes -= METADATA_ENVELOPE_BYTES;
@@ -218,7 +223,7 @@ impl IrohFileTransport {
         } else {
             SyncRole::Responder
         };
-        let mut responder_changes = fs.subscribe_metadata_changes();
+        let mut responder_changes = fs.subscribe_metadata_changes()?;
         let notify = async {
             if self.inner.initiator {
                 core::future::pending::<()>().await;
@@ -235,7 +240,7 @@ impl IrohFileTransport {
             }
         };
         let rounds = async {
-            let mut checkpoint = fs.content_changes().await?;
+            let mut checkpoint = fs.content_changes().await.map_err(SyncError::into_cause)?;
             loop {
                 let first = if self.inner.initiator {
                     None
@@ -251,8 +256,7 @@ impl IrohFileTransport {
                     transport: self.clone(),
                     first: Arc::new(StdMutex::new(first)),
                 };
-                let exchange = file_system::exchange_ordered_metadata_selected(
-                    fs,
+                let exchange = fs.exchange_metadata(
                     self.inner.peer,
                     frames,
                     control.clone(),
@@ -269,7 +273,7 @@ impl IrohFileTransport {
                         let _ = exchange.await;
                         return Err(Error::new(ErrorKind::TimedOut, "filesystem metadata round deadline expired").into());
                     }
-                    result = &mut exchange => result?,
+                    result = &mut exchange => result.map_err(SyncError::into_cause)?,
                 }
                 if self.inner.initiator {
                     tokio::select! {

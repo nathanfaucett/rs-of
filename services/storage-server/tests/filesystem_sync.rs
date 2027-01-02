@@ -18,7 +18,6 @@ use axum::{
 };
 use file_system::{
     Error, FileResponse, FileSystem, FileSystemId, OperationControl, OrderedFrames, Residency,
-    exchange_ordered_metadata_selected, fetch_ordered_file, serve_ordered_file,
 };
 use futures::{SinkExt as _, StreamExt as _};
 use iroh::{EndpointId, SecretKey};
@@ -399,8 +398,7 @@ async fn full_replica(root: PathBuf) -> FileSystem<String> {
 
 async fn exchange_metadata(fs: &FileSystem<String>, url: &str, peer: &str) {
     let frames = ClientFrames::connect(&format!("{url}&mode=metadata")).await;
-    Box::pin(exchange_ordered_metadata_selected(
-        fs,
+    Box::pin(fs.exchange_metadata(
         peer.to_owned(),
         frames.clone(),
         allow_all(),
@@ -451,6 +449,7 @@ async fn filesystem_metadata_checkpoint_reconciles_only_pending_keys() {
     let native = fixture.native_replica(&id).await;
     for index in 0..32 {
         source
+            .client()
             .write(&format!("pictures/{index}"), b"original")
             .await
             .expect("seed file");
@@ -461,6 +460,7 @@ async fn filesystem_metadata_checkpoint_reconciles_only_pending_keys() {
     for round in 0..5 {
         if round == 3 {
             native
+                .client()
                 .write("pictures/0", b"remote edit")
                 .await
                 .expect("edit remote file");
@@ -471,8 +471,7 @@ async fn filesystem_metadata_checkpoint_reconciles_only_pending_keys() {
             frames: frames.clone(),
             received: Arc::default(),
         };
-        Box::pin(exchange_ordered_metadata_selected(
-            &source,
+        Box::pin(source.exchange_metadata(
             fixture.endpoint.to_string(),
             trace.clone(),
             allow_all(),
@@ -506,12 +505,14 @@ async fn filesystem_metadata_checkpoint_reconciles_only_pending_keys() {
     }
     assert_eq!(
         source
+            .client()
             .entry("pictures/0")
             .await
             .expect("merged file")
             .meta
             .revision,
         native
+            .client()
             .entry("pictures/0")
             .await
             .expect("remote file")
@@ -535,43 +536,52 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
     let source = full_replica(fixture.root.join("source")).await;
     let path = "pictures/photo.bin";
     let bytes = b"Offline picture contents".repeat(4096);
-    let written = source.write(path, &bytes).await.expect("source write");
+    let written = source
+        .client()
+        .write(path, &bytes)
+        .await
+        .expect("source write");
     let native = fixture.native_replica(&id).await;
     native
         .set_residency("", Residency::Passthrough)
         .await
         .expect("demote before metadata and upload");
     exchange_metadata(&source, &url, &peer).await;
-    let entry = native.entry(path).await.expect("native metadata");
+    let entry = native.client().entry(path).await.expect("native metadata");
     assert_eq!(entry.meta.revision, written.meta.revision);
     assert_eq!(
-        native.list("pictures").await.expect("native listing"),
+        native
+            .client()
+            .list("pictures")
+            .await
+            .expect("native listing"),
         [entry]
     );
 
     let upload_url = format!("{url}&mode=upload&path={path}");
     let corrupt = ClientFrames::connect(&upload_url).await;
-    serve_ordered_file(
-        &source,
-        path,
-        peer.clone(),
-        CorruptUpload(corrupt.clone()),
-        allow_all(),
-    )
-    .await
-    .expect("serve substituted bytes");
+    source
+        .serve_file(
+            path,
+            peer.clone(),
+            CorruptUpload(corrupt.clone()),
+            allow_all(),
+        )
+        .await
+        .expect("serve substituted bytes");
     assert!(matches!(
         timeout(Duration::from_secs(5), corrupt.next_message()).await.expect("close deadline"),
         Some(Ok(Message::Close(Some(frame))))
             if frame.code == CloseCode::Invalid && frame.reason == "content digest mismatch"
     ));
     assert!(matches!(
-        native.read(path).await,
+        native.client().read(path).await,
         Err(Error::ContentUnavailable)
     ));
 
     let upload = ClientFrames::connect(&upload_url).await;
-    serve_ordered_file(&source, path, peer.clone(), upload.clone(), allow_all())
+    source
+        .serve_file(path, peer.clone(), upload.clone(), allow_all())
         .await
         .expect("serve source revision");
     assert_eq!(
@@ -582,7 +592,11 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
         [0]
     );
     assert_eq!(
-        native.read(path).await.expect("native uploaded content"),
+        native
+            .client()
+            .read(path)
+            .await
+            .expect("native uploaded content"),
         bytes
     );
     assert_eq!(
@@ -592,7 +606,7 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
         Residency::Passthrough
     );
     assert!(matches!(
-        native.write(path, b"blocked").await,
+        native.client().write(path, b"blocked").await,
         Err(Error::PassthroughWrite)
     ));
     drop(source);
@@ -610,6 +624,7 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
     exchange_metadata(&clean, &url, &peer).await;
     assert!(
         !clean
+            .client()
             .has_content(path)
             .await
             .expect("metadata alone is not a backup")
@@ -617,12 +632,14 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
 
     let denied_download = ClientFrames::connect(&format!("{url}&mode=download&path={path}")).await;
     assert!(
-        fetch_ordered_file(&clean, path, peer.clone(), denied_download, allow_all())
+        clean
+            .fetch_file(path, peer.clone(), denied_download, allow_all())
             .await
             .is_err()
     );
     assert!(
         !clean
+            .client()
             .has_content(path)
             .await
             .expect("no denied bytes published")
@@ -636,10 +653,14 @@ async fn filesystem_sync_publishes_upload_and_restores_to_a_clean_replica() {
         "{base}/storage/filesystems/{id}/sync?access_token=read-only&mode=download&path={path}"
     ))
     .await;
-    fetch_ordered_file(&clean, path, peer, download.clone(), allow_all())
+    clean
+        .fetch_file(path, peer, download.clone(), allow_all())
         .await
         .expect("publish downloaded revision");
-    assert_eq!(clean.read(path).await.expect("restored file"), bytes);
+    assert_eq!(
+        clean.client().read(path).await.expect("restored file"),
+        bytes
+    );
     assert!(
         timeout(Duration::from_millis(50), download.next_message())
             .await
@@ -807,14 +828,14 @@ async fn storage_rejects_metadata_with_invalid_provider_identity() {
             .await
             .expect("full");
         source
+            .client()
             .write("bad", b"bad provider")
             .await
             .expect("author invalid fixture");
         let frames = ClientFrames::connect(&url).await;
         let result = timeout(
             Duration::from_secs(10),
-            Box::pin(exchange_ordered_metadata_selected(
-                &source,
+            Box::pin(source.exchange_metadata(
                 fixture.endpoint.to_string(),
                 frames,
                 allow_all(),
@@ -826,7 +847,10 @@ async fn storage_rejects_metadata_with_invalid_provider_identity() {
         .await
         .expect("server rejects promptly");
         assert!(result.is_err());
-        assert!(matches!(native.entry("bad").await, Err(Error::NotFound)));
+        assert!(matches!(
+            native.client().entry("bad").await,
+            Err(Error::NotFound)
+        ));
     }
     server.abort();
 }
@@ -876,8 +900,7 @@ async fn websocket_keeps_checkpoint_progress_across_lost_connections() {
     let peer = fixture.endpoint.to_string();
     macro_rules! exchange {
         ($url:expr, $frames:expr) => {
-            Box::pin(exchange_ordered_metadata_selected(
-                &source,
+            Box::pin(source.exchange_metadata(
                 peer.clone(),
                 $frames,
                 allow_all(),
@@ -896,6 +919,7 @@ async fn websocket_keeps_checkpoint_progress_across_lost_connections() {
     // More entries than one 256-entry inventory page, so a broad exchange has ranges.
     for index in 0..300 {
         source
+            .client()
             .create_dir(&format!("offline-{index:03}"))
             .await
             .expect("offline entry");

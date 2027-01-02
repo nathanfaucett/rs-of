@@ -31,12 +31,17 @@ async fn unmount_closes_open_file_and_directory_handles() {
         .await
         .expect("full root");
     file_system
+        .client()
         .write("file.txt", b"content")
         .await
         .expect("file");
-    file_system.create_dir("dir").await.expect("directory");
+    file_system
+        .client()
+        .create_dir("dir")
+        .await
+        .expect("directory");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
     let file = fs::File::open(mountpoint.join("file.txt")).expect("open file");
     let directory = fs::read_dir(mountpoint.join("dir")).expect("open directory");
 
@@ -90,10 +95,11 @@ async fn learned_retirement_denies_open_handles_and_unmounts() {
         .await
         .expect("full root");
     file_system
+        .client()
         .write("file.txt", b"content")
         .await
         .expect("file");
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
     let file = fs::File::open(mountpoint.join("file.txt")).expect("open file");
 
     let retired = catalog.remove_managed_copy(resource.id).await;
@@ -135,9 +141,13 @@ async fn unmount_does_not_retain_the_callers_pending_synchronization() {
         .set_residency("", Residency::Full)
         .await
         .expect("full root");
-    file_system.write("file", b"local").await.expect("file");
+    file_system
+        .client()
+        .write("file", b"local")
+        .await
+        .expect("file");
     let sync_file_system = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
     let network = MemoryNetwork::new(16);
     let transport = network.transport(1_u8);
     let control = OperationControl::new(|_, _| Box::pin(async { true }));
@@ -166,7 +176,10 @@ async fn unmount_does_not_retain_the_callers_pending_synchronization() {
     fs::remove_dir_all(backing).expect("backing cleanup");
 
     assert!(matches!(unmount, Ok(Ok(()))), "unmount did not finish");
-    assert!(matches!(synchronization, Ok(Ok(Err(Error::Cancelled)))));
+    let Ok(Ok(Err(stopped))) = synchronization else {
+        panic!("synchronization did not stop: {synchronization:?}");
+    };
+    assert!(matches!(stopped.cause(), Error::Cancelled));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -182,11 +195,12 @@ async fn concurrent_processes_preserve_offset_and_append_writes() {
         .await
         .expect("full root");
     let original = file_system
+        .client()
         .write("file.txt", b"abcdefgh")
         .await
         .expect("initial content");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
     let path = mountpoint.join("file.txt");
 
     let mut left = Command::new("sh")
@@ -223,8 +237,16 @@ async fn concurrent_processes_preserve_offset_and_append_writes() {
     let left_append = left.wait();
     let right_append = right.wait();
 
-    let final_entry = retained.entry("file.txt").await.expect("final entry");
-    let content = retained.read("file.txt").await.expect("final content");
+    let final_entry = retained
+        .client()
+        .entry("file.txt")
+        .await
+        .expect("final entry");
+    let content = retained
+        .client()
+        .read("file.txt")
+        .await
+        .expect("final content");
     guard.unmount().await.expect("unmount");
     drop(retained);
     fs::remove_dir_all(backing).expect("backing cleanup");
@@ -254,15 +276,17 @@ async fn concurrent_namespace_mutations_preserve_final_state() {
         .await
         .expect("full root");
     file_system
+        .client()
         .write("source", b"content")
         .await
         .expect("source file");
     file_system
+        .client()
         .create_dir("source-dir")
         .await
         .expect("source directory");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
 
     let (rename_file, unlink_file, rename_dir, rmdir_dir) = thread::scope(|scope| {
         let rename_file =
@@ -279,10 +303,10 @@ async fn concurrent_namespace_mutations_preserve_final_state() {
         )
     });
 
-    let source_exists = retained.entry("source").await.is_ok();
-    let moved_content = retained.read("moved").await.ok();
-    let source_dir_exists = retained.entry("source-dir").await.is_ok();
-    let moved_dir_exists = retained.entry("moved-dir").await.is_ok();
+    let source_exists = retained.client().entry("source").await.is_ok();
+    let moved_content = retained.client().read("moved").await.ok();
+    let source_dir_exists = retained.client().entry("source-dir").await.is_ok();
+    let moved_dir_exists = retained.client().entry("moved-dir").await.is_ok();
     guard.unmount().await.expect("unmount");
     drop(retained);
     fs::remove_dir_all(backing).expect("backing cleanup");
@@ -313,11 +337,12 @@ async fn truncate_and_external_revisions_update_or_reject_every_handle() {
         .await
         .expect("full root");
     file_system
+        .client()
         .write("file.txt", b"abcdef")
         .await
         .expect("initial content");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
     let path = mountpoint.join("file.txt");
     let first = fs::OpenOptions::new()
         .read(true)
@@ -339,14 +364,18 @@ async fn truncate_and_external_revisions_update_or_reject_every_handle() {
         .expect("truncating open");
     drop(truncating_open);
     let write_after_open = second.write_at(b"Q", 0);
-    let external = retained.write("file.txt", b"external").await;
+    let external = retained.client().write("file.txt", b"external").await;
     let external_write = second.write_at(b"!", 0);
     let mut byte = [0_u8; 1];
     let external_read = first.read_at(&mut byte, 0);
     drop(first);
     drop(second);
 
-    let content = retained.read("file.txt").await.expect("final content");
+    let content = retained
+        .client()
+        .read("file.txt")
+        .await
+        .expect("final content");
     guard.unmount().await.expect("unmount");
     drop(retained);
     fs::remove_dir_all(backing).expect("backing cleanup");
@@ -386,11 +415,12 @@ async fn multiple_open_handles_share_admitted_revisions() {
         .await
         .expect("full root");
     file_system
+        .client()
         .write("file.txt", b"abcdefgh")
         .await
         .expect("initial content");
     let retained = file_system.clone();
-    let guard = mount(file_system, &mountpoint).await.expect("mount");
+    let guard = mount(&file_system, &mountpoint).await.expect("mount");
 
     let first = fs::OpenOptions::new()
         .read(true)
@@ -408,7 +438,11 @@ async fn multiple_open_handles_share_admitted_revisions() {
     drop(second);
 
     guard.unmount().await.expect("unmount");
-    let content = retained.read("file.txt").await.expect("final content");
+    let content = retained
+        .client()
+        .read("file.txt")
+        .await
+        .expect("final content");
     drop(retained);
     fs::remove_dir_all(backing).expect("backing cleanup");
     fs::remove_dir_all(mountpoint).expect("mount cleanup");

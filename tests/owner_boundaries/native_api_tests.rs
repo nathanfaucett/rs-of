@@ -61,7 +61,8 @@ async fn native_local_token_read_response_denies_learned_revocation_before_trans
         )
         .await;
     let file = fixture.file().await;
-    file.write("private.txt", b"must not disclose")
+    file.client()
+        .write("private.txt", b"must not disclose")
         .await
         .expect("native resource content");
     let mut socket = fixture.socket(&token, true).await;
@@ -77,7 +78,10 @@ async fn native_local_token_read_response_denies_learned_revocation_before_trans
     gate.release();
     assert_no_response(&mut socket).await;
     assert_eq!(
-        file.read("private.txt").await.expect("source retained"),
+        file.client()
+            .read("private.txt")
+            .await
+            .expect("source retained"),
         b"must not disclose"
     );
     drop(socket);
@@ -183,7 +187,8 @@ async fn native_local_tokens_bound_api_actions_resource_kind_and_existing_socket
         "database token must not open a filesystem socket"
     );
     let file = fixture.file().await;
-    file.write("shared.txt", b"before")
+    file.client()
+        .write("shared.txt", b"before")
         .await
         .expect("native resource");
     let mut reader = fixture.socket(&read, false).await;
@@ -213,7 +218,8 @@ async fn native_local_tokens_bound_api_actions_resource_kind_and_existing_socket
         StorageResponse::Error { .. }
     ));
     assert_eq!(
-        file.read("shared.txt")
+        file.client()
+            .read("shared.txt")
             .await
             .expect("read-only mutation denied"),
         b"before"
@@ -243,7 +249,10 @@ async fn native_local_tokens_bound_api_actions_resource_kind_and_existing_socket
         StorageResponse::Error { .. }
     ));
     assert_eq!(
-        file.read("shared.txt").await.expect("real API write"),
+        file.client()
+            .read("shared.txt")
+            .await
+            .expect("real API write"),
         b"after"
     );
     fixture.withdraw_issuer_key().await;
@@ -265,7 +274,8 @@ async fn native_local_tokens_bound_api_actions_resource_kind_and_existing_socket
     .await;
     assert_no_response(&mut writer).await;
     assert_eq!(
-        file.read("shared.txt")
+        file.client()
+            .read("shared.txt")
             .await
             .expect("revoked mutation absent"),
         b"after"
@@ -308,7 +318,8 @@ async fn native_local_token_authorized_write_survives_revoked_response_and_next_
     .await;
     gate.reached().await;
     assert_eq!(
-        file.read("committed.txt")
+        file.client()
+            .read("committed.txt")
             .await
             .expect("actual write completed before learning denial"),
         b"authorized in-flight content"
@@ -325,7 +336,8 @@ async fn native_local_token_authorized_write_survives_revoked_response_and_next_
         "revoked token cannot reconnect for another write"
     );
     assert_eq!(
-        file.read("committed.txt")
+        file.client()
+            .read("committed.txt")
             .await
             .expect("earlier write retained"),
         b"authorized in-flight content"
@@ -345,7 +357,8 @@ async fn independent_idp_service_loss_denies_response_and_api_without_cached_fal
         )
         .await;
     let file = fixture.file().await;
-    file.write("private.txt", b"native content")
+    file.client()
+        .write("private.txt", b"native content")
         .await
         .expect("real filesystem content");
     let mut socket = fixture.socket(&token, true).await;
@@ -375,7 +388,10 @@ async fn independent_idp_service_loss_denies_response_and_api_without_cached_fal
         "cached service credential is not cached resource authorization"
     );
     assert_eq!(
-        file.read("private.txt").await.expect("source retained"),
+        file.client()
+            .read("private.txt")
+            .await
+            .expect("source retained"),
         b"native content"
     );
     drop(socket);
@@ -394,6 +410,7 @@ async fn native_catalog_create_response_denies_issuer_key_withdrawal_without_rol
         .await;
     let source = fixture.file().await;
     source
+        .client()
         .write("source.txt", b"earlier content")
         .await
         .expect("existing resource content");
@@ -431,6 +448,7 @@ async fn native_catalog_create_response_denies_issuer_key_withdrawal_without_rol
     );
     assert_eq!(
         source
+            .client()
             .read("source.txt")
             .await
             .expect("earlier source retained"),
@@ -455,6 +473,7 @@ async fn catalog_response_denial(kind: &str, operation: &str) {
         .await;
     let source = fixture.file().await;
     source
+        .client()
         .write("source.txt", b"earlier content")
         .await
         .expect("existing resource content");
@@ -541,6 +560,7 @@ async fn catalog_response_denial(kind: &str, operation: &str) {
     assert_eq!(retained, expected,);
     assert_eq!(
         source
+            .client()
             .read("source.txt")
             .await
             .expect("prior source preserved"),

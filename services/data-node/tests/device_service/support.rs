@@ -586,6 +586,7 @@ impl Resources {
             .open_resource(&self.owner, self.files)
             .await
             .map_err(io::Error::other)?
+            .client()
             .write(entry, entry.as_bytes())
             .await
             .map_err(io::Error::other)?;
@@ -612,6 +613,7 @@ impl Resources {
             .await;
         let files = match files.ok().flatten() {
             Some(files) => files
+                .client()
                 .read(entry)
                 .await
                 .is_ok_and(|content| content == entry.as_bytes()),
