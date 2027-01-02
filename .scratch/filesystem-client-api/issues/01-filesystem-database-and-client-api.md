@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 User outcome:
 Application developers can open, operate, and synchronize an independent File System with clear embedded and remote operation contracts. The SDK remains a DX wrapper and does not own core File System behavior.
 
@@ -40,8 +42,16 @@ Dependencies:
 - Approved peer and Storage transports.
 - SDK direct and Storage attachment paths.
 
-Current evidence:
-- SQL and KV separate `Database` and `Client`.
-- File System currently combines root lifecycle and path operations in one public handle.
-- SDK direct and Storage sync already attach open File System handles.
-- This change keeps existing persistence formats and sync protocol rules unchanged.
+## Comments
+
+Implemented the control and operation split in Rust, WASM and TypeScript. Updated SDK attachments, Logger, FUSE, Storage and Node callers. Remote clients use caller-supplied adapters. The remote owner controls synchronization and Residency. Public APIs changed without shims. Stored data and wire formats did not change.
+
+Review fixes cover transaction digest checks and savepoints, cancellation before eviction or metadata apply, late browser attachments, remote deadline cleanup and Logger open failures.
+
+Validation on the integration branch
+- File System passed 136 native tests, Clippy with warnings denied, and 23 Chromium tests.
+- SDK passed 316 unit tests and 48 browser tests. The initial run lacked the SQL browser bundle. All 25 affected peer tests passed after building it.
+- Logger passed 111 tests and a separate open failure and retry test.
+- File System, SDK and Logger passed builds, type checks and lint.
+
+The full workspace Rust suite and signed-in Storage process tests were not rerun during final review. Browser coverage is limited to Chromium.

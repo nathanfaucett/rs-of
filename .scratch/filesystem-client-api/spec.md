@@ -2,6 +2,8 @@
 
 Status: ready-for-agent
 
+Work status: resolved
+
 Milestone: [Additional resource and client support](../../docs/goal.md#m4--additional-resource-and-client-support)
 
 ## Problem Statement
@@ -173,3 +175,8 @@ SQL and KV establish the pattern: `Database` owns storage lifecycle and synchron
 `FileSystem` is the owning embedded-or-remote handle. `FileClient` is independent from transport and SDK policy. Synchronization is owned by `FileSystem` and remains independent from peer discovery and scheduling.
 
 The SDK owns direct sync and signed-in Storage orchestration. It can compose the core handles but must not replace or hide their public contracts.
+
+
+## Comments
+
+Implemented on `feat/implement-filesystem-client-api`. See [ticket 01](issues/01-filesystem-database-and-client-api.md) for validation and limits.
