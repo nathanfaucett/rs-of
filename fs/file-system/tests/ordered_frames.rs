@@ -27,7 +27,7 @@ use uuid::Uuid;
 
 use file_system::{
     ContentChanges, Error, FileSystem, OperationControl, OrderedFrames, RemoteOperation, Residency,
-    exchange_ordered_metadata_selected, fetch_ordered_file, serve_ordered_file,
+    SyncError,
 };
 
 const SOURCE: &str = "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a";
@@ -120,23 +120,21 @@ async fn metadata_manifest_count(
     let sent = Arc::clone(&outgoing.sent);
     let config = SyncConfig::default();
     tokio::try_join!(
-        Box::pin(exchange_ordered_metadata_selected(
-            left,
+        Box::pin(left.exchange_metadata(
             NATIVE.to_owned(),
             outgoing,
             allow_all(),
             SyncRole::Initiator,
             config,
-            Some(left_changes),
+            Some(left_changes)
         )),
-        Box::pin(exchange_ordered_metadata_selected(
-            right,
+        Box::pin(right.exchange_metadata(
             SOURCE.to_owned(),
             incoming,
             allow_all(),
             SyncRole::Responder,
             config,
-            Some(right_changes),
+            Some(right_changes)
         )),
     )
     .expect("exchange selected metadata");
@@ -164,7 +162,8 @@ async fn selected_metadata_exchanges_changes_from_both_peers_and_recovers() {
     left.set_residency("", Residency::Full).await.unwrap();
     right.set_residency("", Residency::Full).await.unwrap();
     for index in 0..32 {
-        left.write(&format!("image-{index}"), b"original")
+        left.client()
+            .write(&format!("image-{index}"), b"original")
             .await
             .unwrap();
     }
@@ -195,7 +194,11 @@ async fn selected_metadata_exchanges_changes_from_both_peers_and_recovers() {
             .visited,
         0
     );
-    let changed = right.write("image-1", b"updated remotely").await.unwrap();
+    let changed = right
+        .client()
+        .write("image-1", b"updated remotely")
+        .await
+        .unwrap();
     assert_eq!(
         metadata_manifest_count(&left, &right, &mut left_changes, &mut right_changes).await,
         1
@@ -214,15 +217,15 @@ async fn selected_metadata_exchanges_changes_from_both_peers_and_recovers() {
         32
     );
 
-    left.rename("image-0", "renamed").await.unwrap();
-    assert!(!left.has_content("image-0").await.unwrap());
-    assert!(left.has_content("renamed").await.unwrap());
+    left.client().rename("image-0", "renamed").await.unwrap();
+    assert!(!left.client().has_content("image-0").await.unwrap());
+    assert!(left.client().has_content("renamed").await.unwrap());
     assert!(matches!(
-        left.has_content("../invalid").await,
+        left.client().has_content("../invalid").await,
         Err(Error::InvalidPath)
     ));
-    left.delete("renamed").await.unwrap();
-    assert!(!left.has_content("renamed").await.unwrap());
+    left.client().delete("renamed").await.unwrap();
+    assert!(!left.client().has_content("renamed").await.unwrap());
     drop((left, right));
     fs::remove_dir_all(root).unwrap();
 }
@@ -230,50 +233,52 @@ async fn selected_metadata_exchanges_changes_from_both_peers_and_recovers() {
 async fn upload(source: &FileSystem<String>, native: &FileSystem<NativePeer>, revision: Uuid) {
     let (left, right) = MemoryFrames::pair();
     tokio::try_join!(
-        Box::pin(exchange_ordered_metadata_selected(
-            source,
+        Box::pin(source.exchange_metadata(
             NATIVE.to_owned(),
             left,
             allow_all(),
             ofdb_kv::SyncRole::Initiator,
             SyncConfig::default(),
-            None,
+            None
         )),
-        Box::pin(exchange_ordered_metadata_selected(
-            native,
+        Box::pin(native.exchange_metadata(
             NativePeer(SOURCE.to_owned()),
             right,
             allow_all(),
             ofdb_kv::SyncRole::Responder,
             SyncConfig::default(),
-            None,
+            None
         )),
     )
     .expect("upload metadata");
     assert_eq!(
-        native.revision(PATH).await.expect("uploaded metadata"),
+        native
+            .client()
+            .revision(PATH)
+            .await
+            .expect("uploaded metadata"),
         revision
     );
-    assert!(!native.has_content(PATH).await.expect("metadata only"));
+    assert!(
+        !native
+            .client()
+            .has_content(PATH)
+            .await
+            .expect("metadata only")
+    );
     let (left, right) = MemoryFrames::pair();
     tokio::try_join!(
-        Box::pin(serve_ordered_file(
-            source,
-            PATH,
-            NATIVE.to_owned(),
-            left,
-            allow_all()
-        )),
-        Box::pin(fetch_ordered_file(
-            native,
-            PATH,
-            NativePeer(SOURCE.to_owned()),
-            right,
-            allow_all()
-        )),
+        Box::pin(source.serve_file(PATH, NATIVE.to_owned(), left, allow_all())),
+        Box::pin(native.fetch_file(PATH, NativePeer(SOURCE.to_owned()), right, allow_all())),
     )
     .expect("upload bytes");
-    assert!(native.has_content(PATH).await.expect("uploaded content"));
+    assert!(
+        native
+            .client()
+            .has_content(PATH)
+            .await
+            .expect("uploaded content")
+    );
 }
 
 #[tokio::test]
@@ -298,10 +303,12 @@ async fn uploads_and_restores_exact_revision_without_the_source() {
         .expect("full source");
     let original = "images/original.bin";
     let empty = source
+        .client()
         .create_file(original)
         .await
         .expect("create empty file");
     source
+        .client()
         .write_at(
             original,
             empty.meta.revision,
@@ -310,21 +317,37 @@ async fn uploads_and_restores_exact_revision_without_the_source() {
         )
         .await
         .expect("write after a zero-filled gap");
-    let written = source.revision(original).await.expect("written revision");
+    let written = source
+        .client()
+        .revision(original)
+        .await
+        .expect("written revision");
     source
+        .client()
         .truncate(original, written, 64 * 1024)
         .await
         .expect("truncate file");
     source
+        .client()
         .append(original, b"second frame")
         .await
         .expect("append bytes");
-    source.rename(original, PATH).await.expect("rename file");
-    let entry = source.entry(PATH).await.expect("renamed file");
+    source
+        .client()
+        .rename(original, PATH)
+        .await
+        .expect("rename file");
+    let entry = source.client().entry(PATH).await.expect("renamed file");
     let mut bytes = vec![0x5a; 64 * 1024];
     bytes[..2].fill(0);
     bytes.extend_from_slice(b"second frame");
-    assert!(source.has_content(PATH).await.expect("source content"));
+    assert!(
+        source
+            .client()
+            .has_content(PATH)
+            .await
+            .expect("source content")
+    );
 
     timeout(Duration::from_secs(10), async {
         upload(&source, &native, entry.meta.revision).await;
@@ -340,55 +363,60 @@ async fn uploads_and_restores_exact_revision_without_the_source() {
             .expect("clean replica opens");
         let (left, right) = MemoryFrames::pair();
         tokio::try_join!(
-            Box::pin(exchange_ordered_metadata_selected(
-                &native,
+            Box::pin(native.exchange_metadata(
                 NativePeer(CLEAN.to_owned()),
                 left,
                 allow_all(),
                 ofdb_kv::SyncRole::Initiator,
                 SyncConfig::default(),
-                None,
+                None
             )),
-            Box::pin(exchange_ordered_metadata_selected(
-                &clean,
+            Box::pin(clean.exchange_metadata(
                 NATIVE.to_owned(),
                 right,
                 allow_all(),
                 ofdb_kv::SyncRole::Responder,
                 SyncConfig::default(),
-                None,
+                None
             )),
         )
         .expect("restore metadata");
-        let restored = clean.entry(PATH).await.expect("restored entry");
+        let restored = clean.client().entry(PATH).await.expect("restored entry");
         assert_eq!(restored.meta.revision, entry.meta.revision);
         assert_eq!(restored.meta.file_id, entry.meta.file_id);
         assert_eq!(restored.meta.providers, [SOURCE.to_owned()].into());
-        assert!(!clean.has_content(PATH).await.expect("metadata only"));
+        assert!(
+            !clean
+                .client()
+                .has_content(PATH)
+                .await
+                .expect("metadata only")
+        );
         let (left, right) = MemoryFrames::pair();
         tokio::try_join!(
-            Box::pin(serve_ordered_file(
-                &native,
-                PATH,
-                NativePeer(CLEAN.to_owned()),
-                left,
-                allow_all()
-            )),
-            Box::pin(fetch_ordered_file(
-                &clean,
-                PATH,
-                NATIVE.to_owned(),
-                right,
-                allow_all()
-            )),
+            Box::pin(native.serve_file(PATH, NativePeer(CLEAN.to_owned()), left, allow_all())),
+            Box::pin(clean.fetch_file(PATH, NATIVE.to_owned(), right, allow_all())),
         )
         .expect("restore from exact connection, not the source provider");
-        assert!(clean.has_content(PATH).await.expect("restored content"));
+        assert!(
+            clean
+                .client()
+                .has_content(PATH)
+                .await
+                .expect("restored content")
+        );
         assert_eq!(
-            clean.revision(PATH).await.expect("restored revision"),
+            clean
+                .client()
+                .revision(PATH)
+                .await
+                .expect("restored revision"),
             entry.meta.revision
         );
-        assert_eq!(clean.read(PATH).await.expect("restored bytes"), bytes);
+        assert_eq!(
+            clean.client().read(PATH).await.expect("restored bytes"),
+            bytes
+        );
     })
     .await
     .expect("ordered sessions finish");
@@ -409,26 +437,29 @@ async fn denied_publication_does_not_retain_transferred_content() {
         .await
         .expect("full source");
     let entry = source
+        .client()
         .write(PATH, b"not authorized to publish")
         .await
         .expect("source writes");
     let (left, right) = MemoryFrames::pair();
     timeout(Duration::from_secs(10), async {
         tokio::try_join!(
-            Box::pin(exchange_ordered_metadata_selected(
-                &source,
+            Box::pin(source.exchange_metadata(
                 CLEAN.to_owned(),
                 left,
                 allow_all(),
                 ofdb_kv::SyncRole::Initiator,
-                SyncConfig::default(), None,)),
-            Box::pin(exchange_ordered_metadata_selected(
-                &target,
+                SyncConfig::default(),
+                None
+            )),
+            Box::pin(target.exchange_metadata(
                 SOURCE.to_owned(),
                 right,
                 allow_all(),
                 ofdb_kv::SyncRole::Responder,
-                SyncConfig::default(), None,)),
+                SyncConfig::default(),
+                None
+            )),
         )
         .expect("exchange metadata");
         let control = OperationControl::new(move |peer, operation| {
@@ -444,14 +475,18 @@ async fn denied_publication_does_not_retain_transferred_content() {
         });
         let (left, right) = MemoryFrames::pair();
         let fetched = tokio::select! {
-            served = serve_ordered_file(&source, PATH, CLEAN.to_owned(), left, allow_all()) => {
+            served = source.serve_file(PATH, CLEAN.to_owned(), left, allow_all()) => {
                 panic!("denied fetch started a session: {served:?}");
             }
-            fetched = fetch_ordered_file(&target, PATH, SOURCE.to_owned(), right, control) => fetched,
+            fetched = target.fetch_file(PATH, SOURCE.to_owned(), right, control) => fetched,
         };
-        assert!(matches!(fetched, Err(Error::PermissionDenied)));
+        assert!(matches!(
+            fetched.as_ref().map_err(SyncError::cause),
+            Err(Error::PermissionDenied)
+        ));
         assert!(
             !target
+                .client()
                 .has_content(PATH)
                 .await
                 .expect("denied bytes are not retained")
@@ -473,8 +508,7 @@ async fn rejects_malformed_metadata_frame() {
     peer.send(vec![0xff, 1, 0])
         .await
         .expect("send malformed frame");
-    let result = Box::pin(exchange_ordered_metadata_selected(
-        &target,
+    let result = Box::pin(target.exchange_metadata(
         SOURCE.to_owned(),
         current,
         allow_all(),
@@ -484,7 +518,10 @@ async fn rejects_malformed_metadata_frame() {
     ))
     .await;
     assert!(
-        matches!(result, Err(Error::InvalidSyncFrame(_))),
+        matches!(
+            result.as_ref().map_err(SyncError::cause),
+            Err(Error::InvalidSyncFrame(_))
+        ),
         "{result:?}"
     );
     drop(target);
@@ -504,8 +541,7 @@ async fn peer_capacity_rejection_is_a_capacity_error() {
     )
     .await
     .expect("send rejection");
-    let result = Box::pin(exchange_ordered_metadata_selected(
-        &target,
+    let result = Box::pin(target.exchange_metadata(
         SOURCE.to_owned(),
         frames,
         allow_all(),
@@ -515,7 +551,10 @@ async fn peer_capacity_rejection_is_a_capacity_error() {
     ))
     .await;
     assert!(
-        matches!(result, Err(Error::SyncCapacity { .. })),
+        matches!(
+            result.as_ref().map_err(SyncError::cause),
+            Err(Error::SyncCapacity { .. })
+        ),
         "{result:?}"
     );
     drop(target);
@@ -545,8 +584,7 @@ async fn metadata_exchange_charges_frames_to_the_same_session() {
     )
     .await
     .expect("send selection");
-    let result = Box::pin(exchange_ordered_metadata_selected(
-        &target,
+    let result = Box::pin(target.exchange_metadata(
         SOURCE.to_owned(),
         frames,
         allow_all(),
@@ -556,7 +594,10 @@ async fn metadata_exchange_charges_frames_to_the_same_session() {
     ))
     .await;
     assert!(
-        matches!(result, Err(Error::SyncSessionTooLarge { max: 2, .. })),
+        matches!(
+            result.as_ref().map_err(SyncError::cause),
+            Err(Error::SyncSessionTooLarge { max: 2, .. })
+        ),
         "{result:?}"
     );
     drop(target);
@@ -590,28 +631,27 @@ async fn exchange_with_limit(
     let right_sent = Arc::clone(&right.sent);
     timeout(Duration::from_secs(60), async {
         tokio::try_join!(
-            Box::pin(exchange_ordered_metadata_selected(
-                source,
+            Box::pin(source.exchange_metadata(
                 CLEAN.to_owned(),
                 left,
                 allow_all(),
                 SyncRole::Initiator,
                 config,
-                None,
+                None
             )),
-            Box::pin(exchange_ordered_metadata_selected(
-                target,
+            Box::pin(target.exchange_metadata(
                 SOURCE.to_owned(),
                 right,
                 target_control,
                 SyncRole::Responder,
                 config,
-                None,
+                None
             )),
         )
     })
     .await
-    .expect("metadata exchange deadline")?;
+    .expect("metadata exchange deadline")
+    .map_err(SyncError::into_cause)?;
     let mut bytes = 0;
     let mut data = 0;
     for transcript in [left_sent, right_sent] {
@@ -650,6 +690,7 @@ async fn large_history_restores_and_reconnect_sends_only_changed_documents() {
     for i in 0..160 {
         let path = format!("{i:03}{}", "a".repeat(8192));
         source
+            .client()
             .create_dir(&path)
             .await
             .expect("create large metadata entry");
@@ -661,15 +702,26 @@ async fn large_history_restores_and_reconnect_sends_only_changed_documents() {
     assert!(bytes > 1024 * 1024);
     assert_eq!(count, 160);
     assert_eq!(
-        target.list("").await.expect("list first restore").len(),
+        target
+            .client()
+            .list("")
+            .await
+            .expect("list first restore")
+            .len(),
         160
     );
-    source.delete(&removed).await.expect("offline deletion");
     source
+        .client()
+        .delete(&removed)
+        .await
+        .expect("offline deletion");
+    source
+        .client()
         .create_dir("left")
         .await
         .expect("offline source edit");
     target
+        .client()
         .create_dir("right")
         .await
         .expect("offline target edit");
@@ -691,19 +743,28 @@ async fn large_history_restores_and_reconnect_sends_only_changed_documents() {
         .expect("late joiner restores");
     for replica in [&source, &target, &late] {
         assert!(matches!(
-            replica.entry(&removed).await,
+            replica.client().entry(&removed).await,
             Err(Error::NotFound)
         ));
         assert_eq!(
             replica
+                .client()
                 .list("")
                 .await
                 .expect("list converged replica")
                 .len(),
             161
         );
-        replica.entry("left").await.expect("source edit visible");
-        replica.entry("right").await.expect("target edit visible");
+        replica
+            .client()
+            .entry("left")
+            .await
+            .expect("source edit visible");
+        replica
+            .client()
+            .entry("right")
+            .await
+            .expect("target edit visible");
     }
     drop((source, target, late));
     fs::remove_dir_all(root).expect("remove test replicas");
@@ -724,6 +785,7 @@ async fn reopening_after_a_denied_batch_imports_only_missing_metadata() {
         .expect("Full source");
     for path in ["a", "b", "c", "d"] {
         source
+            .client()
             .create_dir(path)
             .await
             .expect("create metadata entry");
@@ -738,13 +800,16 @@ async fn reopening_after_a_denied_batch_imports_only_missing_metadata() {
         exchange_bounded(&source, &target, control).await,
         Err(Error::PermissionDenied)
     ));
-    let retained = target.list("").await.expect("list admitted batch");
+    let retained = target.client().list("").await.expect("list admitted batch");
     assert_eq!(retained.len(), 3);
     drop(target);
     let target = FileSystem::open_existing(root.join("target"), CLEAN.to_owned())
         .await
         .expect("reopen after the interrupted exchange");
-    assert_eq!(target.list("").await.expect("retained metadata"), retained);
+    assert_eq!(
+        target.client().list("").await.expect("retained metadata"),
+        retained
+    );
     assert_eq!(
         exchange_bounded(&source, &target, allow_all())
             .await
@@ -752,7 +817,15 @@ async fn reopening_after_a_denied_batch_imports_only_missing_metadata() {
             .1,
         1
     );
-    assert_eq!(target.list("").await.expect("list all entries").len(), 4);
+    assert_eq!(
+        target
+            .client()
+            .list("")
+            .await
+            .expect("list all entries")
+            .len(),
+        4
+    );
     assert_eq!(
         exchange_bounded(&source, &target, allow_all())
             .await
@@ -775,16 +848,17 @@ async fn metadata_export_policy_and_cancellation_fence_outbound_frames() {
     let (left, right) = MemoryFrames::pair();
     let denied = OperationControl::new(|_, _| Box::pin(async { false }));
     assert!(matches!(
-        Box::pin(exchange_ordered_metadata_selected(
-            &source,
+        Box::pin(source.exchange_metadata(
             CLEAN.to_owned(),
             left.clone(),
             denied,
             SyncRole::Initiator,
             TEST_CONFIG,
-            None,
+            None
         ))
-        .await,
+        .await
+        .as_ref()
+        .map_err(SyncError::cause),
         Err(Error::PermissionDenied)
     ));
     assert!(left.sent.lock().await.is_empty());
@@ -801,14 +875,13 @@ async fn metadata_export_policy_and_cancellation_fence_outbound_frames() {
     });
     let (result, ()) = timeout(Duration::from_secs(5), async {
         tokio::join!(
-            Box::pin(exchange_ordered_metadata_selected(
-                &source,
+            Box::pin(source.exchange_metadata(
                 CLEAN.to_owned(),
                 left,
                 control.clone(),
                 SyncRole::Initiator,
                 TEST_CONFIG,
-                None,
+                None
             )),
             async {
                 admitted.notified().await;
@@ -818,7 +891,10 @@ async fn metadata_export_policy_and_cancellation_fence_outbound_frames() {
     })
     .await
     .expect("cancellation releases the blocked send");
-    assert!(matches!(result, Err(Error::Cancelled)));
+    assert!(matches!(
+        result.as_ref().map_err(SyncError::cause),
+        Err(Error::Cancelled)
+    ));
     assert_eq!(
         right.receive(32).await.expect("only filler was admitted"),
         [0]
@@ -872,7 +948,11 @@ async fn malformed_snapshot_rolls_back_the_batch() {
         .set_residency("", Residency::Full)
         .await
         .expect("full");
-    source.write("a-valid", b"valid").await.expect("write");
+    source
+        .client()
+        .write("a-valid", b"valid")
+        .await
+        .expect("write");
     drop(source);
     corrupt_metadata(&source_root, "z-invalid").await;
     let source = FileSystem::open(&source_root, SOURCE.to_owned())
@@ -883,7 +963,7 @@ async fn malformed_snapshot_rolls_back_the_batch() {
         .expect("native");
     assert_invalid_exchange(&source, &native).await;
     assert!(matches!(
-        native.entry("a-valid").await,
+        native.client().entry("a-valid").await,
         Err(Error::NotFound)
     ));
     drop((source, native));
@@ -892,8 +972,7 @@ async fn malformed_snapshot_rolls_back_the_batch() {
 
 async fn assert_invalid_exchange(source: &FileSystem<String>, native: &FileSystem<String>) {
     let (left, right) = MemoryFrames::pair();
-    let sender = Box::pin(exchange_ordered_metadata_selected(
-        source,
+    let sender = Box::pin(source.exchange_metadata(
         NATIVE.to_owned(),
         left,
         allow_all(),
@@ -901,8 +980,7 @@ async fn assert_invalid_exchange(source: &FileSystem<String>, native: &FileSyste
         SyncConfig::default(),
         None,
     ));
-    let receiver = Box::pin(exchange_ordered_metadata_selected(
-        native,
+    let receiver = Box::pin(native.exchange_metadata(
         SOURCE.to_owned(),
         right,
         allow_all(),
@@ -916,7 +994,7 @@ async fn assert_invalid_exchange(source: &FileSystem<String>, native: &FileSyste
     .await
     .expect("exchange completes");
     assert!(
-        matches!(&result, Err(Error::SyncValidation(reason)) if reason.contains("z-invalid")),
+        matches!(&result.as_ref().map_err(SyncError::cause), Err(Error::SyncValidation(reason)) if reason.contains("z-invalid")),
         "{result:?}"
     );
 }
@@ -935,41 +1013,57 @@ async fn malformed_delta_rolls_back_the_batch() {
         .set_residency("", Residency::Full)
         .await
         .expect("full");
-    source.write("a-valid", b"old").await.expect("write");
-    source.write("z-invalid", b"old").await.expect("write");
+    source
+        .client()
+        .write("a-valid", b"old")
+        .await
+        .expect("write");
+    source
+        .client()
+        .write("z-invalid", b"old")
+        .await
+        .expect("write");
     let (left, right) = MemoryFrames::pair();
     tokio::try_join!(
-        Box::pin(exchange_ordered_metadata_selected(
-            &source,
+        Box::pin(source.exchange_metadata(
             NATIVE.to_owned(),
             left,
             allow_all(),
             SyncRole::Initiator,
             SyncConfig::default(),
-            None,
+            None
         )),
-        Box::pin(exchange_ordered_metadata_selected(
-            &native,
+        Box::pin(native.exchange_metadata(
             SOURCE.to_owned(),
             right,
             allow_all(),
             SyncRole::Responder,
             SyncConfig::default(),
-            None,
+            None
         )),
     )
     .expect("establish shared history");
     let previous = native
+        .client()
         .revision("a-valid")
         .await
         .expect("initial valid revision");
     let invalid_previous = native
+        .client()
         .revision("z-invalid")
         .await
         .expect("initial second revision");
-    source.write("a-valid", b"new").await.expect("update");
+    source
+        .client()
+        .write("a-valid", b"new")
+        .await
+        .expect("update");
     assert_ne!(
-        source.revision("a-valid").await.expect("new revision"),
+        source
+            .client()
+            .revision("a-valid")
+            .await
+            .expect("new revision"),
         previous
     );
     drop(source);
@@ -982,11 +1076,19 @@ async fn malformed_delta_rolls_back_the_batch() {
         .expect("reopen");
     assert_invalid_exchange(&source, &native).await;
     assert_eq!(
-        native.revision("a-valid").await.expect("valid revision"),
+        native
+            .client()
+            .revision("a-valid")
+            .await
+            .expect("valid revision"),
         previous
     );
     assert_eq!(
-        native.revision("z-invalid").await.expect("second revision"),
+        native
+            .client()
+            .revision("z-invalid")
+            .await
+            .expect("second revision"),
         invalid_previous
     );
     drop((source, native));
@@ -1003,14 +1105,18 @@ async fn persisted_bad_metadata_does_not_block_unrelated_paths() {
         .set_residency("", Residency::Full)
         .await
         .expect("full");
-    source.write("good/file", b"retained").await.expect("write");
+    source
+        .client()
+        .write("good/file", b"retained")
+        .await
+        .expect("write");
     drop(source);
     corrupt_metadata(&root, "z-invalid").await;
     let source = FileSystem::open(&root, SOURCE.to_owned())
         .await
         .expect("reopen");
     assert!(
-        matches!(source.entry("z-invalid").await, Err(Error::Metadata(reason)) if reason.contains("z-invalid"))
+        matches!(source.client().entry("z-invalid").await, Err(Error::Metadata(reason)) if reason.contains("z-invalid"))
     );
     assert!(
         matches!(source.set_residency("z-invalid", Residency::Full).await,
@@ -1020,7 +1126,7 @@ async fn persisted_bad_metadata_does_not_block_unrelated_paths() {
         .set_residency("", Residency::Full)
         .await
         .expect("reopen Full Replica");
-    let entries = source.list("").await.expect("list root");
+    let entries = source.client().list("").await.expect("list root");
     assert_eq!(
         entries
             .iter()
@@ -1033,14 +1139,16 @@ async fn persisted_bad_metadata_does_not_block_unrelated_paths() {
         .await
         .expect("verify scope");
     source
+        .client()
         .rename("good", "renamed")
         .await
         .expect("rename directory");
     assert_eq!(
-        source.read("renamed/file").await.expect("read"),
+        source.client().read("renamed/file").await.expect("read"),
         b"retained"
     );
     source
+        .client()
         .revision("renamed/file")
         .await
         .expect("find revision");
@@ -1049,6 +1157,7 @@ async fn persisted_bad_metadata_does_not_block_unrelated_paths() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one scenario")]
 async fn conflicting_content_binding_cannot_alias_retained_bytes() {
     let root = env::temp_dir().join(format!("offs-conflicting-{}", Uuid::now_v7()));
     let source_root = root.join("source");
@@ -1065,6 +1174,7 @@ async fn conflicting_content_binding_cannot_alias_retained_bytes() {
             .expect("Full");
     }
     source
+        .client()
         .write("valid", b"retained")
         .await
         .expect("source writes");
@@ -1073,8 +1183,8 @@ async fn conflicting_content_binding_cannot_alias_retained_bytes() {
         .expect("establish history");
     let (left, right) = MemoryFrames::pair();
     tokio::try_join!(
-        serve_ordered_file(&source, "valid", NATIVE.to_owned(), left, allow_all()),
-        fetch_ordered_file(&target, "valid", SOURCE.to_owned(), right, allow_all()),
+        source.serve_file("valid", NATIVE.to_owned(), left, allow_all()),
+        target.fetch_file("valid", SOURCE.to_owned(), right, allow_all()),
     )
     .expect("retain valid bytes");
     drop(source);
@@ -1090,31 +1200,39 @@ async fn conflicting_content_binding_cannot_alias_retained_bytes() {
         .expect("reopen");
     assert_invalid_exchange(&source, &target).await;
     assert_eq!(
-        target.read("valid").await.expect("retained bytes"),
+        target.client().read("valid").await.expect("retained bytes"),
         b"retained"
     );
     assert!(matches!(
-        target.entry("z-invalid").await,
+        target.client().entry("z-invalid").await,
         Err(Error::NotFound)
     ));
     let current = target
+        .client()
         .write("valid", b"replacement")
         .await
         .expect("advance revision");
     assert_invalid_exchange(&source, &target).await;
     assert_eq!(
-        target.entry("valid").await.expect("current metadata"),
+        target
+            .client()
+            .entry("valid")
+            .await
+            .expect("current metadata"),
         current
     );
     assert!(matches!(
-        target.entry("z-invalid").await,
+        target.client().entry("z-invalid").await,
         Err(Error::NotFound)
     ));
     let clean = FileSystem::open(root.join("clean"), NATIVE.to_owned())
         .await
         .expect("clean replica");
     assert_invalid_exchange(&source, &clean).await;
-    assert!(matches!(clean.entry("valid").await, Err(Error::NotFound)));
+    assert!(matches!(
+        clean.client().entry("valid").await,
+        Err(Error::NotFound)
+    ));
     let metadata_only = root.join("metadata-only");
     let replicas = FileSystem::open(&metadata_only, CLEAN.to_owned())
         .await
@@ -1129,10 +1247,17 @@ async fn conflicting_content_binding_cannot_alias_retained_bytes() {
         Err(Error::SyncValidation(reason)) if reason.contains("Content Revision digest")
     ));
     replicas
+        .client()
         .entry("valid")
         .await
         .expect("first batch committed");
-    assert!(!replicas.has_content("valid").await.expect("metadata-only"));
+    assert!(
+        !replicas
+            .client()
+            .has_content("valid")
+            .await
+            .expect("metadata-only")
+    );
     drop(replicas);
     let replicas = FileSystem::open_existing(&metadata_only, CLEAN.to_owned())
         .await
@@ -1142,7 +1267,7 @@ async fn conflicting_content_binding_cannot_alias_retained_bytes() {
         Err(Error::SyncValidation(reason)) if reason.contains("Content Revision digest")
     ));
     assert!(matches!(
-        replicas.entry("z-invalid").await,
+        replicas.client().entry("z-invalid").await,
         Err(Error::NotFound)
     ));
     drop(replicas);
@@ -1152,6 +1277,7 @@ async fn conflicting_content_binding_cannot_alias_retained_bytes() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one scenario")]
 async fn retired_absent_path_stays_hidden_after_late_replica_delivery() {
     let root = env::temp_dir().join(format!("offs-retired-path-{}", Uuid::now_v7()));
     let target_root = root.join("target");
@@ -1162,8 +1288,15 @@ async fn retired_absent_path_stays_hidden_after_late_replica_delivery() {
         .set_residency("", Residency::Full)
         .await
         .expect("full");
-    assert!(matches!(target.delete(PATH).await, Err(Error::NotFound)));
-    target.retire_file(PATH).await.expect("retire absent path");
+    assert!(matches!(
+        target.client().delete(PATH).await,
+        Err(Error::NotFound)
+    ));
+    target
+        .client()
+        .retire_file(PATH)
+        .await
+        .expect("retire absent path");
     drop(target);
 
     let target = FileSystem::open(&target_root, CLEAN.to_owned())
@@ -1180,12 +1313,18 @@ async fn retired_absent_path_stays_hidden_after_late_replica_delivery() {
         .set_residency("", Residency::Full)
         .await
         .expect("full source");
-    source.write(PATH, b"late image").await.expect("late write");
     source
+        .client()
+        .write(PATH, b"late image")
+        .await
+        .expect("late write");
+    source
+        .client()
         .write("images/keep", b"keep")
         .await
         .expect("unrelated write");
     let mut stream = source
+        .client()
         .stream(PATH, 4)
         .await
         .expect("open late image stream");
@@ -1204,47 +1343,62 @@ async fn retired_absent_path_stays_hidden_after_late_replica_delivery() {
     }
     assert!(matches!(stream.next().await, Some(Err(Error::NotFound))));
     assert!(matches!(
-        target.retire_file("images").await,
+        target.client().retire_file("images").await,
         Err(Error::IsDirectory)
     ));
     for replica in [&source, &target] {
-        assert!(matches!(replica.read(PATH).await, Err(Error::NotFound)));
-        let entries = replica.list("images").await.expect("list images");
+        assert!(matches!(
+            replica.client().read(PATH).await,
+            Err(Error::NotFound)
+        ));
+        let entries = replica.client().list("images").await.expect("list images");
         assert_eq!(
             entries.iter().map(|e| e.path.as_str()).collect::<Vec<_>>(),
             ["images/keep"]
         );
         replica
+            .client()
             .retire_file(PATH)
             .await
             .expect("retirement is idempotent");
         assert!(matches!(
-            replica.write(PATH, b"reuse").await,
+            replica.client().write(PATH, b"reuse").await,
             Err(Error::PermissionDenied)
         ));
         assert!(matches!(
-            replica.create_dir(PATH).await,
+            replica.client().create_dir(PATH).await,
             Err(Error::PermissionDenied)
         ));
         assert!(matches!(
-            replica.rename("images/keep", PATH).await,
+            replica.client().rename("images/keep", PATH).await,
             Err(Error::PermissionDenied)
         ));
     }
     assert_eq!(
-        source.read("images/keep").await.expect("keep bytes"),
+        source
+            .client()
+            .read("images/keep")
+            .await
+            .expect("keep bytes"),
         b"keep"
     );
-    source.delete("images/keep").await.expect("ordinary delete");
     source
+        .client()
+        .delete("images/keep")
+        .await
+        .expect("ordinary delete");
+    source
+        .client()
         .write("images/keep", b"recreated")
         .await
         .expect("ordinary reuse");
     source
+        .client()
         .delete("images/keep")
         .await
         .expect("remove remaining live file");
     source
+        .client()
         .delete("images")
         .await
         .expect("retired child does not block directory deletion");
@@ -1269,7 +1423,11 @@ async fn rejects_retirement_history_with_hidden_invalid_operations() {
         .set_residency("", Residency::Full)
         .await
         .expect("full");
-    source.retire_file(PATH).await.expect("valid marker");
+    source
+        .client()
+        .retire_file(PATH)
+        .await
+        .expect("valid marker");
     let config = SyncConfig {
         max_frame_bytes: 64,
         ..TEST_CONFIG
@@ -1307,7 +1465,7 @@ async fn rejects_retirement_history_with_hidden_invalid_operations() {
         .await
         .expect("full delta target");
     assert!(matches!(
-        delta.write(PATH, b"reuse").await,
+        delta.client().write(PATH, b"reuse").await,
         Err(Error::PermissionDenied)
     ));
     snapshot
@@ -1315,6 +1473,7 @@ async fn rejects_retirement_history_with_hidden_invalid_operations() {
         .await
         .expect("full snapshot target");
     snapshot
+        .client()
         .write(PATH, b"marker did not commit")
         .await
         .expect("rejected snapshot leaves path available");
@@ -1337,14 +1496,19 @@ async fn concurrent_directory_delete_leaves_a_navigable_child() {
             .expect("full Replica");
     }
 
-    left.create_dir("logs")
+    left.client()
+        .create_dir("logs")
         .await
         .expect("create shared directory");
     exchange_bounded(&left, &right, allow_all())
         .await
         .expect("first metadata exchange");
-    left.delete("logs").await.expect("offline directory delete");
+    left.client()
+        .delete("logs")
+        .await
+        .expect("offline directory delete");
     right
+        .client()
         .write("logs/day.txt", b"day")
         .await
         .expect("offline child create");
@@ -1353,11 +1517,12 @@ async fn concurrent_directory_delete_leaves_a_navigable_child() {
         .expect("reconcile offline edits");
 
     let check = async {
-        let root_entries = right.list("").await?;
-        let parent = right.entry("logs").await?;
-        let children = right.list("logs").await?;
-        let bytes = right.read("logs/day.txt").await?;
+        let root_entries = right.client().list("").await?;
+        let parent = right.client().entry("logs").await?;
+        let children = right.client().list("logs").await?;
+        let bytes = right.client().read("logs/day.txt").await?;
         let left_paths = left
+            .client()
             .list("logs")
             .await?
             .into_iter()
@@ -1393,9 +1558,10 @@ async fn concurrent_file_and_subtree_creations_keep_both_edits_navigable() {
         let mut pending = vec![String::new()];
         let mut files = BTreeMap::new();
         while let Some(path) = pending.pop() {
-            for entry in replica.list(&path).await.expect("list directory") {
+            for entry in replica.client().list(&path).await.expect("list directory") {
                 assert_eq!(
                     replica
+                        .client()
                         .entry(&entry.path)
                         .await
                         .expect("listed entry exists")
@@ -1429,12 +1595,14 @@ async fn concurrent_file_and_subtree_creations_keep_both_edits_navigable() {
                 .expect("full Replica");
         }
         let write_file = async {
-            left.write("docs", b"file")
+            left.client()
+                .write("docs", b"file")
                 .await
                 .expect("write parent file")
         };
         let write_child = async {
             right
+                .client()
                 .write("docs/readme.md", b"readme")
                 .await
                 .expect("write child")
@@ -1455,38 +1623,14 @@ async fn concurrent_file_and_subtree_creations_keep_both_edits_navigable() {
 
         let (serve, fetch) = MemoryFrames::pair();
         tokio::try_join!(
-            serve_ordered_file(
-                &left,
-                "docs/.offs-conflict",
-                CLEAN.to_owned(),
-                serve,
-                allow_all()
-            ),
-            fetch_ordered_file(
-                &right,
-                "docs/.offs-conflict",
-                SOURCE.to_owned(),
-                fetch,
-                allow_all()
-            ),
+            left.serve_file("docs/.offs-conflict", CLEAN.to_owned(), serve, allow_all()),
+            right.fetch_file("docs/.offs-conflict", SOURCE.to_owned(), fetch, allow_all()),
         )
         .expect("fetch conflict file from the original provider");
         let (serve, fetch) = MemoryFrames::pair();
         tokio::try_join!(
-            serve_ordered_file(
-                &right,
-                "docs/readme.md",
-                SOURCE.to_owned(),
-                serve,
-                allow_all()
-            ),
-            fetch_ordered_file(
-                &left,
-                "docs/readme.md",
-                CLEAN.to_owned(),
-                fetch,
-                allow_all()
-            ),
+            right.serve_file("docs/readme.md", SOURCE.to_owned(), serve, allow_all()),
+            left.fetch_file("docs/readme.md", CLEAN.to_owned(), fetch, allow_all()),
         )
         .expect("fetch concurrent child from the original provider");
         drop((left, right));
@@ -1499,6 +1643,7 @@ async fn concurrent_file_and_subtree_creations_keep_both_edits_navigable() {
         for replica in [&left, &right] {
             assert_eq!(
                 replica
+                    .client()
                     .read("docs/.offs-conflict")
                     .await
                     .expect("recovered parent file"),
@@ -1506,6 +1651,7 @@ async fn concurrent_file_and_subtree_creations_keep_both_edits_navigable() {
             );
             assert_eq!(
                 replica
+                    .client()
                     .read("docs/readme.md")
                     .await
                     .expect("child remains available"),
@@ -1546,10 +1692,12 @@ async fn interrupted_directory_rename_keeps_children_reachable_after_reopen() {
             .expect("Full");
     }
     let original = left
+        .client()
         .write("a/file", b"preserved")
         .await
         .expect("write source child");
-    left.write("a/another", b"other")
+    left.client()
+        .write("a/another", b"other")
         .await
         .expect("write second child");
     exchange_bounded(&left, &right, allow_all())
@@ -1557,12 +1705,13 @@ async fn interrupted_directory_rename_keeps_children_reachable_after_reopen() {
         .expect("initial metadata");
     let (serve, fetch) = MemoryFrames::pair();
     tokio::try_join!(
-        serve_ordered_file(&left, "a/file", CLEAN.to_owned(), serve, allow_all()),
-        fetch_ordered_file(&right, "a/file", SOURCE.to_owned(), fetch, allow_all()),
+        left.serve_file("a/file", CLEAN.to_owned(), serve, allow_all()),
+        right.fetch_file("a/file", SOURCE.to_owned(), fetch, allow_all()),
     )
     .expect("retain old content");
 
-    left.rename("a", "z")
+    left.client()
+        .rename("a", "z")
         .await
         .expect("move directory while offline");
     let imports = Arc::new(AtomicUsize::new(0));
@@ -1583,9 +1732,10 @@ async fn interrupted_directory_rename_keeps_children_reachable_after_reopen() {
         .expect("reopen after one admitted batch");
 
     let mut reachable = false;
-    for entry in right.list("").await.expect("list recovered root") {
+    for entry in right.client().list("").await.expect("list recovered root") {
         if entry.meta.kind == file_system::FileKind::Directory {
             reachable |= right
+                .client()
                 .list(&entry.path)
                 .await
                 .expect("list recovered directory")
@@ -1595,6 +1745,7 @@ async fn interrupted_directory_rename_keeps_children_reachable_after_reopen() {
     }
     assert_eq!(
         right
+            .client()
             .read("a/file")
             .await
             .expect("old revision retained across partial move"),
@@ -1603,25 +1754,48 @@ async fn interrupted_directory_rename_keeps_children_reachable_after_reopen() {
     exchange_with_limit(&left, &right, allow_all(), config)
         .await
         .expect("resume the rename");
-    let restored = right.entry("z/file").await.expect("new child path");
-    let left_revision = left.revision("z/file").await.expect("source revision");
+    let restored = right
+        .client()
+        .entry("z/file")
+        .await
+        .expect("new child path");
+    let left_revision = left
+        .client()
+        .revision("z/file")
+        .await
+        .expect("source revision");
     let (serve, fetch) = MemoryFrames::pair();
     tokio::try_join!(
-        serve_ordered_file(&left, "z/file", CLEAN.to_owned(), serve, allow_all()),
-        fetch_ordered_file(&right, "z/file", SOURCE.to_owned(), fetch, allow_all()),
+        left.serve_file("z/file", CLEAN.to_owned(), serve, allow_all()),
+        right.fetch_file("z/file", SOURCE.to_owned(), fetch, allow_all()),
     )
     .expect("fetch the new Content Revision");
-    let bytes = right.read("z/file").await.expect("read restored bytes");
-    let old = right.entry("a/file").await;
+    let bytes = right
+        .client()
+        .read("z/file")
+        .await
+        .expect("read restored bytes");
+    let old = right.client().entry("a/file").await;
     // Restore the owner's Full rule without requiring all revisions to be present.
     drop(right);
     let right =
         FileSystem::open_existing_with_residency(&target_root, CLEAN.to_owned(), Residency::Full)
             .await
             .expect("reopen Full replica");
-    assert!(!right.has_content("z/another").await.expect("metadata only"));
-    let old_revision = right.revision("z/another").await.expect("old revision");
+    assert!(
+        !right
+            .client()
+            .has_content("z/another")
+            .await
+            .expect("metadata only")
+    );
+    let old_revision = right
+        .client()
+        .revision("z/another")
+        .await
+        .expect("old revision");
     right
+        .client()
         .rename("z/another", "metadata-only")
         .await
         .expect("move without bytes");
@@ -1629,25 +1803,24 @@ async fn interrupted_directory_rename_keeps_children_reachable_after_reopen() {
         .await
         .expect("reconcile metadata-only move");
     assert_eq!(
-        left.revision("metadata-only")
+        left.client()
+            .revision("metadata-only")
             .await
             .expect("provider's current revision"),
         old_revision
     );
     let (serve, fetch) = MemoryFrames::pair();
     tokio::try_join!(
-        serve_ordered_file(&left, "metadata-only", CLEAN.to_owned(), serve, allow_all()),
-        fetch_ordered_file(
-            &right,
-            "metadata-only",
-            SOURCE.to_owned(),
-            fetch,
-            allow_all()
-        ),
+        left.serve_file("metadata-only", CLEAN.to_owned(), serve, allow_all()),
+        right.fetch_file("metadata-only", SOURCE.to_owned(), fetch, allow_all()),
     )
     .expect("fetch from original provider after a metadata-only move");
     assert_eq!(
-        right.read("metadata-only").await.expect("read moved bytes"),
+        right
+            .client()
+            .read("metadata-only")
+            .await
+            .expect("read moved bytes"),
         b"other"
     );
 
@@ -1706,9 +1879,13 @@ async fn listing_visits(source: &FileSystem<String>, root: &Path) -> (usize, usi
     fs::rename(&content, &hidden).expect("hide content");
     fs::create_dir(&content).expect("empty content directory");
     take_loads();
-    let top = source.list("").await.expect("list root");
+    let top = source.client().list("").await.expect("list root");
     let top_visits = take_loads().len();
-    let chosen = source.list("chosen").await.expect("list chosen directory");
+    let chosen = source
+        .client()
+        .list("chosen")
+        .await
+        .expect("list chosen directory");
     let chosen_visits = take_loads().len();
     fs::remove_dir(&content).expect("remove the empty content directory");
     fs::rename(&hidden, &content).expect("restore content");
@@ -1739,6 +1916,7 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
             .expect("Full");
     }
     source
+        .client()
         .write("chosen/item", &vec![5; 256 * 1024])
         .await
         .expect("chosen file");
@@ -1748,6 +1926,7 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
     for unrelated in [10, 100] {
         for index in seeded..unrelated {
             source
+                .client()
                 .write(&format!("elsewhere/file-{index}"), b"unrelated")
                 .await
                 .expect("unrelated file");
@@ -1769,6 +1948,7 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
     metadata_manifest_count(&source, &target, &mut source_changes, &mut target_changes).await;
     // Moving without local content keeps the revision that the original provider verified.
     target
+        .client()
         .rename("chosen/item", "chosen/moved")
         .await
         .expect("metadata-only move");
@@ -1776,8 +1956,7 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
     let out_log = Arc::clone(&outgoing.sent);
     let in_log = Arc::clone(&incoming.sent);
     tokio::try_join!(
-        Box::pin(exchange_ordered_metadata_selected(
-            &source,
+        Box::pin(source.exchange_metadata(
             CLEAN.to_owned(),
             outgoing,
             allow_all(),
@@ -1785,8 +1964,7 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
             TEST_CONFIG,
             Some(&mut source_changes)
         )),
-        Box::pin(exchange_ordered_metadata_selected(
-            &target,
+        Box::pin(target.exchange_metadata(
             SOURCE.to_owned(),
             incoming,
             allow_all(),
@@ -1801,6 +1979,7 @@ async fn directory_listing_and_metadata_apply_stay_local_to_the_changed_paths() 
     assert!(wire_bytes < 16 * 1024, "{wire_bytes} metadata wire bytes");
     assert_eq!(
         source
+            .client()
             .read("chosen/moved")
             .await
             .expect("provider still has original bytes"),
@@ -1825,10 +2004,12 @@ async fn retirement_of_an_absent_path_hides_a_concurrent_subtree() {
             .await
             .expect("Full");
     }
-    left.retire_file("blocked")
+    left.client()
+        .retire_file("blocked")
         .await
         .expect("retire the absent path");
     right
+        .client()
         .write("blocked/nested/file", b"offline child")
         .await
         .expect("create offline descendant");
@@ -1840,10 +2021,13 @@ async fn retirement_of_an_absent_path_hides_a_concurrent_subtree() {
         let fs = FileSystem::open_existing(root.join(replica), peer.to_owned())
             .await
             .expect("reopen after retirement");
-        assert_eq!(fs.list("").await.expect("list root").len(), 0);
-        assert!(matches!(fs.entry("blocked").await, Err(Error::NotFound)));
+        assert_eq!(fs.client().list("").await.expect("list root").len(), 0);
         assert!(matches!(
-            fs.read("blocked/nested/file").await,
+            fs.client().entry("blocked").await,
+            Err(Error::NotFound)
+        ));
+        assert!(matches!(
+            fs.client().read("blocked/nested/file").await,
             Err(Error::NotFound)
         ));
     }
@@ -1869,7 +2053,8 @@ async fn established_checkpoints_load_only_edited_documents() {
                 .expect("Full Replica");
         }
         for index in 0..unrelated {
-            left.create_dir(&format!("unrelated-{index:03}"))
+            left.client()
+                .create_dir(&format!("unrelated-{index:03}"))
                 .await
                 .expect("unrelated entry");
         }
@@ -1889,7 +2074,7 @@ async fn established_checkpoints_load_only_edited_documents() {
 
         let mut edits = Vec::new();
         for (writer, path) in [(&left, "from-initiator"), (&right, "from-responder")] {
-            writer.create_dir(path).await.expect("one edit");
+            writer.client().create_dir(path).await.expect("one edit");
             take_loads();
             assert!(round!() <= 1, "only the edited key is described");
             let loads = take_loads();

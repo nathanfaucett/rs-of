@@ -5,7 +5,7 @@ use ofdb_kv::{Client, Database, Value};
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 use uuid::Uuid;
 
-use crate::{Error, file_system::visible_metadata};
+use crate::{Error, replica::visible_metadata};
 
 #[derive(serde::Deserialize)]
 struct ContentReference {

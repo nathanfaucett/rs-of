@@ -3,7 +3,9 @@ mod common;
 use std::{collections::HashMap, env, fs, path::PathBuf, sync::Mutex};
 
 use bytes::Bytes;
-use file_system::{ContentAdapter, ContentRevision, Error, FileFuture, FileSystem, Residency};
+use file_system::{
+    ContentAdapter, ContentRevision, Error, FileFuture, FileSystem, Residency, SyncError,
+};
 use uuid::Uuid;
 
 #[derive(Default)]
@@ -69,7 +71,7 @@ async fn publishes_each_revision_at_its_own_address() {
         .expect("full");
     let objects = Objects::default();
     for bytes in [b"first".as_slice(), b"second"] {
-        let entry = source.write("file", bytes).await.expect("write");
+        let entry = source.client().write("file", bytes).await.expect("write");
         source
             .publish_content(
                 "file",
@@ -95,6 +97,7 @@ async fn publishes_each_revision_at_its_own_address() {
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one scenario")]
 async fn fetch_checks_content_before_retaining_it_without_changing_residency() {
     let source_root = Root::new();
     let target_root = Root::new();
@@ -108,7 +111,11 @@ async fn fetch_checks_content_before_retaining_it_without_changing_residency() {
         .set_residency("", Residency::Full)
         .await
         .expect("full");
-    let entry = source.write("file", b"correct").await.expect("write");
+    let entry = source
+        .client()
+        .write("file", b"correct")
+        .await
+        .expect("write");
     common::exchange_metadata(&source, 1, &target, 2).await;
     let revision = entry.meta.revision;
     let key = (entry.meta.file_id, revision);
@@ -116,10 +123,20 @@ async fn fetch_checks_content_before_retaining_it_without_changing_residency() {
     let control = common::allow_all();
 
     assert_eq!(
-        target.revision("file").await.expect("synced revision"),
+        target
+            .client()
+            .revision("file")
+            .await
+            .expect("synced revision"),
         revision
     );
-    assert!(!target.has_content("file").await.expect("check content"));
+    assert!(
+        !target
+            .client()
+            .has_content("file")
+            .await
+            .expect("check content")
+    );
     objects
         .0
         .lock()
@@ -128,10 +145,18 @@ async fn fetch_checks_content_before_retaining_it_without_changing_residency() {
     assert!(matches!(
         target
             .fetch_content("file", revision, &objects, 7, &control, 1)
-            .await,
+            .await
+            .as_ref()
+            .map_err(SyncError::cause),
         Err(Error::ContentIntegrity)
     ));
-    assert!(!target.has_content("file").await.expect("check content"));
+    assert!(
+        !target
+            .client()
+            .has_content("file")
+            .await
+            .expect("check content")
+    );
 
     source
         .publish_content("file", revision, &objects, 7, &control, 2)
@@ -140,7 +165,9 @@ async fn fetch_checks_content_before_retaining_it_without_changing_residency() {
     assert!(matches!(
         target
             .fetch_content("file", revision, &objects, 6, &control, 1)
-            .await,
+            .await
+            .as_ref()
+            .map_err(SyncError::cause),
         Err(Error::ContentTooLarge)
     ));
     target
@@ -152,7 +179,7 @@ async fn fetch_checks_content_before_retaining_it_without_changing_residency() {
         Residency::Passthrough
     );
     assert_eq!(
-        target.read("file").await.expect("retained bytes"),
+        target.client().read("file").await.expect("retained bytes"),
         b"correct"
     );
 
@@ -164,15 +191,21 @@ async fn fetch_checks_content_before_retaining_it_without_changing_residency() {
     assert!(matches!(
         target
             .fetch_content("file", revision, &objects, 7, &control, 1)
-            .await,
+            .await
+            .as_ref()
+            .map_err(SyncError::cause),
         Err(Error::ContentIntegrity)
     ));
     assert_eq!(
-        target.read("file").await.expect("unchanged bytes"),
+        target.client().read("file").await.expect("unchanged bytes"),
         b"correct"
     );
     assert_eq!(
-        target.revision("file").await.expect("unchanged revision"),
+        target
+            .client()
+            .revision("file")
+            .await
+            .expect("unchanged revision"),
         revision
     );
 }

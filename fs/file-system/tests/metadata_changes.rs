@@ -28,18 +28,27 @@ async fn open_filesystem() -> (FileSystem<u8>, PathBuf) {
 #[tokio::test]
 async fn local_writes_wake_a_metadata_subscriber() {
     let (file_system, root) = open_filesystem().await;
-    let mut changes = file_system.subscribe_metadata_changes();
+    let mut changes = file_system
+        .subscribe_metadata_changes()
+        .expect("embedded root");
 
     file_system
+        .client()
         .write("notes.txt", b"content")
         .await
         .expect("write");
     file_system
+        .client()
         .create_dir("notes")
         .await
         .expect("create directory");
-    file_system.delete("notes.txt").await.expect("delete file");
     file_system
+        .client()
+        .delete("notes.txt")
+        .await
+        .expect("delete file");
+    file_system
+        .client()
         .rename("notes", "archive")
         .await
         .expect("rename directory");
@@ -57,10 +66,13 @@ async fn local_writes_wake_a_metadata_subscriber() {
 #[tokio::test]
 async fn a_caught_up_subscriber_has_no_backlog_to_replay() {
     let (file_system, root) = open_filesystem().await;
-    let mut changes = file_system.subscribe_metadata_changes();
+    let mut changes = file_system
+        .subscribe_metadata_changes()
+        .expect("embedded root");
 
     for index in 0..5_u8 {
         file_system
+            .client()
             .write(&format!("note-{index}.txt"), b"content")
             .await
             .expect("write");
@@ -89,10 +101,13 @@ async fn a_caught_up_subscriber_has_no_backlog_to_replay() {
 #[tokio::test]
 async fn a_lagged_subscriber_is_woken_to_reconcile_again() {
     let (file_system, root) = open_filesystem().await;
-    let mut changes = file_system.subscribe_metadata_changes();
+    let mut changes = file_system
+        .subscribe_metadata_changes()
+        .expect("embedded root");
 
     for index in 0..32_u8 {
         file_system
+            .client()
             .write(&format!("burst-{index}.txt"), b"content")
             .await
             .expect("write");
@@ -110,7 +125,9 @@ async fn a_lagged_subscriber_is_woken_to_reconcile_again() {
 #[tokio::test]
 async fn a_closed_filesystem_ends_the_subscription() {
     let (file_system, root) = open_filesystem().await;
-    let mut changes = file_system.subscribe_metadata_changes();
+    let mut changes = file_system
+        .subscribe_metadata_changes()
+        .expect("embedded root");
 
     drop(file_system);
 
@@ -131,7 +148,11 @@ async fn received_metadata_wakes_content_changes() {
     let replica = FileSystem::open(&replica_root, 8_u8)
         .await
         .expect("open replica");
-    source.write("notes.txt", b"content").await.expect("write");
+    source
+        .client()
+        .write("notes.txt", b"content")
+        .await
+        .expect("write");
     let mut changes = replica.content_changes().await.expect("subscribe");
     assert!(
         timeout(Duration::from_millis(100), changes.changed())

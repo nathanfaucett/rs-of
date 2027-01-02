@@ -12,7 +12,7 @@ use crate::{
     path::{CONFLICT_FILE, file},
 };
 
-use super::{FileSystemAccess, is_retired, metadata_error, validate_metadata, within};
+use super::{ReplicaAccess, metadata_error, validate_metadata, within};
 
 pub fn metadata_key(path: &str, kind: FileKind) -> String {
     match kind {
@@ -104,13 +104,13 @@ pub fn parse_entry<PeerId: Ord + DeserializeOwned>(
     Ok(record)
 }
 
-impl<PeerId> FileSystemAccess<'_, PeerId>
+impl<PeerId> ReplicaAccess<'_, PeerId>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
 {
     pub async fn retired_path(&self, path: &str) -> Result<bool, Error> {
         for path in self_and_ancestors(path) {
-            if is_retired(self.metadata(), path).await? {
+            if self.is_retired(path).await? {
                 return Ok(true);
             }
         }
@@ -118,7 +118,7 @@ where
     }
 
     async fn read_raw(&self, key: &str) -> Result<Checked<PeerId>, Error> {
-        let Some(value) = self.metadata().get(key).await.map_err(metadata_error)? else {
+        let Some(value) = self.raw(key).await? else {
             return Ok(Ok(None));
         };
         self.read_record(key, value).await
@@ -130,7 +130,8 @@ where
             Err(invalid) => return Ok(Err(invalid)),
         };
         if let Some(destination) = record.moved_to
-            && moved_away(self.database(), &destination).await?
+            && (self.batch().has_new_generation(&destination.key)
+                || moved_away(self.database(), &destination).await?)
         {
             return Ok(Ok(None));
         }
@@ -199,12 +200,17 @@ where
         lower: &str,
         upper: Option<&str>,
     ) -> Result<Option<(String, Option<Value>)>, Error> {
-        Ok(self
+        let stored = self
             .database()
             .read_range_page(lower, upper, 1)
             .await
             .map_err(metadata_error)?
-            .pop())
+            .pop();
+        let written = self.batch().first(lower, upper);
+        Ok(match (stored, written) {
+            (Some(stored), Some(written)) if stored.0 < written.0 => Some(stored),
+            (stored, written) => written.or(stored),
+        })
     }
 
     pub async fn list_prefix(&self, path: &str) -> Result<Vec<Entry<PeerId>>, Error> {
@@ -282,15 +288,18 @@ where
         } else {
             format!("{scope}/")
         };
-        let mut rows = self
+        let mut rows: BTreeMap<_, _> = self
             .metadata()
             .scan_prefix(&prefix)
             .await
-            .map_err(metadata_error)?;
+            .map_err(metadata_error)?
+            .into_iter()
+            .collect();
+        self.batch().overlay_prefix(&prefix, &mut rows);
         if !scope.is_empty()
-            && let Some(value) = self.metadata().get(scope).await.map_err(metadata_error)?
+            && let Some(value) = self.raw(scope).await?
         {
-            rows.push((scope.to_owned(), value));
+            rows.insert(scope.to_owned(), value);
         }
         let mut directories: BTreeMap<String, Result<FileMeta<PeerId>, Error>> = BTreeMap::new();
         let mut files = BTreeMap::new();

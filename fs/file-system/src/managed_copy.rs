@@ -7,16 +7,18 @@
 use std::{
     collections::BTreeMap,
     io,
-    sync::{Arc, Mutex, Weak},
+    sync::{Arc, Mutex, Weak, atomic::AtomicU64},
 };
 
 #[cfg(not(target_arch = "wasm32"))]
-use std::sync::{OnceLock, atomic::AtomicU64};
+use std::sync::OnceLock;
 
 #[cfg(target_arch = "wasm32")]
 use std::cell::RefCell;
 
 use ofdb_kv::{Client, Database};
+#[cfg(not(target_arch = "wasm32"))]
+use tokio::sync::OwnedRwLockReadGuard;
 use tokio::sync::{Mutex as AsyncMutex, RwLock, RwLockReadGuard, RwLockWriteGuard, watch};
 
 use crate::{Error, content::ContentObject, root::RootObject};
@@ -30,9 +32,11 @@ pub struct Storage {
 pub struct ManagedCopy {
     retired: watch::Sender<bool>,
     root: RwLock<Box<dyn RootObject>>,
-    storage: RwLock<Option<Storage>>,
+    storage: Arc<RwLock<Option<Storage>>>,
     pub(crate) verified: Mutex<BTreeMap<[u8; 32], [u8; 32]>>,
-    pub(crate) execution: AsyncMutex<()>,
+    pub(crate) execution: Arc<AsyncMutex<()>>,
+    /// Commits of this process, for a store without its own revision signal.
+    pub(crate) commits: AtomicU64,
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) change_epoch: uuid::Uuid,
     #[cfg(not(target_arch = "wasm32"))]
@@ -50,6 +54,21 @@ thread_local! {
 }
 
 impl ManagedCopy {
+    pub(crate) fn new(root: Box<dyn RootObject>, storage: Option<Storage>) -> Self {
+        Self {
+            retired: watch::channel(false).0,
+            root: RwLock::new(root),
+            storage: Arc::new(RwLock::new(storage)),
+            verified: Mutex::default(),
+            execution: Arc::default(),
+            commits: AtomicU64::new(0),
+            #[cfg(not(target_arch = "wasm32"))]
+            change_epoch: uuid::Uuid::now_v7(),
+            #[cfg(not(target_arch = "wasm32"))]
+            content_revision: AtomicU64::new(0),
+        }
+    }
+
     /// Returns the shared managed copy for `key`, creating it with `build` when absent.
     pub(crate) async fn shared(
         key: String,
@@ -65,17 +84,7 @@ impl ManagedCopy {
             return Ok(copy);
         }
         let root = build(&key).await?;
-        let copy = Arc::new(Self {
-            retired: watch::channel(false).0,
-            root: RwLock::new(root),
-            storage: RwLock::new(None),
-            verified: Mutex::default(),
-            execution: AsyncMutex::new(()),
-            #[cfg(not(target_arch = "wasm32"))]
-            change_epoch: uuid::Uuid::now_v7(),
-            #[cfg(not(target_arch = "wasm32"))]
-            content_revision: AtomicU64::new(0),
-        });
+        let copy = Arc::new(Self::new(root, None));
         Ok(registry(|copies| {
             copies.retain(|_, copy| copy.strong_count() != 0);
             if let Some(existing) = copies.get(&key).and_then(Weak::upgrade) {
@@ -144,15 +153,31 @@ impl ManagedCopy {
 
     pub(crate) async fn admit(&self) -> Result<RwLockReadGuard<'_, Option<Storage>>, Error> {
         let storage = self.wait(self.storage.read()).await?;
+        self.check_admitted(storage.as_ref())?;
+        Ok(storage)
+    }
+
+    /// Admits an operation that outlives this borrow.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) async fn admit_owned(&self) -> Result<OwnedRwLockReadGuard<Option<Storage>>, Error> {
+        let storage = self.wait(Arc::clone(&self.storage).read_owned()).await?;
+        self.check_admitted(storage.as_ref())?;
+        Ok(storage)
+    }
+
+    fn check_admitted(&self, storage: Option<&Storage>) -> Result<(), Error> {
         self.check()?;
         if storage.is_none() {
             return Err(Error::PermissionDenied);
         }
-        self.check_available()?;
-        Ok(storage)
+        self.check_available()
     }
 
-    pub(crate) async fn retired(&self) {
+    pub(crate) fn subscribe_retirement(&self) -> watch::Receiver<bool> {
+        self.retired.subscribe()
+    }
+
+    async fn retired(&self) {
         let mut receiver = self.retired.subscribe();
         let _ = receiver.wait_for(|retired| *retired).await;
     }

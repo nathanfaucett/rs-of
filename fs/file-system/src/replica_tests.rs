@@ -18,7 +18,7 @@ use uuid::Uuid;
 
 use crate::{
     Entry, Error, FileHandle, FileSessionService, FileSessions, FileSystem, MemoryNetwork,
-    MemoryTransport, OpenRequest, OperationControl, Residency, allow_all,
+    MemoryTransport, OpenRequest, OperationControl, Residency, SyncError, allow_all,
     content::{ContentObject, ContentStore, StagedObject},
     exchange_metadata,
     staged_content::ContentStep,
@@ -95,7 +95,7 @@ fn files(path: &Path) -> Vec<PathBuf> {
 
 async fn drive<F: Future>(
     future: F,
-    server: &mut FileSessions<'_, u8, MemoryTransport<u8>>,
+    server: &mut FileSessions<u8, MemoryTransport<u8>>,
 ) -> F::Output {
     tokio::pin!(future);
     timeout(Duration::from_secs(5), async {
@@ -124,9 +124,14 @@ async fn reopen_reaps_interrupted_content_publication() {
         } else {
             ContentStep::Sync
         };
-        *filesystem.content_action.lock().expect("action lock") =
-            Some((step, Box::new(|| exit(42))));
+        *filesystem
+            .replica()
+            .expect("open root")
+            .content_action
+            .lock()
+            .expect("action lock") = Some((step, Box::new(|| exit(42))));
         filesystem
+            .client()
             .write("file", b"uncommitted")
             .await
             .expect("write");
@@ -140,10 +145,15 @@ async fn reopen_reaps_interrupted_content_publication() {
         .await
         .expect("full");
     filesystem
+        .client()
         .write("other", b"keep this too")
         .await
         .expect("other");
-    let original = filesystem.write("file", b"original").await.expect("write");
+    let original = filesystem
+        .client()
+        .write("file", b"original")
+        .await
+        .expect("write");
     let content_root = root.join(".data");
     let retained = files(&content_root);
     drop(filesystem);
@@ -153,7 +163,7 @@ async fn reopen_reaps_interrupted_content_publication() {
         child
             .args([
                 "--exact",
-                "file_system_tests::reopen_reaps_interrupted_content_publication",
+                "replica_tests::reopen_reaps_interrupted_content_publication",
             ])
             .env("OFFS_PUBLICATION_CRASH_ROOT", &root);
         if after_rename {
@@ -171,12 +181,15 @@ async fn reopen_reaps_interrupted_content_publication() {
             .await
             .expect("reopen");
         assert_eq!(
-            reopened.revision("file").await.expect("revision"),
+            reopened.client().revision("file").await.expect("revision"),
             original.meta.revision
         );
-        assert_eq!(reopened.read("file").await.expect("old bytes"), b"original");
         assert_eq!(
-            reopened.read("other").await.expect("other bytes"),
+            reopened.client().read("file").await.expect("old bytes"),
+            b"original"
+        );
+        assert_eq!(
+            reopened.client().read("other").await.expect("other bytes"),
             b"keep this too"
         );
         assert_eq!(files(&content_root), retained);
@@ -202,26 +215,45 @@ async fn write_offset_and_append_faults_preserve_content_revision_and_cleanup() 
                 .await
                 .expect("full residency");
             let previous = filesystem
+                .client()
                 .write("file", b"original")
                 .await
                 .expect("initial content");
             let previous_files = files(&root.join(".data"));
-            *filesystem.content_fault.lock().expect("fault lock") = Some(step);
+            *filesystem
+                .replica()
+                .expect("open root")
+                .content_fault
+                .lock()
+                .expect("fault lock") = Some(step);
             let result = match operation {
-                0 => filesystem.write("file", b"replacement").await.map(|_| ()),
+                0 => filesystem
+                    .client()
+                    .write("file", b"replacement")
+                    .await
+                    .map(|_| ()),
                 1 => filesystem
+                    .client()
                     .write_at("file", previous.meta.revision, 2, Bytes::from_static(b"XX"))
                     .await
                     .map(|_| ()),
-                _ => filesystem.append("file", b"tail").await,
+                _ => filesystem.client().append("file", b"tail").await,
             };
             assert!(matches!(result, Err(Error::Io(_))), "{operation}/{step:?}");
             assert_eq!(
-                filesystem.read("file").await.expect("old complete content"),
+                filesystem
+                    .client()
+                    .read("file")
+                    .await
+                    .expect("old complete content"),
                 b"original"
             );
             assert_eq!(
-                filesystem.revision("file").await.expect("old revision"),
+                filesystem
+                    .client()
+                    .revision("file")
+                    .await
+                    .expect("old revision"),
                 previous.meta.revision
             );
             assert_eq!(
@@ -229,17 +261,20 @@ async fn write_offset_and_append_faults_preserve_content_revision_and_cleanup() 
                 previous_files,
                 "no staging or uncommitted publication"
             );
-            let count = filesystem
+            let written = filesystem
+                .client()
                 .write_at("file", previous.meta.revision, 2, Bytes::from_static(b"XX"))
                 .await
                 .expect("offset retry");
-            assert_eq!(count, 2);
+            assert_ne!(written, previous.meta.revision);
             filesystem
+                .client()
                 .append("file", b"tail")
                 .await
                 .expect("append retry");
             assert_eq!(
                 filesystem
+                    .client()
                     .read("file")
                     .await
                     .expect("offset/append content"),
@@ -267,25 +302,42 @@ async fn truncate_faults_preserve_content_revision_and_cleanup() {
             .await
             .expect("full residency");
         let previous = filesystem
+            .client()
             .write("file", b"original")
             .await
             .expect("initial content");
         let previous_files = files(&root.join(".data"));
-        *filesystem.content_fault.lock().expect("fault lock") = Some(step);
+        *filesystem
+            .replica()
+            .expect("open root")
+            .content_fault
+            .lock()
+            .expect("fault lock") = Some(step);
 
         assert!(
             matches!(
-                filesystem.truncate("file", previous.meta.revision, 4).await,
+                filesystem
+                    .client()
+                    .truncate("file", previous.meta.revision, 4)
+                    .await,
                 Err(Error::Io(_))
             ),
             "{step:?}"
         );
         assert_eq!(
-            filesystem.read("file").await.expect("old complete content"),
+            filesystem
+                .client()
+                .read("file")
+                .await
+                .expect("old complete content"),
             b"original"
         );
         assert_eq!(
-            filesystem.revision("file").await.expect("old revision"),
+            filesystem
+                .client()
+                .revision("file")
+                .await
+                .expect("old revision"),
             previous.meta.revision
         );
         assert_eq!(
@@ -295,11 +347,15 @@ async fn truncate_faults_preserve_content_revision_and_cleanup() {
         );
 
         let revision = filesystem
+            .client()
             .truncate("file", previous.meta.revision, 4)
             .await
             .expect("truncate retry");
         assert_ne!(revision, previous.meta.revision);
-        assert_eq!(filesystem.read("file").await.expect("new content"), b"orig");
+        assert_eq!(
+            filesystem.client().read("file").await.expect("new content"),
+            b"orig"
+        );
         assert_eq!(files(&root.join(".data")).len(), previous_files.len() + 1);
         fs::remove_dir_all(root).expect("cleanup");
     }
@@ -317,21 +373,28 @@ async fn rename_storage_faults_preserve_namespace_content_revision_and_cleanup()
             .await
             .expect("full residency");
         let previous = filesystem
+            .client()
             .write("source", b"original")
             .await
             .expect("initial content");
         let previous_files = files(&root.join(".data"));
-        *filesystem.content_fault.lock().expect("fault lock") = Some(step);
+        *filesystem
+            .replica()
+            .expect("open root")
+            .content_fault
+            .lock()
+            .expect("fault lock") = Some(step);
 
         assert!(
             matches!(
-                filesystem.rename("source", "destination").await,
+                filesystem.client().rename("source", "destination").await,
                 Err(Error::Io(_))
             ),
             "{step:?}"
         );
         assert_eq!(
             filesystem
+                .client()
                 .entry("source")
                 .await
                 .expect("source preserved")
@@ -340,13 +403,14 @@ async fn rename_storage_faults_preserve_namespace_content_revision_and_cleanup()
         );
         assert_eq!(
             filesystem
+                .client()
                 .read("source")
                 .await
                 .expect("old complete content"),
             b"original"
         );
         assert!(matches!(
-            filesystem.entry("destination").await,
+            filesystem.client().entry("destination").await,
             Err(Error::NotFound)
         ));
         assert_eq!(
@@ -356,11 +420,13 @@ async fn rename_storage_faults_preserve_namespace_content_revision_and_cleanup()
         );
 
         filesystem
+            .client()
             .rename("source", "destination")
             .await
             .expect("rename retry");
         assert_eq!(
             filesystem
+                .client()
                 .entry("destination")
                 .await
                 .expect("destination identity")
@@ -370,6 +436,7 @@ async fn rename_storage_faults_preserve_namespace_content_revision_and_cleanup()
         );
         assert_eq!(
             filesystem
+                .client()
                 .read("destination")
                 .await
                 .expect("destination content"),
@@ -395,22 +462,43 @@ async fn create_file_faults_leave_no_visible_entry_or_staging() {
             .set_residency("", Residency::Full)
             .await
             .expect("full residency");
-        *filesystem.content_fault.lock().expect("fault lock") = Some(step);
+        *filesystem
+            .replica()
+            .expect("open root")
+            .content_fault
+            .lock()
+            .expect("fault lock") = Some(step);
 
         assert!(matches!(
-            filesystem.create_file("file").await,
+            filesystem.client().create_file("file").await,
             Err(Error::Io(_))
         ));
         assert!(matches!(
-            filesystem.entry("file").await,
+            filesystem.client().entry("file").await,
             Err(Error::NotFound)
         ));
         assert_eq!(files(&root.join(".data")), [] as [PathBuf; 0]);
 
-        let created = filesystem.create_file("file").await.expect("create retry");
-        assert_eq!(filesystem.read("file").await.expect("empty content"), b"");
+        let created = filesystem
+            .client()
+            .create_file("file")
+            .await
+            .expect("create retry");
         assert_eq!(
-            filesystem.entry("file").await.expect("created entry").meta,
+            filesystem
+                .client()
+                .read("file")
+                .await
+                .expect("empty content"),
+            b""
+        );
+        assert_eq!(
+            filesystem
+                .client()
+                .entry("file")
+                .await
+                .expect("created entry")
+                .meta,
             created.meta
         );
         assert_eq!(files(&root.join(".data")).len(), 1);
@@ -429,6 +517,7 @@ async fn admitted_session_write_finishes_when_cancelled_at_native_publication() 
         .await
         .expect("full residency");
     let previous = filesystem
+        .client()
         .write("file", b"original")
         .await
         .expect("initial content");
@@ -448,8 +537,12 @@ async fn admitted_session_write_finishes_when_cancelled_at_native_publication() 
         .expect("open queues");
     server.pump().await.expect("open executes");
     let cancel = control.clone();
-    *filesystem.content_action.lock().expect("action lock") =
-        Some((ContentStep::Publish, Box::new(move || cancel.cancel())));
+    *filesystem
+        .replica()
+        .expect("open root")
+        .content_action
+        .lock()
+        .expect("action lock") = Some((ContentStep::Publish, Box::new(move || cancel.cancel())));
     let count = drive(
         handle.write(0, Bytes::from_static(b"accepted")),
         &mut server,
@@ -459,24 +552,37 @@ async fn admitted_session_write_finishes_when_cancelled_at_native_publication() 
     assert_eq!(count, 8);
     assert!(control.is_cancelled());
     assert_eq!(
-        filesystem.read("file").await.expect("complete content"),
+        filesystem
+            .client()
+            .read("file")
+            .await
+            .expect("complete content"),
         b"accepted"
     );
     assert_ne!(
         filesystem
+            .client()
             .revision("file")
             .await
             .expect("committed revision"),
         previous.meta.revision
     );
-    assert!(matches!(server.pump().await, Err(Error::Cancelled)));
+    assert!(matches!(
+        server.pump().await.as_ref().map_err(SyncError::cause),
+        Err(Error::Cancelled)
+    ));
     drop(server);
     filesystem
+        .client()
         .append("file", b" offline")
         .await
         .expect("local writes survive sync stop");
     assert_eq!(
-        filesystem.read("file").await.expect("local content"),
+        filesystem
+            .client()
+            .read("file")
+            .await
+            .expect("local content"),
         b"accepted offline"
     );
     fs::remove_dir_all(root).expect("cleanup");
@@ -495,11 +601,13 @@ async fn revision_bound_session_reads_do_not_read_the_file_prefix() {
     let mut content = vec![b'a'; 128 * 1024];
     content.extend_from_slice(b"tail");
     let entry = filesystem
+        .client()
         .write("file", &content)
         .await
         .expect("file written");
     let reads = Arc::new(Mutex::new(Vec::new()));
-    let mut slot = filesystem.owner.try_storage().expect("storage is idle");
+    let replica = filesystem.replica().expect("open root");
+    let mut slot = replica.owner.try_storage().expect("storage is idle");
     let storage = slot.as_mut().expect("storage is open");
     storage.content = Arc::new(RecordedContent {
         inner: Arc::clone(&storage.content),
@@ -551,6 +659,7 @@ async fn revision_bound_session_reads_reject_provider_changes_between_reads() {
         .await
         .expect("full residency");
     let previous = filesystem
+        .client()
         .write("file", b"original")
         .await
         .expect("initial content");
@@ -572,6 +681,7 @@ async fn revision_bound_session_reads_reject_provider_changes_between_reads() {
     server.pump().await.expect("first read executes");
     assert_eq!(read.await.expect("first read"), b"orig".as_slice());
     filesystem
+        .client()
         .write("file", b"changed content")
         .await
         .expect("provider revision changes");
@@ -597,6 +707,7 @@ async fn cancellation_while_queued_for_execution_never_reaches_policy_or_mutatio
         .await
         .expect("full residency");
     let previous = filesystem
+        .client()
         .write("file", b"original")
         .await
         .expect("initial content");
@@ -621,7 +732,8 @@ async fn cancellation_while_queued_for_execution_never_reaches_policy_or_mutatio
         )
         .await
         .expect("open queues");
-    let execution = filesystem.owner.execution.lock().await;
+    let replica = filesystem.replica().expect("open root");
+    let execution = replica.owner.execution.lock().await;
     let mut queued = Box::pin(server.pump());
     poll_fn(|cx| {
         assert!(queued.as_mut().poll(cx).is_pending());
@@ -633,17 +745,28 @@ async fn cancellation_while_queued_for_execution_never_reaches_policy_or_mutatio
     drop(execution);
     assert_eq!(decisions.load(Ordering::SeqCst), 0);
     let read = handle.read(0, 8);
-    assert!(matches!(server.pump().await, Err(Error::Cancelled)));
+    assert!(matches!(
+        server.pump().await.as_ref().map_err(SyncError::cause),
+        Err(Error::Cancelled)
+    ));
     assert!(matches!(
         read.await,
         Err(crate::MemoryTransportError::SessionClosed)
     ));
     assert_eq!(
-        filesystem.read("file").await.expect("content intact"),
+        filesystem
+            .client()
+            .read("file")
+            .await
+            .expect("content intact"),
         b"original"
     );
     assert_eq!(
-        filesystem.revision("file").await.expect("revision intact"),
+        filesystem
+            .client()
+            .revision("file")
+            .await
+            .expect("revision intact"),
         previous.meta.revision
     );
     fs::remove_dir_all(root).expect("cleanup");
@@ -701,6 +824,7 @@ async fn fetch_write_sync_and_publish_faults_keep_metadata_and_earlier_files() {
             .await
             .expect("target full");
         let expected = source
+            .client()
             .write("file", b"complete transfer")
             .await
             .expect("source content");
@@ -709,27 +833,44 @@ async fn fetch_write_sync_and_publish_faults_keep_metadata_and_earlier_files() {
         let client = target.file_sessions(network.transport(2), allow_all());
         exchange_metadata(&source, 1, &target, 2).await;
         target
+            .client()
             .write("retained", b"earlier valid content")
             .await
             .expect("earlier commit");
         let watermark = target.change_watermark().await.expect("target watermark");
         let previous_files = files(&target_root.join(".data"));
-        *target.content_fault.lock().expect("fault lock") = Some(step);
+        *target
+            .replica()
+            .expect("open root")
+            .content_fault
+            .lock()
+            .expect("fault lock") = Some(step);
         assert!(matches!(
-            Box::pin(drive(client.fetch("file"), &mut server)).await,
+            Box::pin(drive(client.fetch("file"), &mut server))
+                .await
+                .as_ref()
+                .map_err(SyncError::cause),
             Err(Error::Io(_))
         ));
         assert_eq!(files(&target_root.join(".data")), previous_files);
         assert_eq!(
-            target.revision("file").await.expect("imported revision"),
+            target
+                .client()
+                .revision("file")
+                .await
+                .expect("imported revision"),
             expected.meta.revision
         );
         assert!(matches!(
-            target.read("file").await,
+            target.client().read("file").await,
             Err(Error::ContentUnavailable)
         ));
         assert_eq!(
-            target.read("retained").await.expect("earlier content"),
+            target
+                .client()
+                .read("retained")
+                .await
+                .expect("earlier content"),
             b"earlier valid content"
         );
         assert_eq!(
@@ -750,7 +891,11 @@ async fn fetch_write_sync_and_publish_faults_keep_metadata_and_earlier_files() {
             watermark
         );
         assert_eq!(
-            target.read("file").await.expect("complete content"),
+            target
+                .client()
+                .read("file")
+                .await
+                .expect("complete content"),
             b"complete transfer"
         );
         fs::remove_dir_all(source_root).expect("source cleanup");
@@ -778,7 +923,12 @@ async fn retirement_drains_admitted_native_write_and_cancelled_drain_retries() {
             retiring_catalog.remove_managed_copy(resource.id).await
         }))));
         let pending = Arc::clone(&retirement);
-        *filesystem.content_action.lock().expect("action lock") = Some((
+        *filesystem
+            .replica()
+            .expect("open root")
+            .content_action
+            .lock()
+            .expect("action lock") = Some((
             ContentStep::Metadata,
             Box::new(move || {
                 let mut pending = pending.lock().expect("retirement future");
@@ -794,11 +944,12 @@ async fn retirement_drains_admitted_native_write_and_cancelled_drain_retries() {
             }),
         ));
         let written = filesystem
+            .client()
             .write("file", b"admitted write finishes")
             .await
             .expect("admitted write commits through retirement gate");
         assert!(matches!(
-            filesystem.read("file").await,
+            filesystem.client().read("file").await,
             Err(Error::PermissionDenied)
         ));
         let local_root = root
@@ -866,6 +1017,7 @@ async fn retirement_allows_admitted_session_write_to_finish_and_revokes_cloned_o
         .await
         .expect("full");
     let initial = filesystem
+        .client()
         .write("file", b"original")
         .await
         .expect("initial content");
@@ -888,7 +1040,12 @@ async fn retirement_allows_admitted_session_write_to_finish_and_revokes_cloned_o
         retiring_catalog.remove_managed_copy(resource.id).await
     }))));
     let pending = Arc::clone(&retirement);
-    *filesystem.content_action.lock().expect("action lock") = Some((
+    *filesystem
+        .replica()
+        .expect("open root")
+        .content_action
+        .lock()
+        .expect("action lock") = Some((
         ContentStep::Publish,
         Box::new(move || {
             let mut pending = pending.lock().expect("retirement future");
@@ -911,7 +1068,7 @@ async fn retirement_allows_admitted_session_write_to_finish_and_revokes_cloned_o
         3
     );
     assert!(matches!(
-        filesystem.read("file").await,
+        filesystem.client().read("file").await,
         Err(Error::PermissionDenied)
     ));
     let retirement = retirement
@@ -927,7 +1084,10 @@ async fn retirement_allows_admitted_session_write_to_finish_and_revokes_cloned_o
             .exists()
     );
     let read = handle.read(0, 3);
-    assert!(matches!(server.pump().await, Err(Error::PermissionDenied)));
+    assert!(matches!(
+        server.pump().await.as_ref().map_err(SyncError::cause),
+        Err(Error::PermissionDenied)
+    ));
     assert!(matches!(
         read.await,
         Err(crate::MemoryTransportError::SessionClosed)
@@ -958,17 +1118,21 @@ mod pure_filesystem_api_tests {
             .await
             .expect("full residency");
 
-        let entry = fs.write("test.txt", b"hello").await.expect("write works");
+        let entry = fs
+            .client()
+            .write("test.txt", b"hello")
+            .await
+            .expect("write works");
         assert_eq!(entry.path, "test.txt");
         assert_eq!(entry.meta.kind, FileKind::File);
         assert_eq!(entry.meta.mode, 0o644);
         assert!(!entry.meta.file_id.is_nil());
         assert!(!entry.meta.revision.is_nil());
 
-        let read = fs.read("test.txt").await.expect("read works");
+        let read = fs.client().read("test.txt").await.expect("read works");
         assert_eq!(read, b"hello");
 
-        let entry2 = fs.entry("test.txt").await.expect("entry works");
+        let entry2 = fs.client().entry("test.txt").await.expect("entry works");
         assert_eq!(entry2.path, "test.txt");
         assert_eq!(entry2.meta.kind, FileKind::File);
         assert_eq!(entry2.meta.mode, 0o644);
@@ -987,7 +1151,10 @@ mod pure_filesystem_api_tests {
         fs1.set_residency("", Residency::Full)
             .await
             .expect("full residency");
-        fs1.write("file.txt", b"data1").await.expect("write to fs1");
+        fs1.client()
+            .write("file.txt", b"data1")
+            .await
+            .expect("write to fs1");
 
         let fs2 = FileSystem::open(&root2, "local".to_string())
             .await
@@ -995,10 +1162,13 @@ mod pure_filesystem_api_tests {
         fs2.set_residency("", Residency::Full)
             .await
             .expect("full residency");
-        fs2.write("file.txt", b"data2").await.expect("write to fs2");
+        fs2.client()
+            .write("file.txt", b"data2")
+            .await
+            .expect("write to fs2");
 
-        let read1 = fs1.read("file.txt").await.expect("read from fs1");
-        let read2 = fs2.read("file.txt").await.expect("read from fs2");
+        let read1 = fs1.client().read("file.txt").await.expect("read from fs1");
+        let read2 = fs2.client().read("file.txt").await.expect("read from fs2");
         assert_eq!(read1, b"data1");
         assert_eq!(read2, b"data2");
 
@@ -1016,7 +1186,11 @@ mod pure_filesystem_api_tests {
             .await
             .expect("full residency");
 
-        let entry = fs.write("test.txt", b"content").await.expect("write");
+        let entry = fs
+            .client()
+            .write("test.txt", b"content")
+            .await
+            .expect("write");
         let meta = entry.meta;
 
         // Verify only filesystem fields are present
@@ -1053,59 +1227,77 @@ mod pure_filesystem_api_tests {
             .expect("full residency");
 
         // write
-        let entry = fs.write("notes.txt", b"note 1").await.expect("write");
+        let entry = fs
+            .client()
+            .write("notes.txt", b"note 1")
+            .await
+            .expect("write");
         assert_eq!(entry.meta.kind, FileKind::File);
 
         // read
-        let data = fs.read("notes.txt").await.expect("read");
+        let data = fs.client().read("notes.txt").await.expect("read");
         assert_eq!(data, b"note 1");
 
         // append
-        fs.append("notes.txt", b"\nnote 2").await.expect("append");
-        let data = fs.read("notes.txt").await.expect("read after append");
+        fs.client()
+            .append("notes.txt", b"\nnote 2")
+            .await
+            .expect("append");
+        let data = fs
+            .client()
+            .read("notes.txt")
+            .await
+            .expect("read after append");
         assert_eq!(data, b"note 1\nnote 2");
 
         // create_dir
-        let dir_entry = fs.create_dir("notes").await.expect("create_dir");
+        let dir_entry = fs.client().create_dir("notes").await.expect("create_dir");
         assert_eq!(dir_entry.meta.kind, FileKind::Directory);
 
         // list
-        let entries = fs.list("notes").await.expect("list");
+        let entries = fs.client().list("notes").await.expect("list");
         assert_eq!(entries, [] as [Entry<String>; 0]);
 
         // write in subdirectory
-        fs.write("notes/sub.txt", b"sub content")
+        fs.client()
+            .write("notes/sub.txt", b"sub content")
             .await
             .expect("write sub");
-        let entries = fs.list("notes").await.expect("list sub");
+        let entries = fs.client().list("notes").await.expect("list sub");
         assert_eq!(entries.len(), 1);
         assert_eq!(entries[0].path, "notes/sub.txt");
 
         // entry
-        let entry = fs.entry("notes/sub.txt").await.expect("entry");
+        let entry = fs.client().entry("notes/sub.txt").await.expect("entry");
         assert_eq!(entry.path, "notes/sub.txt");
         assert_eq!(entry.meta.kind, FileKind::File);
 
         // scan
-        let page = fs.scan("notes", None, 10).await.expect("scan");
+        let page = fs.client().scan("notes", None, 10).await.expect("scan");
         assert_eq!(page.entries.len(), 1);
 
         // delete
-        fs.delete("notes/sub.txt").await.expect("delete file");
-        let entries = fs.list("notes").await.expect("list after delete");
+        fs.client()
+            .delete("notes/sub.txt")
+            .await
+            .expect("delete file");
+        let entries = fs.client().list("notes").await.expect("list after delete");
         assert_eq!(entries, [] as [Entry<String>; 0]);
 
-        fs.delete("notes").await.expect("delete dir");
-        let entries = fs.list("").await.expect("list root");
+        fs.client().delete("notes").await.expect("delete dir");
+        let entries = fs.client().list("").await.expect("list root");
         assert_eq!(entries.len(), 1); // notes.txt remains
 
         // rename
-        fs.rename("notes.txt", "renamed.txt").await.expect("rename");
-        let entries = fs.list("").await.expect("list after rename");
+        fs.client()
+            .rename("notes.txt", "renamed.txt")
+            .await
+            .expect("rename");
+        let entries = fs.client().list("").await.expect("list after rename");
         assert_eq!(entries[0].path, "renamed.txt");
 
         // revision
-        let rev = fs.revision("renamed.txt").await.expect("revision");
+        let rev = fs.client().revision("renamed.txt").await.expect("revision");
         assert!(!rev.is_nil());
 
         fs::remove_dir_all(&root).expect("cleanup");
@@ -1121,11 +1313,11 @@ mod pure_filesystem_api_tests {
             .await
             .expect("full residency");
 
-        fs.create_dir("dir").await.expect("create dir");
-        fs.write("dir/a.txt", b"a").await.expect("write a");
-        fs.write("dir/b.txt", b"b").await.expect("write b");
+        fs.client().create_dir("dir").await.expect("create dir");
+        fs.client().write("dir/a.txt", b"a").await.expect("write a");
+        fs.client().write("dir/b.txt", b"b").await.expect("write b");
 
-        let page = fs.scan("dir", None, 10).await.expect("scan");
+        let page = fs.client().scan("dir", None, 10).await.expect("scan");
         assert_eq!(page.entries.len(), 2);
         for entry in &page.entries {
             assert!(!entry.meta.file_id.is_nil());
@@ -1147,11 +1339,11 @@ mod pure_filesystem_api_tests {
             .await
             .expect("full residency");
 
-        fs.create_dir("dir").await.expect("create dir");
-        fs.write("dir/a.txt", b"a").await.expect("write a");
-        fs.write("dir/b.txt", b"b").await.expect("write b");
+        fs.client().create_dir("dir").await.expect("create dir");
+        fs.client().write("dir/a.txt", b"a").await.expect("write a");
+        fs.client().write("dir/b.txt", b"b").await.expect("write b");
 
-        let entries = fs.list("dir").await.expect("list");
+        let entries = fs.client().list("dir").await.expect("list");
         assert_eq!(entries.len(), 2);
         for entry in &entries {
             assert!(!entry.meta.file_id.is_nil());
@@ -1173,7 +1365,7 @@ mod pure_filesystem_api_tests {
             .await
             .expect("full residency");
 
-        let entry = fs.create_dir("mydir").await.expect("create dir");
+        let entry = fs.client().create_dir("mydir").await.expect("create dir");
         assert!(!entry.meta.file_id.is_nil());
         assert!(!entry.meta.revision.is_nil());
         assert_eq!(entry.meta.kind, FileKind::Directory);
@@ -1188,10 +1380,11 @@ async fn retirement_waits_for_admitted_rpc_read_and_denies_next_read() {
     let root = root();
     let fs = FileSystem::open(&root, 1_u8).await.expect("filesystem");
     fs.set_residency("", Residency::Full).await.expect("full");
-    fs.write("file", b"original").await.expect("write");
+    fs.client().write("file", b"original").await.expect("write");
     let started = Arc::new(Notify::new());
     let resume = Arc::new(Notify::new());
-    let mut slot = fs.owner.try_storage().expect("idle storage");
+    let replica = fs.replica().expect("open root");
+    let mut slot = replica.owner.try_storage().expect("idle storage");
     let storage = slot.as_mut().expect("open storage");
     storage.content = Arc::new(RecordedContent {
         inner: Arc::clone(&storage.content),
@@ -1225,7 +1418,8 @@ async fn retirement_waits_for_admitted_rpc_read_and_denies_next_read() {
             () = started.notified() => {},
             result = &mut pump => panic!("read finished before release: {result:?}"),
         }
-        let mut retire = Box::pin(fs.retire_file("file"));
+        let client = fs.client();
+        let mut retire = Box::pin(client.retire_file("file"));
         assert!(
             timeout(Duration::from_millis(100), &mut retire)
                 .await
@@ -1294,7 +1488,11 @@ async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_b
         .await
         .expect("initial watermark");
 
-    let created = source.write("note.txt", b"v1").await.expect("write v1");
+    let created = source
+        .client()
+        .write("note.txt", b"v1")
+        .await
+        .expect("write v1");
     assert_eq!(created.meta.providers, BTreeSet::from([1_u8]));
 
     crate::exchange_metadata(&source, 1, &target, 2).await;
@@ -1319,11 +1517,13 @@ async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_b
     );
 
     target
+        .client()
         .rename("note.txt", "meta-only.txt")
         .await
         .expect("metadata-only rename");
     assert_eq!(
         target
+            .client()
             .entry("meta-only.txt")
             .await
             .expect("renamed")
@@ -1341,10 +1541,15 @@ async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_b
 
     // Local write on target sets target as provider and satisfies Full readiness.
     target
+        .client()
         .write("meta-only.txt", b"v2")
         .await
         .expect("target overwrites");
-    let v2 = target.entry("meta-only.txt").await.expect("v2 entry");
+    let v2 = target
+        .client()
+        .entry("meta-only.txt")
+        .await
+        .expect("v2 entry");
     assert_eq!(v2.meta.providers, BTreeSet::from([2_u8]));
     assert_eq!(
         target
@@ -1362,19 +1567,26 @@ async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_b
 
     let v2_rev = v2.meta.revision;
     let v3_written = target
+        .client()
         .write_at("meta-only.txt", v2_rev, 0, Bytes::from_static(b"V2"))
         .await
         .expect("write_at");
-    assert_eq!(v3_written, 2);
-    let v3 = target.entry("meta-only.txt").await.expect("v3 entry");
+    assert_ne!(v3_written, v2_rev);
+    let v3 = target
+        .client()
+        .entry("meta-only.txt")
+        .await
+        .expect("v3 entry");
     assert_eq!(v3.meta.providers, BTreeSet::from([2_u8]));
 
     let v4_rev = target
+        .client()
         .truncate("meta-only.txt", v3.meta.revision, 1)
         .await
         .expect("truncate");
     assert_eq!(
         target
+            .client()
             .entry("meta-only.txt")
             .await
             .expect("v4")
@@ -1384,6 +1596,7 @@ async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_b
     );
     assert_eq!(
         target
+            .client()
             .entry("meta-only.txt")
             .await
             .expect("v4")
@@ -1392,9 +1605,14 @@ async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_b
         BTreeSet::from([2_u8])
     );
 
-    target.append("meta-only.txt", b"!").await.expect("append");
+    target
+        .client()
+        .append("meta-only.txt", b"!")
+        .await
+        .expect("append");
     assert_eq!(
         target
+            .client()
             .entry("meta-only.txt")
             .await
             .expect("v5")
@@ -1404,11 +1622,13 @@ async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_b
     );
 
     target
+        .client()
         .rename("meta-only.txt", "final.txt")
         .await
         .expect("local content rename");
     assert_eq!(
         target
+            .client()
             .entry("final.txt")
             .await
             .expect("final")
@@ -1428,6 +1648,7 @@ async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_b
     crate::exchange_metadata(&target, 2, &source, 1).await;
     assert_eq!(
         source
+            .client()
             .entry("final.txt")
             .await
             .expect("source sees final.txt")
@@ -1436,19 +1657,28 @@ async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_b
         BTreeSet::from([2_u8])
     );
     source
+        .client()
         .write("final.txt", b"s1")
         .await
         .expect("source edits");
     assert_eq!(
-        source.entry("final.txt").await.expect("s1").meta.providers,
+        source
+            .client()
+            .entry("final.txt")
+            .await
+            .expect("s1")
+            .meta
+            .providers,
         BTreeSet::from([1_u8])
     );
     source
+        .client()
         .rename("final.txt", "source-final.txt")
         .await
         .expect("source renames with local bytes");
     assert_eq!(
         source
+            .client()
             .entry("source-final.txt")
             .await
             .expect("source final")
@@ -1472,6 +1702,7 @@ async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_b
 
     // Full root with one Passthrough child dir and one readable Full file reports Passthrough.
     target
+        .client()
         .write("keep.txt", b"x")
         .await
         .expect_err("passthrough denies write");
@@ -1488,8 +1719,13 @@ async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_b
         .set_residency("", Residency::Full)
         .await
         .expect("mixed full");
-    mixed.write("full.txt", b"ok").await.expect("full file");
     mixed
+        .client()
+        .write("full.txt", b"ok")
+        .await
+        .expect("full file");
+    mixed
+        .client()
         .write("remote/r.txt", b"r")
         .await
         .expect("remote file");
@@ -1511,4 +1747,39 @@ async fn edit_and_rename_update_providers_and_inspect_offline_readiness_tracks_b
     fs::remove_dir_all(source_root).expect("source cleanup");
     fs::remove_dir_all(target_root).expect("target cleanup");
     fs::remove_dir_all(mixed_root).expect("mixed cleanup");
+}
+
+#[tokio::test]
+async fn admitted_call_settles_before_a_closed_root_is_released() {
+    let root = root();
+    let files = FileSystem::open_local(&root).await.expect("open");
+    let client = files.client();
+    let replica = files.replica().expect("open root");
+    let owner = Arc::downgrade(&replica.owner);
+    let execution = Arc::clone(&replica.owner.execution).lock_owned().await;
+    drop(replica);
+    let mut write = Box::pin(client.write("file", b"admitted"));
+    poll_fn(|cx| {
+        assert!(write.as_mut().poll(cx).is_pending());
+        Poll::Ready(())
+    })
+    .await;
+
+    files.close();
+    assert!(matches!(client.read("file").await, Err(Error::Closed)));
+    assert!(
+        owner.upgrade().is_some(),
+        "the admitted write keeps the root"
+    );
+    drop(execution);
+    write.await.expect("the admitted write settles");
+    assert!(owner.upgrade().is_none(), "the root is released");
+
+    let reopened = FileSystem::open_local(&root).await.expect("reopen");
+    assert_eq!(
+        reopened.client().read("file").await.expect("read"),
+        b"admitted"
+    );
+    drop(reopened);
+    fs::remove_dir_all(root).expect("cleanup");
 }

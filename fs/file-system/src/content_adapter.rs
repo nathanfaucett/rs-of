@@ -8,8 +8,8 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
 use crate::{
-    Entry, Error, FileFuture, FileSystem, MAX_FILE_READ_LENGTH, OperationControl, RemoteOperation,
-    Residency,
+    Entry, Error, FileFuture, MAX_FILE_READ_LENGTH, OperationControl, RemoteOperation, Residency,
+    replica::Replica,
 };
 
 /// The immutable address and expected digest of one complete file revision.
@@ -56,17 +56,10 @@ pub trait ContentAdapter: MaybeSend + MaybeSync {
     ) -> FileFuture<'_, Result<Bytes, Error>>;
 }
 
-impl<PeerId> FileSystem<PeerId>
+impl<PeerId> Replica<PeerId>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
 {
-    /// Publishes verified local bytes from a Full path. This does not change local metadata
-    /// or Residency. A failed provider response can leave the remote outcome unknown.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for a stale revision, missing or corrupt content, insufficient
-    /// Residency, exceeded size limit, denied operation, or adapter failure.
     pub async fn publish_content(
         &self,
         path: &str,
@@ -117,14 +110,6 @@ where
             .await??
     }
 
-    /// Fetches and verifies the exact current revision before retaining its bytes locally.
-    /// Like a peer fetch, this can cache bytes in Passthrough Residency. It does not
-    /// change the Residency rule or publish metadata.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error for a stale revision, exceeded size limit, digest mismatch,
-    /// denied operation, or adapter or local storage failure.
     pub async fn fetch_content(
         &self,
         path: &str,
@@ -134,7 +119,10 @@ where
         control: &OperationControl<PeerId>,
         peer: PeerId,
     ) -> Result<(), Error> {
-        let entry = self.owner.wait(control.wait(self.entry(path))).await???;
+        let entry = self
+            .owner
+            .wait(control.wait(self.visible_entry(path)))
+            .await???;
         let address = ContentRevision::from_entry(&entry, revision)?;
         self.owner
             .wait(control.admit(peer.clone(), address.operation()))

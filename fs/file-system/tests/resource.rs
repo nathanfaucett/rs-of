@@ -154,6 +154,7 @@ async fn removing_a_managed_copy_records_no_tombstone() {
         .await
         .expect("set full residency");
     filesystem
+        .client()
         .write("cached.txt", b"local copy")
         .await
         .expect("write local copy");
