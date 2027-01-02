@@ -18,6 +18,7 @@ jobs:
     uses: ./.github/workflows/ci-image.yml
 
   password-manager-apps:
+    needs: ci-image
     if: github.ref == 'refs/heads/main'
     uses: ./.github/workflows/password-manager-apps.yml
     secrets:

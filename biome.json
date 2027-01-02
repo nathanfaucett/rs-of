@@ -84,6 +84,8 @@
     "includes": [
       "**",
       "!**/node_modules",
+      "!**/.agents/skills",
+      "!**/.github/skills",
       "!**/.claude",
       "!**/dist",
       "!**/.pages",
