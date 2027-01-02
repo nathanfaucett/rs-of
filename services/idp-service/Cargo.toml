@@ -18,7 +18,7 @@ default = ["std"]
 headless = ["key/headless"]
 ofdb = [
     "std",
-    "db/ofdb",
+    "db/native",
     "dep:tokio",
     "dep:ofdb-kv",
     "dep:aes-gcm",

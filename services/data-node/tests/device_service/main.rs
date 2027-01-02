@@ -1,12 +1,19 @@
 //! The Device API on a Node, and the Nodes that join through it.
 #![cfg(unix)]
 
+mod accounts;
+#[allow(dead_code, reason = "shared fixtures of the service tests")]
+#[path = "../services/support.rs"]
+mod credentials;
 mod narrowing;
 mod resources;
 mod support;
 mod sync_rules;
 
-use std::time::{Duration, Instant};
+use std::{
+    process::Command,
+    time::{Duration, Instant},
+};
 
 use axum::http::{Method, StatusCode};
 use data_node::{Node, NodeGroup, device_key};
@@ -19,6 +26,10 @@ use tokio_util::sync::CancellationToken;
 use support::{
     Joiner, Member, Resources, Services, eventually, everything, on_large_stack, owner, text,
 };
+
+fn node_command() -> Command {
+    Command::new(env!("CARGO_BIN_EXE_data-node"))
+}
 
 #[test]
 fn a_new_node_joins_with_an_invitation_that_an_administrator_confirms() {
@@ -71,7 +82,9 @@ fn a_new_node_joins_with_an_invitation_that_an_administrator_confirms() {
             .await
             .expect("saved group");
         let shutdown = CancellationToken::new();
-        let node = Node::start(root, &group, shutdown.clone()).expect("restarted Node");
+        let node = Node::start(root, &group, shutdown.clone())
+            .await
+            .expect("restarted Node");
         notes.arrives(&node, "before").await;
         shutdown.cancel();
         node.shutdown().await.expect("stop Node");
@@ -377,12 +390,8 @@ fn each_operation_needs_its_own_permission() {
             }
         }
         let administrator = services.administrator.replace("user:", "other-audience:");
-        for token in [
-            "unknown",
-            administrator.as_str(),
-            "storage:management.device.list",
-        ] {
-            for (_, method, path, body, _) in &operations[1..] {
+        for token in ["unknown", administrator.as_str(), "storage:other"] {
+            for (_, method, path, body, _) in &operations {
                 let (status, _) = services
                     .call(token, method.clone(), path, body.clone())
                     .await;
@@ -392,33 +401,6 @@ fn each_operation_needs_its_own_permission() {
                     "{token} on {method} {path}"
                 );
             }
-        }
-        services.stop().await;
-    });
-}
-
-#[test]
-fn storage_reads_the_nodes_but_not_the_open_invitations() {
-    on_large_stack(async || {
-        let services = Services::start().await;
-        services.invite().await;
-        let administrator = services.administrator.replace("user:", "other-audience:");
-        let (status, list) = services
-            .call(
-                "storage:management.device.list",
-                Method::GET,
-                "/devices",
-                Value::Null,
-            )
-            .await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(list["devices"].as_array().expect("devices").len(), 1);
-        assert_eq!(list["invitations"], json!([]));
-        for token in ["storage:other", "unknown", administrator.as_str()] {
-            let (status, _) = services
-                .call(token, Method::GET, "/devices", Value::Null)
-                .await;
-            assert_eq!(status, StatusCode::UNAUTHORIZED, "{token}");
         }
         services.stop().await;
     });

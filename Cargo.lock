@@ -1462,6 +1462,7 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
+ "bip32",
  "bytes",
  "cli",
  "device-server",
@@ -1469,6 +1470,7 @@ dependencies = [
  "env_logger 0.10.2",
  "file-system",
  "futures",
+ "idp-service",
  "iroh",
  "iroh-chain",
  "log",
@@ -1484,6 +1486,7 @@ dependencies = [
  "rustls-pki-types",
  "serde",
  "serde_json",
+ "sha2 0.10.9",
  "storage-service",
  "tempfile",
  "tokio",

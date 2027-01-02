@@ -1,5 +1,8 @@
 #[cfg(test)]
 mod authority_observation_tests;
+mod concurrent_changes;
+#[cfg(test)]
+mod concurrent_changes_tests;
 mod schema;
 
 pub(crate) mod application_repo;
@@ -15,6 +18,7 @@ pub mod user_repo;
 
 pub use application_repo::DbApplicationRepo;
 pub use client_repo::DbClientRepo;
+pub use concurrent_changes::settle;
 pub use issuer_key_repo::DbIssuerKeyRepo;
 pub use key_repo::DbKeyRepo;
 pub use local_identity::LocalIdentity;

@@ -8,7 +8,7 @@ use std::{
 };
 
 use db::{
-    DatabaseTransport,
+    DatabaseTransport, Store,
     device_group::{Change, Data, Device, Group, protocol},
 };
 use iroh::{
@@ -28,9 +28,10 @@ use tokio::sync::{Mutex, broadcast::error::RecvError, watch};
 use uuid::Uuid;
 
 use crate::{
+    account_stores::{AccountStores, Revision},
     copy_release::holds_copy,
     pairing::{Invite, Pairing, PairingError, PendingInvite},
-    replica_access::{Access, ReplicaResource, valid_resource},
+    replica_access::{Access, LocalCopy, ReplicaResource, valid_resource},
     replication_admission::ReplicationAdmission,
 };
 
@@ -135,6 +136,9 @@ pub struct Member {
     /// Whether the Node still holds data that its rule does not include.
     /// `None` until the Node reports it for its current rule.
     pub holds_data_outside_rule: Option<bool>,
+    /// Whether the Node holds the same accounts, policy and issuer keys as this Node.
+    /// `None` if this Node holds none, or if the other Node has a Sync Rule or did not report.
+    pub has_current_accounts: Option<bool>,
 }
 
 fn includes(device: &Device, resource: &ReplicaResource) -> bool {
@@ -154,6 +158,8 @@ pub fn endpoint_addr(peer: EndpointId, addresses: &[SocketAddr]) -> EndpointAddr
 struct Inventory {
     resources: BTreeSet<ReplicaResource>,
     report: Option<RuleReport>,
+    /// The accounts of this Node, sent only to a Node that may hold them.
+    accounts: Option<Revision>,
 }
 
 /// Whether a Node still holds data that this rule does not include.
@@ -175,6 +181,21 @@ struct State {
     /// `None` until the catalogs are read.
     local: Option<BTreeMap<ReplicaResource, bool>>,
     reports: BTreeMap<EndpointId, RuleReport>,
+    /// The account stores of which this Node has a file.
+    account_files: Vec<Store>,
+    accounts: Option<Revision>,
+    peer_accounts: BTreeMap<EndpointId, Option<Revision>>,
+}
+
+/// A connected Node that holds all accounts.
+pub struct AccountPeer {
+    pub id: EndpointId,
+    pub name: String,
+    pub accounts: Option<Revision>,
+}
+
+async fn revision_of(database: &Database) -> io::Result<HistoryRevision> {
+    database.history_revision().await.map_err(io::Error::other)
 }
 
 /// The Node group as this Node holds it, and the endpoint that syncs it.
@@ -193,7 +214,7 @@ impl NodeGroup {
     /// Opens the group in `root`, or starts one with this Node as its first member.
     ///
     /// # Errors
-    /// Returns an error if the retained group does not include this Node as a full member.
+    /// Returns an error if the group cannot be read or changed.
     pub async fn create(root: &Path, key: SecretKey, name: &str) -> io::Result<Arc<Self>> {
         fs::create_dir_all(root)?;
         let local = key.public().to_string();
@@ -217,8 +238,6 @@ impl NodeGroup {
             Group::change(&database, &local, &id, Change::Add(device))
                 .await
                 .map_err(io::Error::other)?;
-        } else if !group.trusted(&local).is_some_and(Device::full) {
-            return Err(io::Error::other("this Node is not a full group member"));
         }
         Self::with_database(root, key, database).await
     }
@@ -252,6 +271,9 @@ impl NodeGroup {
                 resources: BTreeSet::new(),
                 local: None,
                 reports: BTreeMap::new(),
+                account_files: Vec::new(),
+                accounts: None,
+                peer_accounts: BTreeMap::new(),
             }),
             changes: watch::channel(()).0,
             admission: OnceLock::new(),
@@ -322,6 +344,7 @@ impl NodeGroup {
                         })
                         .map(|report| report.holds_data_outside)
                 },
+                has_current_accounts: self.has_current_accounts(&state, device),
             })
             .collect::<Vec<_>>();
         drop(state);
@@ -508,10 +531,122 @@ impl NodeGroup {
     }
 
     /// Copies on this Node that its own rule does not include.
-    pub async fn copies_outside_rule(&self) -> Vec<ReplicaResource> {
-        self.outside_rule(&*self.state.lock().await)
-            .cloned()
-            .collect()
+    pub async fn copies_outside_rule(&self) -> Vec<LocalCopy> {
+        self.outside_copies(&*self.state.lock().await)
+    }
+
+    fn outside_copies(&self, state: &State) -> Vec<LocalCopy> {
+        let resources = self.outside_rule(state).cloned().map(LocalCopy::Resource);
+        let accounts = self.accounts_outside_rule(state).iter().copied();
+        resources.chain(accounts.map(LocalCopy::Accounts)).collect()
+    }
+
+    fn accounts_outside_rule<'a>(&self, state: &'a State) -> &'a [Store] {
+        if self.limited(state) {
+            &state.account_files
+        } else {
+            &[]
+        }
+    }
+
+    fn full(&self, state: &State) -> bool {
+        state
+            .group
+            .trusted(&self.local.to_string())
+            .is_some_and(Device::full)
+    }
+
+    fn limited(&self, state: &State) -> bool {
+        let own = state.group.trusted(&self.local.to_string());
+        own.is_some_and(|own| !own.full())
+    }
+
+    /// Whether this Node is a member without a Sync Rule.
+    pub async fn is_full(&self) -> bool {
+        self.full(&*self.state.lock().await)
+    }
+
+    /// Only a full member can keep the services of an Installation.
+    ///
+    /// # Errors
+    /// Returns an error for a Node that has a Sync Rule or is not a member.
+    pub async fn require_full(&self) -> io::Result<()> {
+        if self.is_full().await {
+            Ok(())
+        } else {
+            Err(io::Error::other("this Node is not a full group member"))
+        }
+    }
+
+    /// Whether this Node is a member with a Sync Rule.
+    pub async fn is_limited(&self) -> bool {
+        self.limited(&*self.state.lock().await)
+    }
+
+    /// Waits until this Node has a Sync Rule.
+    pub async fn narrowed(&self) {
+        let mut changes = self.subscribe();
+        while !self.is_limited().await {
+            let _ = changes.changed().await;
+        }
+    }
+
+    /// Whether this Node started the group, so that its first accounts do not come from
+    /// another Node. Member IDs are in the order of their creation.
+    pub async fn is_first(&self) -> bool {
+        self.first(&*self.state.lock().await)
+    }
+
+    fn first(&self, state: &State) -> bool {
+        let first = state.group.members().min_by_key(|(id, _)| *id);
+        first.is_some_and(|(_, device)| device.key == self.local.to_string())
+    }
+
+    fn has_current_accounts(&self, state: &State, device: &Device) -> Option<bool> {
+        let own = state.accounts.as_ref().filter(|_| device.full())?;
+        let peer: EndpointId = device.key.parse().ok()?;
+        if peer == self.local {
+            return Some(true);
+        }
+        let known = state.peer_accounts.get(&peer)?;
+        Some(known.as_ref() == Some(own))
+    }
+
+    pub async fn set_accounts(&self, accounts: Option<Revision>) {
+        self.state.lock().await.accounts = accounts;
+    }
+
+    /// The accounts of this Node, and the connected Nodes that may hold them.
+    pub async fn account_peers(&self) -> (Option<Revision>, Vec<AccountPeer>) {
+        let state = self.state.lock().await;
+        let peers = state.ready.keys().filter_map(|&id| {
+            let device = state.group.trusted(&id.to_string())?;
+            let accounts = *state.peer_accounts.get(&id)?;
+            self.shares_accounts(&state.group, id).then(|| AccountPeer {
+                id,
+                name: device.name.clone(),
+                accounts,
+            })
+        });
+        (state.accounts, peers.collect())
+    }
+
+    /// Whether this connection may carry accounts, policy and issuer keys.
+    pub async fn account_access(&self, connection: &Connection) -> Access {
+        let peer = connection.remote_id();
+        let state = self.state.lock().await;
+        if !self.shares_accounts(&state.group, peer) {
+            Access::Denied
+        } else if state.ready.get(&peer) == Some(&connection.stable_id()) {
+            Access::Granted
+        } else {
+            Access::Unavailable
+        }
+    }
+
+    /// Only Nodes without a Sync Rule hold accounts. This holds in both directions.
+    fn shares_accounts(&self, group: &Group, peer: EndpointId) -> bool {
+        group.permits(&self.local.to_string(), &peer.to_string(), Data::Service)
     }
 
     /// A Node that is not a member has no rule, so it frees nothing.
@@ -533,7 +668,8 @@ impl NodeGroup {
         Some(RuleReport {
             applications: own.applications.clone(),
             users: own.users.clone(),
-            holds_data_outside: self.outside_rule(state).next().is_some(),
+            holds_data_outside: self.outside_rule(state).next().is_some()
+                || !self.accounts_outside_rule(state).is_empty(),
         })
     }
 
@@ -554,12 +690,7 @@ impl NodeGroup {
     }
 
     pub async fn revision(&self) -> io::Result<HistoryRevision> {
-        let state = self.state.lock().await;
-        state
-            .database
-            .history_revision()
-            .await
-            .map_err(io::Error::other)
+        revision_of(&self.state.lock().await.database).await
     }
 
     /// Checks that `limited` may free its copy because `full` keeps one. This is true only in
@@ -568,7 +699,7 @@ impl NodeGroup {
         &self,
         full: EndpointId,
         limited: EndpointId,
-        resource: &ReplicaResource,
+        copy: &LocalCopy,
         revision: HistoryRevision,
     ) -> Option<impl Send + use<'_>> {
         let state = self.state.lock().await;
@@ -579,7 +710,14 @@ impl NodeGroup {
         let excluded = state
             .group
             .trusted(&limited.to_string())
-            .is_some_and(|device| !includes(device, resource));
+            .is_some_and(|device| match copy {
+                LocalCopy::Resource(resource) => !includes(device, resource),
+                LocalCopy::Accounts(_) => {
+                    !state
+                        .group
+                        .permits(&full.to_string(), &limited.to_string(), Data::Service)
+                }
+            });
         let current = state.database.history_revision().await.ok()?;
         (keeps && excluded && current == revision).then_some(state)
     }
@@ -627,7 +765,9 @@ impl NodeGroup {
         &self,
         db: &DatabaseRuntime,
         files: &ScopedFileSystemRuntime<EndpointId>,
+        accounts: &AccountStores,
     ) -> io::Result<()> {
+        let account_files = accounts.held()?;
         let mut inventory = BTreeSet::new();
         for (kind, items) in [
             ("sql", db.catalog().identities().await?),
@@ -657,9 +797,13 @@ impl NodeGroup {
         }
         let known = state.resources.len();
         state.resources.extend(local.keys().cloned());
-        let outside = self.outside_rule(&state).count();
+        let outside = |state: &State| {
+            self.outside_rule(state).count() + self.accounts_outside_rule(state).len()
+        };
+        let before = outside(&state);
         state.local = Some(local);
-        if state.resources.len() != known || self.outside_rule(&state).count() > outside {
+        state.account_files = account_files;
+        if state.resources.len() != known || outside(&state) > before {
             drop(state);
             self.changes.send_replace(());
         }
@@ -672,29 +816,42 @@ impl NodeGroup {
         wire: &mut DatabaseTransport,
         role: SyncRole,
     ) -> io::Result<()> {
-        let state = self.state.lock().await;
-        self.check(&state.group, peer)?;
-        let revision = state
-            .database
-            .history_revision()
-            .await
-            .map_err(io::Error::other)?;
-        drop(state);
+        let revision = self.checked_revision(peer).await?;
         wire.send(revision.to_vec()).await?;
         let other = wire.receive().await?;
         if other == revision {
             return Ok(());
         }
         let restore = other.is_empty() && role == SyncRole::Responder;
-        let state = self.state.lock().await;
-        self.check(&state.group, peer)?;
-        let full = state
-            .group
-            .trusted(&self.local.to_string())
-            .is_some_and(Device::full);
+        let (full, snapshot) = self.snapshot(peer).await?;
         if restore && !full {
             return Err(io::ErrorKind::PermissionDenied.into());
         }
+        if restore {
+            self.serve_restore(peer, wire, &snapshot).await?;
+            return Err(io::Error::other("the new Node restored the group"));
+        }
+        // A Node with a Sync Rule learns the group but sends no changes.
+        let sent = if full {
+            snapshot
+        } else {
+            Database::in_memory()
+        };
+        let remote = self.transfer(peer, wire, role, &sent).await?;
+        self.adopt_remote(peer, &other, &remote).await
+    }
+
+    async fn checked_revision(&self, peer: EndpointId) -> io::Result<HistoryRevision> {
+        let state = self.state.lock().await;
+        self.check(&state.group, peer)?;
+        revision_of(&state.database).await
+    }
+
+    /// Copies the group, and returns whether this Node can change it.
+    async fn snapshot(&self, peer: EndpointId) -> io::Result<(bool, Database)> {
+        let state = self.state.lock().await;
+        self.check(&state.group, peer)?;
+        let full = self.full(&state);
         let snapshot = state
             .database
             .pin_history()
@@ -704,15 +861,18 @@ impl NodeGroup {
             .await
             .map_err(io::Error::other)?;
         drop(state);
-        if restore {
-            self.serve_restore(peer, wire, &snapshot).await?;
-            return Err(io::Error::other("the new Node restored the group"));
-        }
+        Ok((full, snapshot))
+    }
+
+    /// Exchanges both original histories, to validate immutable keys and retained removals.
+    async fn transfer(
+        &self,
+        peer: EndpointId,
+        wire: &mut DatabaseTransport,
+        role: SyncRole,
+        sent: &Database,
+    ) -> io::Result<Database> {
         let remote = Database::in_memory();
-        let nothing = Database::in_memory();
-        // A Node with a Sync Rule learns the group but sends no changes.
-        let sent = if full { &snapshot } else { &nothing };
-        // Keep both original histories available to validate immutable keys and retained removals.
         let passes = match role {
             SyncRole::Initiator => [sent, &remote],
             SyncRole::Responder => [&remote, sent],
@@ -728,8 +888,18 @@ impl NodeGroup {
                 .await
                 .map_err(io::Error::other)?;
         }
-        let received = remote.history_revision().await.map_err(io::Error::other)?;
-        let silent = received == nothing.history_revision().await.map_err(io::Error::other)?;
+        Ok(remote)
+    }
+
+    /// Adopts the group of a full Node if it knows something new.
+    async fn adopt_remote(
+        &self,
+        peer: EndpointId,
+        announced: &[u8],
+        remote: &Database,
+    ) -> io::Result<()> {
+        let received = revision_of(remote).await?;
+        let silent = received == revision_of(&Database::in_memory()).await?;
         let mut state = self.state.lock().await;
         self.check(&state.group, peer)?;
         if silent
@@ -739,26 +909,17 @@ impl NodeGroup {
         {
             return Ok(());
         }
-        if received != other.as_slice() {
+        if received != announced {
             return Err(io::ErrorKind::InvalidData.into());
         }
-        let current = state
-            .database
-            .history_revision()
-            .await
-            .map_err(io::Error::other)?;
+        let current = revision_of(&state.database).await?;
         if current == received {
             return Ok(());
         }
-        let candidate = Group::stage(&state.database, &remote)
+        let candidate = Group::stage(&state.database, remote)
             .await
             .map_err(io::Error::other)?;
-        if candidate
-            .history_revision()
-            .await
-            .map_err(io::Error::other)?
-            == current
-        {
+        if revision_of(&candidate).await? == current {
             // The peer knows nothing new, so live exchanges can go on.
             return Ok(());
         }
@@ -835,6 +996,9 @@ impl NodeGroup {
         let inventory = Inventory {
             resources,
             report: self.report(&state),
+            accounts: state
+                .accounts
+                .filter(|_| self.shares_accounts(&state.group, peer)),
         };
         drop(state);
         postcard::to_allocvec(&inventory).map_err(io::Error::other)
@@ -845,6 +1009,7 @@ impl NodeGroup {
         let Inventory {
             mut resources,
             report,
+            accounts,
         } = postcard::from_bytes(bytes).map_err(io::Error::other)?;
         if !resources.iter().all(valid_resource) {
             return Err(io::ErrorKind::InvalidData.into());
@@ -857,6 +1022,7 @@ impl NodeGroup {
             Some(report) => state.reports.insert(peer, report),
             None => state.reports.remove(&peer),
         };
+        state.peer_accounts.insert(peer, accounts);
         if state.ready.insert(peer, connection.stable_id()) != Some(connection.stable_id())
             || !resources.is_subset(&state.resources)
         {
@@ -930,17 +1096,21 @@ mod tests {
             group.apply(id, Change::Add(device)).await.expect("add");
         }
         let id = || Uuid::now_v7().to_string();
-        let resource = ReplicaResource {
+        let resource = LocalCopy::Resource(ReplicaResource {
             owner_subject: id(),
             application_id: id(),
             kind: "sql".to_owned(),
             resource_id: id(),
-        };
+        });
+        let accounts = LocalCopy::Accounts(Store::Identity);
         let permits = async |full, revision| {
-            group
-                .permit_release(full, limited, &resource, revision)
-                .await
-                .is_some()
+            let permitted = async |copy| {
+                let permit = group.permit_release(full, limited, copy, revision);
+                permit.await.is_some()
+            };
+            let resource = permitted(&resource).await;
+            assert_eq!(permitted(&accounts).await, resource);
+            resource
         };
         let revision = async || group.revision().await.expect("revision");
 

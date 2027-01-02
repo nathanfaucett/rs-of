@@ -8,6 +8,7 @@ const own = {
   rule: everything,
   servicesNode: true,
   holdsDataOutsideRule: false as boolean | undefined,
+  hasCurrentAccounts: true as boolean | undefined,
 };
 const invitationId = "0198c0de-0000-7000-8000-000000000002";
 const joiningKey = "b".repeat(64);
@@ -64,6 +65,7 @@ async function serveDevices(page: Page, issuer: string) {
           rule: body.rule,
           servicesNode: false,
           holdsDataOutsideRule: undefined,
+          hasCurrentAccounts: undefined,
         },
       ];
     } else if (method === "DELETE") state.devices = [own];
@@ -72,12 +74,16 @@ async function serveDevices(page: Page, issuer: string) {
   return state;
 }
 
-test("an administrator invites, confirms and removes a Node", async ({ page, baseURL }) => {
-  const state = await serveDevices(page, `${baseURL}/idp`);
+async function signIn(page: Page) {
   await page.goto("/devices");
   await page.getByLabel("Username").fill("administrator");
   await page.getByLabel("Password").fill("password");
   await page.getByRole("button", { name: "Sign in" }).click();
+}
+
+test("an administrator invites, confirms and removes a Node", async ({ page, baseURL }) => {
+  const state = await serveDevices(page, `${baseURL}/idp`);
+  await signIn(page);
   const ownRow = page.getByRole("row", { name: /My Node/ });
   await expect(ownRow.getByRole("button", { name: "Rename" })).toBeVisible();
   await expect(ownRow.getByRole("button", { name: "Remove device" })).toHaveCount(0);
@@ -131,4 +137,31 @@ test("an administrator invites, confirms and removes a Node", async ({ page, bas
     ],
     ["DELETE", `/${invitationId}`, null],
   ]);
+});
+
+test("the administrator sees missed account changes and what a removed Node keeps", async ({
+  page,
+  baseURL,
+}) => {
+  const state = await serveDevices(page, `${baseURL}/idp`);
+  const office = (hasCurrentAccounts: boolean) => ({
+    ...own,
+    id: invitationId,
+    publicKey: joiningKey,
+    name: "Office",
+    servicesNode: false,
+    hasCurrentAccounts,
+  });
+  state.devices = [own, office(false)];
+  await signIn(page);
+  const officeRow = page.getByRole("row", { name: /Office/ });
+  await expect(officeRow).toContainText("Accounts and keys are not up to date");
+  state.devices = [own, office(true)];
+  await expect(officeRow).toContainText("Accounts and keys are up to date");
+  await expect(page.getByRole("row", { name: /My Node/ })).not.toContainText("Accounts and keys");
+
+  await officeRow.getByRole("button", { name: "Remove device" }).click();
+  const dialog = page.getByRole("alertdialog").or(page.getByRole("dialog"));
+  await expect(dialog).toContainText("all accounts, password hashes and permissions");
+  await expect(dialog).toContainText("Nobody is signed out.");
 });

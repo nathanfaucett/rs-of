@@ -28,6 +28,12 @@ import {
  */
 export interface Device {
     /**
+     * Whether the Node has the same accounts, permissions and sign-in keys as the Node that the
+     * services use. Absent for a Node with a Sync Rule, before the Node reports, or if the
+     * services keep the accounts outside their Node.
+     */
+    hasCurrentAccounts?: boolean;
+    /**
      * Whether the Node still holds data that its Sync Rule does not include. It frees the data
      * when another Node holds a copy. Absent until the Node reports for its current rule.
      */
@@ -76,6 +82,7 @@ export function DeviceFromJSONTyped(json: any, ignoreDiscriminator: boolean): De
     }
     return {
         
+        'hasCurrentAccounts': json['hasCurrentAccounts'] == null ? undefined : json['hasCurrentAccounts'],
         'holdsDataOutsideRule': json['holdsDataOutsideRule'] == null ? undefined : json['holdsDataOutsideRule'],
         'id': json['id'],
         'name': json['name'],
@@ -96,6 +103,7 @@ export function DeviceToJSONTyped(value?: Device | null, ignoreDiscriminator: bo
 
     return {
         
+        'hasCurrentAccounts': value['hasCurrentAccounts'],
         'holdsDataOutsideRule': value['holdsDataOutsideRule'],
         'id': value['id'],
         'name': value['name'],

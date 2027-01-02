@@ -85,9 +85,9 @@ impl KvCheckpoint {
     }
 }
 
-struct Resumable<'a, T> {
-    transport: &'a mut T,
-    continuation: &'a mut Continuation,
+pub struct Resumable<'a, T> {
+    pub transport: &'a mut T,
+    pub continuation: &'a mut Continuation,
 }
 
 impl<T: ofdb_sql::SyncTransport<Error = io::Error> + Send> history::SyncTransport

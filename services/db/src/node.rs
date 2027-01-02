@@ -16,7 +16,7 @@ pub enum Service {
 }
 
 /// A store that a Node opens for exactly one service.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum Store {
     /// SQL: accounts, Applications, Clients, grants and refresh token records.
     Identity,

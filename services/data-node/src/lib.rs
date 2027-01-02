@@ -71,6 +71,8 @@
     clippy::let_underscore_must_use,
     reason = "Must-use values are intentionally ignored"
 )]
+mod account_stores;
+mod account_sync;
 mod copy_release;
 mod data_protocol;
 mod database_protocol;
@@ -91,6 +93,7 @@ mod services;
 mod storage_protocol;
 pub mod sync_limits;
 
+pub use account_stores::{AccountStore, AccountStores, status};
 pub use data_protocol::DataProtocolHandler;
 pub use device_key::device_key;
 pub use node::{Node, run};

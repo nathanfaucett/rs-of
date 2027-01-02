@@ -8,7 +8,7 @@
 use std::{io, path::Path, sync::Arc};
 
 use axum::Router;
-use data_node::{NodeGroup, NodeGroupClient};
+use data_node::{AccountStores, NodeGroup, NodeGroupClient};
 use db::{EmbeddedDatabase, Service};
 use device_server::Permissions;
 use device_service::{HostedControlPlane, ReplicaStorage};
@@ -21,7 +21,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     compose_router, node_cors,
-    node_idp::{NodeIdp, STORAGE_SYNC_AUDIENCE, build_node_idp},
+    node_idp::{NodeAccounts, NodeIdp, STORAGE_SYNC_AUDIENCE, build_node_idp},
 };
 
 #[cfg(test)]
@@ -37,7 +37,7 @@ pub struct CreateRecord {
     member: Id,
     key: Id,
     endpoint: [u8; 32],
-    clients: [(Id, String); 4],
+    clients: [(Id, String); 3],
     pub device: Option<Id>,
 }
 
@@ -52,7 +52,7 @@ impl CreateRecord {
             member: Id::now_v7(),
             key: Id::now_v7(),
             endpoint: iroh::SecretKey::generate().to_bytes(),
-            clients: [client()?, client()?, client()?, client()?],
+            clients: [client()?, client()?, client()?],
             device: None,
         })
     }
@@ -81,11 +81,12 @@ impl NodeRuntime {
         let idp_base = format!("{}/idp", self.base);
         let device_base = format!("{}/device", self.base);
         let storage_base = format!("{}/storage", self.base);
-        let engine = self.database.client();
-        idp_service::ofdb::up(&engine)
+        let accounts = NodeAccounts::open(&self.database.storage())?;
+        let policy = accounts.policy.client();
+        idp_service::ofdb::up(&accounts.identity.client())
             .await
             .map_err(io::Error::other)?;
-        management_service::ofdb::up(&engine)
+        management_service::ofdb::up(&policy)
             .await
             .map_err(io::Error::other)?;
         let secret = iroh::SecretKey::from_bytes(&record.endpoint);
@@ -97,7 +98,6 @@ impl NodeRuntime {
             SetupRelationship::IdpManagement,
             SetupRelationship::ManagementIdp,
             SetupRelationship::StorageIdp,
-            SetupRelationship::StorageManagement,
         ]
         .into_iter()
         .zip(&record.clients)
@@ -127,7 +127,7 @@ impl NodeRuntime {
         config.oauth2.issuer.clone_from(&idp_base);
         let (idp, management_application) = build_node_idp(
             &config,
-            &self.database,
+            &accounts,
             NodeIdp {
                 user_id: record.user,
                 username: &record.administrator,
@@ -147,7 +147,7 @@ impl NodeRuntime {
         }
         if password.is_some() {
             management_service::ofdb::provision_initial_operator(
-                &engine,
+                &policy,
                 record.user,
                 management_application,
             )
@@ -159,6 +159,7 @@ impl NodeRuntime {
         } else {
             NodeGroup::open(&self.root, secret).await?
         };
+        nodes.require_full().await?;
         let device = nodes
             .members()
             .await
@@ -190,19 +191,18 @@ impl NodeRuntime {
                 .with_http_client(self.client.clone()),
         );
         let device = device_server::build_router(
-            Permissions::Local(LocalPermissions::new(engine.clone())),
+            Permissions::Local(LocalPermissions::new(policy.clone())),
             NodeGroupClient::local(Service::Device, Arc::clone(&nodes))?,
             &device_base,
             "/device",
-            &storage_base,
             plane.clone(),
         );
         let storage_management = management_service::ManagementService::new(
-            management_service::ofdb::DbPermissionRepo::new(engine.clone()),
-            management_service::ofdb::DbRoleRepo::new(engine.clone()),
+            management_service::ofdb::DbPermissionRepo::new(policy.clone()),
+            management_service::ofdb::DbRoleRepo::new(policy.clone()),
         );
         let management = management_server::build_router(
-            engine.clone(),
+            policy.clone(),
             &format!("{}/management", self.base),
             "/management",
             plane,
@@ -229,6 +229,11 @@ impl NodeRuntime {
             "/storage",
             &self.database,
             nodes,
+            Arc::new(AccountStores::hosted(
+                accounts.identity,
+                accounts.policy,
+                accounts.signing_keys,
+            )),
             shutdown.child_token(),
         )?;
         Ok((

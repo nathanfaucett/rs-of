@@ -30,6 +30,7 @@ use std::{
 };
 
 use cli::shutdown_signal;
+use data_node::device_key;
 use device_server::cli::run as device;
 use idp_server::cli::run as idp;
 use iroh::SecretKey;
@@ -94,6 +95,11 @@ async fn run_node() -> io::Result<()> {
         fs::write(&key, secret.to_bytes())?;
         println!("{}", secret.public());
         return Ok(());
+    }
+    if args[1] == "join" {
+        let secret = device_key(root, true)?;
+        println!("{}", secret.public());
+        return data_node::join(root, secret, &args[3], &args[4]).await;
     }
     let key = SecretKey::try_from(&*fs::read(&key)?).map_err(io::Error::other)?;
     let shutdown = CancellationToken::new();

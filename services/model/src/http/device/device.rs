@@ -16,6 +16,9 @@ use serde::{Deserialize, Serialize};
 /// Device : A trusted Node of the Installation.
 #[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Device {
+    /// Whether the Node has the same accounts, permissions and sign-in keys as the Node that the services use. Absent for a Node with a Sync Rule, before the Node reports, or if the services keep the accounts outside their Node.
+    #[serde(rename = "hasCurrentAccounts", skip_serializing_if = "Option::is_none")]
+    pub has_current_accounts: Option<bool>,
     /// Whether the Node still holds data that its Sync Rule does not include. It frees the data when another Node holds a copy. Absent until the Node reports for its current rule.
     #[serde(
         rename = "holdsDataOutsideRule",
@@ -47,6 +50,7 @@ impl Device {
         services_node: bool,
     ) -> Self {
         Self {
+            has_current_accounts: None,
             holds_data_outside_rule: None,
             id,
             name,

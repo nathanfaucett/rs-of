@@ -36,6 +36,12 @@ pub struct Device {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "utoipa", schema(nullable = false))]
     pub holds_data_outside_rule: Option<bool>,
+    /// Whether the Node has the same accounts, permissions and sign-in keys as the Node that the
+    /// services use. Absent for a Node with a Sync Rule, before the Node reports, or if the
+    /// services keep the accounts outside their Node.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "utoipa", schema(nullable = false))]
+    pub has_current_accounts: Option<bool>,
 }
 
 /// The new Node that used an invitation and waits for confirmation.

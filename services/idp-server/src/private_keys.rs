@@ -6,8 +6,8 @@ use std::{
     thread,
 };
 
-use db::{NodeConnection, open_private_storage};
-use idp_service::repo::{EncryptedKeys, local_signing_database};
+use db::NodeConnection;
+use idp_service::repo::{EncryptedKeys, open_signing_database};
 use ofdb_kv::Client;
 use server_common::{random_capability, setup_files};
 use sha2::{Digest, Sha256};
@@ -68,8 +68,9 @@ pub fn private_key_repo(config: &AppConfig) -> io::Result<EncryptedKeys> {
     let client = if let Some(node) = &config.node {
         node_signing_database(node)?
     } else {
-        let host = open_private_storage(&Path::new(&config.data_dir).join("idp-keys.redb"))?;
-        local_signing_database(&host).map_err(io::Error::other)?
+        open_signing_database(&Path::new(&config.data_dir).join("idp-keys.redb"))
+            .map_err(io::Error::other)?
+            .client()
     };
     EncryptedKeys::open(client, secret).map_err(io::Error::other)
 }

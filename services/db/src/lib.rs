@@ -20,6 +20,8 @@ pub mod database_transport;
 pub use database_transport::{DatabaseTransport, SyncTransport};
 
 #[cfg(feature = "ofdb")]
+pub mod concurrent_changes;
+#[cfg(feature = "ofdb")]
 pub mod ofdb;
 
 #[cfg(any(feature = "native", feature = "postgres"))]
@@ -38,7 +40,7 @@ pub use adapters::NetworkDatabase;
 pub mod local;
 
 #[cfg(feature = "native")]
-pub use local::{local_client, local_database, open_private_storage};
+pub use local::{local_client, local_database, open_private_storage, private_file};
 
 #[cfg(feature = "device-group")]
 pub mod device_group;

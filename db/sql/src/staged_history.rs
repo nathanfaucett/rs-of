@@ -40,6 +40,8 @@ macro_rules! with_engine {
     };
 }
 
+pub(super) use with_engine;
+
 /// A table whose sole primary key is its application record identity.
 ///
 /// `envelope` lists the non-key columns that must come from one live source row together.

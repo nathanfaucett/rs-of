@@ -34,6 +34,13 @@ ofdb-sql = { package = "ofdb-sql", path = "../../db/sql", default-features = fal
     "native-stage",
 ] }
 
+idp-service = { path = "../idp-service", default-features = false, features = [
+    "ofdb",
+] }
+management-service = { path = "../management-service", default-features = false, features = [
+    "ofdb",
+    "std",
+] }
 storage-service = { path = "../storage-service", default-features = false, features = [
 ] }
 
@@ -43,6 +50,7 @@ serde = { version = "1.0", default-features = false, features = [
     "derive",
     "std",
 ] }
+sha2 = { version = "0.10", default-features = false }
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
 
 bytes = { version = "1.11", default-features = false, features = ["std"] }
@@ -91,12 +99,9 @@ tonic = { version = "0.14", default-features = false, features = [
 tonic-prost-build = { version = "0.14", default-features = false }
 
 [dev-dependencies]
+bip32 = { version = "0.5", default-features = false, features = [] }
 device-server = { path = "../device-server", default-features = false }
 device-service = { path = "../device-service", default-features = false }
-management-service = { path = "../management-service", default-features = false, features = [
-    "ofdb",
-    "std",
-] }
 tower = { version = "0.5", default-features = false, features = ["util"] }
 tempfile = { version = "3.24", default-features = false }
 axum = { version = "0.8", default-features = false, features = ["http1","json","tokio"] }

@@ -55,9 +55,6 @@ async fn public_verifier(
         .list_jwks()
         .await
         .expect("snapshot of issuer JWKS");
-    assert!(
-        !crate::security_sync::public_security_tables().any(|table| table.name() == "issuer_keys")
-    );
     let mut history = source.export_history().await.expect("read fixture history");
     history.retain(|unit| {
         let ofdb_sql::SyncKey::Row { table, .. } = &unit.key;

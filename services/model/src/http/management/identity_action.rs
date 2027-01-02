@@ -76,10 +76,6 @@ pub enum IdentityAction {
     DevicesRevoke,
     #[serde(rename = "devices_set_rule")]
     DevicesSetRule,
-    #[serde(rename = "idp_security_sync")]
-    IdpSecuritySync,
-    #[serde(rename = "management_security_sync")]
-    ManagementSecuritySync,
     #[serde(rename = "storage_catalog_read")]
     StorageCatalogRead,
 }
@@ -117,8 +113,6 @@ impl fmt::Display for IdentityAction {
             Self::DevicesRename => write!(f, "devices_rename"),
             Self::DevicesRevoke => write!(f, "devices_revoke"),
             Self::DevicesSetRule => write!(f, "devices_set_rule"),
-            Self::IdpSecuritySync => write!(f, "idp_security_sync"),
-            Self::ManagementSecuritySync => write!(f, "management_security_sync"),
             Self::StorageCatalogRead => write!(f, "storage_catalog_read"),
         }
     }

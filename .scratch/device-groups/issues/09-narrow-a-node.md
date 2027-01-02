@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: implemented for Resources; the accounts and keys check waits for 08
+Work status: implemented; 08 added the accounts and keys
 
 Blocked by: 05
 
@@ -18,7 +18,7 @@ When an administrator limits a Node, it frees the data outside the new rule with
 - [x] If no Node confirms, the copy stays and the UI shows a warning. Deletion completes later when one does.
 - [x] A write that arrives during the check is not lost. A restart resumes the work.
 - [x] A Passthrough copy does not count as holding content.
-- [ ] A newly narrowed Node also deletes accounts and keys, if it had them. At least one Node keeps everything.
+- [x] A newly narrowed Node also deletes accounts and keys, if it had them. At least one Node keeps everything.
 
 ## Scope and evidence
 
@@ -48,7 +48,7 @@ Branch `feat/free-narrowed-data`. The guide to the protocol is in `services/data
 - Real Nodes: `services/data-node/tests/device_service/narrowing.rs`. Browser: `apps/management/tests/devices.spec.ts`. Exact comparison of the confirmed history: the `retire_copy` tests in `storage-service`.
 - Mutations: without the history comparison, the `storage-service` tests for SQL and File Systems fail, but the test with concurrent writes on real Nodes still passes. It does not hit that short window. With any content state accepted, the Passthrough test fails.
 - At least one Node keeps everything: the Node of the services cannot get a rule and cannot be removed. Tests in `device_service/main.rs` check both.
-- Open: accounts and keys. Nodes do not hold them before 08. See "From 09" in 08.
+- Accounts and keys: `a_narrowed_node_frees_its_accounts_only_when_a_full_node_holds_them` and `a_node_serves_accounts_only_after_it_received_them_and_stops_when_it_is_limited` in `services/data-node/tests/device_service/accounts.rs`. Implemented in 08.
 
 ### Limits
 

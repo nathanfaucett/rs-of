@@ -5,7 +5,7 @@
 
 use std::{collections::BTreeMap, io, sync::Arc, time::Duration};
 
-use db::DatabaseTransport;
+use db::{DatabaseTransport, Store};
 use file_system::{CatalogEntry, FileSystemId};
 use iroh::{
     EndpointId,
@@ -13,7 +13,7 @@ use iroh::{
 };
 use iroh_chain::Server;
 use of_model::id::Id;
-use ofdb_kv::history::KvHeads;
+use ofdb_kv::{Database as KvDatabase, history::KvHeads};
 use ofdb_sql::{
     Database, SyncKey, SyncTransport,
     history::{HistoryRevision, StateDigest, SyncStateUnit, history_revision_from_digests},
@@ -29,9 +29,10 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    account_stores::{AccountStore, AccountStores},
     data_protocol::PeerConnections,
     node_group::NodeGroup,
-    replica_access::{ReplicaResource, valid_resource},
+    replica_access::{LocalCopy, ReplicaResource, valid_copy},
 };
 
 pub const RELEASE_STREAM: u8 = 4;
@@ -51,7 +52,7 @@ const LAST_RETRY: Duration = Duration::from_secs(30);
 /// Says which copy a limited Node wants to free, and in which state of the group.
 #[derive(Deserialize, Serialize)]
 struct Claim {
-    resource: ReplicaResource,
+    copy: LocalCopy,
     group: HistoryRevision,
     /// The limited Node holds a Tombstone, so only the Tombstone must be known.
     deleted: bool,
@@ -79,11 +80,19 @@ enum Answer {
 }
 
 /// The exact history that a confirmation covers.
-enum Held {
+pub enum Held {
     Deleted,
     Sql(HistoryRevision),
     Kv(Vec<KvHeads>),
     FileSystem(CatalogEntry, Vec<KvHeads>),
+}
+
+/// The data of the full Node that a claim is checked against.
+enum Kept {
+    Deleted,
+    Sql(Arc<Database>, BTreeMap<SyncKey, StateDigest>),
+    Kv(Arc<KvDatabase>),
+    FileSystem(ResourceOwner, FileSystemId),
 }
 
 #[derive(Clone)]
@@ -93,6 +102,7 @@ pub struct CopyRelease {
     pub connections: PeerConnections,
     pub databases: Arc<DatabaseRuntime>,
     pub files: Arc<ScopedFileSystemRuntime<EndpointId>>,
+    pub accounts: Arc<AccountStores>,
 }
 
 impl CopyRelease {
@@ -122,10 +132,10 @@ impl CopyRelease {
     async fn release_copies(&self) -> bool {
         // A copy that was retired before a restart goes first.
         let mut left = !self.remove_retired_copies().await;
-        for resource in self.group.copies_outside_rule().await {
+        for copy in self.group.copies_outside_rule().await {
             let mut released = false;
             for peer in self.group.full_peers().await {
-                let attempt = Box::pin(self.release(peer, &resource));
+                let attempt = Box::pin(self.release(peer, &copy));
                 match timeout(CONFIRM_TIMEOUT, attempt)
                     .await
                     .map_err(io::Error::from)
@@ -137,7 +147,7 @@ impl CopyRelease {
                     }
                     Ok(false) => {}
                     Err(error) => {
-                        log::debug!("Node {peer} did not confirm {resource:?}: {error}");
+                        log::debug!("Node {peer} did not confirm {copy:?}: {error}");
                     }
                 }
             }
@@ -150,7 +160,8 @@ impl CopyRelease {
         let databases = self.databases.remove_retired_copies().await;
         let files = self.files.remove_retired_copies().await;
         let files = files.map_err(io::Error::other);
-        let result = databases.and(files);
+        let accounts = self.accounts.open(self.group.is_full().await);
+        let result = databases.and(files).and(accounts);
         if let Err(error) = &result {
             log::warn!("A retired local copy is still on this Node: {error}");
         }
@@ -158,9 +169,8 @@ impl CopyRelease {
     }
 
     /// Retires one copy if `peer` confirms it. Returns whether the copy is retired or gone.
-    async fn release(&self, peer: EndpointId, resource: &ReplicaResource) -> io::Result<bool> {
-        let (owner, id) = identity(resource)?;
-        if !holds_copy(&self.databases, &self.files, resource).await? {
+    async fn release(&self, peer: EndpointId, copy: &LocalCopy) -> io::Result<bool> {
+        if !self.holds(copy).await? {
             return Ok(true);
         }
         let Some(connection) = self.connections.get(&self.server, peer) else {
@@ -172,18 +182,23 @@ impl CopyRelease {
             .await
             .map_err(io::Error::other)?;
         let mut wire = Wire::new(send, recv);
-        let deleted = self.is_tombstoned(resource).await?;
+        let (deleted, name) = match copy {
+            LocalCopy::Resource(resource) => {
+                (self.is_tombstoned(resource).await?, self.name(resource)?)
+            }
+            LocalCopy::Accounts(_) => (false, None),
+        };
         wire.send(&Claim {
-            resource: resource.clone(),
+            copy: copy.clone(),
             group,
             deleted,
-            name: self.name(resource)?,
+            name,
         })
         .await?;
-        let held = if deleted {
-            Some(Held::Deleted)
-        } else {
-            self.present(&mut wire, resource).await?
+        let held = match copy {
+            _ if deleted => Some(Held::Deleted),
+            LocalCopy::Resource(resource) => self.present(&mut wire, resource).await?,
+            LocalCopy::Accounts(store) => self.present_accounts(&mut wire, *store).await?,
         };
         let Some(held) = held else {
             return Ok(false);
@@ -194,40 +209,63 @@ impl CopyRelease {
         }
         let permit = self
             .group
-            .permit_release(peer, self.server.endpoint().id(), resource, group);
+            .permit_release(peer, self.server.endpoint().id(), copy, group);
         let retire = async {
-            match &held {
-                Held::Deleted if resource.kind == "sql" => {
-                    self.databases.retire_copy(&owner, id, None, permit).await
-                }
-                Held::Deleted if resource.kind == "kv" => {
-                    self.databases
-                        .retire_kv_copy(&owner, id, None, permit)
-                        .await
-                }
-                Held::Deleted => self
-                    .files
-                    .retire_copy(&owner, file_system(id)?, None, permit)
-                    .await
-                    .map_err(io::Error::other),
-                Held::Sql(revision) => {
-                    self.databases
-                        .retire_copy(&owner, id, Some(*revision), permit)
-                        .await
-                }
-                Held::Kv(heads) => {
-                    self.databases
-                        .retire_kv_copy(&owner, id, Some(heads), permit)
-                        .await
-                }
-                Held::FileSystem(entry, heads) => self
-                    .files
-                    .retire_copy(&owner, file_system(id)?, Some((entry, heads)), permit)
-                    .await
-                    .map_err(io::Error::other),
+            match copy {
+                LocalCopy::Resource(resource) => self.retire(resource, &held, permit).await,
+                LocalCopy::Accounts(store) => self.accounts.free(*store, &held, permit).await,
             }
         };
         timeout(USE_TIMEOUT, Box::pin(retire)).await?
+    }
+
+    async fn holds(&self, copy: &LocalCopy) -> io::Result<bool> {
+        match copy {
+            LocalCopy::Resource(resource) => {
+                holds_copy(&self.databases, &self.files, resource).await
+            }
+            LocalCopy::Accounts(store) => Ok(self.accounts.held()?.contains(store)),
+        }
+    }
+
+    /// Retires a copy if its history did not change.
+    async fn retire<P: Send>(
+        &self,
+        resource: &ReplicaResource,
+        held: &Held,
+        permit: impl Future<Output = Option<P>> + Send,
+    ) -> io::Result<bool> {
+        let (owner, id) = identity(resource)?;
+        match held {
+            Held::Deleted if resource.kind == "sql" => {
+                self.databases.retire_copy(&owner, id, None, permit).await
+            }
+            Held::Deleted if resource.kind == "kv" => {
+                self.databases
+                    .retire_kv_copy(&owner, id, None, permit)
+                    .await
+            }
+            Held::Deleted => self
+                .files
+                .retire_copy(&owner, file_system(id)?, None, permit)
+                .await
+                .map_err(io::Error::other),
+            Held::Sql(revision) => {
+                self.databases
+                    .retire_copy(&owner, id, Some(*revision), permit)
+                    .await
+            }
+            Held::Kv(heads) => {
+                self.databases
+                    .retire_kv_copy(&owner, id, Some(heads), permit)
+                    .await
+            }
+            Held::FileSystem(entry, heads) => self
+                .files
+                .retire_copy(&owner, file_system(id)?, Some((entry, heads)), permit)
+                .await
+                .map_err(io::Error::other),
+        }
     }
 
     /// Shows what this Node holds. Returns `None` if the full Node does not hold all of it.
@@ -244,28 +282,14 @@ impl CopyRelease {
                     .databases
                     .open_selected(&owner, id)?
                     .ok_or_else(unavailable)?;
-                let manifest = database
-                    .history_manifest()
-                    .await
-                    .map_err(io::Error::other)?;
-                for batch in manifest.entries.chunks(CLAIM_ENTRIES) {
-                    if !present_rows(wire, &database, batch).await? {
-                        return Ok(None);
-                    }
-                }
-                let revision = history_revision_from_digests(
-                    manifest.entries.iter().map(|(key, digest)| (key, *digest)),
-                );
-                Ok(Some(Held::Sql(revision)))
+                present_sql(wire, &database).await
             }
             "kv" => {
                 let database = self
                     .databases
                     .open_kv_selected(&owner, id)?
                     .ok_or_else(unavailable)?;
-                let heads = database.history_heads().await.map_err(io::Error::other)?;
-                let contained = present_heads(wire, &heads).await?;
-                Ok(contained.then_some(Held::Kv(heads)))
+                present_kv(wire, &database).await
             }
             _ => {
                 let id = file_system(id)?;
@@ -290,6 +314,14 @@ impl CopyRelease {
                         .then_some(Held::FileSystem(entry, heads)),
                 )
             }
+        }
+    }
+
+    async fn present_accounts(&self, wire: &mut Wire, store: Store) -> io::Result<Option<Held>> {
+        match self.accounts.get(store) {
+            Some(AccountStore::Sql(database)) => present_sql(wire, &database).await,
+            Some(AccountStore::Kv(database)) => present_kv(wire, &database).await,
+            None => Err(io::Error::other("the local copy is not available")),
         }
     }
 
@@ -336,96 +368,117 @@ impl CopyRelease {
         claim: &Claim,
     ) -> io::Result<Option<OwnedMutexGuard<()>>> {
         let Claim {
-            resource,
+            copy,
             group,
             deleted,
             name,
         } = claim;
-        if !valid_resource(resource) {
+        if !valid_copy(copy) {
             return Err(io::ErrorKind::InvalidData.into());
         }
         let local = self.server.endpoint().id();
         let permitted = async || {
             self.group
-                .permit_release(local, peer, resource, *group)
+                .permit_release(local, peer, copy, *group)
                 .await
                 .map(drop)
                 .ok_or(io::ErrorKind::PermissionDenied)
         };
         permitted().await?;
-        require(name.is_none() || *name == self.name(resource)?, "the name")?;
-        if *deleted {
-            require(self.is_tombstoned(resource).await?, "the deletion")?;
-        }
-        let (owner, id) = identity(resource)?;
-        let sql = if !*deleted && resource.kind == "sql" {
-            let database = self.databases.open_retained(&owner, id)?;
-            let database = database.ok_or(io::ErrorKind::NotFound)?;
-            let rows = database
-                .history_manifest()
-                .await
-                .map_err(io::Error::other)?;
-            Some((
-                database,
-                rows.entries.into_iter().collect::<BTreeMap<_, _>>(),
-            ))
-        } else {
-            None
-        };
+        let kept = self.keep(copy, *deleted, name.as_deref()).await?;
         let mut held = None;
         loop {
             let evidence = wire.receive().await?;
-            let answer = match (evidence, &sql) {
-                (Evidence::End, _) => break,
-                (Evidence::Rows(rows), Some((_, known))) => Answer::Differs(
+            if matches!(evidence, Evidence::End) {
+                break;
+            }
+            let answer = self.contains(&kept, evidence, &mut held).await?;
+            wire.send(&answer).await?;
+        }
+        require(
+            !matches!(kept, Kept::FileSystem(..)) || held.is_some(),
+            "the content",
+        )?;
+        permitted().await?;
+        Ok(held)
+    }
+
+    /// Opens what this full Node holds of a claimed copy.
+    async fn keep(&self, copy: &LocalCopy, deleted: bool, name: Option<&str>) -> io::Result<Kept> {
+        let resource = match copy {
+            LocalCopy::Resource(resource) => resource,
+            LocalCopy::Accounts(store) => {
+                require(!deleted && name.is_none(), "such accounts")?;
+                return match self.accounts.get(*store) {
+                    Some(AccountStore::Sql(database)) => keep_sql(Arc::new(database)).await,
+                    Some(AccountStore::Kv(database)) => Ok(Kept::Kv(database)),
+                    None => Err(io::ErrorKind::NotFound.into()),
+                };
+            }
+        };
+        require(
+            name.is_none() || name == self.name(resource)?.as_deref(),
+            "the name",
+        )?;
+        if deleted {
+            require(self.is_tombstoned(resource).await?, "the deletion")?;
+            return Ok(Kept::Deleted);
+        }
+        let (owner, id) = identity(resource)?;
+        match resource.kind.as_str() {
+            "sql" => {
+                let database = self.databases.open_retained(&owner, id)?;
+                keep_sql(database.ok_or(io::ErrorKind::NotFound)?).await
+            }
+            "kv" => {
+                let database = self.databases.open_kv_retained(&owner, id)?;
+                Ok(Kept::Kv(database.ok_or(io::ErrorKind::NotFound)?))
+            }
+            _ => Ok(Kept::FileSystem(owner, file_system(id)?)),
+        }
+    }
+
+    /// Checks one message of evidence. `held` keeps the content of a File System in place.
+    async fn contains(
+        &self,
+        kept: &Kept,
+        evidence: Evidence,
+        held: &mut Option<OwnedMutexGuard<()>>,
+    ) -> io::Result<Answer> {
+        match (evidence, kept) {
+            (Evidence::Rows(rows), Kept::Sql(_, known)) => {
+                return Ok(Answer::Differs(
                     (0_u32..)
                         .zip(&rows)
                         .filter(|(_, (key, digest))| known.get(key) != Some(digest))
                         .map(|(index, _)| index)
                         .collect(),
-                ),
-                (Evidence::RowHistory(units), Some((database, _))) => {
-                    let contained = database.contains_history(units).await;
-                    require(contained.map_err(io::Error::other)?, "the rows")?;
-                    Answer::Contained
-                }
-                (Evidence::Heads(heads), None) if resource.kind == "kv" => {
-                    let database = self.databases.open_kv_retained(&owner, id)?;
-                    let database = database.ok_or(io::ErrorKind::NotFound)?;
-                    let contained = database.contains_history(&heads).await;
-                    require(contained.map_err(io::Error::other)?, "the entries")?;
-                    Answer::Contained
-                }
-                (Evidence::Heads(heads), None) if resource.kind == "filesystem" => {
-                    let contained = self
-                        .files
-                        .contains_history(&owner, file_system(id)?, &heads)
-                        .await;
-                    require(contained.map_err(io::Error::other)?, "the files")?;
-                    Answer::Contained
-                }
-                // This comes after the heads, so it covers the content of all of them.
-                (Evidence::Entry(entry), None)
-                    if resource.kind == "filesystem" && entry.resource.id == file_system(id)? =>
-                {
-                    held = self
-                        .files
-                        .hold_content(&owner, &entry)
-                        .await
-                        .map_err(io::Error::other)?;
-                    require(held.is_some(), "the content")?;
-                    Answer::Contained
-                }
-                _ => return Err(io::ErrorKind::InvalidData.into()),
-            };
-            wire.send(&answer).await?;
+                ));
+            }
+            (Evidence::RowHistory(units), Kept::Sql(database, _)) => {
+                let contained = database.contains_history(units).await;
+                require(contained.map_err(io::Error::other)?, "the rows")?;
+            }
+            (Evidence::Heads(heads), Kept::Kv(database)) => {
+                let contained = database.contains_history(&heads).await;
+                require(contained.map_err(io::Error::other)?, "the entries")?;
+            }
+            (Evidence::Heads(heads), Kept::FileSystem(owner, id)) => {
+                let contained = self.files.contains_history(owner, *id, &heads).await;
+                require(contained.map_err(io::Error::other)?, "the files")?;
+            }
+            // This comes after the heads, so it covers the content of all of them.
+            (Evidence::Entry(entry), Kept::FileSystem(owner, id)) if entry.resource.id == *id => {
+                *held = self
+                    .files
+                    .hold_content(owner, &entry)
+                    .await
+                    .map_err(io::Error::other)?;
+                require(held.is_some(), "the content")?;
+            }
+            _ => return Err(io::ErrorKind::InvalidData.into()),
         }
-        require(
-            *deleted || resource.kind != "filesystem" || held.is_some(),
-            "the content",
-        )?;
-        permitted().await?;
-        Ok(held)
+        Ok(Answer::Contained)
     }
 
     fn name(&self, resource: &ReplicaResource) -> io::Result<Option<String>> {
@@ -450,6 +503,35 @@ impl CopyRelease {
                 .map_err(io::Error::other),
         }
     }
+}
+
+async fn present_sql(wire: &mut Wire, database: &Database) -> io::Result<Option<Held>> {
+    let manifest = database
+        .history_manifest()
+        .await
+        .map_err(io::Error::other)?;
+    for batch in manifest.entries.chunks(CLAIM_ENTRIES) {
+        if !present_rows(wire, database, batch).await? {
+            return Ok(None);
+        }
+    }
+    Ok(Some(Held::Sql(history_revision_from_digests(
+        manifest.entries.iter().map(|(key, digest)| (key, *digest)),
+    ))))
+}
+
+async fn present_kv(wire: &mut Wire, database: &KvDatabase) -> io::Result<Option<Held>> {
+    let heads = database.history_heads().await.map_err(io::Error::other)?;
+    let contained = present_heads(wire, &heads).await?;
+    Ok(contained.then_some(Held::Kv(heads)))
+}
+
+async fn keep_sql(database: Arc<Database>) -> io::Result<Kept> {
+    let rows = database
+        .history_manifest()
+        .await
+        .map_err(io::Error::other)?;
+    Ok(Kept::Sql(database, rows.entries.into_iter().collect()))
 }
 
 async fn present_rows(

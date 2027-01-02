@@ -8,8 +8,15 @@ use axum::{
     body::{Body, to_bytes},
     http::{Request, StatusCode},
 };
+use data_node::{AccountStore, Node, NodeGroup};
+use idp_server::{SIGNING_SECRET, read_signing_secret};
+use idp_service::repo::EncryptedKeys;
 use serde_json::{Value, json};
-use tokio::runtime::Builder;
+use tokio::{
+    net::TcpListener,
+    runtime::Builder,
+    time::{Duration, sleep},
+};
 use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 
@@ -106,6 +113,124 @@ async fn check_storage_sync_introspection() {
             .expect("stop Create Storage runtime");
     }
     shutdown.cancel();
+}
+
+#[test]
+fn a_node_that_joins_receives_accounts_policy_and_encrypted_keys() {
+    run_on_node_runtime(check_joined_node());
+}
+
+async fn check_joined_node() {
+    let root = tempfile::tempdir().expect("fresh Node root");
+    let mut record = CreateRecord::new("node-operator".into()).expect("Create record");
+    let shutdown = CancellationToken::new();
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let base = format!("http://{}", listener.local_addr().expect("address"));
+    let runtime = NodeRuntime {
+        root: root.path().into(),
+        replica_storage: device_service::ReplicaStorage::Managed(root.path().join("replicas")),
+        base: base.clone(),
+        ui: "https://app.node.test".into(),
+        client: reqwest::Client::new(),
+        database: db::EmbeddedDatabase::open(root.path())
+            .await
+            .expect("open Node database"),
+    };
+    let (router, mut storage) = runtime
+        .build(&mut record, Some(PASSWORD), &shutdown, &shutdown)
+        .await
+        .expect("start Create runtime");
+    storage.start_background_tasks();
+    let server = tokio::spawn(axum::serve(listener, router.clone()).into_future());
+    let login = record.login.to_string();
+    let user = token(
+        &router,
+        &[
+            ("grant_type", "password"),
+            ("client_id", &login),
+            ("username", "node-operator"),
+            ("password", PASSWORD),
+            ("scope", "openid"),
+        ],
+    )
+    .await;
+    let token = exchange(&router, &login, &user, &format!("{base}/device")).await;
+    let call = async |method: &str, path: &str, body: Value| {
+        let request = Request::builder()
+            .method(method)
+            .uri(format!("/device/devices{path}"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("Device request");
+        let response = router.clone().oneshot(request).await.expect("response");
+        let status = response.status();
+        let body = to_bytes(response.into_body(), 32 * 1024).await;
+        let body = serde_json::from_slice::<Value>(&body.expect("body")).unwrap_or_default();
+        assert!(status.is_success(), "{method} {path}: {status} {body}");
+        body
+    };
+    let find = async |kind: &str, id: &str, field: &str| {
+        for _ in 0..600 {
+            let list = call("GET", "", Value::Null).await;
+            let mut entries = list[kind].as_array().expect("list").iter();
+            let entry = entries.find(|entry| entry["id"] == id).expect("entry");
+            if !entry[field].is_null() && entry[field] != false {
+                return entry[field].clone();
+            }
+            sleep(Duration::from_millis(100)).await;
+        }
+        panic!("{kind} never had {field}");
+    };
+
+    let invitation = call("POST", "", Value::Null).await;
+    let id = invitation["id"].as_str().expect("invitation ID");
+    let code = invitation["invitation"].as_str().expect("invitation");
+    let other = tempfile::tempdir().expect("other machine");
+    let key = iroh::SecretKey::generate();
+    let joining = tokio::spawn({
+        let (root, key, code) = (other.path().to_owned(), key.clone(), code.to_owned());
+        async move { data_node::join(&root, key, &code, "Other").await }
+    });
+    let asked = find("invitations", id, "request").await;
+    let confirm = json!({
+        "publicKey": asked["publicKey"], "rule": { "applications": [], "users": [] },
+    });
+    call("POST", &format!("/{id}/confirm"), confirm).await;
+    joining.await.expect("join task").expect("joined");
+    let group = NodeGroup::open(other.path(), key).await.expect("group");
+    let node = Node::start(other.path(), &group, shutdown.clone())
+        .await
+        .expect("other Node");
+    assert_eq!(find("devices", id, "hasCurrentAccounts").await, true);
+
+    let Some(AccountStore::Kv(keys)) = node.accounts.get(db::Store::SigningKeys) else {
+        panic!("no signing keys");
+    };
+    assert_ne!(keys.client().scan_all().await.expect("keys").len(), 0);
+    let secret = read_signing_secret(&root.path().join(SIGNING_SECRET)).expect("secret");
+    EncryptedKeys::open(keys.client(), secret).expect("the secret of the services opens the keys");
+    EncryptedKeys::open(keys.client(), [1; 32]).expect_err("another secret");
+    for (store, query) in [
+        (
+            db::Store::Identity,
+            "SELECT id FROM users WHERE handle = 'node-operator'",
+        ),
+        (
+            db::Store::Policy,
+            "SELECT id FROM roles WHERE name = 'admin'",
+        ),
+    ] {
+        let Some(AccountStore::Sql(database)) = node.accounts.get(store) else {
+            panic!("no {} store", store.name());
+        };
+        let result = database.client().execute_sql(query, None).await;
+        assert_eq!(result.expect("rows")[0].rows.len(), 1, "{}", store.name());
+    }
+    shutdown.cancel();
+    node.shutdown().await.expect("stop other Node");
+    storage.shutdown().await.expect("stop Create runtime");
+    server.abort();
 }
 
 async fn exchange(router: &Router, login: &str, user: &str, audience: &str) -> String {

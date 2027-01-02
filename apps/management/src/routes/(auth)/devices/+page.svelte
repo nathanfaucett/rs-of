@@ -388,6 +388,15 @@
                                         Not confirmed by the device yet
                                     </span>
                                 {/if}
+                                {#if !device.servicesNode && device.hasCurrentAccounts !== undefined}
+                                    <span
+                                        class="block text-xs text-muted-foreground"
+                                    >
+                                        {device.hasCurrentAccounts
+                                            ? "Accounts and keys are up to date"
+                                            : "Accounts and keys are not up to date"}
+                                    </span>
+                                {/if}
                             </td>
                             <td data-label="Public key">
                                 {@render publicKey(device.publicKey)}
@@ -508,10 +517,13 @@
             </p>
             {#if edited && !isLimited(edited.rule)}
                 <p class="mb-3 text-sm">
-                    This device can hold every User's data. Anyone who controls
-                    it can read data that applications did not encrypt.
+                    This device keeps every User's data, all accounts, password
+                    hashes and permissions, and encrypted sign-in keys. It cannot
+                    read the sign-in keys. Anyone who controls it can read data
+                    that applications did not encrypt.
                 </p>
             {/if}
+            <p class="mb-3 text-sm">Nobody is signed out.</p>
         {/snippet}
     </ConfirmDialog>
 </Page>

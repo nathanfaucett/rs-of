@@ -19,9 +19,6 @@ use of_model::idp::contract::permission_evaluation::{
     MANAGEMENT_POLICY_ADMINISTRATION_SCOPE, MANAGEMENT_UI_APPLICATION_URI,
 };
 use of_model::idp::contract::response_type::ResponseType;
-use of_model::idp::contract::service_scopes::{
-    MANAGEMENT_DEVICE_LIST_SCOPE, MANAGEMENT_DEVICE_LOOKUP_SCOPE,
-};
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 
 use crate::{
@@ -116,7 +113,9 @@ pub async fn build_seeded_router_with_management_application(
         crate::setup_signing_secret(&config)?;
     }
     let keys = EncryptedKeys::open(
-        idp_service::repo::local_signing_database(&storage).map_err(io::Error::other)?,
+        idp_service::repo::local_signing_database(&storage)
+            .map_err(io::Error::other)?
+            .client(),
         crate::signing_secret(&config)?,
     )
     .map_err(io::Error::other)?;
@@ -339,14 +338,7 @@ async fn seed(
                     "storage".into(),
                 ]
             } else {
-                let mut scopes = vec!["idp.token.validate".into(), "idp.user.lookup".into()];
-                if name == "local-storage" {
-                    scopes.extend([
-                        MANAGEMENT_DEVICE_LIST_SCOPE.into(),
-                        MANAGEMENT_DEVICE_LOOKUP_SCOPE.into(),
-                    ]);
-                }
-                scopes
+                vec!["idp.token.validate".into(), "idp.user.lookup".into()]
             },
             allowed_audiences: audiences.clone(),
             token_endpoint_auth_method: if public {
