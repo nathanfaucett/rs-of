@@ -1,4 +1,4 @@
-import type { FileSystem } from "@ofsdk/file-system";
+import type { FileSystem, SyncAttachment } from "@ofsdk/file-system";
 import type { SignalingRoom } from "@ofsdk/signaling-client";
 import type { PeerApprovals } from "./peer-approvals.js";
 import type { PeerConnection } from "./peer-frames.js";
@@ -102,15 +102,16 @@ function isMarker(frame: Uint8Array, marker: Uint8Array): boolean {
   return frame.length === 1 && frame[0] === marker[0];
 }
 
+function protocolError(message: string): Error {
+  return Object.assign(new Error(message), { kind: "protocol", retryable: false });
+}
+
 async function receipt(connection: PeerConnection) {
-  if (!isMarker(await connection.receive(), DONE))
-    throw Object.assign(new Error("Invalid peer sync receipt"), { kind: "protocol" });
+  if (!isMarker(await connection.receive(), DONE)) throw protocolError("Invalid peer sync receipt");
 }
 
 async function pullContent(
-  fileSystem: FileSystem,
-  remote: string,
-  cursor: Awaited<ReturnType<FileSystem["openContentCursor"]>>,
+  sync: SyncAttachment,
   verify: boolean,
   connection: PeerConnection,
   signal: AbortSignal
@@ -119,11 +120,11 @@ async function pullContent(
   let more: boolean | undefined;
   do {
     signal.throwIfAborted();
-    const selection = await fileSystem.selectContent(cursor, verify);
+    const selection = await sync.selectContent(verify);
     more = selection.more;
     for (const { path, revision, hasContent } of selection.files) {
       signal.throwIfAborted();
-      if (hasContent || !(await fileSystem.contentIsCurrent(path, revision))) continue;
+      if (hasContent || !(await sync.isCurrent(path, revision))) continue;
       const encoded = encoder.encode(path);
       const request = new Uint8Array(1 + encoded.length);
       request[0] = PATH;
@@ -134,9 +135,8 @@ async function pullContent(
         missing++;
         continue;
       }
-      if (!isMarker(response, READY))
-        throw Object.assign(new Error("Invalid peer content response"), { kind: "protocol" });
-      await fileSystem.fetchFileFrom(path, remote, connection);
+      if (!isMarker(response, READY)) throw protocolError("Invalid peer content response");
+      await sync.fetchFile(path, connection);
       await connection.send(DONE);
     }
   } while (more);
@@ -145,12 +145,7 @@ async function pullContent(
   return missing;
 }
 
-async function serveContent(
-  fileSystem: FileSystem,
-  remote: string,
-  connection: PeerConnection,
-  signal: AbortSignal
-) {
+async function serveContent(sync: SyncAttachment, connection: PeerConnection, signal: AbortSignal) {
   for (;;) {
     signal.throwIfAborted();
     const frame = await connection.receive();
@@ -158,10 +153,9 @@ async function serveContent(
       await connection.send(DONE);
       return;
     }
-    if (frame[0] !== PATH)
-      throw Object.assign(new Error("Invalid peer content request"), { kind: "protocol" });
+    if (frame[0] !== PATH) throw protocolError("Invalid peer content request");
     const path = decoder.decode(frame.subarray(1));
-    if (!(await fileSystem.hasContent(path))) {
+    if (!(await sync.hasContent(path))) {
       await connection.send(DONE);
       continue;
     }
@@ -169,7 +163,7 @@ async function serveContent(
     let first: Uint8Array | undefined = await connection.receive();
     // Another attachment may have supplied the revision since selection.
     if (isMarker(first, DONE)) continue;
-    await fileSystem.serveFile(path, remote, {
+    await sync.serveFile(path, {
       ...connection,
       receive() {
         const frame = first;
@@ -214,35 +208,33 @@ export function watchFileSystemSync(
   let retries = 0;
   let changes = 0;
   let running: Promise<void> | undefined;
-  type Cursor = Awaited<ReturnType<FileSystem["openContentCursor"]>>;
   const parked = new Set<string>();
-  const checkpoints = new Map<string, { cursor: Cursor; verify: boolean }>();
+  const attachments = new Map<string, { sync: SyncAttachment; verify: boolean }>();
   const active = () => !closed && !signal.aborted;
   const report = (status: FileSystemSyncStatus) => {
     if (active()) onStatus(status);
   };
 
   async function syncPeer(remote: string, round: AbortSignal): Promise<number> {
-    let checkpoint = checkpoints.get(remote);
-    if (!checkpoint) {
-      checkpoint = { cursor: await fileSystem.openContentCursor(), verify: false };
-      checkpoints.set(remote, checkpoint);
+    let attachment = attachments.get(remote);
+    if (!attachment) {
+      attachment = { sync: await fileSystem.attach(remote), verify: false };
+      attachments.set(remote, attachment);
     }
-    const { cursor, verify } = checkpoint;
+    const { sync, verify } = attachment;
     round.throwIfAborted();
     const connection = await peer.connect(remote, metadataScope, round);
     try {
-      cursor.begin();
       // An interrupted metadata apply can commit without advancing its change log.
-      checkpoint.verify = true;
-      await fileSystem.exchangeMetadata(remote, connection, connection.role, cursor);
-      checkpoint.verify = verify;
+      attachment.verify = true;
+      await sync.exchangeMetadata(connection, connection.role);
+      attachment.verify = verify;
       round.throwIfAborted();
 
       // Each role takes a turn requesting its missing content. Their checkpoints
       // may differ after a reconnect, so neither side predicts the other's paths.
-      const pull = () => pullContent(fileSystem, remote, cursor, verify, connection, round);
-      const serve = () => serveContent(fileSystem, remote, connection, round);
+      const pull = () => pullContent(sync, verify, connection, round);
+      const serve = () => serveContent(sync, connection, round);
       let missing: number;
       if (connection.role === "initiator") {
         missing = await pull();
@@ -262,10 +254,10 @@ export function watchFileSystemSync(
       }
 
       round.throwIfAborted();
-      if (cursor.local_changed()) pending = true;
+      if (sync.localChanged()) pending = true;
       else if (!missing) {
-        cursor.acknowledge();
-        checkpoint.verify = false;
+        sync.acknowledge();
+        attachment.verify = false;
       }
       return missing;
     } catch (cause) {
@@ -285,9 +277,9 @@ export function watchFileSystemSync(
     }
   }
 
-  function releaseCheckpoints() {
-    for (const { cursor } of checkpoints.values()) cursor.free();
-    checkpoints.clear();
+  function detach() {
+    for (const { sync } of attachments.values()) sync.close();
+    attachments.clear();
   }
 
   async function drain() {
@@ -300,10 +292,10 @@ export function watchFileSystemSync(
           for (const remote of parked) {
             if (!peers.includes(remote)) parked.delete(remote);
           }
-          for (const [remote, { cursor }] of checkpoints) {
+          for (const [remote, { sync }] of attachments) {
             if (!peers.includes(remote)) {
-              cursor.free();
-              checkpoints.delete(remote);
+              sync.close();
+              attachments.delete(remote);
             }
           }
           if (peers.length === 0) {
@@ -329,15 +321,11 @@ export function watchFileSystemSync(
               round.throwIfAborted();
               missing += await syncPeer(remote, round);
             } catch (cause) {
-              if (
-                cause instanceof Error &&
-                "kind" in cause &&
-                ["limit-exceeded", "protocol", "validation", "denied"].includes(String(cause.kind))
-              ) {
+              if (cause instanceof Error && "retryable" in cause && cause.retryable === false) {
                 if (changes === changesBefore) parked.add(remote);
                 report({
                   status: "error",
-                  error: cause instanceof Error ? cause : new Error(String(cause)),
+                  error: cause,
                 });
               } else {
                 failure ??= { cause };
@@ -383,7 +371,7 @@ export function watchFileSystemSync(
       }
     } finally {
       running = undefined;
-      if (!active()) releaseCheckpoints();
+      if (!active()) detach();
     }
   }
 
@@ -426,7 +414,7 @@ export function watchFileSystemSync(
     if (closed) return;
     closed = true;
     lifetime.abort();
-    if (!running) releaseCheckpoints();
+    if (!running) detach();
     unwatchPeers?.();
     unwatchPeers = undefined;
     unwatchRequests?.();

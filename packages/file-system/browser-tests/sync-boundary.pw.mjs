@@ -55,6 +55,7 @@ test("browser sync exposes only ordered methods and requires canApply", async ({
     "exchangeMetadata",
     "fetchFile",
     "free",
+    "hasContent",
     "isCurrent",
     "localChanged",
     "selectContent",

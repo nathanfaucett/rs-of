@@ -136,10 +136,13 @@ const rows = (page: Page) =>
 const file = (page: Page, path: string) =>
   page.evaluate(
     (path) =>
-      window.files.read(path).then(
-        (bytes) => new TextDecoder().decode(bytes),
-        () => undefined
-      ),
+      window.files
+        .client()
+        .read(path)
+        .then(
+          (bytes) => new TextDecoder().decode(bytes),
+          () => undefined
+        ),
     path
   );
 
@@ -230,7 +233,7 @@ test("SQL and file connections use the configured STUN servers, and sync without
   const { a, b } = await twoDevices(browser, { url: signaling.url, stun });
   await pairByHand(a, b);
   await write(a.page, "one");
-  await a.page.evaluate(() => window.files.write("a.txt", new TextEncoder().encode("a")));
+  await a.page.evaluate(() => window.files.client().write("a.txt", new TextEncoder().encode("a")));
   await expect.poll(() => rows(b.page), { timeout: 30_000 }).toEqual(["one"]);
   await expect.poll(() => file(b.page, "a.txt"), { timeout: 30_000 }).toBe("a");
   for (const { page } of [a, b]) {
@@ -315,7 +318,7 @@ test("SQL and file failures are separate, and local edits continue", async ({
   });
   await pairByHand(a, b);
   await write(a.page, "one");
-  await a.page.evaluate(() => window.files.write("a.txt", new TextEncoder().encode("a")));
+  await a.page.evaluate(() => window.files.client().write("a.txt", new TextEncoder().encode("a")));
   await expect.poll(() => file(b.page, "a.txt"), { timeout: 40_000 }).toBe("a");
   await expect
     .poll(

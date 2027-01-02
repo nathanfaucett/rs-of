@@ -29,7 +29,10 @@ export function openAttachmentsFileSystem(root = imagesName): Promise<FileSystem
   if (!pending) {
     const created = (async () => {
       const fs = await FileSystem.open(root, { peerId: await app.deviceId() });
-      await fs.createDir(attachmentsDir).catch(() => {}); // Already exists.
+      await fs
+        .client()
+        .createDir(attachmentsDir)
+        .catch(() => {}); // Already exists.
       return fs;
     })().catch((cause: unknown) => {
       if (fileSystems.get(root) === created) fileSystems.delete(root);
@@ -128,7 +131,7 @@ export async function writeAttachmentContent(
   root = imagesName
 ): Promise<string> {
   const fs = await openAttachmentsFileSystem(root);
-  return (await fs.write(attachment.path, bytes)).meta.revision;
+  return (await fs.client().write(attachment.path, bytes)).meta.revision;
 }
 
 export async function readAttachmentContent(
@@ -136,7 +139,7 @@ export async function readAttachmentContent(
   root = imagesName
 ): Promise<Uint8Array | undefined> {
   try {
-    return await (await openAttachmentsFileSystem(root)).read(path);
+    return await (await openAttachmentsFileSystem(root)).client().read(path);
   } catch {
     return undefined; // content pending or unavailable; never a corrupt Entry
   }
@@ -148,5 +151,5 @@ export async function readAttachmentContent(
  * content of a removed Attachment. Failures propagate.
  */
 export async function retireAttachmentPath(path: string, root = imagesName): Promise<void> {
-  await (await openAttachmentsFileSystem(root)).retireFile(path);
+  await (await openAttachmentsFileSystem(root)).client().retireFile(path);
 }

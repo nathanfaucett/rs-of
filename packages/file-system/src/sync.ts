@@ -58,6 +58,11 @@ export class SyncAttachment {
     return this.#run((sync) => sync.isCurrent(path, revision));
   }
 
+  /** Checks if a path that the peer requested has content to serve. */
+  hasContent(path: string): Promise<boolean> {
+    return this.#run((sync) => sync.hasContent(path));
+  }
+
   /** Fetches the current revision from the peer of a separate file connection. */
   fetchFile(path: string, frames: SyncTransport): Promise<void> {
     return this.#run((sync) => sync.fetchFile(path, frames));

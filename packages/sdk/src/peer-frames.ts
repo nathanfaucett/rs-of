@@ -32,7 +32,7 @@ export function frameConnection(
   let failure: Error | undefined;
   const fail = () => failure ?? new Error("Peer transport closed");
   const rejectFrame = (kind: "protocol" | "limit-exceeded", message: string) => {
-    failure = Object.assign(new Error(message), { kind });
+    failure = Object.assign(new Error(message), { kind, retryable: false });
     close();
   };
   closed.addEventListener(

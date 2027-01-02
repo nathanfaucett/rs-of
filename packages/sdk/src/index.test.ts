@@ -721,15 +721,25 @@ function sockets() {
 }
 const metadataReceipt = new TextEncoder().encode("00000000-0000-7000-8000-000000000001");
 
-async function openContentCursor() {
-  return { begin() {}, local_changed: () => false, acknowledge() {}, free() {} };
+/** A File System whose attachments run the given sync operations. */
+function syncFileSystem({
+  onMetadataChange = () => () => {},
+  close,
+  ...sync
+}: Record<string, unknown>): FileSystem {
+  return {
+    storageName: "Diary images",
+    onMetadataChange,
+    close,
+    attach: async () => ({ localChanged: () => false, acknowledge() {}, close() {}, ...sync }),
+  } as unknown as FileSystem;
 }
 
 it("attaches the exact File System root, then waits for the Storage metadata receipt", async () => {
   sockets();
   const sdk = new ApplicationSdk(options());
   await sdk.handleSigninCallback(await callback(sdk));
-  const exchangeMetadata = vi.fn(async (_peer: string, frames: SyncTransport) => {
+  const exchangeMetadata = vi.fn(async (frames: SyncTransport) => {
     await frames.send(Uint8Array.of(1, 9));
     expect(await frames.receive()).toEqual(Uint8Array.of(1, 8));
     // The server can close after its receipt, while the local owner's commit is pending.
@@ -737,13 +747,10 @@ it("attaches the exact File System root, then waits for the Storage metadata rec
     expect(frames.canApply()).toBe(true);
   });
   const selectContent = vi.fn(async () => ({ files: [] }));
-  const fileSystem = {
-    storageName: "Diary images",
+  const fileSystem = syncFileSystem({
     exchangeMetadata,
     selectContent,
-    openContentCursor,
-    onMetadataChange: () => () => {},
-  } as unknown as FileSystem;
+  });
   const onSync = vi.fn();
   const attachment = sdk.attachFileSystem({ fileSystem, onSync });
   try {
@@ -786,24 +793,22 @@ it("starts a Storage round on a local File System write without a caller-supplie
   sockets();
   const sdk = new ApplicationSdk(options());
   await sdk.handleSigninCallback(await callback(sdk));
-  const exchangeMetadata = vi.fn(async (_peer: string, frames: SyncTransport) => {
+  const exchangeMetadata = vi.fn(async (frames: SyncTransport) => {
     await frames.send(Uint8Array.of(1, 9));
     expect(await frames.receive()).toEqual(Uint8Array.of(1, 8));
   });
   const selectContent = vi.fn(async () => ({ files: [] }));
   let notify: (() => void) | undefined;
-  const fileSystem = {
-    storageName: "Diary images",
+  const fileSystem = syncFileSystem({
     exchangeMetadata,
     selectContent,
-    openContentCursor,
     onMetadataChange(listener: () => void) {
       notify = listener;
       return () => {
         notify = undefined;
       };
     },
-  } as unknown as FileSystem;
+  });
   const onSync = vi.fn();
   const attachment = sdk.attachFileSystem({ fileSystem, onSync });
   try {
@@ -835,22 +840,20 @@ it("uploads or restores every file using the existing binary sessions and durabl
     revision: `revision:${path}`,
     hasContent,
   });
-  const serveFile = vi.fn(async (_path: string, _peer: string, frames: SyncTransport) => {
+  const serveFile = vi.fn(async (_path: string, frames: SyncTransport) => {
     expect(await frames.receive()).toEqual(Uint8Array.of(0, 42));
     await frames.send(Uint8Array.of(7));
   });
   let commitDownload: (() => void) | undefined;
-  const fetchFileFrom = vi.fn(async (_path: string, _peer: string, frames: SyncTransport) => {
+  const fetchFile = vi.fn(async (_path: string, frames: SyncTransport) => {
     await frames.send(Uint8Array.of(0, 8));
     expect(await frames.receive()).toEqual(Uint8Array.of(8));
     await new Promise<void>((resolve) => {
       commitDownload = resolve;
     });
   });
-  const fileSystem = {
-    storageName: "Diary images",
+  const fileSystem = syncFileSystem({
     exchangeMetadata: async () => {},
-    openContentCursor,
     selectContent: async () => ({
       files: [
         file("/already.png"),
@@ -859,9 +862,8 @@ it("uploads or restores every file using the existing binary sessions and durabl
       ],
     }),
     serveFile,
-    fetchFileFrom,
-    onMetadataChange: () => () => {},
-  } as unknown as FileSystem;
+    fetchFile,
+  });
   const onStatus = vi.fn();
   const onSync = vi.fn();
   const attachment = sdk.attachFileSystem({ fileSystem, onStatus, onSync });
@@ -878,11 +880,7 @@ it("uploads or restores every file using the existing binary sessions and durabl
     const upload = await endpoint(2, "upload", "/nested/upload.png");
     upload.frame(0, 42);
     await vi.waitFor(() => expect(upload.sent).toEqual([Uint8Array.of(7)]));
-    expect(serveFile).toHaveBeenCalledExactlyOnceWith(
-      "/nested/upload.png",
-      expect.any(String),
-      expect.any(Object)
-    );
+    expect(serveFile).toHaveBeenCalledExactlyOnceWith("/nested/upload.png", expect.any(Object));
     expect(BrowserSocket.instances).toHaveLength(3);
     upload.frame(0);
     const download = await endpoint(3, "download", "/nested/café & #.png");
@@ -906,25 +904,23 @@ it.each(["detach", "replacement", "sign-out"])(
   async (end) => {
     sockets();
     const sdk = new ApplicationSdk(options());
-    const exchangeMetadata = vi.fn(async (_peer: string, frames: SyncTransport) => {
+    const exchangeMetadata = vi.fn(async (frames: SyncTransport) => {
       await frames.receive();
     });
     const close = vi.fn();
     const selectContent = vi.fn();
     let notify: (() => void) | undefined;
-    const fileSystem = {
-      storageName: "Diary images",
+    const fileSystem = syncFileSystem({
       exchangeMetadata,
       close,
       selectContent,
-      openContentCursor,
       onMetadataChange(listener: () => void) {
         notify = listener;
         return () => {
           notify = undefined;
         };
       },
-    } as unknown as FileSystem;
+    });
     const onStatus = vi.fn();
     const onSync = vi.fn();
     expect(() => sdk.attachFileSystem({ fileSystem })).toThrow("Sign in");
@@ -959,10 +955,8 @@ it("reports a failed round and retries on browser and local-change wakeups", asy
   const sdk = new ApplicationSdk(options());
   await sdk.handleSigninCallback(await callback(sdk));
   let notify: (() => void) | undefined;
-  const fileSystem = {
-    storageName: "Diary images",
+  const fileSystem = syncFileSystem({
     exchangeMetadata: async () => {},
-    openContentCursor,
     selectContent: async () => ({ files: [] }),
     onMetadataChange(listener: () => void) {
       notify = listener;
@@ -970,7 +964,7 @@ it("reports a failed round and retries on browser and local-change wakeups", asy
         notify = undefined;
       };
     },
-  } as unknown as FileSystem;
+  });
   const onStatus = vi.fn();
   const onSync = vi.fn();
   const attachment = sdk.attachFileSystem({ fileSystem, onStatus, onSync });

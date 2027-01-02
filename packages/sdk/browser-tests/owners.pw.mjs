@@ -156,40 +156,42 @@ test("filesystem exchanges metadata, then fetches and reads file content separat
       page.evaluate(async () => {
         const { FileSystem } = await import("/packages/file-system/esm/index.js");
         window.fs = await FileSystem.open("selected", { peerId: identity.publicKey });
+        window.sync = await fs.attach(options.peer);
       })
     )
   );
   const content = Array.from({ length: 150_123 }, (_, index) => index % 251);
-  await source.evaluate((content) => fs.write("sample", Uint8Array.from(content)), content);
+  await source.evaluate(
+    (content) => fs.client().write("sample", Uint8Array.from(content)),
+    content
+  );
   await connect(pages, scope("filesystem", "filesystem-metadata"));
   await Promise.all(
-    pages.map((page) =>
-      page.evaluate(() => fs.exchangeMetadata(options.peer, connection, connection.role))
-    )
+    pages.map((page) => page.evaluate(() => sync.exchangeMetadata(connection, connection.role)))
   );
-  expect(await target.evaluate(() => fs.entry("sample"))).toMatchObject({ path: "sample" });
-  await expect(target.evaluate(() => fs.read("sample"))).rejects.toThrow();
+  expect(await target.evaluate(() => fs.client().entry("sample"))).toMatchObject({
+    path: "sample",
+  });
+  await expect(target.evaluate(() => fs.client().read("sample"))).rejects.toThrow();
   await Promise.all(pages.map((page) => page.evaluate(() => connection.close())));
   const fileSession = scope("filesystem", "filesystem-file-session");
   await connect(pages, fileSession);
   await Promise.all([
-    expect(
-      source.evaluate(() => fs.serveFile("other", options.peer, connection))
-    ).rejects.toThrow(),
-    expect(
-      target.evaluate(() => fs.fetchFile("sample", options.peer, connection))
-    ).rejects.toThrow(),
+    expect(source.evaluate(() => sync.serveFile("other", connection))).rejects.toThrow(),
+    expect(target.evaluate(() => sync.fetchFile("sample", connection))).rejects.toThrow(),
   ]);
   await Promise.all(pages.map((page) => page.evaluate(() => connection.close())));
-  await expect(target.evaluate(() => fs.read("sample"))).rejects.toThrow();
+  await expect(target.evaluate(() => fs.client().read("sample"))).rejects.toThrow();
 
   await connect(pages, fileSession);
   await Promise.all([
-    source.evaluate(() => fs.serveFile("sample", options.peer, connection)),
-    target.evaluate(() => fs.fetchFile("sample", options.peer, connection)),
+    source.evaluate(() => sync.serveFile("sample", connection)),
+    target.evaluate(() => sync.fetchFile("sample", connection)),
   ]);
   await Promise.all(pages.map((page) => page.evaluate(() => connection.close())));
-  expect(await target.evaluate(async () => Array.from(await fs.read("sample")))).toEqual(content);
+  expect(await target.evaluate(async () => Array.from(await fs.client().read("sample")))).toEqual(
+    content
+  );
 });
 
 test("direct filesystem sync completes both turns and reconciles later edits", async ({
@@ -207,8 +209,8 @@ test("direct filesystem sync completes both turns and reconciles later edits", a
     )
   );
   await source.evaluate(async () => {
-    await fs.write("\0", Uint8Array.of(1));
-    await fs.write("\uFEFFname", Uint8Array.of(2));
+    await fs.client().write("\0", Uint8Array.of(1));
+    await fs.client().write("\uFEFFname", Uint8Array.of(2));
   });
   await Promise.all(
     pages.map((page) =>
@@ -232,14 +234,20 @@ test("direct filesystem sync completes both turns and reconciles later edits", a
     for (const page of pages) {
       await expect.poll(() => page.evaluate(() => rounds)).toBe(1);
     }
-    expect(await target.evaluate(async () => Array.from(await fs.read("\0")))).toEqual([1]);
-    expect(await target.evaluate(async () => Array.from(await fs.read("\uFEFFname")))).toEqual([2]);
+    expect(await target.evaluate(async () => Array.from(await fs.client().read("\0")))).toEqual([
+      1,
+    ]);
+    expect(
+      await target.evaluate(async () => Array.from(await fs.client().read("\uFEFFname")))
+    ).toEqual([2]);
 
-    await target.evaluate(() => fs.write("\uFEFFname", Uint8Array.of(3)));
+    await target.evaluate(() => fs.client().write("\uFEFFname", Uint8Array.of(3)));
     for (const page of pages) {
       await expect.poll(() => page.evaluate(() => rounds)).toBe(2);
     }
-    expect(await source.evaluate(async () => Array.from(await fs.read("\uFEFFname")))).toEqual([3]);
+    expect(
+      await source.evaluate(async () => Array.from(await fs.client().read("\uFEFFname")))
+    ).toEqual([3]);
   } finally {
     await Promise.all(pages.map((page) => page.evaluate(() => watcher.close())));
   }
@@ -310,13 +318,13 @@ test("direct filesystem sync converges after sustained offline edits and an inte
       const found = [];
       const pending = [""];
       while (pending.length) {
-        for (const { path, meta } of await fs.list(pending.pop())) {
+        for (const { path, meta } of await fs.client().list(pending.pop())) {
           if (meta.kind === "Directory") {
             // The bulk directories are empty. Walk only those that receive a file.
             if (!/^(source|target)-(?!1$)/.test(path)) pending.push(path);
             found.push([path, "directory"]);
           } else {
-            const bytes = await fs.read(path);
+            const bytes = await fs.client().read(path);
             found.push([path, new TextDecoder().decode(bytes)]);
           }
         }
@@ -351,9 +359,9 @@ test("direct filesystem sync converges after sustained offline edits and an inte
 
   try {
     await source.evaluate(async () => {
-      await fs.createDir("gone");
-      await fs.createDir("moving");
-      await fs.write("moving/a.txt", new TextEncoder().encode("a"));
+      await fs.client().createDir("gone");
+      await fs.client().createDir("moving");
+      await fs.client().write("moving/a.txt", new TextEncoder().encode("a"));
     });
     await converged();
 
@@ -361,22 +369,22 @@ test("direct filesystem sync converges after sustained offline edits and an inte
     for (const [index, page] of pages.entries()) {
       await page.evaluate(
         async ([side, count]) => {
-          for (let i = 0; i < count; i++) await fs.createDir(`${side}-${i}`);
+          for (let i = 0; i < count; i++) await fs.client().createDir(`${side}-${i}`);
         },
         [index === 0 ? "source" : "target", RANGE_KEYS]
       );
     }
     await source.evaluate(async () => {
       const text = (value) => new TextEncoder().encode(value);
-      await fs.delete("gone");
-      await fs.write("shape", text("file"));
-      await fs.rename("moving", "moved");
+      await fs.client().delete("gone");
+      await fs.client().write("shape", text("file"));
+      await fs.client().rename("moving", "moved");
     });
     await target.evaluate(async () => {
       const text = (value) => new TextEncoder().encode(value);
-      await fs.write("gone/kept.txt", text("kept"));
-      await fs.write("shape/child.txt", text("child"));
-      await fs.write("moving/b.txt", text("b"));
+      await fs.client().write("gone/kept.txt", text("kept"));
+      await fs.client().write("shape/child.txt", text("child"));
+      await fs.client().write("moving/b.txt", text("b"));
     });
     await source.evaluate(() => (window.dropAfter = 12));
     await target.evaluate(() => (window.dropAfter = 12));
@@ -391,10 +399,12 @@ test("direct filesystem sync converges after sustained offline edits and an inte
 
     // A second offline period starts from the retained checkpoints.
     await disconnect();
-    await source.evaluate(() => fs.write("gone/kept.txt", new TextEncoder().encode("kept again")));
+    await source.evaluate(() =>
+      fs.client().write("gone/kept.txt", new TextEncoder().encode("kept again"))
+    );
     await target.evaluate(async () => {
-      await fs.delete("source-0");
-      await fs.write("source-1/late.txt", new TextEncoder().encode("late"));
+      await fs.client().delete("source-0");
+      await fs.client().write("source-1/late.txt", new TextEncoder().encode("late"));
     });
     await reconnect();
     const second = await converged();

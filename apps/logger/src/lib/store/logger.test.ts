@@ -1,3 +1,4 @@
+import { FileClient } from "@ofsdk/file-system";
 import { CommitError, Database, MigrationError, Transaction } from "@ofsdk/sql";
 import { expect, it, vi } from "vitest";
 import { attachmentPath } from "$lib/domain/attachment";
@@ -199,12 +200,13 @@ it.each([false, true])(
     let store = await LoggerStore.open();
     const removed = await fixture(store);
     await store.deleteEntry(removed.entry.id);
-    const fs = await openAttachmentsFileSystem(store.fileSystemName);
-    const retireFile = fs.retireFile.bind(fs);
-    const failure = vi.spyOn(fs, "retireFile").mockImplementationOnce(async (path) => {
-      if (retired) await retireFile(path);
-      throw new Error("Retirement acknowledgement lost");
-    });
+    const { retireFile } = FileClient.prototype;
+    const failure = vi
+      .spyOn(FileClient.prototype, "retireFile")
+      .mockImplementationOnce(async function (this: FileClient, path) {
+        if (retired) await retireFile.call(this, path);
+        throw new Error("Retirement acknowledgement lost");
+      });
     try {
       await expect(store.retryAttachmentDeletions()).rejects.toThrow(
         "Retirement acknowledgement lost"
@@ -470,7 +472,7 @@ it("keeps an unrelated Entry edit when another replica removes an image", async 
 it("retains bytes when publishing an Entry fails", async () => {
   const store = await LoggerStore.open();
   const fs = await openAttachmentsFileSystem();
-  const write = vi.spyOn(fs, "write");
+  const write = vi.spyOn(FileClient.prototype, "write");
   const execute = Transaction.prototype.executeRaw;
   const failure = vi.spyOn(Transaction.prototype, "executeRaw").mockImplementation(function (
     this: Transaction,
@@ -485,7 +487,7 @@ it("retains bytes when publishing an Entry fails", async () => {
     const path = write.mock.calls[0]?.[0];
     expect(path).toBeDefined();
     if (!path) throw new Error("No image write observed.");
-    expect(await fs.read(path)).toEqual(new Uint8Array([42]));
+    expect(await fs.client().read(path)).toEqual(new Uint8Array([42]));
   } finally {
     failure.mockRestore();
     write.mockRestore();
@@ -572,13 +574,15 @@ it("distinguishes pending image bytes from read failure and local content", asyn
     const item = await fixture(store);
     expect((await store.readAttachment(item.id))?.status).toBe("local");
     const fs = await openAttachmentsFileSystem(store.fileSystemName);
-    const read = vi.spyOn(fs, "read").mockRejectedValueOnce(new Error("Read failed"));
+    const read = vi
+      .spyOn(FileClient.prototype, "read")
+      .mockRejectedValueOnce(new Error("Read failed"));
     try {
       expect((await store.readAttachment(item.id))?.status).toBe("failed");
     } finally {
       read.mockRestore();
     }
-    await fs.delete(item.path);
+    await fs.client().delete(item.path);
     expect((await store.readAttachment(item.id))?.status).toBe("pending");
     expect(await store.getEntry(item.entry.id)).toBeDefined();
 
@@ -595,15 +599,17 @@ it("rejects attachment reads started after close and drains in-flight attachment
   const store = await LoggerStore.open();
   try {
     const item = await fixture(store);
-    const fs = await openAttachmentsFileSystem(store.fileSystemName);
     let releaseRead!: () => void;
     const readGate = new Promise<void>((resolve) => {
       releaseRead = resolve;
     });
-    const originalRead = fs.read.bind(fs);
-    const readSpy = vi.spyOn(fs, "read").mockImplementation(async (path) => {
+    const { read: originalRead } = FileClient.prototype;
+    const readSpy = vi.spyOn(FileClient.prototype, "read").mockImplementation(async function (
+      this: FileClient,
+      path
+    ) {
       await readGate;
-      return originalRead(path);
+      return originalRead.call(this, path);
     });
     try {
       const inFlight = store.readAttachment(item.id);
@@ -775,10 +781,12 @@ it("saves an Entry and its image once when other commits land during the save", 
     client.executeRaw(
       `INSERT INTO attachment_deletion_intents (id, path) VALUES ('race-${commits++}', 'race')`
     );
-  const fs = await openAttachmentsFileSystem(store.fileSystemName);
-  const write = fs.write.bind(fs);
-  const writes = vi.spyOn(fs, "write").mockImplementation(async (...args) => {
-    const result = await write(...args);
+  const { write } = FileClient.prototype;
+  const writes = vi.spyOn(FileClient.prototype, "write").mockImplementation(async function (
+    this: FileClient,
+    ...args
+  ) {
+    const result = await write.apply(this, args);
     await commit();
     return result;
   });
