@@ -15,31 +15,28 @@ fn main() {
             .set_residency("", Residency::Full)
             .await
             .expect("retain local file content");
-        file_system
-            .client()
+        let client = file_system.client();
+        client
             .create_dir("notes")
             .await
             .expect("create notes directory");
-        file_system
-            .client()
+        client
             .create_file("notes/hello.txt")
             .await
             .expect("create hello file");
-        file_system
-            .client()
+        client
             .write("notes/hello.txt", b"hello")
             .await
             .expect("write hello file");
         assert_eq!(
-            file_system
-                .client()
+            client
                 .read("notes/hello.txt")
                 .await
                 .expect("read hello file"),
             b"hello",
         );
 
-        drop(file_system);
+        file_system.close();
         fs::remove_dir_all(root).expect("remove temporary file system");
     });
 }
