@@ -14,8 +14,6 @@ pub mod http;
 
 pub mod management_error;
 
-pub mod device_error;
-
 pub mod server;
 
 pub mod id;

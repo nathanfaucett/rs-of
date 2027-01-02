@@ -12,7 +12,7 @@ use crate::ofdb::validators::allows_token_issuance;
 use crate::{
     ofdb::key_repo::DbKeyRepo,
     password_config::PasswordConfig,
-    repo::{ClientRepo, KeyService, PrivateKeyKeyringRepo, PrivateKeyRepo, RepoError, RepoResult},
+    repo::{ClientRepo, EncryptedKeys, KeyService, PrivateKeyRepo, RepoError, RepoResult},
     util::encrypt_password,
 };
 use chrono::{DateTime, Timelike, Utc};
@@ -72,7 +72,7 @@ const COLUMNS: [&str; 25] = [
     "updated_at",
 ];
 
-pub struct DbClientRepo<P = PrivateKeyKeyringRepo>
+pub struct DbClientRepo<P = EncryptedKeys>
 where
     P: PrivateKeyRepo + Send + Sync,
 {

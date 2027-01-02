@@ -4,10 +4,9 @@ use std::{
     net::IpAddr,
     pin::Pin,
     sync::{Arc, Mutex},
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-use iroh::EndpointId;
 use of_idp_client::apis::{
     Error,
     configuration::Configuration,
@@ -24,28 +23,16 @@ use of_model::id::Id;
 use of_model::idp::contract::introspection_response::IntrospectionResponse;
 use reqwest::{Client, Url, redirect::Policy};
 
-use of_model::device::contract::device_endpoint_identity::DeviceEndpointIdentity;
-
-use crate::device_identity::DeviceIdentity;
-
-#[cfg(feature = "ofdb")]
-use crate::device_repo::DeviceRepo;
-#[cfg(feature = "ofdb")]
-use crate::ofdb::DbDeviceRepo;
-#[cfg(feature = "ofdb")]
-use of_model::device::contract::device_state::DeviceState;
+const REJECTION_RENEWAL: Duration = Duration::from_secs(5);
 
 #[derive(Clone)]
 pub struct HostedControlPlane {
     idp_base_url: Url,
     expected_issuer: String,
-    permission_evaluator_client_id: Option<String>,
+    permission_evaluators: Vec<String>,
     service_token_client: Option<Arc<ServiceTokenClient>>,
     client: Client,
     local_idp: Option<LocalIdp>,
-    #[cfg(feature = "ofdb")]
-    local_devices: Option<Arc<DbDeviceRepo>>,
-    device_identity: Option<Arc<DeviceIdentity>>,
 }
 
 impl fmt::Debug for HostedControlPlane {
@@ -102,7 +89,7 @@ impl HostedControlPlane {
         Ok(Self {
             idp_base_url,
             expected_issuer: expected_issuer.to_owned(),
-            permission_evaluator_client_id: None,
+            permission_evaluators: Vec::new(),
             service_token_client: None,
             client: Client::builder()
                 .tls_built_in_native_certs(true)
@@ -112,9 +99,6 @@ impl HostedControlPlane {
                 .build()
                 .map_err(|error| error.to_string())?,
             local_idp: None,
-            #[cfg(feature = "ofdb")]
-            local_devices: None,
-            device_identity: None,
         })
     }
 
@@ -134,63 +118,31 @@ impl HostedControlPlane {
         self
     }
 
-    #[cfg(feature = "ofdb")]
-    #[must_use]
-    pub fn with_local_devices(mut self, devices: Arc<DbDeviceRepo>) -> Self {
-        self.local_devices = Some(devices);
-        self
-    }
-
-    #[cfg(feature = "ofdb")]
-    /// # Errors
-    ///
-    /// Returns an error when no local Device repository is configured.
-    pub fn device_repo(&self) -> Result<&Arc<DbDeviceRepo>, String> {
-        self.local_devices
-            .as_ref()
-            .ok_or_else(|| "Device owner is unavailable".into())
-    }
-
-    #[must_use]
-    pub fn with_device_identity(mut self, identity: Arc<DeviceIdentity>) -> Self {
-        self.device_identity = Some(identity);
-        self
-    }
-
-    /// # Errors
-    ///
-    /// Returns an error when no local endpoint identity is configured.
-    pub fn device_identity(&self) -> Result<&DeviceIdentity, String> {
-        self.device_identity
-            .as_deref()
-            .ok_or_else(|| "local endpoint identity is unavailable".into())
-    }
-
     /// # Errors
     ///
     /// Returns an error when the User is invalid, inactive, or cannot be checked.
     pub async fn active_user(&self, user: Id) -> Result<(), String> {
-        self.check_active_user(user, true).await
-    }
-
-    async fn check_active_user(&self, user: Id, renew: bool) -> Result<(), String> {
         if user.is_nil() {
             return Err("invalid User ID".into());
         }
         if let Some(local) = &self.local_idp {
             return (local.active_user)(user).await;
         }
-        let token = self.idp_reader_token(renew).await?;
-        active_user(
-            &self.idp_configuration(Some(token)),
-            ActiveUserParams {
-                user_id: user.to_string(),
-            },
-        )
-        .await
+        self.with_reader_token(|configuration| async move {
+            active_user(
+                &configuration,
+                ActiveUserParams {
+                    user_id: user.to_string(),
+                },
+            )
+            .await
+        })
+        .await?
         .map_err(|_error| "IdP User is not currently active or lookup is unavailable".to_owned())
     }
 
+    /// Lets one more service Client ask Management for permission decisions.
+    ///
     /// # Errors
     ///
     /// Returns an error when the client ID is empty or duplicates the service client.
@@ -201,15 +153,15 @@ impl HostedControlPlane {
                 .as_ref()
                 .is_some_and(|client| client.client_id == client_id)
         {
-            return Err("IdP permission evaluator must use a distinct client ID".to_owned());
+            return Err("a permission evaluator must use a distinct client ID".to_owned());
         }
-        self.permission_evaluator_client_id = Some(client_id.to_owned());
+        self.permission_evaluators.push(client_id.to_owned());
         Ok(self)
     }
 
     #[must_use]
-    pub fn permission_evaluator_client_id(&self) -> Option<&str> {
-        self.permission_evaluator_client_id.as_deref()
+    pub fn permission_evaluators(&self) -> &[String] {
+        &self.permission_evaluators
     }
 
     #[must_use]
@@ -235,7 +187,7 @@ impl HostedControlPlane {
         )
     }
 
-    pub(crate) fn with_scoped_service_client(
+    fn with_scoped_service_client(
         mut self,
         client_id: impl Into<String>,
         client_secret: impl Into<String>,
@@ -248,7 +200,7 @@ impl HostedControlPlane {
         if client_id.trim().is_empty()
             || client_secret.is_empty()
             || audience.trim().is_empty()
-            || self.permission_evaluator_client_id.as_deref() == Some(client_id.as_str())
+            || self.permission_evaluators.contains(&client_id)
         {
             return Err("IdP service client ID, secret and audience are required".to_owned());
         }
@@ -262,7 +214,7 @@ impl HostedControlPlane {
         Ok(self)
     }
 
-    async fn idp_reader_token(&self, renew: bool) -> Result<String, String> {
+    async fn idp_reader_token(&self) -> Result<String, String> {
         const RENEWAL_MARGIN: Duration = Duration::from_secs(15);
 
         let token_client = self
@@ -287,43 +239,15 @@ impl HostedControlPlane {
         if let Some(token) = cached_token {
             return Ok(token);
         }
-        if !renew {
-            return Err("IdP reader service token is not current".into());
-        }
 
-        let configuration = self.idp_configuration(None);
-        let response = token(
-            &configuration,
-            TokenParams {
-                grant_type: Some("client_credentials".to_owned()),
-                client_id: Some(token_client.client_id.clone()),
-                client_secret: Some(token_client.client_secret.clone()),
-                scope: Some(token_client.scope.to_owned()),
-                audience: Some(token_client.audience.clone()),
-                ..Default::default()
-            },
-        )
-        .await
-        .map_err(|_error| {
-            "IdP token endpoint is unavailable or rejected the Storage service client".to_owned()
-        })?;
-        let token: TokenResponse = serde_json::from_value(
-            serde_json::to_value(response)
-                .map_err(|_error| "invalid IdP token response".to_owned())?,
-        )
-        .map_err(|_error| "invalid IdP token response".to_owned())?;
-        if token.token_type != TokenType::Bearer
-            || token.issuer.as_deref() != Some(self.expected_issuer.as_str())
-            || !token.scope.as_deref().is_some_and(|scope| {
-                let granted = scope.split_ascii_whitespace().collect::<Vec<_>>();
-                token_client
-                    .scope
-                    .split_ascii_whitespace()
-                    .all(|required| granted.contains(&required))
-            })
-        {
-            return Err("IdP returned an unauthorized service token".to_owned());
-        }
+        let token = self
+            .client_credentials(
+                &token_client.client_id,
+                &token_client.client_secret,
+                token_client.scope,
+                &token_client.audience,
+            )
+            .await?;
         let expires_in = token
             .expires_in
             .ok_or_else(|| "IdP service token has no expiry".to_owned())?;
@@ -338,8 +262,85 @@ impl HostedControlPlane {
             Some(CachedServiceToken {
                 value: value.clone(),
                 valid_until,
+                issued_at: Instant::now(),
             });
         Ok(value)
+    }
+
+    /// Requests a service token with exactly this scope and audience.
+    pub(crate) async fn client_credentials(
+        &self,
+        client_id: &str,
+        client_secret: &str,
+        scope: &str,
+        audience: &str,
+    ) -> Result<TokenResponse, String> {
+        let response = token(
+            &self.idp_configuration(None),
+            TokenParams {
+                grant_type: Some("client_credentials".to_owned()),
+                client_id: Some(client_id.to_owned()),
+                client_secret: Some(client_secret.to_owned()),
+                scope: Some(scope.to_owned()),
+                audience: Some(audience.to_owned()),
+                ..Default::default()
+            },
+        )
+        .await
+        .map_err(|_error| {
+            "IdP token endpoint is unavailable or rejected the service client".to_owned()
+        })?;
+        let token: TokenResponse = serde_json::from_value(
+            serde_json::to_value(response)
+                .map_err(|_error| "invalid IdP token response".to_owned())?,
+        )
+        .map_err(|_error| "invalid IdP token response".to_owned())?;
+        if token.token_type != TokenType::Bearer
+            || token.issuer.as_deref() != Some(self.expected_issuer.as_str())
+            || !token.scope.as_deref().is_some_and(|granted| {
+                let granted = granted.split_ascii_whitespace().collect::<Vec<_>>();
+                scope
+                    .split_ascii_whitespace()
+                    .all(|required| granted.contains(&required))
+            })
+        {
+            return Err("IdP returned an unauthorized service token".to_owned());
+        }
+        Ok(token)
+    }
+
+    /// Forgets a rejected service token so an issuer key rotation does not outlast it.
+    ///
+    /// Returns `false` for a recent token, so invalid actor tokens cannot force constant renewal.
+    fn discard_rejected_token(&self, rejected: &str) -> bool {
+        self.service_token_client.as_ref().is_some_and(|client| {
+            client.cached.lock().is_ok_and(|mut cached| {
+                cached
+                    .take_if(|token| {
+                        token.value == rejected && token.issued_at.elapsed() >= REJECTION_RENEWAL
+                    })
+                    .is_some()
+            })
+        })
+    }
+
+    /// Runs an authenticated `IdP` request and renews a rejected service token once.
+    async fn with_reader_token<T, E, F>(
+        &self,
+        request: impl Fn(Configuration) -> F,
+    ) -> Result<Result<T, Error<E>>, String>
+    where
+        F: Future<Output = Result<T, Error<E>>>,
+    {
+        let token = self.idp_reader_token().await?;
+        let response = request(self.idp_configuration(Some(token.clone()))).await;
+        if matches!(&response, Err(Error::ResponseError(rejection)) if rejection.status.as_u16() == 401)
+            && self.discard_rejected_token(&token)
+        {
+            let token = self.idp_reader_token().await?;
+            return Ok(request(self.idp_configuration(Some(token))).await);
+        }
+        Ok(response)
     }
 
     /// Validates an actor token through the local `IdP` owner or authenticated introspection.
@@ -351,28 +352,9 @@ impl HostedControlPlane {
         &self,
         actor_token: &str,
     ) -> Result<(StandardClaims, Id), String> {
-        self.inspect_actor_token(actor_token, true).await
-    }
-
-    /// Validates current authority without renewing the `IdP` service credential.
-    ///
-    /// # Errors
-    /// Returns an error when the credential is not current or actor validation fails.
-    pub async fn validate_actor_token_read_only(
-        &self,
-        actor_token: &str,
-    ) -> Result<(StandardClaims, Id), String> {
-        self.inspect_actor_token(actor_token, false).await
-    }
-
-    async fn inspect_actor_token(
-        &self,
-        actor_token: &str,
-        renew: bool,
-    ) -> Result<(StandardClaims, Id), String> {
         let response = match &self.local_idp {
             Some(local) => (local.inspect)(actor_token.to_owned()).await?,
-            None => self.introspect_actor_token(actor_token, renew).await?,
+            None => self.introspect_actor_token(actor_token).await?,
         };
         self.validate_actor_response(response)
     }
@@ -380,25 +362,27 @@ impl HostedControlPlane {
     async fn introspect_actor_token(
         &self,
         actor_token: &str,
-        renew: bool,
     ) -> Result<IntrospectionResponse, String> {
-        let service_token = self.idp_reader_token(renew).await?;
-        let response = introspect(
-            &self.idp_configuration(Some(service_token)),
-            IntrospectParams {
-                introspection_request: IntrospectionRequest {
-                    token: actor_token.to_owned(),
-                    token_type_hint: Some(Some("access_token".to_owned())),
-                },
-            },
-        )
-        .await
-        .map_err(|error| match error {
-            Error::ResponseError(response) if response.status.as_u16() == 401 => {
-                "actor token was rejected by IdP".to_owned()
-            }
-            error => format!("IdP token validation is unavailable: {error}"),
-        })?;
+        let response = self
+            .with_reader_token(|configuration| async move {
+                introspect(
+                    &configuration,
+                    IntrospectParams {
+                        introspection_request: IntrospectionRequest {
+                            token: actor_token.to_owned(),
+                            token_type_hint: Some(Some("access_token".to_owned())),
+                        },
+                    },
+                )
+                .await
+            })
+            .await?
+            .map_err(|error| match error {
+                Error::ResponseError(response) if response.status.as_u16() == 401 => {
+                    "actor token was rejected by IdP".to_owned()
+                }
+                error => format!("IdP token validation is unavailable: {error}"),
+            })?;
         serde_json::from_value(
             serde_json::to_value(response)
                 .map_err(|_error| "invalid IdP token validation response".to_owned())?,
@@ -437,97 +421,6 @@ impl HostedControlPlane {
         Ok((response.claims, application_id))
     }
 
-    /// # Errors
-    ///
-    /// Returns an error when the endpoint is invalid or unapproved.
-    pub async fn get_storage_endpoint_identity(
-        &self,
-        endpoint_id: &str,
-    ) -> Result<DeviceEndpointIdentity, String> {
-        let endpoint = endpoint_id
-            .parse::<EndpointId>()
-            .map_err(|_error| "invalid endpoint ID")?;
-        if endpoint.to_string() != endpoint_id {
-            return Err("invalid endpoint ID".into());
-        }
-        #[cfg(feature = "ofdb")]
-        {
-            let device = self
-                .device_repo()?
-                .find_approved_by_public_key(endpoint_id)
-                .await
-                .map_err(|error| error.to_string())?
-                .ok_or("endpoint has no uniquely approved Installation Device")?;
-            if device.id.is_nil() {
-                return Err("invalid Device ID".into());
-            }
-            Ok(DeviceEndpointIdentity {
-                device_id: device.id,
-                endpoint_id: endpoint_id.to_owned(),
-                admin_allowed: device.admin_allowed,
-            })
-        }
-        #[cfg(not(feature = "ofdb"))]
-        Err("Device owner is unavailable".into())
-    }
-
-    #[cfg(feature = "ofdb")]
-    /// # Errors
-    ///
-    /// Returns an error when Device lookup or endpoint validation fails.
-    pub async fn approved_device_endpoints(&self) -> Result<Vec<String>, String> {
-        let mut endpoints = Vec::new();
-        for device in self
-            .device_repo()?
-            .list()
-            .await
-            .map_err(|error| error.to_string())?
-        {
-            if device.state == DeviceState::Approved && device.revoked_at.is_none() {
-                let identity = self
-                    .get_storage_endpoint_identity(&device.public_key)
-                    .await?;
-                if identity.device_id != device.id {
-                    return Err("ambiguous Management Device binding".into());
-                }
-                endpoints.push(identity.endpoint_id);
-            }
-        }
-        Ok(endpoints)
-    }
-
-    /// # Errors
-    ///
-    /// Returns an error when the Device is missing, invalid, or has no approved endpoint binding.
-    pub async fn get_storage_device_identity(
-        &self,
-        device_id: Id,
-    ) -> Result<DeviceEndpointIdentity, String> {
-        if device_id.is_nil() {
-            return Err("invalid Device ID".into());
-        }
-        #[cfg(feature = "ofdb")]
-        {
-            let device = self
-                .device_repo()?
-                .list()
-                .await
-                .map_err(|error| error.to_string())?
-                .into_iter()
-                .find(|device| device.id == device_id)
-                .ok_or("Management Device was not found")?;
-            let identity = self
-                .get_storage_endpoint_identity(&device.public_key)
-                .await?;
-            if identity.device_id != device_id {
-                return Err("mismatched Management Device binding".into());
-            }
-            Ok(identity)
-        }
-        #[cfg(not(feature = "ofdb"))]
-        Err("Device owner is unavailable".into())
-    }
-
     fn check_issuer(&self, claims: &StandardClaims) -> Result<(), String> {
         if claims.iss != self.expected_issuer {
             return Err("token issuer is not the configured issuer".to_owned());
@@ -546,7 +439,7 @@ impl HostedControlPlane {
     }
 }
 
-pub(crate) fn normalize_service_url(value: &str) -> Result<Url, String> {
+fn normalize_service_url(value: &str) -> Result<Url, String> {
     let mut url = Url::parse(value).map_err(|_error| "invalid service URI".to_owned())?;
     if !matches!(url.scheme(), "http" | "https")
         || url.host().is_none()
@@ -586,6 +479,7 @@ struct ServiceTokenClient {
 struct CachedServiceToken {
     value: String,
     valid_until: SystemTime,
+    issued_at: Instant,
 }
 
 #[cfg(test)]
@@ -635,7 +529,7 @@ mod tests {
             atomic::{AtomicBool, Ordering},
         };
         let active = Arc::new(AtomicBool::new(true));
-        let current = active.clone();
+        let current = Arc::clone(&active);
         let control =
             HostedControlPlane::new_with_issuer("http://127.0.0.1:1", "https://lidp.example")
                 .expect("unused remote")
@@ -649,7 +543,7 @@ mod tests {
                         })
                     },
                     move |id| {
-                        let active = current.clone();
+                        let active = Arc::clone(&current);
                         async move {
                             assert_eq!(id, ID.parse::<Id>().expect("User ID"));
                             if active.load(Ordering::SeqCst) {
@@ -680,7 +574,6 @@ mod tests {
         use of_model::id::Id;
         use of_model::idp::contract::introspection_response::IntrospectionResponse;
 
-        let endpoint = iroh::SecretKey::from_bytes(&[8; 32]).public().to_string();
         let control =
             HostedControlPlane::new_with_issuer("http://127.0.0.1:1", "https://lidp.example")
                 .expect("unused HTTP endpoint")
@@ -733,20 +626,6 @@ mod tests {
             .validate_actor_token("client-principal")
             .await
             .unwrap();
-        control
-            .get_storage_endpoint_identity(&endpoint)
-            .await
-            .unwrap_err();
-        for device in [
-            Id::nil(),
-            ID.parse().expect("Device ID"),
-            APP_ID.parse().expect("Application ID"),
-        ] {
-            control
-                .get_storage_device_identity(device)
-                .await
-                .unwrap_err();
-        }
     }
 
     #[tokio::test]
@@ -916,27 +795,59 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn device_lookup_without_management_owner_cannot_fall_back_to_idp() {
-        let control = HostedControlPlane::new("http://127.0.0.1:1").expect("unused IdP");
+    async fn issuer_rotation_renews_the_rejected_service_token() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind test HTTP server");
+        let address = listener.local_addr().expect("read test HTTP address");
+        let server = thread::spawn(move || {
+            let mut issued = 0;
+            for _ in 0..5 {
+                let (mut stream, _) = listener.accept().expect("accept request");
+                let mut request = [0; 4096];
+                let length = stream.read(&mut request).expect("read request");
+                let request = String::from_utf8_lossy(&request[..length]).to_ascii_lowercase();
+                let (status, body) = if request.starts_with("post /oauth2/token") {
+                    issued += 1;
+                    (
+                        "200 OK",
+                        format!(
+                            r#"{{"access_token":"service-{issued}","token_type":"Bearer","expires_in":3600,"scope":"idp.token.validate idp.user.lookup","iss":"https://issuer.example"}}"#
+                        ),
+                    )
+                } else if request.contains("authorization: bearer service-2") {
+                    ("204 No Content", String::new())
+                } else {
+                    ("401 Unauthorized", String::new())
+                };
+                write!(stream, "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).expect("write response");
+            }
+            issued
+        });
+        let control = HostedControlPlane::new_with_issuer(
+            &format!("http://{address}"),
+            "https://issuer.example",
+        )
+        .expect("control")
+        .with_idp_service_client("management", "secret", "idp-services")
+        .expect("service Client");
+        let user = ID.parse().expect("User ID");
+        control.active_user(user).await.unwrap_err();
         control
-            .get_storage_device_identity(ID.parse().expect("Device ID"))
-            .await
-            .unwrap_err();
-        let endpoint = iroh::SecretKey::generate().public().to_string();
+            .service_token_client
+            .as_ref()
+            .expect("service Client")
+            .cached
+            .lock()
+            .expect("token cache")
+            .as_mut()
+            .expect("cached token")
+            .issued_at = std::time::Instant::now()
+            .checked_sub(super::REJECTION_RENEWAL)
+            .expect("earlier instant");
         control
-            .get_storage_endpoint_identity(&endpoint)
+            .active_user(user)
             .await
-            .unwrap_err();
-    }
-
-    #[tokio::test]
-    async fn selection_device_lookup_rejects_idp_outage() {
-        let control_plane =
-            HostedControlPlane::new("http://127.0.0.1:1").expect("create test control plane");
-        control_plane
-            .get_storage_device_identity(ID.parse().expect("valid device ID"))
-            .await
-            .unwrap_err();
+            .expect("renewed service token");
+        assert_eq!(server.join().expect("join test HTTP server"), 2);
     }
 
     #[test]
@@ -958,7 +869,7 @@ mod tests {
 
     #[test]
     fn issuer_is_independent_of_api_base() {
-        let issuer = idp_service::oauth2::config::OAuth2Config::default().issuer;
+        let issuer = "https://issuer.example".to_owned();
         let control_plane = HostedControlPlane::new_with_issuer("https://api.example", &issuer)
             .expect("create control plane with distinct issuer");
         let mut signed_claims = claims();

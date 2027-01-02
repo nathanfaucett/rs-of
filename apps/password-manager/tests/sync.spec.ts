@@ -383,6 +383,56 @@ test("Password Manager restores encrypted vault history after a production Node 
   }
 });
 
+test("an open page syncs edits from an outage after the server returns", async ({
+  page,
+  syncNode,
+}) => {
+  const user = "outage-owner";
+  const login = `login-${randomUUID()}`;
+  const master = `master-${randomUUID()}`;
+  const identity = captureStorageIdentity(page, nodeOrigin, []);
+  await setUpInstallation(page, managementOrigin, syncNode.dataRoot, user, login);
+  const { vaultName, loginName } = await createVaultAndRecords(
+    page,
+    passwordManagerOrigin,
+    master,
+    [`secret-${randomUUID()}`, `note-${randomUUID()}`]
+  );
+  await signInFromPasswordManager(page, passwordManagerOrigin, user, login);
+  await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
+  await linkLocalVault(page, passwordManagerOrigin);
+  const status = (text: "Synced" | "Needs attention") =>
+    page.getByRole("link", { name: `Sync status: ${text}`, exact: true });
+  await expect(status("Synced")).toBeVisible({ timeout: 60_000 });
+  const client = storageClient(page.context(), nodeOrigin, identity);
+  const resource = await client.findSqlDatabaseByCreationKey("password-manager.vault");
+  if (!resource) throw new Error("Expected the linked Resource");
+  const remote = await waitForRemote(
+    client,
+    resource.id,
+    (snapshot) => snapshot.secrets.length === 2,
+    "Expected the linked vault history"
+  );
+  // A reload would start a new sync and hide one that stopped for good.
+  await page.evaluate(() => Object.assign(window, { openedBeforeOutage: true }));
+
+  await syncNode.stop();
+  await editLoginPassword(page, passwordManagerOrigin, loginName, `offline-${randomUUID()}`);
+  await page.getByRole("button", { name: "Lock vault", exact: true }).last().click();
+  await unlockExistingVault(page, passwordManagerOrigin, vaultName, master);
+  await expect(status("Needs attention")).toBeVisible({ timeout: 60_000 });
+  await syncNode.start("ready");
+  // The page gets no browser event. Its own retry or freshness check finds the server.
+  await expect(status("Synced")).toBeVisible({ timeout: 150_000 });
+  await waitForRemote(
+    client,
+    resource.id,
+    (snapshot) => changedSecretCiphertext(remote, snapshot),
+    "The edit made during the outage did not reach the server"
+  );
+  expect(await page.evaluate(() => "openedBeforeOutage" in window)).toBe(true);
+});
+
 test("one owned vault exchanges locked history over both direct sync and Storage", async ({
   browser,
   page: owner,

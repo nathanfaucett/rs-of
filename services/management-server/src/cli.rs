@@ -6,11 +6,11 @@ use std::{io, net::IpAddr, path::Path, sync::Arc};
 
 use clap::Parser;
 use cli::{args::CliArgs, shutdown_signal::shutdown_signal};
-use device_service::hosted_control_plane::HostedControlPlane;
+use device_service::HostedControlPlane;
 use server_common::{port_override, public_base_url};
 use tokio_util::sync::CancellationToken;
 
-use crate::{config::app_config::AppConfig, provisioning::identity_client, runtime::build_router};
+use crate::{config::app_config::AppConfig, provisioning::policy_client, runtime::build_router};
 
 #[derive(Debug, Parser)]
 enum ManagementCommand {
@@ -54,16 +54,17 @@ pub async fn run() -> io::Result<()> {
                 )
             })
             .map_err(io::Error::other)?;
-    let control = match config
-        .idp_permission_evaluator_client_id
-        .as_deref()
-        .filter(|client| !client.trim().is_empty())
-    {
-        Some(client) => control
-            .with_permission_evaluator(client)
-            .map_err(io::Error::other)?,
-        None => control,
-    };
+    let control = [
+        &config.idp_permission_evaluator_client_id,
+        &config.device_permission_evaluator_client_id,
+    ]
+    .into_iter()
+    .flatten()
+    .filter(|client| !client.trim().is_empty())
+    .try_fold(control, |control, client| {
+        control.with_permission_evaluator(client)
+    })
+    .map_err(io::Error::other)?;
 
     // PUBLIC_BASE_URL advertises the origin; PORT overrides the configured port.
     // Neither moves the listener off the configured host.
@@ -76,7 +77,7 @@ pub async fn run() -> io::Result<()> {
     }
 
     let router = build_router(
-        identity_client(&config).await?,
+        policy_client(&config).await?,
         &config.api_public_uri,
         config.server.prefix(),
         Arc::new(control),

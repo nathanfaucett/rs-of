@@ -13,7 +13,7 @@ use protocol::{
 use query::QueryErrorKind;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
-use tonic::{Request, Response, Status, Streaming, async_trait, codegen::Bytes};
+use tonic::{Request, Response, Status, Streaming, async_trait, codegen::Bytes, service::Routes};
 
 #[derive(Debug)]
 pub struct QueryService<E> {
@@ -52,6 +52,15 @@ impl<E> QueryService<E> {
             Some(size) => service.max_decoding_message_size(size),
             None => service,
         }
+    }
+
+    /// Mounts this database in a listener that serves several stores.
+    #[must_use]
+    pub fn into_routes(self) -> Routes
+    where
+        E: QueryExecutor + 'static,
+    {
+        Routes::new(self.into_tonic_service())
     }
 }
 

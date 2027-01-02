@@ -46,6 +46,8 @@ pub use client::Client;
     all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown")
 ))]
 pub use database::Database;
+#[cfg(all(feature = "sync", feature = "redb"))]
+pub use database::ExclusiveHistory;
 pub use error::{Error, ErrorKind};
 #[cfg(feature = "sync")]
 pub use history::{
@@ -72,7 +74,7 @@ pub use transaction::Transaction;
 #[cfg(all(test, feature = "remote"))]
 mod error_tests;
 #[cfg(feature = "server")]
-pub use kv_server::Server;
+pub use kv_server::{Routes, Server};
 
 pub use value::{JsonNumber, JsonValue, Value, ValueType};
 

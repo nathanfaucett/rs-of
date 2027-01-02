@@ -23,7 +23,6 @@ const descriptorSchema = v.object({
   login_client: v.optional(v.unknown()),
 });
 export type NodeCreateIntent = v.InferOutput<typeof intentSchema>;
-type Choice = "create" | "join";
 export type NodeSetupStatus =
   | {
       route: "/setup";
@@ -31,7 +30,6 @@ export type NodeSetupStatus =
     }
   | { route: "/setup/installation"; state: "creating"; active: boolean }
   | { route: "/setup/installation"; state: "blocked" }
-  | { route: "/setup/join"; state: "joining" | "ready" }
   | {
       route: "/signin";
       state: "ready";
@@ -45,7 +43,7 @@ const setupInit: RequestInit = {
   credentials: "omit",
   redirect: "error",
 };
-let handoff: { node: string; choice: Choice; code: string } | undefined;
+let handoff: { node: string; code: string } | undefined;
 
 const nodeOrigin = createStorage<string | null>(
   "unified-node-origin",
@@ -68,12 +66,12 @@ export function unifiedNode(): string | undefined {
   return getIdpApiUrl()?.replace(/\/$/, "") === `${base}/idp` ? base : undefined;
 }
 
-export function nodeSetupCode(choice: Choice): string {
-  return handoff?.choice === choice && handoff.node === unifiedNode() ? handoff.code : "";
+export function nodeSetupCode(): string {
+  return handoff && handoff.node === unifiedNode() ? handoff.code : "";
 }
 
-export function clearNodeSetupCode(choice: Choice, code: string): void {
-  if (code && nodeSetupCode(choice) === code) handoff = undefined;
+export function clearNodeSetupCode(code: string): void {
+  if (code && nodeSetupCode() === code) handoff = undefined;
 }
 
 export async function nodeSetupStatus(
@@ -97,13 +95,11 @@ function parseNodeSetupStatus(node: string, value: unknown): NodeSetupStatus {
         state: "creating",
         active: descriptor.active === true,
       };
-    case "joining":
-      return { route: "/setup/join", state: "joining" };
     case "ready":
       if (descriptor.idp === `${node}/idp` && descriptor.storage === `${node}/storage`) {
         const login = v.safeParse(loginClientSchema, descriptor.login_client);
         if (login.success) {
-          clearNodeSetupCode("create", nodeSetupCode("create"));
+          clearNodeSetupCode(nodeSetupCode());
           return {
             route: "/signin",
             state: "ready",
@@ -112,8 +108,6 @@ function parseNodeSetupStatus(node: string, value: unknown): NodeSetupStatus {
             loginClient: login.output,
           };
         }
-      } else if (typeof descriptor.idp === "string" && typeof descriptor.storage === "string") {
-        return { route: "/setup/join", state: "ready" };
       }
       break;
     case "blocked":
@@ -206,17 +200,11 @@ function requireStatus(response: Response, expected: number, fallback: string): 
   );
 }
 
-export async function chooseNodeSetup(choice: Choice, code: string): Promise<void> {
+export async function startNodeSetup(code: string): Promise<void> {
   const node = unifiedNode();
-  const response = await postNodeSetup("choice", code, choice);
-  requireStatus(
-    response,
-    204,
-    response.status === 409
-      ? "The Node already has a different setup choice."
-      : "The Node could not retain the setup choice."
-  );
-  if (node && node === unifiedNode()) handoff = { node, choice, code };
+  const response = await postNodeSetup("choice", code, "create");
+  requireStatus(response, 204, "The Node could not start setup. Check Node status and try again.");
+  if (node && node === unifiedNode()) handoff = { node, code };
 }
 
 export async function readNodeCreateIntent(code: string): Promise<NodeCreateIntent | null> {

@@ -174,7 +174,6 @@ mod tests {
             .expect("learn User deletion");
         assert_eq!(call(token, fixture.owner).await, StatusCode::NOT_FOUND);
         drop(router);
-        fixture.server.endpoint().close().await;
         let root = fixture.root.clone();
         drop(fixture);
         std::fs::remove_dir_all(root).expect("isolated owner cleanup");

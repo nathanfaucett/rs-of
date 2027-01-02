@@ -1,9 +1,16 @@
 use std::path::{Path, PathBuf};
 
-use device_service::ReplicaStorage;
+use device_service::{ManagementPermissionConfig, ReplicaStorage};
 use of_model::config::server::ServerConfig;
 
 use serde::Deserialize;
+
+/// Two underscores name a nested setting: `SERVER_MANAGEMENT_PERMISSIONS__CLIENT_SECRET`.
+pub fn environment() -> config::Environment {
+    config::Environment::with_prefix("SERVER")
+        .prefix_separator("_")
+        .separator("__")
+}
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(default)]
@@ -13,16 +20,16 @@ pub struct AppConfig {
     #[serde(skip)]
     pub replica_storage: ReplicaStorage,
     pub identity_database_path: Option<String>,
-    pub identity_database: Option<db::RemoteDatabaseConfig>,
-    pub device_database: Option<db::RemoteDatabaseConfig>,
+    /// The Node that holds the group of a deployment with separate services.
+    pub node: Option<db::NodeConnection>,
+    /// How to ask Management for permission decisions. Required with `node`.
+    pub management_permissions: Option<ManagementPermissionConfig>,
 
     pub log_level: String,
     pub api_public_uri: String,
     pub idp_api_base: String,
     pub storage_api_base: String,
     pub expected_issuer: String,
-    pub storage_audience: String,
-    pub idp_permission_evaluator_client_id: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -32,16 +39,14 @@ impl Default for AppConfig {
             data_dir: "data/device".to_string(),
             replica_storage: ReplicaStorage::default(),
             identity_database_path: None,
-            identity_database: None,
-            device_database: None,
+            node: None,
+            management_permissions: None,
 
             log_level: "info".to_string(),
             api_public_uri: "https://device-api.localhost:1355".to_string(),
             idp_api_base: String::new(),
             storage_api_base: String::new(),
             expected_issuer: String::new(),
-            storage_audience: String::new(),
-            idp_permission_evaluator_client_id: None,
         }
     }
 }
@@ -55,7 +60,7 @@ impl<'a> TryFrom<&'a Path> for AppConfig {
             .add_source(
                 config::File::with_name(config_path.to_string_lossy().as_ref()).required(false),
             )
-            .add_source(config::Environment::with_prefix("SERVER"))
+            .add_source(environment())
             .build()?
             .try_deserialize()?;
         app_config.replica_storage = replica_storage;

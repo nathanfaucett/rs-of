@@ -23,7 +23,6 @@ const IDP_MANAGEMENT_CLIENT_NAME: &str = "IdP to Management - Permission evaluat
 const DEVICE_MANAGEMENT_IDP_CLIENT_NAME: &str =
     "Device and Management to IdP - Token validation and User lookup";
 const STORAGE_IDP_CLIENT_NAME: &str = "Storage to IdP - Token validation";
-const STORAGE_DEVICE_CLIENT_NAME: &str = "Storage to Device - Approved endpoint access";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -31,7 +30,6 @@ pub enum SetupRelationship {
     IdpManagement,
     ManagementIdp,
     StorageIdp,
-    StorageManagement,
 }
 
 impl SetupRelationship {
@@ -40,7 +38,7 @@ impl SetupRelationship {
         match self {
             Self::IdpManagement => "idp",
             Self::ManagementIdp => "management",
-            Self::StorageIdp | Self::StorageManagement => "storage",
+            Self::StorageIdp => "storage",
         }
     }
     #[must_use]
@@ -51,31 +49,18 @@ impl SetupRelationship {
         management: &str,
         storage: &str,
     ) -> ClientRegistration {
-        let (consumer, name, scopes, audience): (&str, &str, &[&str], &str) = match self {
+        let (consumer, name, scopes): (&str, &str, &[&str]) = match self {
             Self::IdpManagement => (
                 idp,
                 IDP_MANAGEMENT_CLIENT_NAME,
                 &["management.permission.evaluate"],
-                "idp-management",
             ),
             Self::ManagementIdp => (
                 management,
                 DEVICE_MANAGEMENT_IDP_CLIENT_NAME,
                 &["idp.token.validate", "idp.user.lookup"],
-                idp,
             ),
-            Self::StorageIdp => (
-                storage,
-                STORAGE_IDP_CLIENT_NAME,
-                &["idp.token.validate"],
-                idp,
-            ),
-            Self::StorageManagement => (
-                storage,
-                STORAGE_DEVICE_CLIENT_NAME,
-                &["management.device.list", "management.device.lookup"],
-                storage,
-            ),
+            Self::StorageIdp => (storage, STORAGE_IDP_CLIENT_NAME, &["idp.token.validate"]),
         };
         ClientRegistration {
             application: ApplicationRegistration {
@@ -122,7 +107,7 @@ impl SetupRelationship {
                     ResourceKind::Kv.storage_audience().into(),
                     "storage:filesystems".into(),
                 ],
-                _ => vec![audience.into()],
+                Self::IdpManagement => vec!["idp-management".into()],
             },
             token_endpoint_auth_method: if self == Self::IdpManagement {
                 TokenEndpointAuthMethod::ClientSecretBasic
@@ -266,20 +251,6 @@ mod tests {
     }
 
     #[test]
-    fn storage_device_client_uses_only_current_endpoint_scopes() {
-        let registration = SetupRelationship::StorageManagement.registration(
-            Id::nil(),
-            "https://node.test/idp",
-            "https://node.test/device",
-            "https://node.test/storage",
-        );
-        assert_eq!(
-            registration.allowed_scopes,
-            ["management.device.list", "management.device.lookup"]
-        );
-    }
-
-    #[test]
     fn applications_use_service_names_and_base_uris() {
         for (relationship, name, uri, client_name) in [
             (
@@ -299,12 +270,6 @@ mod tests {
                 "storage",
                 "https://node.test/storage",
                 "Storage to IdP - Token validation",
-            ),
-            (
-                SetupRelationship::StorageManagement,
-                "storage",
-                "https://node.test/storage",
-                "Storage to Device - Approved endpoint access",
             ),
         ] {
             let registration = relationship.registration(

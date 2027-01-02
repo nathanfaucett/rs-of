@@ -1,8 +1,8 @@
 use std::{io, path::Path, sync::Arc};
 
 use axum::Router;
-use db::EmbeddedDatabase;
-use device_service::{DeviceIdentity, HostedControlPlane, ofdb::DbDeviceRepo};
+use db::Store;
+use device_service::HostedControlPlane;
 use idp_service::{
     oauth2::service::OAuth2Service,
     ofdb::{
@@ -10,23 +10,23 @@ use idp_service::{
         DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo, up,
         validators::validate_identity,
     },
-    repo::{KeyService, PrivateKeyKeyringRepo},
+    repo::{EncryptedKeys, KeyService},
 };
-use iroh_chain::Server;
 use management_service::LocalPermissions;
 use of_model::{
     id::Id,
     idp::contract::{error_response::ErrorResponse, introspection_response::IntrospectionResponse},
 };
 
-use crate::management_permission_client::ManagementPermissionClient;
 use crate::router::openapi_router::openapi_router;
 use crate::router::state::RouterState;
 use crate::{
     config::app_config::AppConfig,
     management_owner::{active_management_user, authorize_management_bearer},
+    provisioning::open_local_identity_database,
     storage_owner::authorize_storage_bearer,
 };
+use device_service::ManagementPermissionClient;
 
 pub struct IdpRuntime {
     pub(crate) router: Router,
@@ -61,56 +61,26 @@ impl IdpRuntime {
 pub async fn build_runtime(
     config: &AppConfig,
     engine: ofdb_sql::Client,
-    devices: Option<Arc<DbDeviceRepo>>,
-    device_identity: Arc<DeviceIdentity>,
-    server: Server,
     local_permissions: Option<LocalPermissions>,
 ) -> io::Result<IdpRuntime> {
-    if config.identity_database.is_some() {
+    if config.node.is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "injected identity owner and remote SQL are mutually exclusive",
+            "an injected identity owner and a Node connection are mutually exclusive",
         ));
     }
-    if device_identity.endpoint_id() != server.endpoint().id() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "device identity does not match the injected Iroh server",
-        ));
-    }
-    let state = build_state(
-        config,
-        engine,
-        devices,
-        Some(device_identity),
-        local_permissions,
-    )
-    .await?;
+    let state = build_state(config, engine, local_permissions).await?;
     Ok(runtime_from_state(config, state))
 }
 
 pub async fn identity_client(config: &AppConfig) -> io::Result<ofdb_sql::Client> {
-    if let Some(remote) = &config.identity_database {
-        if Path::new(&config.data_dir).join("idp.redb").try_exists()? {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "remote identity consumer cannot also own idp.redb",
-            ));
-        }
-        if config.management_data_dir.is_some() || config.management_permissions.is_some() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "remote Management evaluation and a local Management data directory are mutually exclusive",
-            ));
-        }
-        let client = remote.connect().await?;
+    if let Some(node) = &config.node {
+        let client = node.sql(Store::Identity).await?;
+        up(&client).await.map_err(io::Error::other)?;
         validate_identity(&client).await.map_err(io::Error::other)?;
         return Ok(client);
     }
-    let database = EmbeddedDatabase::open_file(Path::new(&config.data_dir).join("idp.redb"))
-        .await
-        .map_err(io::Error::other)?;
-    up(&database.client()).await.map_err(io::Error::other)?;
+    let database = open_local_identity_database(Path::new(&config.data_dir)).await?;
     Ok(database.client())
 }
 
@@ -119,19 +89,19 @@ pub async fn build_oauth_runtime(
     config: &AppConfig,
     engine: ofdb_sql::Client,
 ) -> io::Result<IdpRuntime> {
-    let permissions = config
-        .identity_database
-        .as_ref()
-        .map(|_| LocalPermissions::new(engine.clone()));
-    let state = build_state(config, engine, None, None, permissions).await?;
+    if config.node.is_some() && config.management_permissions.is_none() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "an IdP that uses a Node requires management_permissions, because Management owns the policy",
+        ));
+    }
+    let state = build_state(config, engine, None).await?;
     Ok(runtime_from_state(config, state))
 }
 
 pub async fn build_state(
     config: &AppConfig,
     engine: ofdb_sql::Client,
-    devices: Option<Arc<DbDeviceRepo>>,
-    device_identity: Option<Arc<DeviceIdentity>>,
     local_permissions: Option<LocalPermissions>,
 ) -> io::Result<RouterState> {
     if config.management_data_dir.is_some() && config.management_permissions.is_some() {
@@ -147,15 +117,7 @@ pub async fn build_state(
         ManagementPermissionClient::validate(remote)?;
     }
     let keys = crate::private_keys::private_key_repo(config)?;
-    build_state_with_keys(
-        config,
-        engine,
-        devices,
-        device_identity,
-        local_permissions,
-        keys,
-    )
-    .await
+    build_state_with_keys(config, engine, local_permissions, keys).await
 }
 
 /// Builds the OAuth owner state using a caller-supplied private-key provider.
@@ -165,10 +127,45 @@ pub async fn build_state(
 pub async fn build_state_with_keys(
     config: &AppConfig,
     engine: ofdb_sql::Client,
-    devices: Option<Arc<DbDeviceRepo>>,
-    device_identity: Option<Arc<DeviceIdentity>>,
     local_permissions: Option<LocalPermissions>,
-    keys: PrivateKeyKeyringRepo,
+    keys: EncryptedKeys,
+) -> io::Result<RouterState> {
+    let key_service = Arc::new(KeyService::new(
+        DbKeyRepo::new(engine.clone()),
+        keys,
+        config.key_namespace.clone(),
+    ));
+    if config.oauth2.trusted_issuer_jwks.is_none() {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_secs()
+            .try_into()
+            .map_err(io::Error::other)?;
+        key_service
+            .load_issuer_key(&config.oauth2.issuer, now)
+            .await
+            .map_err(io::Error::other)?;
+    }
+    let oauth2_service = Arc::new(OAuth2Service::new(
+        DbApplicationRepo::new(engine.clone()),
+        DbClientRepo::new(engine.clone(), Arc::clone(&key_service)),
+        DbOAuth2AuthorizationCodeRepo::new(engine.clone()),
+        DbOAuth2RefreshTokenRepo::new(engine.clone()),
+        DbUserRepo::new(engine.clone(), config.password.clone()),
+        DbOAuth2UserConsentRepo::new(engine.clone()),
+        key_service,
+        config.oauth2.clone(),
+    ));
+
+    state_with_service(config, engine, local_permissions, oauth2_service)
+}
+
+pub fn state_with_service(
+    config: &AppConfig,
+    engine: ofdb_sql::Client,
+    local_permissions: Option<LocalPermissions>,
+    oauth2_service: Arc<crate::native_oauth2_service::NativeOAuth2Service>,
 ) -> io::Result<RouterState> {
     let remote_permissions = if local_permissions.is_some() {
         None
@@ -184,40 +181,6 @@ pub async fn build_state_with_keys(
     } else {
         None
     };
-    let key_service = Arc::new(KeyService::new(
-        DbKeyRepo::new(engine.clone()),
-        keys,
-        config.key_namespace.clone(),
-    ));
-    if config.oauth2.local_signer.is_some() && config.oauth2.trusted_issuer_jwks.is_some() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "issuer and verifier configurations are mutually exclusive",
-        ));
-    }
-    if let Some(binding) = config.oauth2.local_signer.as_ref() {
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_err(io::Error::other)?
-            .as_secs()
-            .try_into()
-            .map_err(io::Error::other)?;
-        key_service
-            .load_node_signer(binding, &config.oauth2.issuer, now)
-            .await
-            .map_err(io::Error::other)?;
-    }
-    let oauth2_service = Arc::new(OAuth2Service::new(
-        DbApplicationRepo::new(engine.clone()),
-        DbClientRepo::new(engine.clone(), Arc::clone(&key_service)),
-        DbOAuth2AuthorizationCodeRepo::new(engine.clone()),
-        DbOAuth2RefreshTokenRepo::new(engine.clone()),
-        DbUserRepo::new(engine.clone(), config.password.clone()),
-        DbOAuth2UserConsentRepo::new(engine.clone()),
-        key_service,
-        config.oauth2.clone(),
-    ));
-
     let control_plane = config
         .control_plane_uri
         .as_deref()
@@ -236,15 +199,13 @@ pub async fn build_state_with_keys(
         ));
     }
 
-    let mut router_state = RouterState::new_oauth(
+    let router_state = RouterState::new(
         &config.ui_public_uri,
         &config.api_public_uri,
         engine,
         Arc::clone(&oauth2_service),
     )
     .with_service_audience(service_audience);
-    router_state.devices = devices;
-    router_state.device_identity = device_identity;
     let router_state = match control_plane {
         Some(control_plane) => router_state.with_hosted_control_plane(control_plane),
         None => router_state,
@@ -255,8 +216,12 @@ pub async fn build_state_with_keys(
         None => router_state,
     };
     let router_state = match remote_permissions {
-        Some(remote) => router_state
-            .with_management_permissions(ManagementPermissionClient::new(remote, oauth2_service)?),
+        Some(remote) => router_state.with_management_permissions(ManagementPermissionClient::new(
+            remote,
+            Arc::new(crate::native_oauth2_service::LocalTokenIssuer(
+                oauth2_service,
+            )),
+        )?),
         None => router_state,
     };
 
@@ -278,34 +243,33 @@ pub fn runtime_from_state(config: &AppConfig, router_state: RouterState) -> IdpR
 mod tests {
 
     #[tokio::test]
-    async fn remote_identity_startup_never_falls_back_to_a_private_database() {
-        let root = std::env::temp_dir().join(format!(
-            "remote-identity-startup-{}",
-            of_model::id::Id::now_v7()
-        ));
+    async fn an_unreachable_or_insecure_node_never_falls_back_to_local_data() {
+        let root =
+            std::env::temp_dir().join(format!("node-startup-{}", of_model::id::Id::now_v7()));
         let listener =
-            std::net::TcpListener::bind("127.0.0.1:0").expect("reserve unavailable SQL endpoint");
-        let address = listener.local_addr().expect("SQL endpoint");
+            std::net::TcpListener::bind("127.0.0.1:0").expect("reserve unavailable Node endpoint");
+        let address = listener.local_addr().expect("Node endpoint");
         drop(listener);
-        let mut config = crate::config::app_config::AppConfig {
-            data_dir: root.to_string_lossy().into_owned(),
-            identity_database: Some(db::RemoteDatabaseConfig {
-                endpoint: format!("http://{address}"),
-                ca_certificate: None,
-                client_certificate: None,
-                client_key: None,
-                deadline_ms: 100,
-            }),
-            ..Default::default()
-        };
-        crate::runtime::identity_client(&config).await.unwrap_err();
-        assert!(!root.exists());
-        config
-            .identity_database
-            .as_mut()
-            .expect("remote config")
-            .endpoint = "http://sql.example:50051".into();
-        crate::runtime::identity_client(&config).await.unwrap_err();
-        assert!(!root.exists());
+        for endpoint in [format!("https://{address}"), format!("http://{address}")] {
+            let config = crate::config::app_config::AppConfig {
+                data_dir: root.to_string_lossy().into_owned(),
+                node: Some(db::NodeConnection {
+                    endpoint,
+                    ca_certificate: "ca.pem".into(),
+                    client_certificate: "idp.pem".into(),
+                    client_key: "idp.key".into(),
+                    deadline_ms: 100,
+                }),
+                ..Default::default()
+            };
+            crate::runtime::identity_client(&config).await.unwrap_err();
+            assert_eq!(
+                crate::private_key_repo(&config)
+                    .expect_err("a Node needs an explicit secret path")
+                    .kind(),
+                std::io::ErrorKind::InvalidInput
+            );
+            assert!(!root.exists());
+        }
     }
 }

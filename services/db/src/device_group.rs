@@ -222,12 +222,26 @@ impl Group {
         Ok(candidate)
     }
 
-    #[must_use]
-    pub fn trusted(&self, key: &str) -> Option<&Device> {
+    /// Trusted devices by ID.
+    pub fn members(&self) -> impl Iterator<Item = (&str, &Device)> {
         self.devices
             .iter()
-            .find(|(id, d)| d.key == key && !self.removals.contains(*id))
-            .map(|(_, d)| d)
+            .filter(|(id, _)| !self.removals.contains(*id))
+            .map(|(id, device)| (id.as_str(), device))
+    }
+
+    /// The Node that started the group, also after its removal. IDs are in the order of their
+    /// creation.
+    #[must_use]
+    pub fn first(&self) -> Option<&Device> {
+        self.devices.values().next()
+    }
+
+    #[must_use]
+    pub fn trusted(&self, key: &str) -> Option<&Device> {
+        self.members()
+            .find(|(_, device)| device.key == key)
+            .map(|(_, device)| device)
     }
 
     /// # Errors
@@ -426,12 +440,13 @@ mod tests {
         Group::stage(&local, &other)
             .await
             .expect_err("a deleted removal must reject the stage");
-        assert!(
-            Group::read(&local)
-                .await
-                .expect("original")
-                .removals
-                .contains("a")
+        let original = Group::read(&local).await.expect("original");
+        assert!(original.removals.contains("a"));
+        assert!(original.members().all(|(id, _)| id != "a"));
+        assert_eq!(
+            original.first().map(|device| &device.key),
+            original.devices.get("a").map(|device| &device.key),
+            "a removed Node stays the first one"
         );
     }
 

@@ -279,7 +279,7 @@ impl Database {
         Self::open_native(path.as_ref(), "ofdb-kv", false)
     }
 
-    /// Opens a durable KV database with a specific table name.
+    /// Opens a durable KV database with a specific table name. An empty file is a new database.
     ///
     /// # Errors
     ///
@@ -287,7 +287,8 @@ impl Database {
     #[cfg(feature = "redb")]
     pub fn open_with_table(path: impl AsRef<Path>, table: impl AsRef<str>) -> Result<Self, Error> {
         let path = path.as_ref();
-        Self::open_native(path, table.as_ref(), !path.exists())
+        let create = path.metadata().map_or(true, |file| file.len() == 0);
+        Self::open_native(path, table.as_ref(), create)
     }
 
     /// Opens an existing durable KV database with a specific table without creating it.
@@ -559,6 +560,30 @@ impl Database {
                     .await
                     .map_err(|error| Error::from(btree::BTreeError::custom(error)))?;
                 Box::pin(read_all(&*store, now)).await
+            }
+        }
+    }
+
+    /// Returns the KV service for a listener that hosts several stores.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for an unsupported backend or a retired database.
+    #[cfg(feature = "server")]
+    pub async fn service_routes(&self) -> io::Result<crate::Routes> {
+        match &self.storage {
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            Storage::IndexedDb(_) => Err(io::ErrorKind::Unsupported.into()),
+            #[cfg(feature = "in-memory")]
+            Storage::Memory(store) => Ok(kv_server::KvService::new(store.clone()).into_routes()),
+            #[cfg(feature = "redb")]
+            Storage::Redb(store) => {
+                store
+                    .hosting(async {
+                        let store = store.hosting_backend().await?.clone();
+                        Ok(kv_server::KvService::new(store).into_routes())
+                    })
+                    .await?
             }
         }
     }
@@ -875,3 +900,5 @@ mod tests {
 #[cfg(feature = "sync")]
 #[path = "kv_history.rs"]
 mod kv_history;
+#[cfg(all(feature = "sync", feature = "redb"))]
+pub use kv_history::ExclusiveHistory;

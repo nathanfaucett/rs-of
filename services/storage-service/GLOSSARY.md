@@ -25,7 +25,7 @@ Determining the owner namespace and permitted actions for a caller from ownershi
 The record of Resource identity, namespace, display name, and deletion state. Catalog discovery does not imply local content possession or access permission.
 
 **Storage-audience Access Token**:
-An IdP access token whose audience and actions authorize Storage API requests. It is not a Device approval, Resource Selection, or mesh-transport identity.
+An IdP access token whose audience and actions authorize Storage API requests. It is not a Device approval or mesh-transport identity.
 
 **Filesystem ID**:
 The stable identity of a filesystem Resource, independent of any local root path.
@@ -34,7 +34,7 @@ The stable identity of a filesystem Resource, independent of any local root path
 The stable ID of a SQL or KV Resource. The Resource kind distinguishes the two catalogs.
 
 **Residency**:
-Device-local policy for filesystem content. Full retains local content; Passthrough retains metadata and requires an authorized Full peer for reads. Residency is not Resource Selection or synchronized ownership.
+Device-local policy for filesystem content. Full retains local content; Passthrough retains metadata and requires an authorized Full peer for reads. Residency is not a Sync Rule or synchronized ownership.
 
 **File Entry**:
 Metadata for one filesystem path, including its stable identity, content revision, and provider information.

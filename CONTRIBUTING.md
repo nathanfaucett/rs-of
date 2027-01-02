@@ -92,7 +92,7 @@ just check @ofsdk/sdk       # Lint and type-check one package
 just check ofdb-btree       # Format check and Clippy for one crate
 just test                   # All package, app, Rust, and browser suites
 just test @ofsdk/sdk        # One package
-just test idp-service --features ofdb,local-private-keys
+just test idp-service --features ofdb
 just ci                     # Every check CI requires, except image, desktop, and mobile builds
 ```
 

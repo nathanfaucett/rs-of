@@ -9,7 +9,7 @@ use crate::config::app_config::AppConfig;
 /// # Errors
 /// Returns an error if the identity connection validation fails or the domain cannot be removed.
 pub async fn reset_independent(config: &AppConfig, _remove_os_trust: bool) -> io::Result<()> {
-    config.validate_identity_connection()?;
+    config.validate_policy_connection()?;
     let domain = Path::new(&config.data_dir);
     for path in [
         domain.to_path_buf(),
@@ -54,11 +54,11 @@ mod tests {
                 .is_err()
         );
         config.identity_socket_deadline_ms = 1000;
-        config.identity_database = Some(db::remote::RemoteDatabaseConfig {
-            endpoint: "http://127.0.0.1:50051".into(),
-            ca_certificate: None,
-            client_certificate: None,
-            client_key: None,
+        config.node = Some(db::NodeConnection {
+            endpoint: "https://127.0.0.1:50051".into(),
+            ca_certificate: "ca.pem".into(),
+            client_certificate: "management.pem".into(),
+            client_key: "management.key".into(),
             deadline_ms: 100,
         });
         assert!(
@@ -66,7 +66,7 @@ mod tests {
                 .await
                 .is_err()
         );
-        config.identity_database = None;
+        config.node = None;
         std::fs::create_dir(&config.data_dir).expect("retained evidence");
         assert!(
             crate::independent_reset::reset_independent(&config, true)
@@ -84,11 +84,11 @@ mod tests {
             std::env::temp_dir().join(format!("management-reset-{}", of_model::id::Id::now_v7()));
         let config = crate::config::app_config::AppConfig {
             data_dir: root.to_string_lossy().into_owned(),
-            identity_database: Some(db::remote::RemoteDatabaseConfig {
-                endpoint: "http://127.0.0.1:50051".into(),
-                ca_certificate: None,
-                client_certificate: None,
-                client_key: None,
+            node: Some(db::NodeConnection {
+                endpoint: "https://127.0.0.1:50051".into(),
+                ca_certificate: "ca.pem".into(),
+                client_certificate: "management.pem".into(),
+                client_key: "management.key".into(),
                 deadline_ms: 100,
             }),
             ..Default::default()

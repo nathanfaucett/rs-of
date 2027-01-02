@@ -6,7 +6,7 @@ use std::{
     io,
     sync::{
         Arc, Mutex,
-        atomic::{AtomicI64, Ordering},
+        atomic::{AtomicBool, AtomicI64, Ordering},
     },
     time::Duration,
 };
@@ -33,7 +33,8 @@ use super::{
 };
 use crate::{
     execution_test_support::{TestDirectory, sql},
-    idp_client::IdpClient,
+    idp_client::{IdpClient, IdpIntrospectionError},
+    router::resources::local_resources,
 };
 
 #[test]
@@ -124,6 +125,7 @@ struct Fixture {
     namespace: ResourceOwner,
     other_application: Id,
 
+    idp_online: Arc<AtomicBool>,
     expires_at: Arc<AtomicI64>,
     authorization_details: Arc<Mutex<Option<Value>>>,
 
@@ -170,6 +172,8 @@ impl Fixture {
             .expect("server databases")
         };
         let databases = Arc::new(databases);
+        let idp_online = Arc::new(AtomicBool::new(true));
+        let online = idp_online.clone();
         let expires_at = Arc::new(AtomicI64::new(i64::MAX));
         let expiry = expires_at.clone();
         let authorization_details = Arc::new(Mutex::new(Some(json!([
@@ -186,7 +190,11 @@ impl Fixture {
             };
             let exp = expiry.load(Ordering::Relaxed);
             let details = details.lock().expect("authorization details lock").clone();
+            let online = online.load(Ordering::Relaxed);
             async move {
+                if !online {
+                    return Err(IdpIntrospectionError::ServiceUnavailable);
+                }
                 let mut response = json!({
                     "claims": { "type": "Bearer", "use": "Access", "exp": exp, "iat": 0, "nbf": 0,
                         "iss": "https://idp.example", "aud": "storage:sync", "resource": "storage:sync",
@@ -200,7 +208,10 @@ impl Fixture {
             }
         });
         let state = RouterState::new("http://localhost", "test-endpoint").with_idp_client(idp);
-        let router = sync_router(state.clone(), databases.clone());
+        let router = sync_router(
+            state.clone(),
+            local_resources(Some(databases.clone()), None),
+        );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("WS listener");
@@ -220,6 +231,7 @@ impl Fixture {
             },
             other_application,
 
+            idp_online,
             expires_at,
             authorization_details,
 
@@ -451,6 +463,72 @@ async fn ws_member_loses_access_after_revocation_or_deletion() {
     assert_eq!(deleted, missing);
 }
 
+#[tokio::test]
+async fn ws_idp_outage_during_a_session_is_retryable_and_applies_nothing() {
+    let fixture = Fixture::new().await;
+    let source = ofdb_sql::Database::in_memory();
+    sql(
+        &source,
+        "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('offline')",
+    )
+    .await;
+    let target = fixture
+        .databases
+        .open_selected(&fixture.namespace, fixture.identity.store_id)
+        .expect("target")
+        .expect("selected");
+    let before = revision_of(&target).await;
+    let exchange = async |socket| {
+        source
+            .history_session()
+            .exchange(
+                &mut ClientTransport(socket),
+                &SessionConfig::default(),
+                SyncRole::Initiator,
+                || async { Ok(()) },
+            )
+            .await
+    };
+
+    let socket = fixture.attach().await;
+    fixture.idp_online.store(false, Ordering::Relaxed);
+    let stopped = exchange(socket)
+        .await
+        .expect_err("no exchange without the IdP");
+    assert!(
+        format!("{stopped:?}").contains("BackendUnavailable"),
+        "an outage is not a rejection: {stopped:?}"
+    );
+    assert_eq!(revision_of(&target).await, before);
+    assert_eq!(
+        fixture.request_attach().await.1,
+        SyncMessage::Abort(AbortReason::BackendUnavailable)
+    );
+
+    fixture.idp_online.store(true, Ordering::Relaxed);
+    exchange(fixture.attach().await)
+        .await
+        .expect("the same token works after the outage");
+
+    // A token that expires during an outage is rejected without the IdP.
+    let now = i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("clock")
+            .as_secs(),
+    )
+    .expect("time");
+    fixture.expires_at.store(now + 2, Ordering::Relaxed);
+    let mut socket = fixture.attach().await;
+    fixture.idp_online.store(false, Ordering::Relaxed);
+    tokio::time::sleep(Duration::from_secs(2)).await;
+    send(&mut socket, SyncMessage::Ping).await;
+    assert_eq!(
+        receive(&mut socket).await,
+        SyncMessage::Abort(AbortReason::Unauthorized)
+    );
+}
+
 fn grant_member(fixture: &Fixture, role: MemberRole) {
     fixture
         .databases
@@ -484,6 +562,25 @@ async fn request_member(fixture: &Fixture, direction: AttachDirection) -> (Socke
     .await;
     let response = receive(&mut socket).await;
     (socket, response)
+}
+
+async fn free_copy(fixture: &Fixture, database: &ofdb_sql::Database) {
+    let revision = revision_of(database).await;
+    let retired = fixture
+        .databases
+        .retire_copy(
+            &fixture.namespace,
+            fixture.identity.store_id,
+            Some(revision),
+            async { Some(()) },
+        )
+        .await;
+    assert!(retired.expect("retire copy"));
+    fixture
+        .databases
+        .remove_retired_copies()
+        .await
+        .expect("remove copy");
 }
 
 #[tokio::test]
@@ -520,11 +617,7 @@ async fn ws_sql_replica_in_shared_control_runtime_retires_without_leaving_stage_
         .join(fixture.namespace.application_id.to_string())
         .join(format!("{}.redb", fixture.identity.store_id));
     assert!(replica.is_file());
-    fixture
-        .databases
-        .remove_local_copy(&fixture.namespace, fixture.identity.store_id)
-        .await
-        .expect("resource retirement");
+    free_copy(&fixture, &target).await;
     assert!(!replica.exists());
     target
         .client()
@@ -662,8 +755,9 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
         .expect("target")
         .expect("selected");
     let idp = fixture.state.idp_client.as_ref().expect("IdP client");
+    let resources = local_resources(Some(fixture.databases.clone()), None);
     let auth = authorize_session(
-        &fixture.databases,
+        &resources,
         idp,
         "user-token",
         &fixture.identity,
@@ -673,12 +767,13 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
     .await
     .expect("initial authorization");
     let authorization = SessionAuthorization {
-        databases: &fixture.databases,
+        resources: &resources,
         idp,
         token: "user-token",
         identity: &fixture.identity,
         expected: &auth,
         selected_owner: None,
+        renew: true,
     };
     let gate = Gate::default();
     let (left, right_receive) = tokio::sync::mpsc::channel(16);
@@ -717,7 +812,7 @@ async fn ws_authorization_revoked_during_preapply_preserves_committed_history() 
                         authorization
                             .check()
                             .await
-                            .map_err(|error| error.to_string())
+                            .map_err(|reason| format!("{reason:?}"))
                     })
                     .await
             },
@@ -1536,33 +1631,14 @@ async fn ws_retirement_fences_compare_waiting_to_publish_across_path_reuse() {
         .expect("open other namespace")
         .expect("selected other Replica");
     sql(&other, "CREATE TABLE documents (id UUID PRIMARY KEY, value TEXT); INSERT INTO documents (value) VALUES ('private')").await;
-    let selected = [(
-        fixture.namespace.user_sub.clone(),
-        fixture.namespace.application_id,
-        id,
-    )];
-    fixture
-        .databases
-        .reconcile_selected_copies(&selected)
+    timeout(Duration::from_secs(5), free_copy(&fixture, &target))
         .await
-        .expect("observe selection");
-    timeout(
-        Duration::from_secs(5),
-        fixture.databases.reconcile_selected_copies(&[]),
-    )
-    .await
-    .expect("retirement deadline")
-    .expect("retire deselected copy");
-    fixture
-        .databases
-        .reconcile_selected_copies(&selected)
-        .await
-        .expect("reselect");
+        .expect("retirement deadline");
     let replacement = fixture
         .databases
         .open_selected(&fixture.namespace, id)
         .expect("open replacement")
-        .expect("reselected Replica");
+        .expect("a new Replica");
     assert!(matches!(receive(&mut socket).await, SyncMessage::Abort(_)));
     assert_eq!(revision_of(&replacement).await, publication.expected);
     assert_eq!(
@@ -1852,8 +1928,9 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
         .expect("open Resource")
         .expect("existing Resource");
     let idp = fixture.state.idp_client.as_ref().expect("IdP client");
+    let resources = local_resources(Some(fixture.databases.clone()), None);
     let expected = super::authorize_session(
-        &fixture.databases,
+        &resources,
         idp,
         "user-token",
         &fixture.identity,
@@ -1863,12 +1940,13 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
     .await
     .expect("bidirectional capability");
     let authorization = super::SessionAuthorization {
-        databases: &fixture.databases,
+        resources: &resources,
         idp,
         token: "user-token",
         identity: &fixture.identity,
         expected: &expected,
         selected_owner: None,
+        renew: false,
     };
     let baseline = fixture
         .authorization_details
@@ -1876,7 +1954,7 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
         .expect("authorization details lock")
         .clone();
     authorization
-        .check_publish()
+        .check()
         .await
         .expect("initial publish authorization");
     for details in insufficient_storage_details() {
@@ -1903,11 +1981,10 @@ async fn ws_bidirectional_rechecks_require_both_storage_actions() {
         );
         assert_eq!(
             authorization
-                .check_publish()
+                .check()
                 .await
-                .expect_err("publish requires both actions")
-                .kind(),
-            io::ErrorKind::PermissionDenied
+                .expect_err("publish requires both actions"),
+            AbortReason::Unauthorized
         );
     }
 }

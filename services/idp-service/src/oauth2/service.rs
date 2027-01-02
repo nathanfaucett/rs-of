@@ -83,7 +83,7 @@ use crate::{
     repo::{
         ApplicationRepo, ClientRepo, KeyRepo, KeyService, OAuth2AuthorizationCodeRepo,
         OAuth2RefreshToken, OAuth2RefreshTokenRepo, OAuth2UserConsentRepo, PrivateKeyRepo,
-        UserRepo,
+        RepoError, UserRepo,
     },
     util::{encrypt_password, generate_random_string, verify_password},
 };
@@ -133,6 +133,8 @@ pub struct OAuth2Service<A, C, AC, RT, U, G, K, P> {
     oauth2_user_consent_repo: G,
     key_service: Arc<KeyService<K, P>>,
     oauth_config: OAuth2Config,
+    #[cfg(feature = "ofdb")]
+    signing: tokio::sync::RwLock<()>,
 }
 
 impl<A, C, AC, RT, U, G, K, P> fmt::Debug for OAuth2Service<A, C, AC, RT, U, G, K, P> {
@@ -179,6 +181,8 @@ where
             oauth2_user_consent_repo,
             key_service,
             oauth_config,
+            #[cfg(feature = "ofdb")]
+            signing: tokio::sync::RwLock::const_new(()),
         }
     }
 
@@ -935,6 +939,8 @@ where
                 ),
             );
         }
+        #[cfg(feature = "ofdb")]
+        let _signing = self.signing.read().await;
         match request {
             TokenRequest::Password(request) => self.password(request, client_auth.as_ref()).await,
             TokenRequest::AuthorizationCode(request) => {
@@ -1495,29 +1501,35 @@ where
     /// # Errors
     /// Returns an OAuth error response if local signing or issuer key rotation fails.
     pub async fn rotate_issuer_key(&self) -> ErrorResponseResult<JwkPublic> {
+        #[cfg(feature = "ofdb")]
+        let _rotation = self.signing.write().await;
         let previous = self.local_signing_jwk().await?;
-        let mut binding = self
-            .oauth_config
-            .local_signer
-            .clone()
-            .ok_or_else(|| ErrorResponse::new(ErrorCode::AccessDenied))?;
-        binding.key_id = Id::now_v7();
-        let replacement = self.key_service.prepare_node_signer(&binding)?;
-        let ttl = self
-            .oauth_config
-            .refresh_token_ttl_secs
-            .max(self.oauth_config.token_ttl_secs);
-        let expires = checked_expiration(Utc::now(), ttl)?.timestamp();
+        let issuer = &self.oauth_config.issuer;
+        let repo = self.key_service.key_repo();
+        let prior = Id::parse_str(&previous.kid).map_err(RepoError::other)?;
+        if let Some(retired) = repo.retired_issuer_key(issuer).await? {
+            self.finish_rotation(retired).await?;
+            return Ok(JwkPublic::from(previous));
+        }
+        // Another Node can rotate the same key. A new ID keeps each public key with its private key.
+        let next = Id::now_v7();
+        let replacement = self.key_service.prepare_issuer_key(next)?;
+        repo.rotate_issuer_key(issuer, &replacement, &previous.kid)
+            .await?;
+        self.finish_rotation(prior).await?;
+        Ok(replacement)
+    }
+
+    async fn finish_rotation(&self, id: Id) -> ErrorResponseResult<()> {
+        self.key_service.private_key_repo().delete(
+            &self.key_service.issuer_namespace(id),
+            &bip32::DerivationPath::default(),
+        )?;
         self.key_service
             .key_repo()
-            .rotate_issuer_key(
-                &self.oauth_config.issuer,
-                &replacement,
-                &previous.kid,
-                expires,
-            )
+            .finish_rotation(&self.oauth_config.issuer, id)
             .await?;
-        Ok(replacement)
+        Ok(())
     }
 
     /// # Errors
@@ -1648,12 +1660,11 @@ where
     }
 
     async fn local_signing_jwk(&self) -> ErrorResponseResult<JwkPrivate> {
-        let binding = self.oauth_config.local_signer.as_ref().ok_or_else(|| {
-            ErrorResponse::new(ErrorCode::AccessDenied)
-                .with_description("local node signer is not configured")
-        })?;
+        if self.oauth_config.trusted_issuer_jwks.is_some() {
+            return Err(ErrorResponse::new(ErrorCode::AccessDenied));
+        }
         self.key_service
-            .load_node_signer(binding, &self.oauth_config.issuer, Utc::now().timestamp())
+            .load_issuer_key(&self.oauth_config.issuer, Utc::now().timestamp())
             .await
             .map_err(ErrorResponse::from)
     }

@@ -19,13 +19,17 @@ use axum::{
     response::Response,
     routing::get,
 };
-use ofdb_sql::{
-    Database, SessionConfig, SyncRole, SyncTransport,
-    history::{DEFAULT_MAX_SESSION_BYTES, HistoryPublication, HistoryRevision, SyncError},
+use data_node::{
+    resources::{
+        Event, Exchange, Resources, Stopped,
+        api::{Done, Failure, Open, Session},
+    },
+    sync_limits::SESSION_TIMEOUT,
 };
+use ofdb_sql::history::{DEFAULT_MAX_SESSION_BYTES, HistoryPublication, HistoryRevision};
 use serde::{Deserialize, Serialize};
-use storage_service::{MemberRole, ResourceOwner, database_runtime::DatabaseRuntime};
-use tokio::time::timeout;
+use storage_service::{MemberRole, ResourceOwner};
+use tokio::time::{Instant, interval_at, timeout};
 use uuid::Uuid;
 
 use crate::{
@@ -35,14 +39,15 @@ use crate::{
         state::RouterState,
         storage_authorization::{StorageAuthorizationError, inspect_storage_token_read_only},
     },
-    sync_limits::SESSION_TIMEOUT,
 };
 
 pub const MAX_FRAME_PAYLOAD: u32 = 1024 * 1024;
 pub const MAX_SESSION_BYTES: u64 = DEFAULT_MAX_SESSION_BYTES as u64;
 pub const FRAMING_VERSION: u8 = 1;
 pub const SYNC_PROTOCOL_VERSION: u16 = 1;
-const PUBLISH_AUTH_TIMEOUT: Duration = Duration::from_secs(30);
+const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// A session that waits for its peer still notices withdrawn access.
+const RECHECK: Duration = Duration::from_secs(5);
 
 #[derive(Clone, Debug, Eq, PartialEq, Hash, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -243,6 +248,8 @@ pub struct SyncAuth {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SyncAuthError {
     Unauthorized,
+    /// The caller has no such Resource, or its grant was withdrawn.
+    NotFound,
     BackendUnavailable,
     UnsupportedDirection,
 }
@@ -256,7 +263,7 @@ fn unix_time_seconds() -> i64 {
 }
 
 async fn authorize_session(
-    databases: &DatabaseRuntime,
+    resources: &Resources,
     idp: &IdpClient,
     token: &str,
     identity: &StoreIdentity,
@@ -275,11 +282,11 @@ async fn authorize_session(
     {
         return Err(SyncAuthError::Unauthorized);
     }
-    let access = resolve_sql_sync_access(databases, &authorization, identity.store_id)
+    let access = resolve_sql_sync_access(resources, &authorization, identity.store_id)
         .await
         .map_err(|status| match status {
-            StatusCode::UNAUTHORIZED => SyncAuthError::Unauthorized,
-            // Preserve the reply for a store that cannot be opened in the caller's namespace.
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN => SyncAuthError::Unauthorized,
+            StatusCode::NOT_FOUND => SyncAuthError::NotFound,
             _ => SyncAuthError::BackendUnavailable,
         })?;
     match direction {
@@ -306,24 +313,24 @@ pub type SelectedSqlOwner = Arc<dyn Fn(&ResourceOwner, Uuid) -> bool + Send + Sy
 
 pub struct SyncState {
     pub router_state: RouterState,
-    pub databases: Arc<DatabaseRuntime>,
+    pub resources: Resources,
     selected_owner: Option<SelectedSqlOwner>,
 }
 
-pub fn sync_router(state: RouterState, databases: Arc<DatabaseRuntime>) -> Router {
-    sql_sync_router(state, databases, None)
+pub fn sync_router(state: RouterState, resources: Resources) -> Router {
+    sql_sync_router(state, resources, None)
 }
 
 pub fn sql_sync_router(
     state: RouterState,
-    databases: Arc<DatabaseRuntime>,
+    resources: Resources,
     selected_owner: Option<SelectedSqlOwner>,
 ) -> Router {
     Router::new()
         .route("/storage/sync/ws", get(sync_ws_handler))
         .with_state(Arc::new(SyncState {
             router_state: state,
-            databases,
+            resources,
             selected_owner,
         }))
 }
@@ -335,52 +342,41 @@ async fn sync_ws_handler(ws: WebSocketUpgrade, State(state): State<Arc<SyncState
 }
 
 struct SessionAuthorization<'a> {
-    databases: &'a DatabaseRuntime,
+    resources: &'a Resources,
     idp: &'a IdpClient,
     token: &'a str,
     identity: &'a StoreIdentity,
     expected: &'a SyncAuth,
     selected_owner: Option<&'a SelectedSqlOwner>,
+    /// Publication sessions never renew Storage's own credentials.
+    renew: bool,
 }
 
 impl SessionAuthorization<'_> {
-    async fn check(&self) -> io::Result<()> {
-        self.check_authority(self.expected.direction != AttachDirection::Pull)
-            .await
-    }
-
-    async fn check_publish(&self) -> io::Result<()> {
-        self.check_authority(false).await
-    }
-
-    async fn check_authority(&self, renew_credentials: bool) -> io::Result<()> {
-        self.require_current(
-            authorize_session(
-                self.databases,
-                self.idp,
-                self.token,
-                self.identity,
-                self.expected.direction,
-                renew_credentials,
-            )
-            .await,
-        )
-    }
-
-    fn require_current(&self, result: Result<SyncAuth, SyncAuthError>) -> io::Result<()> {
-        self.require_selected_owner()?;
-        match result {
-            Ok(current)
-                if &current == self.expected && current.expires_at > unix_time_seconds() =>
-            {
-                Ok(())
+    /// Allows nothing unless the access is unchanged. Only an outage is reported as retryable.
+    async fn check(&self) -> Result<(), AbortReason> {
+        self.require_selected_owner()
+            .map_err(|_| AbortReason::Unauthorized)?;
+        if self.expected.expires_at <= unix_time_seconds() {
+            return Err(AbortReason::Unauthorized);
+        }
+        let current = authorize_session(
+            self.resources,
+            self.idp,
+            self.token,
+            self.identity,
+            self.expected.direction,
+            self.renew,
+        );
+        match timeout(CHECK_TIMEOUT, current).await {
+            Err(_) | Ok(Err(SyncAuthError::BackendUnavailable)) => {
+                Err(AbortReason::BackendUnavailable)
             }
-            _ => Err(io::Error::new(
-                io::ErrorKind::PermissionDenied,
-                "sync authorization unavailable or revoked",
-            )),
+            Ok(Ok(current)) if &current == self.expected => Ok(()),
+            Ok(_) => Err(AbortReason::Unauthorized),
         }
     }
+
     fn require_selected_owner(&self) -> io::Result<()> {
         if let Some(selected) = self.selected_owner
             && (self.expected.owner.user_sub != self.expected.subject
@@ -458,73 +454,6 @@ impl WireSocket {
     }
 }
 
-struct WebSocketTransport<'a> {
-    wire: &'a mut WireSocket,
-    authorization: &'a SessionAuthorization<'a>,
-    compare: bool,
-}
-
-impl WebSocketTransport<'_> {
-    #[allow(
-        clippy::needless_pass_by_ref_mut,
-        reason = "mutable receiver keeps the transport Send across await points"
-    )]
-    async fn check(&mut self) -> io::Result<()> {
-        if self.compare {
-            self.authorization.check_publish().await
-        } else {
-            self.authorization.check().await
-        }
-    }
-}
-
-impl SyncTransport for WebSocketTransport<'_> {
-    type Error = io::Error;
-
-    async fn receive(&mut self) -> io::Result<Vec<u8>> {
-        loop {
-            self.check().await?;
-            let message = self.wire.receive().await?;
-            self.check().await?;
-            match message {
-                SyncMessage::OwnerMessage {
-                    protocol_id: ProtocolId::OfdbSql,
-                    payload,
-                } if payload.len() <= MAX_FRAME_PAYLOAD as usize => return Ok(payload),
-                SyncMessage::OwnerMessage { .. } => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "SQL sync frame exceeds protocol limit",
-                    ));
-                }
-                SyncMessage::Ping => self.wire.send(SyncMessage::Pong).await?,
-                _ => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "unexpected sync owner message",
-                    ));
-                }
-            }
-        }
-    }
-
-    async fn send(&mut self, frame: Vec<u8>) -> io::Result<()> {
-        self.check().await?;
-        if frame.len() > MAX_FRAME_PAYLOAD as usize {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "SQL sync frame exceeds protocol limit",
-            ));
-        }
-        self.wire
-            .send(SyncMessage::OwnerMessage {
-                protocol_id: ProtocolId::OfdbSql,
-                payload: frame,
-            })
-            .await
-    }
-}
-
 async fn handle_socket(socket: WebSocket, state: Arc<SyncState>) {
     let mut wire = WireSocket { socket, bytes: 0 };
     // If the deadline expires, the peer must resolve an uncertain publication by its tuple.
@@ -551,6 +480,26 @@ enum Intent {
 }
 
 impl Intent {
+    const fn is_publication(&self) -> bool {
+        matches!(self, Self::Compare(_) | Self::Check(_) | Self::Resolve(_))
+    }
+
+    fn session(&self, direction: AttachDirection) -> Session {
+        match self {
+            Self::Exchange if direction == AttachDirection::Pull => {
+                Session::SqlPull { since: None }
+            }
+            Self::Exchange => Session::SqlExchange,
+            Self::FirstUpload => Session::SqlFirstUpload,
+            Self::RevisionedPull(since) => Session::SqlPull {
+                since: since.clone(),
+            },
+            Self::Compare(publication) => Session::SqlPublish(*publication),
+            Self::Check(publication) => Session::SqlReceipt(*publication),
+            Self::Resolve(publication) => Session::SqlSettle(*publication),
+        }
+    }
+
     fn direction_is_valid(&self, direction: AttachDirection) -> bool {
         match self {
             Self::Exchange => true,
@@ -607,7 +556,7 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
         .ok_or(AbortReason::BackendUnavailable)?;
 
     let auth = authorize_session(
-        &state.databases,
+        &state.resources,
         idp,
         &token,
         &request.store_identity,
@@ -617,60 +566,43 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
     .await
     .map_err(|error| match error {
         SyncAuthError::Unauthorized => AbortReason::Unauthorized,
-        SyncAuthError::BackendUnavailable => AbortReason::BackendUnavailable,
+        SyncAuthError::NotFound | SyncAuthError::BackendUnavailable => {
+            AbortReason::BackendUnavailable
+        }
         SyncAuthError::UnsupportedDirection => AbortReason::MalformedMessage,
     })?;
     let authorization = SessionAuthorization {
-        databases: &state.databases,
+        resources: &state.resources,
         idp,
         token: &token,
         identity: &request.store_identity,
         expected: &auth,
         selected_owner: state.selected_owner.as_ref(),
+        renew: request.direction != AttachDirection::Pull && !intent.is_publication(),
     };
     authorization
         .require_selected_owner()
         .map_err(|_| AbortReason::Unauthorized)?;
-    let database = match intent {
-        Intent::Check(_) | Intent::Resolve(_) => state
-            .databases
-            .open_existing_for_receipt(&auth.owner, auth.store_id),
-        Intent::RevisionedPull(_) | Intent::Compare(_) => state
-            .databases
-            .open_existing_for_pull(&auth.owner, auth.store_id),
-        Intent::Exchange if auth.direction == AttachDirection::Pull => state
-            .databases
-            .open_existing_for_pull(&auth.owner, auth.store_id),
-        _ => state.databases.open_existing(&auth.owner, auth.store_id),
-    }
-    .map_err(|_| AbortReason::BackendUnavailable)?
-    .ok_or(AbortReason::BackendUnavailable)?;
-    if matches!(intent, Intent::FirstUpload) {
-        database
-            .history_session()
-            .admit_first_upload(|| async {
-                authorization
-                    .check()
-                    .await
-                    .map_err(|error| error.to_string())
-            })
-            .await
-            .map_err(|error| match error {
-                SyncError::DestinationHasHistory => AbortReason::DestinationHasHistory,
-                SyncError::PreApply(_) => AbortReason::Unauthorized,
-                _ => AbortReason::BackendUnavailable,
-            })?;
-    } else {
-        let result = if matches!(
-            intent,
-            Intent::Compare(_) | Intent::Check(_) | Intent::Resolve(_)
-        ) {
-            authorization.check_publish().await
-        } else {
-            authorization.check().await
-        };
-        result.map_err(|_error| AbortReason::Unauthorized)?;
-    }
+    let mut session = state
+        .resources
+        .open(&Open {
+            owner: auth.owner.clone(),
+            id: auth.store_id,
+            read: true,
+            write: auth.direction == AttachDirection::Bidirectional,
+            session: intent.session(auth.direction),
+        })
+        .await
+        .map_err(abort)?;
+    let check = || authorization.check();
+    session
+        .ready(check)
+        .await
+        .map_err(|stopped| match stopped {
+            Stopped::Refused(reason) => reason,
+            Stopped::Failed(failure) => abort(failure),
+        })?;
+    authorization.check().await?;
     wire.send(SyncMessage::AttachResponse(AttachResponse {
         accepted: true,
         backend_replica_id: Uuid::now_v7(),
@@ -681,149 +613,103 @@ async fn attach_and_sync(wire: &mut WireSocket, state: &SyncState) -> Result<(),
     }))
     .await
     .map_err(|_| AbortReason::BackendUnavailable)?;
-    if let Intent::Check(publication) | Intent::Resolve(publication) = intent {
-        let result = if matches!(intent, Intent::Resolve(_)) {
-            database
-                .history_session()
-                .resolve_publication(publication, || check_publish(&authorization))
-                .await
-                .map(SyncMessage::PublicationResolved)
-        } else {
-            let status = database
-                .history_session()
-                .publication_receipt(publication)
-                .await;
-            authorization
-                .check_publish()
-                .await
-                .map_err(|_| AbortReason::Unauthorized)?;
-            status.map(SyncMessage::PublicationStatus)
-        };
-        let response = result.map_err(|error| match error {
-            SyncError::PublicationAlreadyUsed => AbortReason::PublicationAlreadyUsed,
-            SyncError::PreApply(_) => AbortReason::Unauthorized,
-            _ => AbortReason::BackendUnavailable,
-        })?;
-        return wire
-            .send(response)
-            .await
-            .map_err(|_| AbortReason::BackendUnavailable);
+    let done = relay(wire, &authorization, session).await?;
+    if matches!(intent, Intent::RevisionedPull(_) | Intent::Check(_)) {
+        authorization.check().await?;
     }
-    exchange_attached_history(
-        WebSocketTransport {
-            wire,
-            authorization: &authorization,
-            compare: matches!(intent, Intent::Compare(_)),
-        },
-        &database,
-        intent,
-    )
-    .await
-}
-
-async fn check_publish(authorization: &SessionAuthorization<'_>) -> Result<(), String> {
-    timeout(PUBLISH_AUTH_TIMEOUT, authorization.check_publish())
-        .await
-        .map_err(|_elapsed| "publish authorization timed out".to_owned())?
-        .map_err(|error| error.to_string())
-}
-
-async fn exchange_attached_history(
-    mut transport: WebSocketTransport<'_>,
-    database: &Database,
-    intent: Intent,
-) -> Result<(), AbortReason> {
-    let authorization = transport.authorization;
-    let check = || async {
-        if matches!(intent, Intent::Compare(_)) {
-            authorization.check_publish().await
-        } else {
-            authorization.check().await
+    let response = match (intent, done) {
+        (
+            Intent::RevisionedPull(_),
+            Done::Pulled {
+                revision,
+                watermark,
+            },
+        ) => SyncMessage::SnapshotRevision(revision, watermark),
+        (
+            Intent::Compare(_),
+            Done::Published {
+                receipt: Some(receipt),
+                watermark,
+            },
+        ) => SyncMessage::ComparePublished(receipt, watermark),
+        (Intent::FirstUpload, Done::Published { watermark, .. }) => {
+            SyncMessage::FirstUploadPublished(watermark)
         }
-        .map_err(|error| error.to_string())
+        (Intent::Check(_), Done::Receipt(applied)) => SyncMessage::PublicationStatus(applied),
+        (Intent::Resolve(_), Done::Receipt(applied)) => SyncMessage::PublicationResolved(applied),
+        (Intent::Exchange, _) => return Ok(()),
+        _ => return Err(AbortReason::BackendUnavailable),
     };
-    let config = SessionConfig::default();
-    if let Intent::Compare(_) | Intent::FirstUpload = intent {
-        let publication = match intent {
-            Intent::Compare(publication) => Some(publication),
-            _ => None,
-        };
-        let before = database.change_watermark().ok().flatten();
-        let receipt = database
-            .history_session()
-            .receive_publication(&mut transport, &config, publication, check, || {
-                check_publish(authorization)
-            })
-            .await
-            .map_err(exchange_abort)?;
-        let watermark = published_watermark(
-            before.as_deref(),
-            database.change_watermark().ok().flatten(),
-        );
-        transport
-            .wire
-            .send(match receipt {
-                Some(receipt) => SyncMessage::ComparePublished(receipt, watermark),
-                None => SyncMessage::FirstUploadPublished(watermark),
-            })
-            .await
-            .map_err(|_| AbortReason::BackendUnavailable)?;
-    } else if authorization.expected.direction == AttachDirection::Pull {
-        let since = match &intent {
-            Intent::RevisionedPull(since) => since.as_deref(),
-            _ => None,
-        };
-        let (_, revision, watermark) = database
-            .history_session()
-            .serve_pull(&mut transport, &config, since)
-            .await
-            .map_err(exchange_abort)?;
-        if matches!(intent, Intent::RevisionedPull(_)) {
-            authorization
-                .check_publish()
-                .await
-                .map_err(|_| AbortReason::Unauthorized)?;
-            transport
-                .wire
-                .send(SyncMessage::SnapshotRevision(revision, watermark))
-                .await
-                .map_err(|_| AbortReason::BackendUnavailable)?;
-        }
-    } else {
-        database
-            .history_session()
-            .exchange(&mut transport, &config, SyncRole::Responder, check)
-            .await
-            .map_err(exchange_abort)?;
-    }
-    Ok(())
+    wire.send(response)
+        .await
+        .map_err(|_| AbortReason::BackendUnavailable)
 }
 
-/// A publisher may record the watermark as seen only if no other commit is inside it.
-fn published_watermark(before: Option<&str>, after: Option<String>) -> Option<String> {
-    fn split(watermark: &str) -> Option<(&str, u64)> {
-        let (epoch, revision) = watermark.rsplit_once(':')?;
-        Some((epoch, revision.parse().ok()?))
+/// Relays history frames between a browser and the Node. Every frame and every step that the
+/// Node asks about needs current access. An error drops the session, which withdraws it.
+async fn relay(
+    wire: &mut WireSocket,
+    authorization: &SessionAuthorization<'_>,
+    mut session: Exchange,
+) -> Result<Done, AbortReason> {
+    let mut recheck = interval_at(Instant::now() + RECHECK, RECHECK);
+    let mut receiving = true;
+    loop {
+        tokio::select! {
+            event = session.next() => match event {
+                // `can_send` is read again at the next turn.
+                Event::Ready | Event::Credit => {}
+                Event::Frame(payload) => {
+                    authorization.check().await?;
+                    wire.send(SyncMessage::OwnerMessage {
+                        protocol_id: ProtocolId::OfdbSql,
+                        payload,
+                    })
+                    .await
+                    .map_err(|_| AbortReason::MalformedMessage)?;
+                }
+                Event::Check(check) => {
+                    authorization.check().await?;
+                    session.allow(check).await.map_err(abort)?;
+                }
+                Event::Finished(result) => return result.map_err(abort),
+            },
+            message = wire.receive(), if receiving && session.can_send() => {
+                match message {
+                    Ok(SyncMessage::OwnerMessage {
+                        protocol_id: ProtocolId::OfdbSql,
+                        payload,
+                    }) => {
+                        authorization.check().await?;
+                        session.send(payload).await.map_err(abort)?;
+                    }
+                    Ok(SyncMessage::Ping) => {
+                        authorization.check().await?;
+                        wire.send(SyncMessage::Pong)
+                            .await
+                            .map_err(|_| AbortReason::MalformedMessage)?;
+                    }
+                    // The Node can still publish the frames that it has.
+                    Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                        receiving = false;
+                        session.end().await.map_err(abort)?;
+                    }
+                    _ => return Err(AbortReason::MalformedMessage),
+                }
+            }
+            _ = recheck.tick() => authorization.check().await?,
+        }
     }
-    let after = after?;
-    let (epoch, revision) = split(before?)?;
-    let (published_epoch, published) = split(&after)?;
-    (epoch == published_epoch && published.checked_sub(revision)? <= 1).then_some(after)
 }
 
-fn exchange_abort(error: SyncError<io::Error>) -> AbortReason {
-    match error {
-        SyncError::DestinationHasHistory => AbortReason::DestinationHasHistory,
-        SyncError::DestinationChanged => AbortReason::DestinationChanged,
-        SyncError::PublicationAlreadyUsed => AbortReason::PublicationAlreadyUsed,
-        SyncError::PreApply(_) => AbortReason::Unauthorized,
-        SyncError::Transport(error) if error.kind() == io::ErrorKind::PermissionDenied => {
-            AbortReason::Unauthorized
-        }
-        error => {
-            log::debug!("Storage WebSocket sync failed: {error}");
-            AbortReason::MalformedMessage
-        }
+const fn abort(failure: Failure) -> AbortReason {
+    match failure {
+        Failure::Denied => AbortReason::Unauthorized,
+        Failure::DestinationHasHistory => AbortReason::DestinationHasHistory,
+        Failure::DestinationChanged => AbortReason::DestinationChanged,
+        Failure::PublicationAlreadyUsed => AbortReason::PublicationAlreadyUsed,
+        Failure::Malformed | Failure::TooLarge => AbortReason::MalformedMessage,
+        _ => AbortReason::BackendUnavailable,
     }
 }
 

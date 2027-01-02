@@ -22,7 +22,7 @@ pub enum SqlValue {
     Blob(Vec<u8>),
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 #[serde(deny_unknown_fields)]
 pub struct SqlStatement {
@@ -41,14 +41,14 @@ pub struct SqlRequest {
     pub statements: Vec<SqlStatement>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct SqlResult {
     pub columns: Vec<String>,
     pub rows: Vec<Vec<SqlValue>>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[cfg_attr(feature = "utoipa", derive(utoipa::ToSchema))]
 pub struct SqlResponse {
     pub results: Vec<SqlResult>,

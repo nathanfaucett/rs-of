@@ -1,7 +1,7 @@
 #[cfg(feature = "remote")]
-pub mod remote;
+pub mod node;
 #[cfg(feature = "remote")]
-pub use remote::RemoteDatabaseConfig;
+pub use node::{NodeConnection, NodeTls, Service, Store};
 
 #[cfg(feature = "native")]
 pub use ofdb_sql::Database;
@@ -20,12 +20,14 @@ pub mod database_transport;
 pub use database_transport::{DatabaseTransport, SyncTransport};
 
 #[cfg(feature = "ofdb")]
+pub mod concurrent_changes;
+#[cfg(feature = "ofdb")]
 pub mod ofdb;
 
-#[cfg(any(feature = "native", feature = "postgres", feature = "remote"))]
+#[cfg(any(feature = "native", feature = "postgres"))]
 pub mod adapters;
 
-#[cfg(any(feature = "native", feature = "postgres", feature = "remote"))]
+#[cfg(any(feature = "native", feature = "postgres"))]
 pub use adapters::AdapterError;
 
 #[cfg(feature = "native")]
@@ -34,14 +36,11 @@ pub use adapters::{EmbeddedDatabase, MemoryDatabase};
 #[cfg(feature = "postgres")]
 pub use adapters::NetworkDatabase;
 
-#[cfg(feature = "remote")]
-pub use adapters::RemoteDatabase;
-
 #[cfg(feature = "native")]
 pub mod local;
 
 #[cfg(feature = "native")]
-pub use local::{local_client, local_database, open_private_storage};
+pub use local::{local_client, local_database, open_private_storage, private_file};
 
 #[cfg(feature = "device-group")]
 pub mod device_group;

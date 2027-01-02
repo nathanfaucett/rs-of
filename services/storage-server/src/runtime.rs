@@ -1,9 +1,9 @@
 use std::{fmt, io, path::Path, sync::Arc, thread};
 
 use axum::Router;
+use data_node::{AccountStores, NodeGroup, StorageReplicationRuntime, resources::Resources};
 use db::adapters::EmbeddedDatabase;
 use iroh::{EndpointId, SecretKey};
-use iroh_chain::Server;
 use management_service::{
     ManagementService,
     ofdb::{DbPermissionRepo, DbRoleRepo},
@@ -18,14 +18,11 @@ use tokio_util::sync::CancellationToken;
 #[cfg(feature = "sync")]
 use crate::sync::sync_router;
 use crate::{
-    data_protocol::DataProtocolHandler,
-    device_client::DeviceClient,
+    DataProtocolHandler,
     idp_client::IdpClient,
-    local_replication_authorizer::LocalReplicationAuthorizer,
-    replica_readiness::ExchangeTracker,
-    replication_runtime::StorageReplicationRuntime,
     router::{
-        openapi_router::openapi_router, resources::resource_router_with_readiness,
+        openapi_router::openapi_router,
+        resources::{local_resources, resource_router_with},
         state::RouterState,
     },
 };
@@ -53,27 +50,11 @@ impl StorageRuntime {
             .map(StorageReplicationRuntime::data_handler)
     }
 
-    /// Install merged IdP/Management changes before starting replication.
-    /// `affects_policy` tells whether a table or an index can change replication policy.
-    pub fn set_policy_changes(
-        &mut self,
-        subscription: ::ofdb_sync::ChangeSubscription,
-        affects_policy: impl Fn(&str) -> bool + Send + 'static,
-    ) {
-        if let Some(replication) = self.replication.as_mut() {
-            replication.set_policy_changes(subscription, affects_policy);
-        }
-    }
-
     /// Starts configured replication tasks.
-    ///
-    /// # Errors
-    /// Returns an error if replication cannot start.
-    pub fn start_background_tasks(&mut self) -> io::Result<()> {
+    pub fn start_background_tasks(&mut self) {
         if let Some(replication) = self.replication.as_mut() {
-            replication.start_sync(self.cancellation_token.clone())?;
+            replication.start_sync(self.cancellation_token.clone(), false);
         }
-        Ok(())
     }
 
     /// Stops configured replication tasks.
@@ -97,7 +78,6 @@ pub async fn build_local_runtime(
     data_dir: &Path,
     replica_root: &Path,
     idp_base: &str,
-    device_base: &str,
     db: Option<Arc<ofdb_sql::Database>>,
     shared_storage: Option<ofdb_sql::SharedHost>,
     http_client: Option<reqwest::Client>,
@@ -106,7 +86,6 @@ pub async fn build_local_runtime(
         data_dir,
         replica_root,
         idp_base,
-        device_base,
         db,
         shared_storage,
         http_client,
@@ -123,7 +102,6 @@ pub async fn build_local_runtime_with_management(
     data_dir: &Path,
     replica_root: &Path,
     idp_base: &str,
-    device_base: &str,
     db: Option<Arc<ofdb_sql::Database>>,
     shared_storage: Option<ofdb_sql::SharedHost>,
     http_client: Option<reqwest::Client>,
@@ -133,7 +111,6 @@ pub async fn build_local_runtime_with_management(
         data_dir,
         replica_root,
         idp_base,
-        device_base,
         db,
         shared_storage,
         http_client,
@@ -146,7 +123,6 @@ async fn build_local_runtime_inner(
     data_dir: &Path,
     replica_root: &Path,
     idp_base: &str,
-    device_base: &str,
     db: Option<Arc<ofdb_sql::Database>>,
     shared_storage: Option<ofdb_sql::SharedHost>,
     http_client: Option<reqwest::Client>,
@@ -175,25 +151,11 @@ async fn build_local_runtime_inner(
         idp_base,
     )
     .map_err(io::Error::other)?;
-    let device = DeviceClient::new(
-        device_base,
-        idp_base,
-        "01a22309-c40d-76f8-9d1a-816e5b0fbeb6",
-        "local-password",
-        idp_base,
-        &storage_base,
-    )
-    .map_err(io::Error::other)?;
-    let (idp, device) = match http_client {
-        Some(client) => (
-            idp.with_http_client(client.clone()),
-            device.with_http_client(client),
-        ),
-        None => (idp, device),
+    let idp = match http_client {
+        Some(client) => idp.with_http_client(client),
+        None => idp,
     };
-    let mut state = RouterState::new(storage_base, peer.to_string())
-        .with_idp_client(idp)
-        .with_device_client(device);
+    let mut state = RouterState::new(storage_base, peer.to_string()).with_idp_client(idp);
     if let Some(application_id) = management_application_id {
         state = state.with_management_policy(
             ManagementService::new(
@@ -237,7 +199,7 @@ fn local_peer(client: ofdb_sql::Client) -> io::Result<EndpointId> {
     }).join().map_err(|_error| io::Error::other("local Storage identity worker panicked"))?
 }
 
-/// Builds Storage with an optional network endpoint.
+/// Builds Storage without a network endpoint, so it has no File Systems.
 ///
 /// # Errors
 /// Returns an error if resource runtimes cannot open retained state.
@@ -247,18 +209,16 @@ pub fn build_runtime(
     replica_root: &Path,
     api_prefix: &str,
     resource_prefix: &str,
-    server: Option<Server>,
     cancellation_token: CancellationToken,
 ) -> io::Result<StorageRuntime> {
-    let endpoint = server.as_ref().map(|server| server.endpoint().id());
     build_runtime_inner(
         state,
         data_dir,
         replica_root,
         api_prefix,
         resource_prefix,
-        server,
-        endpoint,
+        None,
+        None,
         cancellation_token,
         None,
     )
@@ -289,7 +249,7 @@ pub fn build_http_runtime(
     )
 }
 
-/// Builds HTTPS Storage on a shared embedded database with the supplied `IdP` and Device clients.
+/// Builds HTTPS Storage on a shared embedded database with the supplied `IdP` client.
 ///
 /// # Errors
 /// Returns an error if resource runtimes cannot open retained state.
@@ -315,33 +275,28 @@ pub fn build_shared_http_runtime(
     )
 }
 
-/// Builds shared HTTP Storage with an active native Storage replication endpoint.
+/// Builds shared HTTP Storage that syncs its Resources with the other Nodes of `group`.
 ///
 /// # Errors
-/// Returns an error if the Device client is missing or Storage cannot open its retained state.
-pub fn build_shared_http_runtime_with_server(
+/// Returns an error if Storage cannot open its retained state.
+pub fn build_shared_http_runtime_with_group(
     state: RouterState,
     data_dir: &Path,
     replica_root: &Path,
     api_prefix: &str,
     database: &EmbeddedDatabase,
-    server: Server,
+    group: Arc<NodeGroup>,
+    accounts: Arc<AccountStores>,
     cancellation_token: CancellationToken,
 ) -> io::Result<StorageRuntime> {
-    if state.device_client.is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "native Storage replication requires a Device client",
-        ));
-    }
-    let endpoint = server.endpoint().id();
+    let endpoint = group.endpoint_id();
     build_runtime_inner(
         state,
         data_dir,
         replica_root,
         api_prefix,
         "",
-        Some(server),
+        Some((group, accounts)),
         Some(endpoint),
         cancellation_token,
         Some((&database.storage, database.client())),
@@ -354,7 +309,7 @@ fn build_runtime_inner(
     replica_root: &Path,
     api_prefix: &str,
     resource_prefix: &str,
-    server: Option<Server>,
+    group: Option<(Arc<NodeGroup>, Arc<AccountStores>)>,
     endpoint: Option<EndpointId>,
     cancellation_token: CancellationToken,
     shared: Option<(&ofdb_sql::SharedHost, ofdb_sql::Client)>,
@@ -394,60 +349,60 @@ fn build_runtime_inner(
         .transpose()
         .map_err(io::Error::other)?;
 
-    let authorizer = match (state.device_client.clone(), file_systems.clone()) {
-        (Some(device_client), Some(file_systems)) => {
-            Some(LocalReplicationAuthorizer::from_storage(
-                device_client,
+    let replication = group
+        .zip(file_systems.clone())
+        .map(|((group, accounts), file_systems)| {
+            StorageReplicationRuntime::start(
+                group,
                 Arc::clone(&databases),
                 file_systems,
-            ))
-        }
-        _ => None,
-    };
-    let readiness = ExchangeTracker::default();
-    let replication = match (server, authorizer, file_systems.clone()) {
-        (Some(server), Some(authorizer), Some(file_systems)) => {
-            Some(StorageReplicationRuntime::start(
-                server,
-                authorizer,
-                state.device_client.clone(),
-                Arc::clone(&databases),
-                file_systems,
-                readiness.clone(),
+                accounts,
                 cancellation_token.clone(),
-            ))
-        }
-        _ => None,
-    };
+            )
+        });
 
-    let resource_routes = resource_router_with_readiness(
-        state.clone(),
-        Some(Arc::clone(&databases)),
-        file_systems,
-        readiness,
-    );
+    let resources = local_resources(Some(databases), file_systems);
+    Ok(StorageRuntime {
+        router: storage_router(state, resources, api_prefix, resource_prefix),
+        replication,
+        cancellation_token,
+    })
+}
+
+/// Builds Storage without local data. Resources stay on the Node.
+#[must_use]
+pub fn build_node_runtime(
+    state: RouterState,
+    resources: Resources,
+    api_prefix: &str,
+    cancellation_token: CancellationToken,
+) -> StorageRuntime {
+    StorageRuntime {
+        router: storage_router(state, resources, api_prefix, ""),
+        replication: None,
+        cancellation_token,
+    }
+}
+
+fn storage_router(
+    state: RouterState,
+    resources: Resources,
+    api_prefix: &str,
+    resource_prefix: &str,
+) -> Router {
+    let resource_routes = resource_router_with(state.clone(), resources.clone());
     let resource_routes = if resource_prefix.is_empty() {
         resource_routes
     } else {
         Router::new().nest(resource_prefix, resource_routes)
     };
-    #[cfg(feature = "sync")]
-    let router_state = state.clone();
-    #[cfg(not(feature = "sync"))]
-    let router_state = state;
-    let router = openapi_router(router_state, api_prefix)
+    let router = openapi_router(state.clone(), api_prefix)
         .split_for_parts()
         .0
         .merge(resource_routes);
-
     #[cfg(feature = "sync")]
-    let router = router.merge(sync_router(state, Arc::clone(&databases)));
-
-    Ok(StorageRuntime {
-        router,
-        replication,
-        cancellation_token,
-    })
+    let router = router.merge(sync_router(state, resources));
+    router
 }
 
 #[cfg(test)]
@@ -479,7 +434,6 @@ mod tests {
             &replica_root,
             "/storage",
             "",
-            None,
             tokio_util::sync::CancellationToken::new(),
         )
         .expect_err("missing Replica root must fail");
@@ -495,7 +449,6 @@ mod tests {
             &replica_root,
             "/storage",
             "",
-            None,
             tokio_util::sync::CancellationToken::new(),
         )
         .expect("build Storage runtime");

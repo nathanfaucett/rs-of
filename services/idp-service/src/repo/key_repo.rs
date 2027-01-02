@@ -21,8 +21,11 @@ pub trait KeyRepo {
         issuer: &str,
         key: &JwkPublic,
         previous: &str,
-        expires: i64,
     ) -> impl Future<Output = RepoResult<()>>;
+
+    fn retired_issuer_key(&self, issuer: &str) -> impl Future<Output = RepoResult<Option<Id>>>;
+
+    fn finish_rotation(&self, issuer: &str, retired: Id) -> impl Future<Output = RepoResult<()>>;
 
     fn set_public_jwk(&self, id: Id, jwk: JwkPublic) -> impl Future<Output = RepoResult<Key>>;
 

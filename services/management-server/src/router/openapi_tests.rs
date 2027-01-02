@@ -8,10 +8,8 @@ use tower::ServiceExt;
 #[tokio::test]
 async fn management_serves_only_permission_contract() {
     let identity = Arc::new(ofdb_sql::Database::in_memory());
-    let control = Arc::new(
-        device_service::hosted_control_plane::HostedControlPlane::new("https://idp.example")
-            .expect("control"),
-    );
+    let control =
+        Arc::new(device_service::HostedControlPlane::new("https://idp.example").expect("control"));
     let client = identity.client();
     let router = crate::runtime::build_router(
         client.clone(),

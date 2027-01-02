@@ -4,7 +4,10 @@ use serde_json::json;
 use storage_service::{ResourceOwner, database_runtime::DatabaseRuntime};
 
 use super::StoreIdentity;
-use crate::{execution_test_support::TestDirectory, idp_client::IdpClient};
+use crate::{
+    execution_test_support::TestDirectory, idp_client::IdpClient,
+    router::resources::local_resources,
+};
 
 #[tokio::test]
 async fn ws_requires_database_capability_and_rechecks_revocation() {
@@ -47,8 +50,9 @@ async fn ws_requires_database_capability_and_rechecks_revocation() {
             .expect("open Resource")
             .is_some()
     );
+    let resources = local_resources(Some(Arc::new(databases)), None);
     let expected = super::authorize_session(
-        &databases,
+        &resources,
         &idp,
         "resource-token",
         &identity,
@@ -58,12 +62,13 @@ async fn ws_requires_database_capability_and_rechecks_revocation() {
     .await
     .expect("scoped capability");
     let authorization = super::SessionAuthorization {
-        databases: &databases,
+        resources: &resources,
         idp: &idp,
         token: "resource-token",
         identity: &identity,
         expected: &expected,
         selected_owner: None,
+        renew: true,
     };
     for (pointer, value) in [
         ("/claims/aud", json!("https://idp.example/userinfo")),

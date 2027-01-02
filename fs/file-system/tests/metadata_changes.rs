@@ -1,9 +1,12 @@
+mod common;
+
 use std::{env, fs, path::PathBuf, time::Duration};
 
 use tokio::sync::broadcast::error::RecvError;
 use tokio::time::timeout;
 use uuid::Uuid;
 
+use common::exchange_metadata;
 use file_system::{FileSystem, Residency};
 
 fn root() -> PathBuf {
@@ -119,4 +122,31 @@ async fn a_closed_filesystem_ends_the_subscription() {
     );
 
     fs::remove_dir_all(root).expect("remove test root");
+}
+
+#[tokio::test]
+async fn received_metadata_wakes_content_changes() {
+    let (source, source_root) = open_filesystem().await;
+    let replica_root = root();
+    let replica = FileSystem::open(&replica_root, 8_u8)
+        .await
+        .expect("open replica");
+    source.write("notes.txt", b"content").await.expect("write");
+    let mut changes = replica.content_changes().await.expect("subscribe");
+    assert!(
+        timeout(Duration::from_millis(100), changes.changed())
+            .await
+            .is_err(),
+        "only a new commit wakes the subscriber"
+    );
+
+    Box::pin(exchange_metadata(&source, 7, &replica, 8)).await;
+
+    assert!(
+        timeout(Duration::from_secs(5), changes.changed())
+            .await
+            .expect("received metadata wakeup")
+    );
+    fs::remove_dir_all(source_root).expect("remove source");
+    fs::remove_dir_all(replica_root).expect("remove replica");
 }

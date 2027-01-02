@@ -59,6 +59,7 @@ members = [
     "services/model",
     "services/idp-server",
     "services/idp-service",
+    "services/data-node",
     "services/storage-server",
     "services/storage-service",
     "services/unified-server",
@@ -216,6 +217,16 @@ of-management-client = { path = "services/management-client", default-features =
 of-storage-api-client = { path = "services/storage-api-client", default-features = false }
 
 # Isolated fixtures
+setup = { workspace = true }
+cli = { path = "services/cli", default-features = false }
+data-node = { path = "services/data-node", default-features = false }
+file-system = { path = "fs/file-system", default-features = false }
+ofdb-kv = { path = "db/kv", default-features = false }
+rcgen = { version = "0.14", default-features = false, features = [
+    "crypto",
+    "pem",
+    "ring",
+] }
 keyring-core = { version = "1.0", default-features = false }
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
@@ -253,17 +264,14 @@ axum = { version = "0.8", default-features = false, features = [
     "tokio",
 ] }
 db = { package = "of-db", path = "services/db", default-features = false, features = [
+    "network",
     "ofdb",
+    "remote",
 ] }
-device-service = { path = "services/device-service", default-features = false, features = [
-    "ofdb",
-    "std",
-    "utoipa",
-] }
+device-service = { path = "services/device-service", default-features = false }
 http = { version = "1.4", default-features = false }
 
 iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
-iroh-chain = { path = "net/iroh-chain", default-features = false }
 log = { version = "0.4", default-features = false, features = ["std"] }
 management-service = { path = "services/management-service", default-features = false, features = [
     "ofdb",
@@ -287,3 +295,7 @@ workspace = true
 
 [[test]]
 name = "owner_boundaries"
+
+[[test]]
+name = "services_on_a_node"
+harness = false

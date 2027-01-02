@@ -1,20 +1,20 @@
 use axum::http::{HeaderMap, StatusCode};
-use file_system::resource::FileSystemId;
-use iroh::EndpointId;
-use of_model::{id::Id, storage::resource_catalog::ResourceKind};
-use storage_service::{
-    MemberRole, ResourceOwner, database_runtime::DatabaseRuntime,
-    scoped_file_system::ScopedFileSystemRuntime,
+use data_node::resources::{
+    Resources,
+    api::{Resolve, Resolved},
 };
+use of_model::{id::Id, storage::resource_catalog::ResourceKind};
+use storage_service::{MemberRole, ResourceOwner};
 
 use super::{
-    resources::{ResourceState, StorageNamespace, authorization, namespace},
+    resources::{ResourceState, authorization, namespace},
     storage_authorization::StorageAuthorization,
 };
 
 pub struct ResourceAccess {
     pub owner: ResourceOwner,
     pub member_role: Option<MemberRole>,
+    pub name: Option<String>,
     pub can_read: bool,
     pub can_write: bool,
 }
@@ -26,21 +26,12 @@ pub struct ResourceAccess {
 /// Unknown Resources, tombstones, and non-members return 404. Invalid or
 /// expired authorization returns 401, and catalog failures return 503.
 pub async fn resolve_resource_access(
-    databases: Option<&DatabaseRuntime>,
-    filesystems: Option<&ScopedFileSystemRuntime<EndpointId>>,
+    resources: &Resources,
     authorization: &StorageAuthorization,
     kind: ResourceKind,
     id: Id,
 ) -> Result<ResourceAccess, StatusCode> {
-    resolve_access(
-        databases,
-        filesystems,
-        authorization,
-        kind,
-        id,
-        kind.storage_audience(),
-    )
-    .await
+    resolve_access(resources, authorization, kind, id, kind.storage_audience()).await
 }
 
 /// Resolves SQL access authorized by a sync token, not a database API token.
@@ -49,13 +40,12 @@ pub async fn resolve_resource_access(
 /// Returns the same errors as [`resolve_resource_access`].
 #[cfg(feature = "sync")]
 pub async fn resolve_sql_sync_access(
-    databases: &DatabaseRuntime,
+    resources: &Resources,
     authorization: &StorageAuthorization,
     id: Id,
 ) -> Result<ResourceAccess, StatusCode> {
     resolve_access(
-        Some(databases),
-        None,
+        resources,
         authorization,
         ResourceKind::Sql,
         id,
@@ -65,8 +55,7 @@ pub async fn resolve_sql_sync_access(
 }
 
 async fn resolve_access(
-    databases: Option<&DatabaseRuntime>,
-    filesystems: Option<&ScopedFileSystemRuntime<EndpointId>>,
+    resources: &Resources,
     authorization: &StorageAuthorization,
     kind: ResourceKind,
     id: Id,
@@ -76,79 +65,40 @@ async fn resolve_access(
         return Err(StatusCode::UNAUTHORIZED);
     }
     let (caller, can_read, can_write) = namespace(authorization.clone(), audience)?;
-    let (owner, member_role, _) =
-        resolve_catalog_resource(databases, filesystems, &caller, kind, id).await?;
+    let Resolved { owner, role, name } = resolve_catalog_resource(resources, &caller, kind, id)
+        .await?
+        .ok_or(StatusCode::NOT_FOUND)?;
     if !authorization.is_current() {
         return Err(StatusCode::UNAUTHORIZED);
     }
     Ok(ResourceAccess {
         owner,
-        member_role,
+        member_role: role,
+        name,
         can_read,
-        can_write: can_write && member_role != Some(MemberRole::ReadOnly),
+        can_write: can_write && role != Some(MemberRole::ReadOnly),
     })
 }
 
+/// Finds a live Resource that the caller owns or has a Resource Grant for.
 pub async fn resolve_catalog_resource(
-    databases: Option<&DatabaseRuntime>,
-    filesystems: Option<&ScopedFileSystemRuntime<EndpointId>>,
-    caller: &StorageNamespace,
+    resources: &Resources,
+    caller: &ResourceOwner,
     kind: ResourceKind,
     id: Id,
-) -> Result<(ResourceOwner, Option<MemberRole>, Option<String>), StatusCode> {
-    let unavailable = StatusCode::SERVICE_UNAVAILABLE;
-    let missing = StatusCode::NOT_FOUND;
-    let owner = match kind {
-        ResourceKind::Sql | ResourceKind::Kv => databases
-            .ok_or(unavailable)?
-            .catalog()
-            .owner_scope(kind, id)
-            .map_err(|_| unavailable)?,
-        ResourceKind::FileSystem => filesystems
-            .ok_or(unavailable)?
-            .owner_scope(FileSystemId::parse(&id.to_string()).map_err(|_| missing)?)
-            .await
-            .map_err(|_| unavailable)?,
-    }
-    .filter(|owner| owner.application_id == caller.application_id)
-    .ok_or(missing)?;
-    let name = match kind {
-        ResourceKind::Sql | ResourceKind::Kv => {
-            let databases = databases.ok_or(unavailable)?;
-            let entry = if kind == ResourceKind::Sql {
-                databases.get(&owner, id)
-            } else {
-                databases.get_kv(&owner, id)
-            };
-            entry.map_err(|_| unavailable)?.map(|entry| entry.name)
-        }
-        ResourceKind::FileSystem => filesystems
-            .ok_or(unavailable)?
-            .catalog_entry(
-                &owner,
-                FileSystemId::parse(&id.to_string()).map_err(|_| missing)?,
-            )
-            .await
-            .map_err(|_| unavailable)?
-            .filter(|entry| !entry.deleted)
-            .map(|entry| entry.resource.name),
-    };
-    let name = name.ok_or(missing)?;
-    let member_role = if owner.user_sub == caller.user_sub {
-        None
-    } else {
-        Some(
-            databases
-                .ok_or(missing)?
-                .catalog()
-                .grants()
-                .get(owner.application_id, kind, id, &caller.user_sub)
-                .map_err(|_| unavailable)?
-                .ok_or(missing)?
-                .role,
-        )
-    };
-    Ok((owner, member_role, name))
+) -> Result<Option<Resolved>, StatusCode> {
+    resources
+        .call(Resolve {
+            kind,
+            id,
+            application_id: caller.application_id,
+            caller: caller.user_sub.clone(),
+        })
+        .await
+        .map_err(|error| {
+            log::warn!("Storage could not resolve a Resource: {error}");
+            StatusCode::SERVICE_UNAVAILABLE
+        })
 }
 
 pub async fn authorize_resource_action(
@@ -162,14 +112,7 @@ pub async fn authorize_resource_action(
     if !(if write { token_write } else { read }) {
         return Err(StatusCode::FORBIDDEN);
     }
-    let access = resolve_resource_access(
-        state.databases.as_deref(),
-        state.file_systems.as_deref(),
-        auth,
-        kind,
-        id,
-    )
-    .await?;
+    let access = resolve_resource_access(&state.resources, auth, kind, id).await?;
     if !(if write {
         access.can_write
     } else {

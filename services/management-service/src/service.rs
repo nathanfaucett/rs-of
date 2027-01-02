@@ -30,7 +30,7 @@ pub const APPLICATION_POLICY_ADMINISTRATION: [&str; 4] = [
 ];
 
 /// Every Installation-scoped action granted to the initial administrator.
-pub const INITIAL_ADMINISTRATOR_ACTIONS: [IdentityAction; 31] = [
+pub const INITIAL_ADMINISTRATOR_ACTIONS: [IdentityAction; 26] = [
     IdentityAction::InfrastructureClientsRead,
     IdentityAction::InfrastructureClientsCreate,
     IdentityAction::InfrastructureClientsUpdate,
@@ -55,12 +55,7 @@ pub const INITIAL_ADMINISTRATOR_ACTIONS: [IdentityAction; 31] = [
     IdentityAction::DevicesEnroll,
     IdentityAction::DevicesRename,
     IdentityAction::DevicesRevoke,
-    IdentityAction::DeviceRestrictionsRead,
-    IdentityAction::DeviceRestrictionsUpdate,
-    IdentityAction::DevicePairingRead,
-    IdentityAction::DevicePairingUpdate,
-    IdentityAction::IdpSecuritySync,
-    IdentityAction::ManagementSecuritySync,
+    IdentityAction::DevicesSetRule,
     IdentityAction::ClientsRegister,
 ];
 
@@ -572,7 +567,6 @@ mod tests {
             .expect("list Management grants");
         for action in INITIAL_ADMINISTRATOR_ACTIONS.iter().copied().chain([
             IdentityAction::StorageCatalogRead,
-            IdentityAction::StorageSelectionManage,
             IdentityAction::ClientsRead,
             IdentityAction::ClientsCreate,
             IdentityAction::ClientsUpdate,
@@ -584,14 +578,6 @@ mod tests {
                 action.permission()
             );
         }
-        let selection = PermissionEvaluationRequest {
-            request_id: Id::now_v7(),
-            subject: PermissionSubject::User { id: administrator },
-            action: IdentityAction::StorageSelectionManage,
-            target: PermissionTarget::Installation {
-                resource: IdentityResource::StorageCatalog,
-            },
-        };
         assert!(
             service
                 .evaluate_permission(&PermissionEvaluationRequest {
@@ -604,12 +590,6 @@ mod tests {
                 })
                 .await
                 .expect("Storage inventory policy evaluation")
-        );
-        assert!(
-            service
-                .evaluate_permission(&selection)
-                .await
-                .expect("Selection policy")
         );
         let read = PermissionEvaluationRequest {
             request_id: Id::now_v7(),
@@ -642,31 +622,11 @@ mod tests {
             .remove_permission_from_role(management, roles[0].id, inventory_grant.id)
             .await
             .expect("revoke Storage inventory permission");
-        assert!(
-            service
-                .evaluate_permission(&selection)
-                .await
-                .expect("Selection remains independent of inventory read")
-        );
-        let selection_grant = grants
-            .iter()
-            .find(|grant| grant.name == IdentityAction::StorageSelectionManage.permission())
-            .expect("Storage Selection grant");
-        service
-            .remove_permission_from_role(management, roles[0].id, selection_grant.id)
-            .await
-            .expect("revoke Storage Selection permission");
         for _ in 0..2 {
             provision_initial_operator(&client, administrator, management)
                 .await
                 .expect("setup retry does not restore revoked policy");
         }
-        assert!(
-            !service
-                .evaluate_permission(&selection)
-                .await
-                .expect("revoked Selection permission remains denied")
-        );
         assert!(
             !service
                 .evaluate_permission(&PermissionEvaluationRequest {
@@ -904,6 +864,83 @@ mod tests {
                 !a.has_user_application_permission(user, app, "operate")
                     .await
                     .expect("removing the explicit grant denies access")
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn policy_that_two_nodes_changed_gives_no_removed_access() {
+        use crate::{
+            ofdb::{provision_initial_operator, settle},
+            service::APPLICATION_POLICY_ADMINISTRATION,
+        };
+
+        let (left, right) = (
+            ofdb_sql::Database::in_memory(),
+            ofdb_sql::Database::in_memory(),
+        );
+        let [a, b] = [&left, &right].map(|database| {
+            let client = || database.client();
+            ManagementService::new(DbPermissionRepo::new(client()), DbRoleRepo::new(client()))
+        });
+        up(&left.client()).await.expect("schema");
+        let (app, user, other) = (Id::now_v7(), Id::now_v7(), Id::now_v7());
+        let role = a.create_role(app, "operator", None).await.expect("role").id;
+        a.add_role_to_user(app, user, role).await.expect("assign");
+        reconcile(&left, &right).await;
+
+        // The Node that did not get the removal gives the role that the User already has.
+        a.remove_role_from_user(app, user, role)
+            .await
+            .expect("remove");
+        b.add_role_to_user(app, user, role)
+            .await
+            .expect("no change");
+        // Both Nodes give one role, and both set up the Installation with another operator.
+        let operators = [Id::now_v7(), Id::now_v7()];
+        for (service, database, operator) in [(&a, &left, operators[0]), (&b, &right, operators[1])]
+        {
+            service
+                .add_role_to_user(app, other, role)
+                .await
+                .expect("assign");
+            provision_initial_operator(&database.client(), operator, Id::now_v7())
+                .await
+                .expect("setup");
+        }
+        for _ in 0..2 {
+            reconcile(&left, &right).await;
+            for database in [&left, &right] {
+                let settled = database.settle_conflicts(settle).await;
+                settled.expect("settle");
+            }
+        }
+        assert_eq!(
+            left.history_revision().await,
+            right.history_revision().await
+        );
+        for service in [&a, &b] {
+            let roles = async |user| {
+                service
+                    .list_user_roles(app, user)
+                    .await
+                    .expect("roles")
+                    .len()
+            };
+            assert_eq!((roles(user).await, roles(other).await), (0, 1));
+            let allowed = async |operator| {
+                service
+                    .has_installation_policy_permission(
+                        operator,
+                        APPLICATION_POLICY_ADMINISTRATION[0],
+                    )
+                    .await
+                    .expect("Installation permission")
+            };
+            assert_ne!(
+                allowed(operators[0]).await,
+                allowed(operators[1]).await,
+                "only the operator of one setup has Installation permissions"
             );
         }
     }

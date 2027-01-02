@@ -1011,6 +1011,37 @@ impl Database {
         }
     }
 
+    /// Returns the SQL service for a listener that hosts several stores.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the database is retired.
+    #[cfg(feature = "server")]
+    pub async fn service_routes(&self) -> io::Result<crate::Routes> {
+        Ok(match &self.backend {
+            #[cfg(feature = "redb")]
+            DatabaseBackend::File(engine) => {
+                engine
+                    .hosting(async {
+                        let engine = engine.hosting_backend().await?.clone();
+                        Ok::<_, io::Error>(
+                            sql_server::QueryService::new(EngineExecutor::new(engine))
+                                .into_routes(),
+                        )
+                    })
+                    .await??
+            }
+            #[cfg(all(feature = "indexeddb", target_arch = "wasm32", target_os = "unknown"))]
+            DatabaseBackend::IndexedDb(engine) => {
+                sql_server::QueryService::new(EngineExecutor::new(engine.clone())).into_routes()
+            }
+            #[cfg(feature = "in-memory")]
+            DatabaseBackend::InMemory(engine) => {
+                sql_server::QueryService::new(EngineExecutor::new(engine.clone())).into_routes()
+            }
+        })
+    }
+
     /// Serves SQL requests over a Unix socket until shutdown.
     ///
     /// # Errors
@@ -1215,6 +1246,12 @@ pub use browser_history_session::{
     HistoryReplicaChannel, HistoryReplicaPeer, ReplicaError, ReplicaIntent, ReplicaReceipt,
 };
 
+#[cfg(all(feature = "validated-history", feature = "redb"))]
+#[path = "exclusive_history.rs"]
+mod exclusive_history;
+#[cfg(all(feature = "validated-history", feature = "redb"))]
+pub use exclusive_history::ExclusiveHistory;
+
 #[cfg(feature = "validated-history")]
 #[path = "initial_restore.rs"]
 mod initial_restore;
@@ -1224,3 +1261,7 @@ mod initial_restore;
 mod staged_history;
 #[cfg(feature = "validated-history")]
 pub use staged_history::{HistoryRecord, StagedHistory};
+
+#[cfg(feature = "validated-history")]
+#[path = "settle_conflicts.rs"]
+mod settle_conflicts;

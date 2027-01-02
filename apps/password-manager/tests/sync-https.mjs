@@ -42,13 +42,7 @@ try {
   );
   const tls = { cert: await readFile(cert), key: await readFile(key) };
   const origins = {};
-  for (const [offset, name] of [
-    "NODE",
-    "MANAGEMENT",
-    "APP",
-    "JOINED_NODE",
-    "JOINED_MANAGEMENT",
-  ].entries()) {
+  for (const [offset, name] of ["NODE", "MANAGEMENT", "APP"].entries()) {
     // Terminate TLS without changing HTTP, including WebSocket upgrades and event streams.
     const server = createServer(tls, (socket) => {
       socket.on("error", () => socket.destroy());

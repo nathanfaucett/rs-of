@@ -1,6 +1,5 @@
 use std::io;
 
-use serde_json::Value;
 use tauri::{AppHandle, Manager, Wry, async_runtime::Mutex};
 
 use crate::{native_host::NativeHost, setup_reset as reset};
@@ -186,37 +185,6 @@ pub async fn recover_reset_references(app: AppHandle<Wry>) -> Result<(), String>
         )
         .await
         .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub fn pending_reset_revocations(app: AppHandle<Wry>) -> Result<Value, String> {
-    let data = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| error.to_string())?;
-    reset::revocations(&data)
-        .map(Value::Array)
-        .map_err(|error| error.to_string())
-}
-
-#[tauri::command]
-pub async fn revoke_reset_on_peer(
-    app: AppHandle<Wry>,
-    peer_api: String,
-    bearer: String,
-    member_id: of_model::idp::model::Id,
-) -> Result<(), String> {
-    let _operation = LIFECYCLE.operation.lock().await;
-    let data = app
-        .path()
-        .app_data_dir()
-        .map_err(|error| error.to_string())?;
-    let local_api = format!("{}/idp", get_localhost_server_base_url(app.clone()).await);
-    let client = crate::setup_peer_revocation::client_builder()
-        .build()
-        .map_err(|error| error.to_string())?;
-    crate::setup_peer_revocation::revoke(&data, &local_api, &peer_api, &bearer, member_id, &client)
-        .await
 }
 
 pub(crate) async fn close(app: &AppHandle<Wry>) -> io::Result<()> {

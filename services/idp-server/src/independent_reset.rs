@@ -8,6 +8,7 @@ use ofdb_sql::Database;
 use serde::Deserialize;
 use setup::independent_reset::IndependentReset;
 
+use crate::independent_create::CONSUMER_CLIENTS;
 use crate::{config::app_config::AppConfig, provisioning::OwnerProvisioner};
 
 #[derive(Deserialize)]
@@ -62,7 +63,7 @@ pub async fn reset_independent(
                         || !references.inventory_attempted
                         || !references.secret_attempted
                         || references.endpoint.is_none()
-                        || references.registrations.len() != 3))
+                        || references.registrations.len() != CONSUMER_CLIENTS))
                 || (!references.domain_attempted && Path::new(&config.data_dir).try_exists()?)
             {
                 return Err(io::Error::other("invalid retained IdP reset inventory"));
@@ -90,20 +91,16 @@ pub async fn reset_independent(
                 }
                 let mut local = config.clone();
                 local.oauth2.issuer = intent.issuer.clone();
-                let owner_api = if config.identity_database.is_some() {
-                    OwnerProvisioner::open(&local).await?
-                } else {
-                    let database = Path::new(&config.data_dir).join("idp.redb");
-                    if !fs::symlink_metadata(&database)?.file_type().is_file() {
-                        return Err(io::Error::other(
-                            "attempted IdP database missing or invalid",
-                        ));
-                    }
-                    OwnerProvisioner::from_database(
-                        &local,
-                        Arc::new(Database::open(&database).map_err(io::Error::other)?),
-                    )?
-                };
+                let database = Path::new(&config.data_dir).join("idp.redb");
+                if !fs::symlink_metadata(&database)?.file_type().is_file() {
+                    return Err(io::Error::other(
+                        "attempted IdP database missing or invalid",
+                    ));
+                }
+                let owner_api = OwnerProvisioner::from_database(
+                    &local,
+                    Arc::new(Database::open(&database).map_err(io::Error::other)?),
+                )?;
                 owner_api
                     .delete_local_secrets(references.member, references.key, owner, &clients)
                     .await?;

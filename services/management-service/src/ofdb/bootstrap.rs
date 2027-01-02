@@ -72,12 +72,9 @@ async fn provision_administrator(
         }
         names.push(name);
     }
-    if user_id.is_nil()
-        || !names.contains(&IdentityAction::DevicePairingRead.permission())
-        || !names.contains(&IdentityAction::DevicePairingUpdate.permission())
-    {
+    if user_id.is_nil() {
         return Err(ManagementError::InvalidInput(
-            "administrator requires a valid User and both device-pairing permissions".into(),
+            "administrator requires a valid User".into(),
         ));
     }
     names.sort_unstable();
@@ -158,7 +155,6 @@ async fn provision(
                 .iter()
                 .any(|action| action.permission() == *name)
                 || *name == IdentityAction::StorageCatalogRead.permission()
-                || *name == IdentityAction::StorageSelectionManage.permission()
         });
     let policy_grants = APPLICATION_POLICY_ADMINISTRATION
         .into_iter()
@@ -171,11 +167,6 @@ async fn provision(
             management_application
                 .is_some()
                 .then_some(IdentityAction::StorageCatalogRead.permission()),
-        )
-        .chain(
-            management_application
-                .is_some()
-                .then_some(IdentityAction::StorageSelectionManage.permission()),
         );
     provision_role(
         tx,

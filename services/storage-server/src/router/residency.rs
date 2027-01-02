@@ -1,13 +1,17 @@
+use std::io::ErrorKind;
+
 use axum::{
     Json,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
 };
+use data_node::resources::{
+    Stopped,
+    api::{Failure, GetResidency, Open, Session},
+};
 use file_system::resource::FileSystemId;
-use iroh::EndpointId;
-use of_model::server::storage::residency::{ResidencyMode, ResourceResidency};
+use of_model::server::storage::residency::ResourceResidency;
 use of_model::storage::resource_catalog::ResourceKind;
-use storage_service::{ResourceOwner, scoped_file_system::ScopedFileSystemRuntime};
 
 use super::{
     resource_access::{authorize_resource_action, recheck_resource_action},
@@ -16,47 +20,6 @@ use super::{
 
 const KIND: ResourceKind = ResourceKind::FileSystem;
 const AUDIENCE: &str = KIND.storage_audience();
-
-struct ResidencyUpdateError(StatusCode);
-
-impl From<String> for ResidencyUpdateError {
-    fn from(error: String) -> Self {
-        log::warn!("Storage Residency owner update failed: {error}");
-        if error.starts_with(storage_service::scoped_file_system::CONTENT_UNAVAILABLE_PREFIX) {
-            Self(StatusCode::SERVICE_UNAVAILABLE)
-        } else {
-            Self(StatusCode::INTERNAL_SERVER_ERROR)
-        }
-    }
-}
-
-async fn require_target(
-    state: &ResourceState,
-    runtime: &ScopedFileSystemRuntime<EndpointId>,
-    scope: &ResourceOwner,
-    id: FileSystemId,
-) -> Result<(), StatusCode> {
-    #[cfg(feature = "network")]
-    if let Some((endpoint, policy)) = &state.joined_policy {
-        let selected = policy
-            .replica_resources(*endpoint)
-            .await
-            .map_err(|_| StatusCode::FORBIDDEN)?;
-        if !selected.iter().any(|resource| {
-            resource.owner_subject == scope.user_sub
-                && resource.application_id == scope.application_id.to_string()
-                && resource.kind == KIND.policy_kind()
-                && resource.resource_id == id.as_uuid().to_string()
-        }) {
-            return Err(StatusCode::FORBIDDEN);
-        }
-    }
-    #[cfg(not(feature = "network"))]
-    let _ = state;
-    runtime
-        .require_local_copy(scope, id)
-        .map_err(|_| StatusCode::CONFLICT)
-}
 
 #[utoipa::path(
     get,
@@ -87,24 +50,18 @@ pub async fn get_file_system_residency(
     let scope = authorize_resource_action(&state, &auth, KIND, id.as_uuid(), false)
         .await?
         .owner;
-    let runtime = state
-        .file_systems
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    require_target(&state, runtime, &scope, id).await?;
-    let filesystem = runtime
-        .open_resource(&scope, id)
+    let mode = state
+        .resources
+        .call(GetResidency {
+            owner: scope.clone(),
+            id: id.as_uuid(),
+        })
         .await
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    let mode = match filesystem
-        .residency("")
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
-    {
-        file_system::Residency::Full => ResidencyMode::Full,
-        file_system::Residency::Passthrough => ResidencyMode::Passthrough,
-    };
+        .map_err(|error| match error.kind() {
+            ErrorKind::PermissionDenied => StatusCode::CONFLICT,
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        })?;
     recheck_resource_action(&state, &headers, &auth, &scope, KIND, id.as_uuid(), false).await?;
-    require_target(&state, runtime, &scope, id).await?;
     Ok(Json(ResourceResidency { mode }))
 }
 
@@ -140,26 +97,29 @@ pub async fn put_file_system_residency(
     if access.member_role.is_some() {
         return Err(StatusCode::FORBIDDEN);
     }
-    let scope = access.owner;
-    let runtime = state
-        .file_systems
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?;
-    require_target(&state, runtime, &scope, id).await?;
-    let mode = match request.mode {
-        ResidencyMode::Full => file_system::Residency::Full,
-        ResidencyMode::Passthrough => file_system::Residency::Passthrough,
-    };
-    runtime
-        .set_resource_residency_checked(&scope, id, mode, || async {
-            recheck_resource_action(&state, &headers, &auth, &scope, KIND, id.as_uuid(), true)
-                .await
-                .map_err(ResidencyUpdateError)?;
-            require_target(&state, runtime, &scope, id)
-                .await
-                .map_err(ResidencyUpdateError)
+    let scope = access.owner.clone();
+    let session = state
+        .resources
+        .open(&Open {
+            owner: scope.clone(),
+            id: id.as_uuid(),
+            read: access.can_read,
+            write: true,
+            session: Session::SetResidency(request.mode),
         })
         .await
-        .map_err(|error| error.0)?;
+        .map_err(|_| StatusCode::SERVICE_UNAVAILABLE)?;
+    session
+        .finish(|| async {
+            recheck_resource_action(&state, &headers, &auth, &scope, KIND, id.as_uuid(), true).await
+        })
+        .await
+        .map_err(|stopped| match stopped {
+            Stopped::Refused(status) => status,
+            Stopped::Failed(Failure::Denied) => StatusCode::FORBIDDEN,
+            Stopped::Failed(Failure::Fenced) => StatusCode::CONFLICT,
+            Stopped::Failed(Failure::Unavailable) => StatusCode::SERVICE_UNAVAILABLE,
+            Stopped::Failed(_) => StatusCode::INTERNAL_SERVER_ERROR,
+        })?;
     Ok(StatusCode::NO_CONTENT)
 }

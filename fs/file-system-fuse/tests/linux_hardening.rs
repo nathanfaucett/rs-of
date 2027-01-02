@@ -81,10 +81,6 @@ async fn learned_retirement_denies_open_handles_and_unmounts() {
     fs::create_dir(&mountpoint).expect("mountpoint");
     let catalog = FileSystemCatalog::open(&backing).expect("catalog");
     let resource = catalog.create(None).await.expect("resource");
-    catalog
-        .mark_projected(resource.id)
-        .await
-        .expect("projected resource");
     let file_system = catalog
         .open_filesystem(resource.id, 1_u8)
         .await
@@ -100,7 +96,7 @@ async fn learned_retirement_denies_open_handles_and_unmounts() {
     let guard = mount(file_system, &mountpoint).await.expect("mount");
     let file = fs::File::open(mountpoint.join("file.txt")).expect("open file");
 
-    let retired = catalog.evict_projected_copy(resource.id).await;
+    let retired = catalog.remove_managed_copy(resource.id).await;
     let mut byte = [0_u8; 1];
     let denied = file.read_at(&mut byte, 0);
     let unmount = timeout(Duration::from_secs(5), guard.unmount()).await;
@@ -119,7 +115,7 @@ async fn learned_retirement_denies_open_handles_and_unmounts() {
         fs::remove_dir_all(backing).expect("backing cleanup");
     }
 
-    assert!(retired.expect("retirement"));
+    retired.expect("retirement");
     assert_eq!(
         denied.map_err(|error| error.raw_os_error()),
         Err(Some(libc::EACCES))

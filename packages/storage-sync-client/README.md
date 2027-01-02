@@ -36,7 +36,7 @@ provider. The client copies both at construction. For example,
 Credentials, query strings, and fragments are rejected. Use HTTPS on untrusted
 networks. The client obtains one token per attempt and sends it only in the
 binary request. Storage requires a `storage:sync` token and checks the
-Resource, namespace, and applicable Selection.
+Resource and namespace.
 
 `StoreIdentity` contains a Resource UUID (`storeId`), a `replicaId` UUID, a
 64-bit unsigned `creationEpoch` (`bigint`), and a 32-byte `schemaFingerprint`.

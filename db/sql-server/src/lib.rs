@@ -7,3 +7,4 @@ mod service;
 pub use executor::EngineExecutor;
 pub use server::Server;
 pub use service::QueryService;
+pub use tonic::service::Routes;

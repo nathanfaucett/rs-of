@@ -82,14 +82,8 @@
           "devices_enroll",
           "devices_rename",
           "devices_revoke",
-          "device_restrictions_read",
-          "device_restrictions_update",
-          "device_pairing_read",
-          "device_pairing_update",
-          "idp_security_sync",
-          "management_security_sync",
-          "storage_catalog_read",
-          "storage_selection_manage"
+          "devices_set_rule",
+          "storage_catalog_read"
         ],
         "type": "string"
       },
@@ -179,27 +173,7 @@
           {
             "properties": {
               "type": {
-                "enum": ["devicePairing"],
-                "type": "string"
-              }
-            },
-            "required": ["type"],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "type": {
                 "enum": ["idpSecurity"],
-                "type": "string"
-              }
-            },
-            "required": ["type"],
-            "type": "object"
-          },
-          {
-            "properties": {
-              "type": {
-                "enum": ["managementSecurity"],
                 "type": "string"
               }
             },

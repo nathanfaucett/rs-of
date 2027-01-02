@@ -18,7 +18,7 @@ pub use config::AppConfig;
 #[cfg(unix)]
 pub use independent_reset::reset_independent;
 pub use management_service::MANAGEMENT_APPLICATION_URI;
-pub use provisioning::{identity_client, provision_initial_administrator};
+pub use provisioning::{policy_client, provision_initial_administrator};
 pub use router::{
     RouterState, health_routes, openapi_document, openapi_router, public_metadata_router,
 };

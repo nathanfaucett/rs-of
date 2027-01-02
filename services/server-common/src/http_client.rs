@@ -1,5 +1,5 @@
 #![allow(clippy::absolute_paths, reason = "fully qualified external types")]
-use std::{io, time::Duration};
+use std::{io, net::IpAddr, time::Duration};
 
 /// # Errors
 /// Returns an error if the HTTP client cannot be built.
@@ -14,6 +14,18 @@ pub fn verification_client() -> io::Result<reqwest::Client> {
         .timeout(Duration::from_secs(30))
         .build()
         .map_err(io::Error::other)
+}
+
+/// Plain HTTP between services is acceptable only on the same host.
+#[must_use]
+pub fn is_loopback(url: &reqwest::Url) -> bool {
+    url.host_str().is_some_and(|host| {
+        host == "localhost"
+            || host
+                .trim_matches(['[', ']'])
+                .parse::<IpAddr>()
+                .is_ok_and(|address| address.is_loopback())
+    })
 }
 
 #[cfg(test)]

@@ -7,115 +7,37 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
-description = "Device authority service implementation"
-build = "build.rs"
+description = "Token and User checks for the Device service"
 
 [lib]
 name = "device_service"
 
-[features]
-default = []
-utoipa = ["std", "dep:utoipa", "of-model/utoipa"]
-
-ofdb = [
-    "dep:of-idp-client",
-    "std",
-    "dep:db",
-    "of-model/std",
-
-    "dep:ofdb-sql",
-    "dep:ofdb-kv",
-    "dep:tokio",
-]
-
-std = [
-    "dep:of-idp-client",
-    "of-model/std",
-    "idp-service/std",
-
-    "dep:base64",
-
-    "dep:iroh",
-    "dep:iroh-chain",
-    "dep:reqwest",
-    "serde/std",
-]
-
 [dependencies]
-# API Schema
 # Internal
-utoipa = { version = "5.5", default-features = false, features = [
-    "macros",
-], optional = true }
-
-# Internal
-of-idp-client = { path = "../idp-client", default-features = false, optional = true }
-db = { package = "of-db", path = "../db", default-features = false, features = [
-    "ofdb",
-], optional = true }
+of-idp-client = { path = "../idp-client", default-features = false }
+of-management-client = { path = "../management-client", default-features = false }
 of-model = { path = "../model", default-features = false, features = ["std"] }
-idp-service = { path = "../idp-service", default-features = false, features = [
+management-service = { path = "../management-service", default-features = false, features = [
+    "std",
 ] }
-iroh-chain = { path = "../../net/iroh-chain", default-features = false, features = [
-], optional = true }
+server-common = { path = "../server-common", default-features = false }
 
-
-uuid = { version = "1.29", default-features = false, features = ["v5"] }
-
-# Error Handling
-thiserror = { version = "2.0", default-features = false, features = [] }
-
-# Time
-chrono = { version = "0.4", default-features = false, features = [
-    "clock",
-    "serde",
+serde = { version = "1.0", default-features = false, features = [
+    "derive",
+    "std",
 ] }
 
 # Serialization
 serde_json = { version = "1.0", default-features = false, features = ["std"] }
 
-# Cryptography
-base64 = { version = "0.22", default-features = false, features = [
-    "alloc",
-], optional = true }
-iroh = { version = "1.4", default-features = false, features = [
-    "tls-ring",
-], optional = true }
-
-# Serialization
-serde = { version = "1.0", default-features = false, features = ["derive"] }
-
 # HTTP
 reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "rustls-tls-native-roots",
-], optional = true }
-
-ofdb-kv = { path = "../../db/kv", default-features = false, features = [
-    "redb",
-], optional = true }
-ofdb-sql = { path = "../../db/sql", default-features = false, features = [
-    "native-stage",
-], optional = true }
-
-tokio = { version = "1.52", default-features = false, features = [
-    "macros",
-    "net",
-    "sync",
-    "rt-multi-thread",
-    "time",
-], optional = true }
+] }
 
 [dev-dependencies]
-of-model = { path = "../model", default-features = false, features = ["std"] }
-ofdb-kv = { path = "../../db/kv", default-features = false, features = [
-    "redb",
-] }
-ofdb-sql = { path = "../../db/sql", default-features = false, features = [
-    "redb",
-] }
-
-tokio = { version = "1.4", default-features = false, features = [
+tokio = { version = "1.52", default-features = false, features = [
     "macros",
     "rt",
 ] }

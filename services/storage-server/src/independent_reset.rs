@@ -11,8 +11,8 @@ use crate::config::app_config::AppConfig;
 #[serde(deny_unknown_fields)]
 struct References {
     version: u8,
-    clients: [Id; 2],
-    attempted: [bool; 2],
+    client: Id,
+    attempted: bool,
     endpoint: Option<String>,
     domain_attempted: bool,
     complete: bool,
@@ -29,8 +29,7 @@ pub async fn reset_independent(
         if let Some(worker) = reset.worker() {
             let references: References = serde_json::from_value(worker.clone())?;
             if references.version != 1
-                || references.clients.iter().any(Id::is_nil)
-                || references.clients[0] == references.clients[1]
+                || references.client.is_nil()
                 || references
                     .endpoint
                     .as_ref()
@@ -38,20 +37,14 @@ pub async fn reset_independent(
                 || (references.complete
                     && (!references.domain_attempted
                         || references.endpoint.is_none()
-                        || references.attempted != [true; 2]))
+                        || !references.attempted))
                 || (!references.domain_attempted && Path::new(&config.data_dir).try_exists()?)
             {
                 return Err(io::Error::other("invalid retained Storage reset inventory"));
             }
-            let slots = references
-                .clients
-                .iter()
-                .zip(references.attempted)
-                .map(|(id, attempted)| (id.to_string(), attempted))
-                .collect::<Vec<_>>();
             delete_setup_secrets(
                 &format!("independent-setup:{}", reset.directory().display()),
-                &slots,
+                &[(references.client.to_string(), references.attempted)],
             )?;
         }
         reset.secrets_removed()?;

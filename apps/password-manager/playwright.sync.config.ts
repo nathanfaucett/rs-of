@@ -1,8 +1,5 @@
 import { defineConfig } from "@playwright/test";
 import {
-  joinedManagementOrigin,
-  joinedManagementPort,
-  joinedNodeOrigin,
   managementOrigin,
   managementPort,
   nodeConfig,
@@ -14,16 +11,12 @@ import {
   syncAppEnv,
 } from "./tests/sync-test-config.js";
 
-const { OF_EXTENSION_SYNC, OF_NATIVE_VAULT } = process.env;
+const { OF_EXTENSION_SYNC } = process.env;
 const extension = OF_EXTENSION_SYNC === "1";
 
 export default defineConfig({
   testDir: "tests",
-  testMatch: extension
-    ? "extension-sync.spec.ts"
-    : OF_NATIVE_VAULT === "1"
-      ? "native-vault*.spec.ts"
-      : "sync.spec.ts",
+  testMatch: extension ? "extension-sync.spec.ts" : ["sync.spec.ts", "separate-services.spec.ts"],
   outputDir: "../../.tmp/password-manager-real-sync-results",
 
   fullyParallel: false,
@@ -60,23 +53,6 @@ export default defineConfig({
       gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
       env: { PUBLIC_URL: managementOrigin, PUBLIC_UNIFIED_ORIGIN: nodeOrigin },
     },
-    ...(OF_NATIVE_VAULT === "1"
-      ? [
-          {
-            command: `exec ./node_modules/.bin/vite dev --host 127.0.0.1 --port ${joinedManagementPort}`,
-            cwd: `${repositoryRoot}/apps/management`,
-            url: `http://127.0.0.1:${joinedManagementPort}/setup`,
-            timeout: 180_000,
-            reuseExistingServer: false,
-            gracefulShutdown: { signal: "SIGTERM", timeout: 10_000 },
-            env: {
-              PUBLIC_URL: joinedManagementOrigin,
-              PUBLIC_UNIFIED_ORIGIN: joinedNodeOrigin,
-              PUBLIC_IDP_BASE_URL: `${joinedNodeOrigin}/idp`,
-            },
-          } as const,
-        ]
-      : []),
     {
       command: `exec ./node_modules/.bin/vite dev --host 127.0.0.1 --port ${passwordManagerPort}`,
       cwd: `${repositoryRoot}/apps/password-manager`,

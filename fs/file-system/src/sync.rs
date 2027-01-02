@@ -188,10 +188,11 @@ where
     }
 
     /// Fetches missing current revisions from authorized peers, preferring listed providers.
+    /// Content that no peer can serve does not stop the remaining files.
     ///
     /// # Errors
     ///
-    /// Returns an error if a revision changes, no peer can serve it, or storage fails.
+    /// Returns an error if a revision changes, no peer can serve a file, or storage fails.
     pub async fn materialize_content(&self, path: &str) -> Result<(), Error> {
         self.materialize(path, true).await.map(|_| ())
     }
@@ -210,6 +211,7 @@ where
                     .await
             })
             .await??;
+        let mut failure = None;
         for entry in &entries {
             if entry.meta.kind == FileKind::File
                 && !self
@@ -241,10 +243,12 @@ where
                         Err(error) => result = Err(error),
                     }
                 }
-                result?;
+                if let Err(error) = result {
+                    failure.get_or_insert(error);
+                }
             }
         }
-        Ok(entries)
+        failure.map_or(Ok(entries), Err)
     }
 
     /// Runs synchronization until cancellation or channel closure.

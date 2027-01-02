@@ -1,8 +1,11 @@
 <script lang="ts">
     import ArrowRight from "@lucide/svelte/icons/arrow-right";
-    import { Page, PageHeader } from "@ofsdk/ui";
+    import { Button, Page, PageHeader } from "@ofsdk/ui";
+    import { goto } from "$app/navigation";
     import { resolve } from "$app/paths";
     import { managementSections } from "$lib/common/navigation";
+    import { idpApi } from "$lib/common/state/idpClient.svelte";
+    import { clearOidcSession } from "$lib/common/state/oidc.svelte";
     import type { PageProps } from "./$types";
 
     let { data }: PageProps = $props();
@@ -13,6 +16,24 @@
             data.userInfo.email ||
             "User",
     );
+
+    let rotating = $state(false);
+    let rotationFailed = $state(false);
+
+    async function rotateIssuerKey() {
+        if (rotating || !window.confirm("Rotate the issuer key and sign everyone out immediately?")) return;
+        rotating = true;
+        rotationFailed = false;
+        try {
+            await idpApi.rotateIssuerKey();
+        } catch {
+            rotationFailed = true;
+            rotating = false;
+            return;
+        }
+        clearOidcSession();
+        await goto(resolve("/signin"));
+    }
 </script>
 
 <Page>
@@ -53,6 +74,20 @@
                 </a>
             {/each}
         </div>
+    </section>
+
+    <section aria-labelledby="issuer-heading" class="space-y-3">
+        <h2 id="issuer-heading" class="font-semibold">Issuer signing key</h2>
+        <p class="text-sm text-muted-foreground">
+            Rotating the issuer key signs everyone out immediately, including you.
+            All applications will require a new sign-in.
+        </p>
+        <Button type="button" variant="warning" disabled={rotating} onclick={rotateIssuerKey}>
+            {rotating ? "Rotating…" : "Rotate issuer key"}
+        </Button>
+        {#if rotationFailed}
+            <p role="alert">Could not confirm rotation. Check your permissions and sign in again before retrying.</p>
+        {/if}
     </section>
 
     <p class="border-t border-border pt-4 text-sm text-muted-foreground">

@@ -10,7 +10,10 @@ use kv_proto::kvdb::{
     kv_service_client::KvServiceClient,
 };
 #[cfg(feature = "remote")]
-use tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity};
+use tonic::{
+    codegen::http::Uri,
+    transport::{Certificate, Channel, ClientTlsConfig, Endpoint, Identity},
+};
 
 use value::Value;
 
@@ -50,7 +53,22 @@ enum Backend {
     ))]
     Embedded(crate::Database),
     #[cfg(feature = "remote")]
-    Remote(Channel),
+    Remote(RemoteStore),
+}
+
+#[cfg(feature = "remote")]
+#[derive(Clone, Debug)]
+pub struct RemoteStore {
+    channel: Channel,
+    /// A path in the endpoint selects one store of a listener that hosts several.
+    origin: Uri,
+}
+
+#[cfg(feature = "remote")]
+impl RemoteStore {
+    pub fn service(&self) -> KvServiceClient<Channel> {
+        KvServiceClient::with_origin(self.channel.clone(), self.origin.clone())
+    }
 }
 
 impl Clone for Backend {
@@ -110,8 +128,8 @@ impl Client {
                     Backend::Embedded(database) => {
                         crate::Transaction::embedded(database, self.request_deadline).await
                     }
-                    Backend::Remote(channel) => {
-                        crate::Transaction::remote(channel.clone(), self.request_deadline).await
+                    Backend::Remote(store) => {
+                        crate::Transaction::remote(store, self.request_deadline).await
                     }
                 }
             }
@@ -140,8 +158,8 @@ impl Client {
             ))]
             {
                 match &self.backend {
-                    Backend::Remote(channel) => {
-                        crate::Transaction::remote(channel.clone(), self.request_deadline).await
+                    Backend::Remote(store) => {
+                        crate::Transaction::remote(store, self.request_deadline).await
                     }
                 }
             }
@@ -235,7 +253,10 @@ impl Client {
             .await
             .map_err(|error| Error::Connect(error.to_string()))?;
         Ok(Self {
-            backend: Backend::Remote(channel),
+            backend: Backend::Remote(RemoteStore {
+                channel,
+                origin: endpoint.uri().clone(),
+            }),
             request_deadline: None,
         })
     }
@@ -261,7 +282,10 @@ impl Client {
             .await
             .map_err(|error| Error::Connect(error.to_string()))?;
         Ok(Self {
-            backend: Backend::Remote(channel),
+            backend: Backend::Remote(RemoteStore {
+                channel,
+                origin: Uri::default(),
+            }),
             request_deadline: None,
         })
     }
@@ -281,8 +305,9 @@ impl Client {
                 ))]
                 Backend::Embedded(database) => database.query_get(key).await,
                 #[cfg(feature = "remote")]
-                Backend::Remote(channel) => {
-                    let response = KvServiceClient::new(channel.clone())
+                Backend::Remote(store) => {
+                    let response = store
+                        .service()
                         .get(GetRequest {
                             key: key.to_owned(),
                         })
@@ -316,8 +341,9 @@ impl Client {
                 ))]
                 Backend::Embedded(database) => database.query_set(key, value, expires_at).await,
                 #[cfg(feature = "remote")]
-                Backend::Remote(channel) => {
-                    KvServiceClient::new(channel.clone())
+                Backend::Remote(store) => {
+                    store
+                        .service()
                         .set(SetRequest {
                             key: key.to_owned(),
                             value: Some(kv_proto::value_to_proto(value)),
@@ -347,8 +373,9 @@ impl Client {
                 ))]
                 Backend::Embedded(database) => database.query_delete(key).await,
                 #[cfg(feature = "remote")]
-                Backend::Remote(channel) => {
-                    KvServiceClient::new(channel.clone())
+                Backend::Remote(store) => {
+                    store
+                        .service()
                         .delete(DeleteRequest {
                             key: key.to_owned(),
                         })
@@ -376,8 +403,9 @@ impl Client {
                 ))]
                 Backend::Embedded(database) => database.query_scan(start, end).await,
                 #[cfg(feature = "remote")]
-                Backend::Remote(channel) => {
-                    let response = KvServiceClient::new(channel.clone())
+                Backend::Remote(store) => {
+                    let response = store
+                        .service()
                         .scan(ScanRequest {
                             start: start.to_owned(),
                             end: end.to_owned(),
@@ -406,8 +434,9 @@ impl Client {
                 ))]
                 Backend::Embedded(database) => database.query_scan_prefix(prefix).await,
                 #[cfg(feature = "remote")]
-                Backend::Remote(channel) => {
-                    let response = KvServiceClient::new(channel.clone())
+                Backend::Remote(store) => {
+                    let response = store
+                        .service()
                         .scan_prefix(ScanPrefixRequest {
                             prefix: prefix.to_owned(),
                         })
@@ -435,8 +464,9 @@ impl Client {
                 ))]
                 Backend::Embedded(database) => database.query_scan_all().await,
                 #[cfg(feature = "remote")]
-                Backend::Remote(channel) => {
-                    let response = KvServiceClient::new(channel.clone())
+                Backend::Remote(store) => {
+                    let response = store
+                        .service()
                         .scan_all(ScanAllRequest {})
                         .await
                         .map_err(map_status)?;

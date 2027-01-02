@@ -69,27 +69,13 @@ import {
     IdentityResourceOneOf7FromJSONTyped,
     IdentityResourceOneOf7ToJSON,
 } from './IdentityResourceOneOf7.js';
-import type { IdentityResourceOneOf8 } from './IdentityResourceOneOf8.js';
-import {
-    instanceOfIdentityResourceOneOf8,
-    IdentityResourceOneOf8FromJSON,
-    IdentityResourceOneOf8FromJSONTyped,
-    IdentityResourceOneOf8ToJSON,
-} from './IdentityResourceOneOf8.js';
-import type { IdentityResourceOneOf9 } from './IdentityResourceOneOf9.js';
-import {
-    instanceOfIdentityResourceOneOf9,
-    IdentityResourceOneOf9FromJSON,
-    IdentityResourceOneOf9FromJSONTyped,
-    IdentityResourceOneOf9ToJSON,
-} from './IdentityResourceOneOf9.js';
 
 /**
  * @type IdentityResource
  * 
  * @export
  */
-export type IdentityResource = IdentityResourceOneOf | IdentityResourceOneOf1 | IdentityResourceOneOf2 | IdentityResourceOneOf3 | IdentityResourceOneOf4 | IdentityResourceOneOf5 | IdentityResourceOneOf6 | IdentityResourceOneOf7 | IdentityResourceOneOf8 | IdentityResourceOneOf9;
+export type IdentityResource = IdentityResourceOneOf | IdentityResourceOneOf1 | IdentityResourceOneOf2 | IdentityResourceOneOf3 | IdentityResourceOneOf4 | IdentityResourceOneOf5 | IdentityResourceOneOf6 | IdentityResourceOneOf7;
 
 export function IdentityResourceFromJSON(json: any): IdentityResource {
     return IdentityResourceFromJSONTyped(json, false);
@@ -125,12 +111,6 @@ export function IdentityResourceFromJSONTyped(json: any, ignoreDiscriminator: bo
     }
     if (instanceOfIdentityResourceOneOf7(json)) {
         return IdentityResourceOneOf7FromJSONTyped(json, true);
-    }
-    if (instanceOfIdentityResourceOneOf8(json)) {
-        return IdentityResourceOneOf8FromJSONTyped(json, true);
-    }
-    if (instanceOfIdentityResourceOneOf9(json)) {
-        return IdentityResourceOneOf9FromJSONTyped(json, true);
     }
     return {} as any;
 }
@@ -169,12 +149,6 @@ export function IdentityResourceToJSONTyped(value?: IdentityResource | null, ign
     }
     if (instanceOfIdentityResourceOneOf7(value)) {
         return IdentityResourceOneOf7ToJSON(value as IdentityResourceOneOf7);
-    }
-    if (instanceOfIdentityResourceOneOf8(value)) {
-        return IdentityResourceOneOf8ToJSON(value as IdentityResourceOneOf8);
-    }
-    if (instanceOfIdentityResourceOneOf9(value)) {
-        return IdentityResourceOneOf9ToJSON(value as IdentityResourceOneOf9);
     }
     return {};
 }

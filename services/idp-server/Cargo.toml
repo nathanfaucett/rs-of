@@ -17,11 +17,6 @@ name = "idp-server"
 path = "src/main.rs"
 required-features = ["cli"]
 
-[[bin]]
-name = "identity-database"
-path = "src/identity_database_main.rs"
-required-features = ["cli"]
-
 [features]
 test-fixtures = []
 default = ["cli", "completions"]
@@ -31,14 +26,9 @@ completions = ["cli?/completions", "dep:clap_complete"]
 
 [dependencies]
 
-device-service = { path = "../device-service", default-features = false, features = [
-    "ofdb",
-    "std",
-    "utoipa",
-] }
+device-service = { path = "../device-service", default-features = false }
 # Generated HTTP operations
 of-idp-client = { path = "../idp-client", default-features = false }
-of-management-client = { path = "../management-client", default-features = false }
 
 # CLI
 dotenvy = { version = "0.15", default-features = false, features = [
@@ -74,11 +64,8 @@ of-model = { path = "../model", default-features = false, features = [
     "utoipa",
 ] }
 idp-service = { path = "../idp-service", default-features = false, features = [
-    "local-private-keys",
     "ofdb",
     "std",
-] }
-iroh-chain = { path = "../../net/iroh-chain", default-features = false, features = [
 ] }
 key = { path = "../key", default-features = false, features = ["std"] }
 management-service = { path = "../management-service", default-features = false, features = [
@@ -93,6 +80,10 @@ bip32 = { version = "0.5", default-features = false, features = [] }
 
 # Database
 
+ofdb-kv = { path = "../../db/kv", default-features = false, features = [
+    "redb",
+    "remote",
+] }
 ofdb-sql = { package = "ofdb-sql", path = "../../db/sql", default-features = false, features = [
     "redb",
 ] }
@@ -144,11 +135,6 @@ tokio-util = { version = "0.7", default-features = false, features = [] }
 # Logging
 log = { version = "0.4", default-features = false, features = ["std"] }
 env_logger = { version = "0.10", default-features = false, features = [] }
-
-[dev-dependencies]
-
-# Keyring
-keyring-core = { version = "1.0", default-features = false, features = [] }
 
 [target.'cfg(unix)'.dev-dependencies]
 rustix = { version = "1.1", default-features = false, features = ["process"] }

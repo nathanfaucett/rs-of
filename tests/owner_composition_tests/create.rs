@@ -14,7 +14,10 @@ use std::{
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -36,14 +39,26 @@ pub(super) fn setup(root: &Path, owner: &str, address: SocketAddr) -> Independen
     .expect("setup host")
 }
 
+/// An address that a server can bind again after it stops. Ephemeral ports start at 32768 on
+/// Linux, and an outgoing connection can take one while its server restarts.
+pub(super) fn restart_address() -> SocketAddr {
+    static NEXT: AtomicU32 = AtomicU32::new(0);
+    (0..12_000)
+        .map(|_| {
+            let offset = std::process::id() * 64 + NEXT.fetch_add(1, Ordering::Relaxed);
+            let port = 20_000 + u16::try_from(offset % 12_000).expect("port offset");
+            SocketAddr::from(([127, 0, 0, 1], port))
+        })
+        .find(|address| std::net::TcpListener::bind(address).is_ok())
+        .expect("a free port")
+}
+
 #[test]
-#[ignore = "requires built service launcher and identity-database"]
 fn production_independent_create_and_offline_reopen() {
     run_production_create(false);
 }
 
 #[test]
-#[ignore = "requires built service launcher and identity-database"]
 fn production_independent_create_unsupported_record_refusal_and_current_reset() {
     run_production_create(true);
 }
@@ -55,13 +70,11 @@ fn run_production_create(unsupported_reset: bool) {
     let mut addresses = Vec::new();
     let mut bundle = Vec::new();
     for owner in ["idp", "device", "storage"] {
-        let port = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve listener");
-        let address = port.local_addr().expect("address");
+        let address = restart_address();
         let host = setup(&root, owner, address);
         bundle.extend(fs::read(host.tls().ca_path()).expect("owner CA"));
         addresses.push(address);
         drop(host);
-        drop(port);
     }
     bundle.extend(crate::owner_composition_tests::reset::prepare_interrupted(
         &root,
@@ -138,13 +151,6 @@ pub(super) async fn start(
         ..Default::default()
     };
     storage.server.prefix = Some("/storage".into());
-    if let Ok(bytes) = fs::read(root.join("shared-sql.json")) {
-        let (identity, devices): (db::RemoteDatabaseConfig, db::RemoteDatabaseConfig) =
-            serde_json::from_slice(&bytes).expect("remote setup endpoints");
-        idp.identity_database = Some(identity.clone());
-        device.identity_database = Some(identity);
-        device.device_database = Some(devices);
-    }
     vec![
         tokio::spawn({
             let task = idp_server::serve_independent_create(
@@ -292,7 +298,7 @@ pub(super) async fn normal_use(
     let client = public["facts"]["login_client"]
         .as_str()
         .expect("public login client");
-    for origin in ["https://localhost:5173", "https://untrusted.example"] {
+    for origin in ["https://localhost:5173", "https://other.example"] {
         let response = http
             .request(
                 reqwest::Method::OPTIONS,
@@ -312,19 +318,13 @@ pub(super) async fn normal_use(
             .headers()
             .get("access-control-allow-origin")
             .and_then(|value| value.to_str().ok());
-        assert_eq!(
-            allowed == Some(origin),
-            origin == "https://localhost:5173",
-            "only configured browser origin may read normal routes"
+        assert_eq!(allowed, Some(origin), "any origin may read normal routes");
+        assert!(
+            response.headers()["access-control-allow-headers"]
+                .to_str()
+                .expect("allowed headers")
+                .contains("authorization")
         );
-        if origin == "https://localhost:5173" {
-            assert!(
-                response.headers()["access-control-allow-headers"]
-                    .to_str()
-                    .expect("allowed headers")
-                    .contains("authorization")
-            );
-        }
     }
     let response = http
         .post(format!("{}/oauth2/token", intent.idp))
@@ -345,20 +345,6 @@ pub(super) async fn normal_use(
         response.headers()["access-control-allow-origin"],
         "https://localhost:5173",
         "HTTPS token response is browser-readable"
-    );
-    let hostile = http
-        .post(format!("{}/oauth2/token", intent.idp))
-        .header("Origin", "https://untrusted.example")
-        .form(&[("grant_type", "password"), ("client_id", client)])
-        .send()
-        .await
-        .expect("hostile browser token request");
-    assert_ne!(
-        hostile
-            .headers()
-            .get("access-control-allow-origin")
-            .and_then(|value| value.to_str().ok()),
-        Some("https://untrusted.example")
     );
     let token: of_model::contract::token_response::TokenResponse =
         response.json().await.expect("normal token");
@@ -419,19 +405,6 @@ pub(super) async fn normal_use(
         response.json().await.expect("Device audience token");
     let device_token = token.access_token.0.clone();
     let response = http
-        .get(format!("{}/devices/trusted", intent.device))
-        .bearer_auth(&token.access_token.0)
-        .send()
-        .await
-        .expect("normal Device use");
-    assert_eq!(response.status(), StatusCode::OK);
-    let devices: serde_json::Value = response.json().await.expect("trusted Devices");
-    assert_eq!(
-        devices.as_array().expect("Device list").len(),
-        1,
-        "topology creates one actual Management Device, not one per process"
-    );
-    let response = http
         .get(format!("{}/devices", intent.device))
         .bearer_auth(&device_token)
         .send()
@@ -439,13 +412,19 @@ pub(super) async fn normal_use(
         .expect("Management Device listing after Create");
     assert_eq!(response.status(), StatusCode::OK);
     let management_devices: serde_json::Value = response.json().await.expect("Device records");
-    let management_devices = management_devices.as_array().expect("Device list");
-    assert_eq!(management_devices.len(), 1);
+    let management_devices = management_devices["devices"]
+        .as_array()
+        .expect("Device list");
+    assert_eq!(
+        management_devices.len(),
+        1,
+        "setup creates one Node, not one per process"
+    );
     assert_eq!(
         management_devices[0]["publicKey"],
         public["facts"]["endpoint"]
     );
-    assert!(management_devices[0].get("ownerSubject").is_none());
+    assert_eq!(management_devices[0]["servicesNode"], true);
     let response = http
         .post(format!("{}/oauth2/token", intent.idp))
         .form(&[
@@ -499,7 +478,6 @@ async fn independent_create_child() {
     let root = PathBuf::from(std::env::var_os("OF_INDEPENDENT_CREATE_ROOT").expect("parent roots"));
     crate::support::timing::capture_setup_timings();
     let reset_provider = crate::owner_composition_tests::reset::Provider::install();
-    let fail_node_readback = reset_provider.fail_node_readback.clone();
     let addresses: Vec<SocketAddr> =
         serde_json::from_slice(&fs::read(root.join("addresses.json")).expect("addresses"))
             .expect("address JSON");
@@ -694,7 +672,7 @@ async fn independent_create_child() {
     for owner in ["idp", "device", "storage"] {
         let base = intent.base(owner).expect("base");
         assert_eq!(
-            http.get(format!("{base}/devices/trusted"))
+            http.get(format!("{base}/devices"))
                 .send()
                 .await
                 .expect("protected request")
@@ -786,7 +764,7 @@ async fn independent_create_child() {
         StatusCode::UNAUTHORIZED
     );
     assert_eq!(
-        http.get(format!("{}/devices/trusted", intent.device))
+        http.get(format!("{}/devices", intent.device))
             .send()
             .await
             .expect("unauthenticated Management")
@@ -804,27 +782,18 @@ async fn independent_create_child() {
     );
     let (endpoint, _, _) = normal_use(&http, &intent).await;
     assert_public_has_no_secrets(&root, &http, &intent).await;
-    fail_node_readback.store(true, std::sync::atomic::Ordering::SeqCst);
-    current_status(&http, &intent.idp, false).await;
-    assert!(
-        !fail_node_readback.load(std::sync::atomic::Ordering::SeqCst),
-        "status checks the current protected signer, not an in-memory signer cache"
-    );
     current_status(&http, &intent.idp, true).await;
     for (owner, slot) in [
         ("idp", "client"),
         ("device", "client"),
         ("device", "endpoint"),
-        ("storage", "idp"),
-        ("storage", "device"),
+        ("storage", "client"),
     ] {
         let path = root.join(format!("{owner}.setup-host/worker.json"));
         let before = fs::read(&path).expect("retained owner record");
         let record: serde_json::Value = serde_json::from_slice(&before).expect("record");
         let client = match slot {
             "endpoint" => Some("endpoint"),
-            "idp" => record["clients"][0].as_str(),
-            "device" => record["clients"][1].as_str(),
             _ => record["client"].as_str(),
         }
         .expect("exact protected owner slot");
@@ -986,7 +955,7 @@ async fn independent_create_child() {
     let before =
         fs::read(root.join("storage.setup-host/worker.json")).expect("retained Storage record");
     let record: serde_json::Value = serde_json::from_slice(&before).expect("record JSON");
-    let client = record["clients"][0].as_str().expect("retained Client");
+    let client = record["client"].as_str().expect("retained Client");
     let provider = idp_service::repo::RawKeyringRepo::new(format!(
         "independent-setup:{}",
         root.join("storage.setup-host").display()
@@ -1033,6 +1002,22 @@ async fn independent_create_child() {
         &reset_provider,
     )
     .await;
+}
+
+/// Repeats `open` while the last tasks of a stopped server still cause the error `held`.
+pub(super) async fn released<T, F>(held: &str, mut open: impl FnMut() -> F) -> Result<T, String>
+where
+    F: Future<Output = Result<T, String>>,
+{
+    let deadline = Instant::now() + Duration::from_secs(10);
+    loop {
+        match open().await {
+            Err(error) if error.contains(held) && Instant::now() < deadline => {
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+            result => return result,
+        }
+    }
 }
 
 pub(super) async fn current_status(http: &Client, base: &str, ready: bool) {
@@ -1105,6 +1090,7 @@ async fn delayed_forged_https_callback(
         {
             break;
         }
+        assert!(!recipient.is_finished(), "recipient: {:?}", recipient.await);
         assert!(Instant::now() < deadline, "bounded recipient listener");
         tokio::time::sleep(Duration::from_millis(20)).await;
     }

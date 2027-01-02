@@ -14,7 +14,7 @@ use axum::{
     response::{IntoResponse, Response},
     routing::post,
 };
-use idp_service::oauth2::node_signer::NodeSignerBinding;
+
 use of_model::contract::principal_type::PrincipalType;
 use of_model::id::Id;
 use of_model::idp::contract::application_registration::ApplicationRegistration;
@@ -33,13 +33,28 @@ use of_model::idp::contract::permission_evaluation::PermissionTarget;
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 use tower::ServiceExt;
 
+use device_service::{ManagementPermissionClient, ManagementPermissionConfig};
+
 use crate::{
-    config::{app_config::AppConfig, management_permission_config::ManagementPermissionConfig},
-    management_permission_client::ManagementPermissionClient,
-    native_oauth2_service::NativeOAuth2Service,
-    owner_test_fixture::{TestStore, owner_fixture, user_token},
+    config::app_config::AppConfig,
+    native_oauth2_service::{LocalTokenIssuer, NativeOAuth2Service},
+    owner_test_fixture::{owner_fixture, user_token},
     router::state::RouterState,
 };
+
+/// An HTTP client that trusts only this authority.
+fn client_trusting(pem: &[u8]) -> reqwest::Client {
+    reqwest::Client::builder()
+        .use_rustls_tls()
+        .tls_built_in_root_certs(false)
+        .add_root_certificate(reqwest::Certificate::from_pem(pem).expect("authority"))
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .connect_timeout(std::time::Duration::from_secs(1))
+        .timeout(std::time::Duration::from_secs(5))
+        .build()
+        .expect("HTTP client")
+}
 
 fn config(uri: &str) -> ManagementPermissionConfig {
     ManagementPermissionConfig {
@@ -50,7 +65,7 @@ fn config(uri: &str) -> ManagementPermissionConfig {
 }
 
 #[test]
-fn permission_evaluator_configuration_requires_https_and_credentials() {
+fn permission_evaluator_configuration_requires_https_except_on_loopback_and_credentials() {
     for uri in [
         "http://management.test",
         "https://user:secret@management.test",
@@ -62,6 +77,8 @@ fn permission_evaluator_configuration_requires_https_and_credentials() {
     }
     ManagementPermissionClient::validate(&config("https://management.test/management/"))
         .expect("valid HTTPS evaluator configuration");
+    ManagementPermissionClient::validate(&config("http://127.0.0.1:3001/management"))
+        .expect("plain HTTP on the same host");
     let mut invalid = config("https://management.test");
     invalid.client_id.clear();
     assert!(ManagementPermissionClient::validate(&invalid).is_err());
@@ -330,8 +347,11 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
                 .expect("HTTPS evaluator listener");
         });
         let remote_config = config(&format!("https://{address}/management/"));
-        let remote = ManagementPermissionClient::new(&remote_config, state.oauth2_service.clone())
-            .expect("HTTPS client");
+        let remote = ManagementPermissionClient::new(
+            &remote_config,
+            Arc::new(LocalTokenIssuer(state.oauth2_service.clone())),
+        )
+        .expect("HTTPS client");
         state = state.with_management_permissions(remote.clone());
         assert_eq!(
             applications(state.clone(), &user).await,
@@ -340,11 +360,7 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
         );
         assert_eq!(calls.load(Ordering::SeqCst), 0);
         let ca = std::fs::read(fixture.root.join("evaluator-tls/ca.pem")).expect("isolated CA");
-        state = state.with_management_permissions(
-            remote
-                .with_test_root(&ca)
-                .expect("test-only isolated trust"),
-        );
+        state = state.with_management_permissions(remote.with_http_client(client_trusting(&ca)));
         assert_eq!(applications(state.clone(), &user).await, StatusCode::OK);
         let mut local = state.clone();
         local.local_permissions = fixture.state.local_permissions.clone();
@@ -389,10 +405,12 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
         let mut bad_credential = remote_config.clone();
         bad_credential.client_secret = "wrong-secret".into();
         let bad_state = state.clone().with_management_permissions(
-            ManagementPermissionClient::new(&bad_credential, state.oauth2_service.clone())
-                .expect("valid transport config")
-                .with_test_root(&ca)
-                .expect("isolated trust"),
+            ManagementPermissionClient::new(
+                &bad_credential,
+                Arc::new(LocalTokenIssuer(state.oauth2_service.clone())),
+            )
+            .expect("valid transport config")
+            .with_http_client(client_trusting(&ca)),
         );
         assert_eq!(
             applications(bad_state, &user).await,
@@ -409,7 +427,6 @@ async fn independent_permission_http_binds_exact_request_and_fails_closed() {
             applications(state.clone(), &user).await,
             StatusCode::SERVICE_UNAVAILABLE
         );
-        fixture.server.endpoint().close().await;
         let root = fixture.root.clone();
         drop(state);
         drop(fixture);
@@ -431,7 +448,7 @@ async fn local_permission_http_remains_offline_and_does_not_fallback() {
         let state = fixture.state.clone().with_management_permissions(
             ManagementPermissionClient::new(
                 &config("https://127.0.0.1:1/management"),
-                fixture.state.oauth2_service.clone(),
+                Arc::new(LocalTokenIssuer(fixture.state.oauth2_service.clone())),
             )
             .expect("unreachable remote must be irrelevant to local policy"),
         );
@@ -475,7 +492,6 @@ async fn local_permission_http_remains_offline_and_does_not_fallback() {
             StatusCode::SERVICE_UNAVAILABLE,
             "remote failure must not read the fixture's Management database"
         );
-        fixture.server.endpoint().close().await;
         let root = fixture.root.clone();
         drop(policy);
         drop(state);
@@ -490,8 +506,7 @@ async fn local_permission_http_remains_offline_and_does_not_fallback() {
 async fn permission_runtime_rejects_remote_database_configuration_before_opening_it() {
     tokio::time::timeout(std::time::Duration::from_secs(120), async {
     let fixture = owner_fixture().await;
-    // The runtime opens the host keyring, so pin a test store to stay host independent.
-    keyring_core::set_default_store(TestStore::new());
+
     let directory = fixture.root.join("must-not-open");
     let mut configuration = AppConfig {
         data_dir: fixture.root.to_string_lossy().into_owned(),
@@ -501,9 +516,7 @@ async fn permission_runtime_rejects_remote_database_configuration_before_opening
     };
     let error = crate::runtime::build_runtime(
         &configuration,
-        fixture.state.engine.clone(), None,
-        fixture.state.transport_identity().expect("fixture transport").clone(),
-        fixture.server.clone(),
+        fixture.state.engine.clone(),
         None,
     )
     .await
@@ -518,9 +531,7 @@ async fn permission_runtime_rejects_remote_database_configuration_before_opening
     configuration.management_permissions = Some(config("http://management.test"));
     let error = crate::runtime::build_runtime(
         &configuration,
-        fixture.state.engine.clone(), None,
-        fixture.state.transport_identity().expect("fixture transport").clone(),
-        fixture.server.clone(),
+        fixture.state.engine.clone(),
         None,
     )
     .await
@@ -529,17 +540,14 @@ async fn permission_runtime_rejects_remote_database_configuration_before_opening
     assert_eq!(error.kind(), std::io::ErrorKind::InvalidInput);
     configuration.management_data_dir = Some(directory.to_string_lossy().into_owned());
     configuration.management_permissions = None;
-    configuration.oauth2.local_signer = Some(NodeSignerBinding {
-        member_id: Id::now_v7(), key_id: Id::now_v7(), endpoint_id: "deliberately-mismatched-local-endpoint".into(),
-    });
-    let error = crate::runtime::build_runtime(&configuration, fixture.state.engine.clone(), None, fixture.state.transport_identity().expect("fixture transport").clone(), fixture.server.clone(), Some(management_service::LocalPermissions::new(fixture.management.client())))
+    crate::setup_signing_secret(&configuration).expect("deployment secret");
+    let error = crate::runtime::build_runtime(&configuration, fixture.state.engine.clone(), Some(management_service::LocalPermissions::new(fixture.management.client())))
         .await.err().expect("local runtime validates the actual signer without validating unused remote configuration");
     assert_eq!(
         error.to_string(),
-        "invalid input: local issuer key is not active"
+        "invalid input: IdP not ready: issuer key is not active"
     );
     assert!(!directory.exists());
-    fixture.server.endpoint().close().await;
     let root = fixture.root.clone();
     drop(fixture);
     std::fs::remove_dir_all(root).expect("runtime fixture cleanup");

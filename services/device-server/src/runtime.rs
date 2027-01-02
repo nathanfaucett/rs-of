@@ -6,43 +6,33 @@
     clippy::absolute_paths,
     reason = "fully qualified paths in runtime setup"
 )]
+#[cfg(feature = "cli")]
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Router;
-use db::local_database;
+#[cfg(feature = "cli")]
+use data_node::device_key;
+use data_node::{NodeGroup, NodeGroupClient};
+use db::Service;
 use device_service::HostedControlPlane;
-use device_service::ofdb::DbDeviceRepo;
-use management_service::ManagementService;
-use management_service::ofdb::DbPermissionRepo;
-use management_service::ofdb::DbRoleRepo;
+#[cfg(feature = "cli")]
+use device_service::ManagementPermissionClient;
+use management_service::LocalPermissions;
 use ofdb_sql::Client;
-use ofdb_sql::Database as SqlDatabase;
 
-use crate::{
-    AppConfig,
-    database_client::{device_client, identity_client},
-    router::{openapi_router::openapi_router, state::RouterState},
-};
-
-#[allow(dead_code, reason = "reserved for future database configuration")]
-type DbPermission = DbPermissionRepo;
-#[allow(dead_code, reason = "reserved for future database configuration")]
-type DbRole = DbRoleRepo;
+use crate::router::{Permissions, openapi_router::openapi_router, state::RouterState};
+#[cfg(feature = "cli")]
+use crate::{AppConfig, database_client::identity_client, services_node::ServicesNode};
 
 /// Builds the local Device API without setup or admission.
-pub async fn build_local_router(
-    data_dir: &std::path::Path,
-    _port: u16,
+pub fn build_local_router(
+    identity: Client,
+    nodes: Arc<NodeGroup>,
     idp_base: &str,
-    db: Option<Arc<SqlDatabase>>,
     http_client: Option<reqwest::Client>,
 ) -> std::io::Result<Router> {
-    let database = local_database(data_dir, db).await?;
-    device_service::ofdb::up(&database.database)
-        .await
-        .map_err(std::io::Error::other)?;
-    let client = database.client();
-    let storage_base = format!("{}/storage", idp_base.trim_end_matches("/idp"));
+    let base = idp_base.trim_end_matches("/idp");
     let control = HostedControlPlane::new_with_issuer(idp_base, idp_base)
         .and_then(|control| {
             control.with_idp_service_client(
@@ -56,69 +46,81 @@ pub async fn build_local_router(
         Some(client) => control.with_http_client(client),
         None => control,
     };
-    build_router(
-        client.clone(),
-        client,
-        &format!("{}/device", idp_base.trim_end_matches("/idp")),
+    Ok(build_router(
+        Permissions::Local(LocalPermissions::new(identity)),
+        NodeGroupClient::local(Service::Device, nodes)?,
+        &format!("{base}/device"),
         "/device",
-        &storage_base,
         Arc::new(control),
-    )
-    .await
-    .map_err(std::io::Error::other)
+    ))
 }
 
-/// Builds the serving router from the configured identity and Device clients.
+/// Builds the serving router from the configuration, and the Node of this service if the
+/// services do not use a separate one.
 ///
 /// # Errors
-/// Returns an error when either configured owner is unavailable or rejects its schema.
+/// Returns an error when the configuration is incomplete, or the Node or the identity database is
+/// unavailable.
+#[cfg(feature = "cli")]
 pub async fn build_configured_router(
     config: &AppConfig,
     control_plane: Arc<HostedControlPlane>,
-) -> std::io::Result<Router> {
-    let (identity, devices) = tokio::try_join!(identity_client(config), device_client(config))?;
-    build_router(
-        identity,
-        devices,
+) -> std::io::Result<(Router, Option<ServicesNode>)> {
+    let (permissions, group, node) = match (&config.node, &config.management_permissions) {
+        (Some(node), Some(management)) => (
+            Permissions::Management(Arc::new(ManagementPermissionClient::new(
+                management,
+                Arc::<HostedControlPlane>::clone(&control_plane),
+            )?)),
+            NodeGroupClient::connect(node).await?,
+            None,
+        ),
+        (None, None) => {
+            let data_dir = Path::new(&config.data_dir);
+            let permissions = LocalPermissions::new(identity_client(config).await?);
+            let key = device_key(&data_dir.join("node"), true)?;
+            let node = ServicesNode::open(data_dir, key, "Server").await?;
+            (
+                Permissions::Local(permissions),
+                NodeGroupClient::local(Service::Device, Arc::clone(&node.group))?,
+                Some(node),
+            )
+        }
+        _ => {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidInput,
+                "set node and management_permissions together, because Management owns the policy",
+            ));
+        }
+    };
+    let router = build_router(
+        permissions,
+        group,
         &config.api_public_uri,
         config.server.prefix(),
-        &config.storage_audience,
         control_plane,
-    )
-    .await
-    .map_err(std::io::Error::other)
+    );
+    Ok((router, node))
 }
 
-/// Composes serving from an initialized Device database.
-pub async fn build_router(
-    identity: Client,
-    devices: Client,
+/// Composes serving from Management's permission decisions and the group of a Node.
+pub fn build_router(
+    permissions: Permissions,
+    nodes: NodeGroupClient,
     api_base_uri: &str,
     prefix: &str,
-    storage_audience: &str,
     control_plane: Arc<HostedControlPlane>,
-) -> Result<Router, ofdb_sql::QueryError> {
-    let control_plane = Arc::new(
-        control_plane
-            .as_ref()
-            .clone()
-            .with_local_devices(Arc::new(DbDeviceRepo::new(devices))),
-    );
-    let management_service = Arc::new(ManagementService::new(
-        DbPermissionRepo::new(identity.clone()),
-        DbRoleRepo::new(identity),
-    ));
-    let router_state = RouterState::new(
-        api_base_uri,
-        management_service,
+) -> Router {
+    let router_state = RouterState {
+        api_base_uri: api_base_uri.to_owned(),
+        permissions,
         control_plane,
-        storage_audience,
-    );
-
-    Ok(openapi_router(router_state, prefix).into())
+        nodes,
+    };
+    openapi_router(router_state, prefix).into()
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "cli"))]
 mod tests {
     use std::{fs, path::PathBuf};
 
@@ -152,7 +154,6 @@ mod tests {
             idp_api_base: "http://127.0.0.1:3000".into(),
             storage_api_base: "http://127.0.0.1:3002".into(),
             expected_issuer: "http://127.0.0.1:3000".into(),
-            storage_audience: "http://127.0.0.1:3002".into(),
             ..AppConfig::default()
         };
         let control = HostedControlPlane::new_with_services(
@@ -161,7 +162,7 @@ mod tests {
             &config.expected_issuer,
         )
         .expect("control plane");
-        let router = Box::pin(build_configured_router(&config, Arc::new(control)))
+        let (router, node) = Box::pin(build_configured_router(&config, Arc::new(control)))
             .await
             .expect("configured router");
         let response = router
@@ -175,7 +176,11 @@ mod tests {
             .expect("health response");
 
         assert_eq!(response.status(), StatusCode::OK);
-        assert!(data_dir.join("devices.redb").is_file());
+        assert!(data_dir.join("node/group.redb").is_file());
+        node.expect("its own Node")
+            .shutdown()
+            .await
+            .expect("stop Node");
         assert!(PathBuf::from(&root).join("identity.redb").is_file());
         assert!(!root.join("unified.redb").exists());
         fs::remove_dir_all(&root).expect("clean test root");

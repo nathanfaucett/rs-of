@@ -18,12 +18,13 @@ default = ["std"]
 headless = ["key/headless"]
 ofdb = [
     "std",
-    "db/ofdb",
+    "db/native",
     "dep:tokio",
     "dep:ofdb-kv",
+    "dep:aes-gcm",
     "dep:ofdb-sql",
 ]
-local-private-keys = ["ofdb"]
+
 redb = []
 std = [
     "bip32/std",
@@ -51,6 +52,7 @@ of-model = { path = "../model", default-features = false, features = ["std"] }
 # Local private storage
 ofdb-kv = { path = "../../db/kv", default-features = false, features = [
     "redb",
+    "in-memory",
 ], optional = true }
 ofdb-sql = { path = "../../db/sql", default-features = false, optional = true, features = [
     "redb",
@@ -59,6 +61,7 @@ ofdb-sql = { path = "../../db/sql", default-features = false, optional = true, f
 ] }
 
 # Cryptography
+aes-gcm = { version = "0.10", default-features = false, features = ["aes","alloc"], optional = true }
 k256 = { version = "0.13", default-features = false, features = ["ecdsa"] }
 sha2 = { version = "0.10", default-features = false, features = [] }
 

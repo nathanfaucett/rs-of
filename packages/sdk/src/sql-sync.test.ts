@@ -99,7 +99,7 @@ it.each(["transport", "auth", "protocol", "conflict"] as const)(
   }
 );
 
-it.each(["online", "visibilitychange"])(
+it.each(["online", "visibilitychange", "the next freshness check"])(
   "resumes unsent SQL work on %s after transient retries run out",
   async (event) => {
     vi.useFakeTimers();
@@ -130,7 +130,12 @@ it.each(["online", "visibilitychange"])(
       { active: () => true, open: async () => ({}) } as unknown as SqlReplicaPeer,
       {
         freshness: new StorageFreshness(),
-        storage: { checkSqlChanges: async () => ({ [resource]: "unchanged" }) },
+        storage: {
+          async checkSqlChanges() {
+            if (offline) throw new TypeError("fetch failed");
+            return { [resource]: "unchanged" };
+          },
+        },
         scope: "scope",
         login: "login",
         records: [],
@@ -149,14 +154,20 @@ it.each(["online", "visibilitychange"])(
       expect(unsent).toBe(true);
 
       offline = false;
-      const target = event === "online" ? windowEvents : document;
-      target.dispatchEvent(new Event(event));
-      await vi.advanceTimersByTimeAsync(0);
+      const wake = async () => {
+        if (event === "the next freshness check") {
+          await vi.advanceTimersByTimeAsync(60_000);
+          return;
+        }
+        const target = event === "online" ? windowEvents : document;
+        target.dispatchEvent(new Event(event));
+        await vi.advanceTimersByTimeAsync(0);
+      };
+      await wake();
       expect(run).toHaveBeenCalledTimes(11);
       expect(unsent).toBe(false);
 
-      target.dispatchEvent(new Event(event));
-      await vi.advanceTimersByTimeAsync(0);
+      await wake();
       expect(run).toHaveBeenCalledTimes(11);
     } finally {
       await watch.close();

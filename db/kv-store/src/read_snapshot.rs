@@ -7,6 +7,7 @@ use btree_automerge::{
     reconstruct_document,
 };
 use futures::{Stream, StreamExt, pin_mut};
+use uuid::Uuid;
 
 use value::Value;
 
@@ -202,7 +203,7 @@ impl<T: BTreeRead<Vec<u8>, Vec<u8>>> KvReadSnapshot<T> {
     /// Reads the latest Generation, including a Tombstone.
     /// # Errors
     /// Returns an error if the summary cannot be read.
-    pub async fn generation(&self, key: &str) -> BTreeResult<Option<uuid::Uuid>> {
+    pub async fn generation(&self, key: &str) -> BTreeResult<Option<Uuid>> {
         self.summary(key)
             .await?
             .map(|summary| decode_document_id(&summary.id).map(|(_, generation)| generation))
@@ -357,6 +358,58 @@ impl<T: BTreeRead<Vec<u8>, Vec<u8>>> KvReadSnapshot<T> {
             snapshots.push(snapshot_parts(summary.id, document));
         }
         Ok(snapshots)
+    }
+
+    /// Lists the identity and the native heads of every current generation, including tombstones.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for storage or summary decoding failure.
+    pub async fn history_heads(&self) -> BTreeResult<Vec<(Vec<u8>, Vec<[u8; 32]>)>> {
+        let rows = self.entries(after_bounds(None));
+        pin_mut!(rows);
+        let mut history = Vec::new();
+        while let Some(row) = rows.next().await {
+            let summary = row?;
+            history.push((
+                summary.id,
+                summary.heads.into_iter().map(|head| head.0).collect(),
+            ));
+        }
+        Ok(history)
+    }
+
+    /// Checks whether a generation contains the requested native changes.
+    /// A later generation replaces every change of an earlier one.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for invalid identifiers or storage failure.
+    pub async fn contains_changes(
+        &self,
+        key: &str,
+        generation: Uuid,
+        hashes: &[[u8; 32]],
+    ) -> BTreeResult<bool> {
+        let Some(summary) = self.summary(key).await? else {
+            return Ok(false);
+        };
+        let (_, current_generation) = decode_document_id(&summary.id)?;
+        if current_generation != generation {
+            return Ok(current_generation > generation);
+        }
+        if hashes
+            .iter()
+            .all(|hash| summary.heads.contains(&ChangeHash(*hash)))
+        {
+            return Ok(true);
+        }
+        let (mut document, _, _) = self.load(&summary).await?;
+        Ok(hashes.iter().all(|hash| {
+            document
+                .get_change_meta_by_hash(&ChangeHash(*hash))
+                .is_some()
+        }))
     }
 
     /// Reads a stored summary by logical key.

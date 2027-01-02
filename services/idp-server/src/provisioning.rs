@@ -11,7 +11,7 @@ use idp_service::{
         DbApplicationRepo, DbClientRepo, DbKeyRepo, DbOAuth2AuthorizationCodeRepo,
         DbOAuth2RefreshTokenRepo, DbOAuth2UserConsentRepo, DbUserRepo, up,
     },
-    repo::{KeyRepo, KeyService, PrivateKeyKeyringRepo, PrivateKeyRepo},
+    repo::{EncryptedKeys, KeyRepo, KeyService, PrivateKeyRepo},
 };
 use of_model::id::Id;
 use of_model::idp::contract::client_credentials_grant_request::ClientCredentialsGrantRequest;
@@ -82,8 +82,8 @@ type NativeOAuth2Service<P> = OAuth2Service<
     P,
 >;
 
-pub struct OwnerProvisioner<P: PrivateKeyRepo + Send + Sync = PrivateKeyKeyringRepo> {
-    pub(crate) oauth2: NativeOAuth2Service<P>,
+pub struct OwnerProvisioner<P: PrivateKeyRepo + Send + Sync = EncryptedKeys> {
+    pub(crate) oauth2: Arc<NativeOAuth2Service<P>>,
     pub(crate) engine: ofdb_sql::Client,
     pub(crate) database: Option<Arc<Database>>,
     pub(crate) key_namespace: String,
@@ -92,10 +92,10 @@ pub struct OwnerProvisioner<P: PrivateKeyRepo + Send + Sync = PrivateKeyKeyringR
 
 impl OwnerProvisioner {
     pub fn from_database(config: &AppConfig, engine: Arc<Database>) -> io::Result<Self> {
-        if config.identity_database.is_some() {
+        if config.node.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "injected identity owner and remote SQL are mutually exclusive",
+                "an injected identity owner and a Node connection are mutually exclusive",
             ));
         }
         let keys = private_key_repo(config)?;
@@ -115,9 +115,8 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
     }
 
     pub async fn open_with_private_keys(config: &AppConfig, private_keys: P) -> io::Result<Self> {
-        if config.identity_database.is_some() {
+        if config.node.is_some() {
             let client = identity_client(config).await?;
-            fs::create_dir_all(&config.data_dir)?;
             return Ok(Self::with_client(config, client, None, private_keys));
         }
         let engine = open_local_identity_database(Path::new(&config.data_dir)).await?;
@@ -150,7 +149,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
             config.oauth2.clone(),
         );
         Self {
-            oauth2,
+            oauth2: Arc::new(oauth2),
             engine,
             database,
             key_namespace: config.key_namespace.clone(),

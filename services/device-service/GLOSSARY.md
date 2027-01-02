@@ -1,22 +1,24 @@
 # Device glossary
 
-**Device**:
-An Installation-level approved endpoint. With permission, it may hold replicas for multiple Users and Applications.
+The shared [glossary](../../GLOSSARY.md) defines Device, Device Group, Node and Sync Rule.
+
+**Node Group**:
+The Device Group of an Installation. Its members are Nodes.
 
 **Device Service**:
-The authority for Device records, endpoint identity, approval/revocation, and Device configuration. Management authorizes administration but does not own Device records.
+The API to the Node Group. It checks permissions and changes the group on the Services Node. It keeps no Device data of its own.
 
-**Device Record ID**:
-The identifier of a Device record, distinct from its endpoint public key and any User subject.
+**Services Node**:
+The Node that the services use. It cannot be removed or limited by a Sync Rule.
 
-**Endpoint Identity**:
-The transport identity bound to a Device record by its endpoint public key. It is not an IdP Principal. Proof of key possession is not Device approval or Resource access.
+**Device ID**:
+The identifier of a member of the Node Group. It is distinct from the public key and from any User subject.
 
-**Device Approval**:
-Admission of a Device to an Installation after the required authorization checks. Approval does not grant access to every Resource.
+**Invitation**:
+A one-time offer for one new Node to join the group. It expires, and it grants nothing until a person confirms the new Node.
 
-**Device Revocation**:
-Withdrawal of Device approval. Revocation prevents later operations when learned; it does not transfer Resource ownership or remotely erase existing copies.
+**Confirmation**:
+The decision to add the Node that used an Invitation, after a person compared its public key on both devices.
 
-**Resource Selection**:
-Desired replication state that maps one Resource to one Device. Selection does not change the Resource's `(User subject, Application)` namespace or replace Resource authorization.
+**Removal**:
+The end of a Node's membership. Other Nodes stop exchanges with it when they learn of the Removal. Removal does not erase the data that the Node already has.

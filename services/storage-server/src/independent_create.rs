@@ -20,8 +20,8 @@ use crate::{
 #[serde(deny_unknown_fields)]
 struct Record {
     version: u8,
-    clients: [Id; 2],
-    attempted: [bool; 2],
+    client: Id,
+    attempted: bool,
     endpoint: Option<String>,
     domain_attempted: bool,
     complete: bool,
@@ -30,8 +30,8 @@ impl Record {
     fn new() -> Self {
         Self {
             version: 1,
-            clients: [Id::now_v7(), Id::now_v7()],
-            attempted: [false; 2],
+            client: Id::now_v7(),
+            attempted: false,
             endpoint: None,
             domain_attempted: false,
             complete: false,
@@ -39,12 +39,9 @@ impl Record {
     }
     fn validate(&self) -> io::Result<()> {
         if self.version != 1
-            || self.clients.iter().any(Id::is_nil)
-            || self.clients[0] == self.clients[1]
+            || self.client.is_nil()
             || (self.complete
-                && (!self.attempted.iter().all(|attempted| *attempted)
-                    || !self.domain_attempted
-                    || self.endpoint.is_none()))
+                && (!self.attempted || !self.domain_attempted || self.endpoint.is_none()))
         {
             return Err(io::Error::other(
                 "invalid retained Storage service evidence",
@@ -124,28 +121,25 @@ fn existing(config: &AppConfig) -> io::Result<()> {
     }
     Ok(())
 }
+fn registration(
+    intent: &IndependentCreateIntent,
+    record: &Record,
+) -> serde_json::Result<serde_json::Value> {
+    serde_json::to_value(SetupRelationship::StorageIdp.registration(
+        record.client,
+        &intent.idp,
+        &intent.device,
+        &intent.storage,
+    ))
+}
 async fn public(
     control: &IndependentCreateControl,
     intent: &IndependentCreateIntent,
     record: &Record,
 ) -> io::Result<()> {
-    let clients = [
-        SetupRelationship::StorageIdp,
-        SetupRelationship::StorageManagement,
-    ]
-    .iter()
-    .zip(record.clients)
-    .map(|(relationship, id)| {
-        serde_json::to_value(relationship.registration(
-            id,
-            &intent.idp,
-            &intent.device,
-            &intent.storage,
-        ))
-    })
-    .collect::<Result<Vec<_>, _>>()?;
+    let clients = vec![registration(intent, record)?];
     let scope = service(control);
-    let ids = record.clients.map(|id| id.to_string());
+    let id = record.client.to_string();
     control
         .set_public(
             IndependentOwnerPublic {
@@ -156,7 +150,7 @@ async fn public(
                 registered: Vec::new(),
             },
             Arc::new(move |requested| {
-                if !ids.iter().any(|id| id == requested) {
+                if id != requested {
                     return Err(io::Error::other("unknown Storage consumer Client"));
                 }
                 load_setup_secret(&scope, requested)
@@ -173,19 +167,15 @@ fn observe(
     let intent = intent.clone();
     let record = record.clone();
     let expected = serde_json::to_value(&record)?;
-    let secrets = record
-        .clients
-        .map(|id| load_setup_secret(&service(control), &id.to_string()))
-        .into_iter()
-        .collect::<io::Result<Vec<_>>>()?;
+    let secret = load_setup_secret(&service(control), &record.client.to_string())?;
 
     control.set_readiness(move |control| {
-        let (config, intent, record, expected, secrets) = (
+        let (config, intent, record, expected, secret) = (
             config.clone(),
             intent.clone(),
             record.clone(),
             expected.clone(),
-            secrets.clone(),
+            secret.clone(),
         );
         async move {
             let current: Record = control
@@ -196,29 +186,15 @@ fn observe(
                 return Err(io::Error::other("retained Storage setup evidence changed"));
             }
             existing(&config)?;
-            for (index, client) in record.clients.iter().enumerate() {
-                if load_setup_secret(&service(&control), &client.to_string())? != secrets[index] {
-                    return Err(io::Error::other(
-                        "protected Storage service binding changed",
-                    ));
-                }
-                let relationship = [
-                    SetupRelationship::StorageIdp,
-                    SetupRelationship::StorageManagement,
-                ][index];
-                if !control.registration_confirmed(
-                    &intent,
-                    &serde_json::to_value(relationship.registration(
-                        *client,
-                        &intent.idp,
-                        &intent.device,
-                        &intent.storage,
-                    ))?,
-                )? {
-                    return Err(io::Error::other(
-                        "Storage service registration receipt missing",
-                    ));
-                }
+            if load_setup_secret(&service(&control), &record.client.to_string())? != secret {
+                return Err(io::Error::other(
+                    "protected Storage service binding changed",
+                ));
+            }
+            if !control.registration_confirmed(&intent, &registration(&intent, &record)?)? {
+                return Err(io::Error::other(
+                    "Storage service registration receipt missing",
+                ));
             }
 
             Ok(())
@@ -235,8 +211,8 @@ fn build(
 ) -> io::Result<StorageRuntime> {
     let idp = IdpClient::new(
         &intent.idp,
-        &record.clients[0].to_string(),
-        &load_setup_secret(&service(control), &record.clients[0].to_string())?,
+        &record.client.to_string(),
+        &load_setup_secret(&service(control), &record.client.to_string())?,
         &intent.issuer,
         &intent.idp,
     )
@@ -286,14 +262,12 @@ async fn provision(
             .await;
     }
     let protected_at = Instant::now();
-    for index in 0..2 {
-        if !record.attempted[index] {
-            record.attempted[index] = true;
-            control.write_record(&record)?;
-            create_setup_secret(&service(control), &record.clients[index].to_string())?;
-        }
-        load_setup_secret(&service(control), &record.clients[index].to_string())?;
+    if !record.attempted {
+        record.attempted = true;
+        control.write_record(&record)?;
+        create_setup_secret(&service(control), &record.client.to_string())?;
     }
+    load_setup_secret(&service(control), &record.client.to_string())?;
     log::debug!(
         "Independent setup owner=storage purpose={} phase=consumer-keys elapsed_ms={}",
         command.intent.purpose,
@@ -301,11 +275,9 @@ async fn provision(
     );
     public(control, &command.intent, &record).await?;
     let relationships_at = Instant::now();
-    for client in record.clients {
-        control
-            .wait_registered(&client.to_string(), &command.cancellation)
-            .await?;
-    }
+    control
+        .wait_registered(&record.client.to_string(), &command.cancellation)
+        .await?;
     log::debug!(
         "Independent setup owner=storage purpose={} phase=relationship-wait elapsed_ms={}",
         command.intent.purpose,

@@ -5,7 +5,7 @@ use axum::Router;
 use idp_service::{
     NodeSignerBinding,
     ofdb::{DbKeyRepo, DbUserRepo},
-    repo::{KeyRepo, KeyService, PrivateKeyKeyringRepo, UserRepo},
+    repo::{EncryptedKeys, KeyRepo, KeyService, UserRepo},
 };
 use management_service::{LocalPermissions, ofdb::provision_initial_operator};
 use of_model::id::Id;
@@ -19,9 +19,6 @@ use of_model::idp::contract::permission_evaluation::{
     MANAGEMENT_POLICY_ADMINISTRATION_SCOPE, MANAGEMENT_UI_APPLICATION_URI,
 };
 use of_model::idp::contract::response_type::ResponseType;
-use of_model::idp::contract::service_scopes::{
-    MANAGEMENT_DEVICE_LIST_SCOPE, MANAGEMENT_DEVICE_LOOKUP_SCOPE,
-};
 use of_model::idp::contract::token_endpoint_auth_method::TokenEndpointAuthMethod;
 
 use crate::{
@@ -107,23 +104,29 @@ pub async fn build_seeded_router_with_management_application(
         ..AppConfig::default()
     };
     config.oauth2.issuer = base.into();
-    config.oauth2.local_signer = Some(
-        signer(
-            engine.clone(),
-            &storage,
-            &config.key_namespace,
-            &config.oauth2.issuer,
-        )
-        .await?,
-    );
+    if idp_service::ofdb::DbKeyRepo::new(engine.clone())
+        .issuer_keys(base, 0)
+        .await
+        .map_err(io::Error::other)?
+        .is_empty()
+    {
+        crate::setup_signing_secret(&config)?;
+    }
+    let keys = EncryptedKeys::open(
+        idp_service::repo::local_signing_database(&storage)
+            .map_err(io::Error::other)?
+            .client(),
+        crate::signing_secret(&config)?,
+    )
+    .map_err(io::Error::other)?;
+    signer(engine.clone(), keys.clone(), &config.key_namespace, base).await?;
     let permissions = LocalPermissions::new(engine.clone());
-    let keys = PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?;
     let fixture_keys = KeyService::new(
         DbKeyRepo::new(engine.clone()),
-        PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?,
+        keys.clone(),
         &config.key_namespace,
     );
-    let state = build_state_with_keys(&config, engine, None, None, Some(permissions), keys).await?;
+    let state = build_state_with_keys(&config, engine, Some(permissions), keys).await?;
     let management_application = seed(&state, &fixture_keys, origin, app_origins).await?;
     for (username, password) in users {
         let user = of_model::id::Id::new_v5(
@@ -137,7 +140,7 @@ pub async fn build_seeded_router_with_management_application(
 
 async fn signer(
     client: ofdb_sql::Client,
-    storage: &ofdb_sql::SharedHost,
+    keys: EncryptedKeys,
     namespace: &str,
     issuer: &str,
 ) -> io::Result<NodeSignerBinding> {
@@ -151,7 +154,7 @@ async fn signer(
             .public()
             .to_string(),
     };
-    let keys = PrivateKeyKeyringRepo::new_local(storage).map_err(io::Error::other)?;
+
     ensure_initial_signer(client, keys, namespace, issuer, &binding).await?;
     Ok(binding)
 }
@@ -175,7 +178,7 @@ fn frontend_origin(value: &str) -> io::Result<reqwest::Url> {
 
 async fn seed(
     state: &RouterState,
-    keys: &KeyService<DbKeyRepo, PrivateKeyKeyringRepo>,
+    keys: &KeyService<DbKeyRepo, EncryptedKeys>,
     origin: &str,
     app_origins: &[&str],
 ) -> io::Result<Option<Id>> {
@@ -335,14 +338,7 @@ async fn seed(
                     "storage".into(),
                 ]
             } else {
-                let mut scopes = vec!["idp.token.validate".into(), "idp.user.lookup".into()];
-                if name == "local-storage" {
-                    scopes.extend([
-                        MANAGEMENT_DEVICE_LIST_SCOPE.into(),
-                        MANAGEMENT_DEVICE_LOOKUP_SCOPE.into(),
-                    ]);
-                }
-                scopes
+                vec!["idp.token.validate".into(), "idp.user.lookup".into()]
             },
             allowed_audiences: audiences.clone(),
             token_endpoint_auth_method: if public {
@@ -384,7 +380,7 @@ async fn seed(
 
 async fn seed_user(
     state: &RouterState,
-    keys: &KeyService<DbKeyRepo, PrivateKeyKeyringRepo>,
+    keys: &KeyService<DbKeyRepo, EncryptedKeys>,
     user: Id,
     username: &str,
     password: &str,

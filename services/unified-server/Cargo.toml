@@ -45,13 +45,10 @@ cli = { path = "../cli", default-features = false, features = [
 ], optional = true }
 
 # Internal
+data-node = { path = "../data-node", default-features = false }
 device-server = { path = "../device-server", default-features = false }
-device-service = { path = "../device-service", default-features = false, features = [
-    "ofdb",
-    "std",
-] }
+device-service = { path = "../device-service", default-features = false }
 idp-service = { path = "../idp-service", default-features = false, features = [
-    "local-private-keys",
     "ofdb",
     "std",
 ] }
@@ -61,6 +58,7 @@ management-service = { path = "../management-service", default-features = false,
 db = { package = "of-db", path = "../db", default-features = false, features = [
     "network",
 ] }
+ofdb-kv = { path = "../../db/kv", default-features = false, features = ["redb"] }
 ofdb-sql = { path = "../../db/sql", default-features = false, features = ["native-stage"] }
 idp-server = { path = "../idp-server", default-features = false }
 management-server = { path = "../management-server", default-features = false }
@@ -72,7 +70,6 @@ storage-server = { path = "../storage-server", default-features = false, feature
 ] }
 
 setup = { path = "../setup", default-features = false, features = [
-    "join",
     "operator-login",
 ], optional = true }
 
@@ -80,7 +77,6 @@ of-model = { path = "../model", default-features = false, features = [
     "std",
 ] }
 iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
-iroh-chain = { path = "../../net/iroh-chain", default-features = false }
 
 # Serialization
 serde = { version = "1.0", default-features = false, features = [
@@ -130,7 +126,6 @@ utoipa = { version = "5.5", default-features = false, features = [
 ], optional = true }
 
 [dev-dependencies]
-ofdb-kv = { path = "../../db/kv", default-features = false, features = ["redb"] }
 postcard = { version = "1.1", default-features = false, features = ["alloc"] }
 # Process fixtures
 base64 = { version = "0.22", default-features = false, features = ["std"] }

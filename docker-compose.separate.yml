@@ -1,54 +1,31 @@
-# Independent services with domain-specific ofdb SQL owners. Plain HTTP is used
-# for service traffic on the host; put your own TLS proxy in front of it and
-# point the origins at the proxy. Internal SQL traffic uses plain loopback HTTP
-# (allowed because the SQL servers listen on 127.0.0.1).
+# The four services in separate processes, and one Node that holds all their data.
+# Plain HTTP is used for service traffic on the host; put your own TLS proxy in
+# front of it and point the origins at the proxy. The services reach the Node with
+# mutual TLS.
 #
 # The services use host networking so loopback-only HTTP remains valid without
 # putting internal traffic on the LAN. Docker Desktop alternatives must provide
 # equivalent loopback reachability or use HTTPS endpoints.
-# The named volumes belong together. Start with fresh volumes, or restore all
-# of them together. The services serve already-provisioned state: run the owner
-# setup ceremony from config/README.md before expecting normal sign-in or
-# management operations to succeed.
+# Only the Node has a data volume. It serves already-provisioned state: see
+# docs/deployment.md before the first start.
 #
 #   docker compose -f docker-compose.separate.yml up -d
 
 name: of-separate
 
 services:
-  # The IdP and Management share identity.redb; the Device service uses
-  # devices.redb. The SQL owners run domain migrations before serving.
-  db-identity:
-    image: ghcr.io/nathanfaucett/rs-of/identity-database:main
+  node:
+    image: ghcr.io/nathanfaucett/rs-of/data-node:main
     build:
       context: .
       dockerfile: Dockerfile
-      target: identity-database
+      target: data-node
     restart: unless-stopped
     network_mode: host
-    command:
-      - --database
-      - /app/data/identity.redb
-      - --listen
-      - 127.0.0.1:8081
     volumes:
-      - db-identity:/app/data
-
-  db-devices:
-    image: ghcr.io/nathanfaucett/rs-of/device-database:main
-    build:
-      context: .
-      dockerfile: Dockerfile
-      target: device-database
-    restart: unless-stopped
-    network_mode: host
-    command:
-      - --database
-      - /app/data/devices.redb
-      - --listen
-      - 127.0.0.1:8082
-    volumes:
-      - db-devices:/app/data
+      - node-data:/app/data
+      - ./config/separate/services.json:/app/data/services.json:ro
+      - ${OF_CERTIFICATES:?set the certificate directory}/node:/app/certificates:ro
 
   idp:
     image: ghcr.io/nathanfaucett/rs-of/idp-server:main
@@ -60,11 +37,15 @@ services:
     network_mode: host
     environment:
       PUBLIC_BASE_URL: http://127.0.0.1:3000
+      LIDP_MANAGEMENT_PERMISSIONS__CLIENT_ID: ${IDP_PERMISSION_EVALUATOR_CLIENT_ID:?set the IdP permission evaluator client ID}
+      LIDP_MANAGEMENT_PERMISSIONS__CLIENT_SECRET: ${IDP_PERMISSION_EVALUATOR_CLIENT_SECRET:?set the IdP permission evaluator client secret}
     volumes:
       - ./config/separate/idp.yaml:/app/config.yaml:ro
-      - idp-data:/app/data
+      - ${OF_CERTIFICATES:?set the certificate directory}/idp:/app/certificates:ro
+      # Never copy this secret to the Node.
+      - ${IDP_SECRETS:?set the directory that holds idp-signing.secret}:/app/secrets:ro
     depends_on:
-      db-identity:
+      node:
         condition: service_started
 
   management:
@@ -81,12 +62,13 @@ services:
       SERVER_IDP_OAUTH_CLIENT_ID: ${MANAGEMENT_IDP_CLIENT_ID:?set the Management IdP client ID}
       SERVER_IDP_OAUTH_CLIENT_SECRET: ${MANAGEMENT_IDP_CLIENT_SECRET:?set the Management IdP client secret}
       SERVER_IDP_SERVICE_AUDIENCE: http://127.0.0.1:3000
-      SERVER_IDP_PERMISSION_EVALUATOR_CLIENT_ID: ${MANAGEMENT_PERMISSION_EVALUATOR_CLIENT_ID:-}
+      SERVER_IDP_PERMISSION_EVALUATOR_CLIENT_ID: ${IDP_PERMISSION_EVALUATOR_CLIENT_ID}
+      SERVER_DEVICE_PERMISSION_EVALUATOR_CLIENT_ID: ${DEVICE_PERMISSION_EVALUATOR_CLIENT_ID}
     volumes:
       - ./config/separate/management.yaml:/app/config.yaml:ro
-      - management-data:/app/data
+      - ${OF_CERTIFICATES:?set the certificate directory}/management:/app/certificates:ro
     depends_on:
-      db-identity:
+      node:
         condition: service_started
       idp:
         condition: service_started
@@ -105,15 +87,13 @@ services:
       SERVER_IDP_OAUTH_CLIENT_ID: ${DEVICE_IDP_CLIENT_ID:?set the Device IdP client ID}
       SERVER_IDP_OAUTH_CLIENT_SECRET: ${DEVICE_IDP_CLIENT_SECRET:?set the Device IdP client secret}
       SERVER_IDP_SERVICE_AUDIENCE: http://127.0.0.1:3000
-      SERVER_IDP_PERMISSION_EVALUATOR_CLIENT_ID: ${DEVICE_PERMISSION_EVALUATOR_CLIENT_ID:-}
+      SERVER_MANAGEMENT_PERMISSIONS__CLIENT_ID: ${DEVICE_PERMISSION_EVALUATOR_CLIENT_ID:?set the Device permission evaluator client ID}
+      SERVER_MANAGEMENT_PERMISSIONS__CLIENT_SECRET: ${DEVICE_PERMISSION_EVALUATOR_CLIENT_SECRET:?set the Device permission evaluator client secret}
     volumes:
       - ./config/separate/device.yaml:/app/config.yaml:ro
-      # Device and Storage share one Replica root, so they share this volume.
-      - node-data:/app/data
+      - ${OF_CERTIFICATES:?set the certificate directory}/device:/app/certificates:ro
     depends_on:
-      db-devices:
-        condition: service_started
-      db-identity:
+      node:
         condition: service_started
       idp:
         condition: service_started
@@ -132,16 +112,13 @@ services:
       STORAGE_IDP_OAUTH_CLIENT_ID: ${STORAGE_IDP_OAUTH_CLIENT_ID:?set the Storage IdP client ID}
       STORAGE_IDP_OAUTH_CLIENT_SECRET: ${STORAGE_IDP_OAUTH_CLIENT_SECRET:?set the Storage IdP client secret}
       STORAGE_IDP_SERVICE_AUDIENCE: http://127.0.0.1:3000
-      STORAGE_DEVICE_OAUTH_CLIENT_ID: ${STORAGE_DEVICE_OAUTH_CLIENT_ID:?set the Storage Device client ID}
-      STORAGE_DEVICE_OAUTH_CLIENT_SECRET: ${STORAGE_DEVICE_OAUTH_CLIENT_SECRET:?set the Storage Device client secret}
-      STORAGE_DEVICE_SERVICE_AUDIENCE: http://127.0.0.1:3003
-      STORAGE_DEVICE_ENDPOINT_ID: ${STORAGE_DEVICE_ENDPOINT_ID:?set the current Device endpoint ID}
     volumes:
       - ./config/separate/storage.yaml:/app/config.yaml:ro
-      # The image creates /app/data/replicas, which an explicit replica_root needs.
-      - node-data:/app/data
+      - ${OF_CERTIFICATES:?set the certificate directory}/storage:/app/certificates:ro
     depends_on:
-      device:
+      node:
+        condition: service_started
+      idp:
         condition: service_started
 
   # Standalone signaling server, reached at ws://127.0.0.1:8080 from a browser on
@@ -162,8 +139,4 @@ services:
       # SIGNAL_PASSWORD: use-a-long-random-secret
 
 volumes:
-  db-identity:
-  db-devices:
-  idp-data:
-  management-data:
   node-data:

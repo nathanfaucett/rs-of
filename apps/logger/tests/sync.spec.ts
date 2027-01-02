@@ -207,7 +207,6 @@ async function setUpInstallation(page: Page, username: string, password: string)
   if (!setupCode) throw new Error("The fresh Node did not write its protected setup code");
 
   await page.goto(`${managementOrigin}/setup`);
-  await page.getByText("Start a new Installation", { exact: true }).click();
   await page.getByLabel("Node setup code").fill(setupCode);
   await page.getByRole("button", { name: "Continue", exact: true }).click();
   await expect(page).toHaveURL(`${managementOrigin}/setup/installation`);
@@ -896,16 +895,26 @@ test("Logger restores a photo after the source browser closes and merges offline
     const receiver = photoProfile.page;
     await receiver.bringToFront();
     expect(await receiver.evaluate(() => document.visibilityState)).toBe("visible");
+    const fileCheck = () =>
+      receiver.waitForResponse((response) =>
+        /\/storage\/filesystems\/[^/]+\/changes$/.test(new URL(response.url()).pathname)
+      );
+    // The sign-in of the other profile changed both stores. A check skips a store that still syncs.
+    const caughtUp = Promise.all([
+      fileCheck(),
+      receiver.waitForResponse((response) => response.url().endsWith("/storage/databases/changes")),
+    ]);
+    await receiver.clock.fastForward(60_000);
+    await caughtUp;
+    await expect(
+      receiver.getByRole("link", { name: "Sync status: Synced", exact: true })
+    ).toBeVisible({ timeout: 30_000 });
     let fileExchanges = 0;
     receiver.on("websocket", (socket) => {
       if (/\/storage\/filesystems\/[^/]+\/sync$/.test(new URL(socket.url()).pathname)) {
         fileExchanges++;
       }
     });
-    const fileCheck = () =>
-      receiver.waitForResponse((response) =>
-        /\/storage\/filesystems\/[^/]+\/changes$/.test(new URL(response.url()).pathname)
-      );
     const unchanged = fileCheck();
     await receiver.clock.fastForward(60_000);
     const unchangedResponse = await unchanged;

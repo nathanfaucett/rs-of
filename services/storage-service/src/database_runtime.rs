@@ -14,8 +14,10 @@ use of_model::{
         namespace::StorageNamespace,
     },
 };
-use ofdb_kv::{Client as KvClient, Database as KvDatabase, Value as KvValue};
-use ofdb_sql::{Client as SqlClient, Database, SharedHost as SqlSharedHost};
+use ofdb_kv::{Client as KvClient, Database as KvDatabase, Value as KvValue, history::KvHeads};
+use ofdb_sql::{
+    Client as SqlClient, Database, SharedHost as SqlSharedHost, history::HistoryRevision,
+};
 use tokio::sync::{Mutex as AsyncMutex, watch};
 
 use crate::{
@@ -23,7 +25,6 @@ use crate::{
     local_copy::{CopyScope, LocalCopyPolicy},
     persistence::{error, run},
     replica_root::ReplicaRoot,
-    selection_catalog::SelectionCatalog,
 };
 
 type DatabaseKey = (String, Id, DatabaseId);
@@ -34,7 +35,6 @@ pub struct DatabaseRuntime {
     kv_copies: KvClient,
     catalog: DatabaseCatalog,
     kv_catalog: DatabaseCatalog,
-    selections: SelectionCatalog,
     kv_local_copies: LocalCopyPolicy,
     local_copies: LocalCopyPolicy,
     open: Mutex<BTreeMap<DatabaseKey, Arc<Database>>>,
@@ -59,7 +59,6 @@ impl DatabaseRuntime {
     pub fn new(control_root: &Path, replica_root: &Path) -> io::Result<Self> {
         let replica_root = ReplicaRoot::open(replica_root)?;
         let catalog = DatabaseCatalog::new(control_root.to_path_buf())?;
-        let selections = SelectionCatalog::new(control_root.join("selection-catalog.redb"))?;
         let local_copies = LocalCopyPolicy::new(control_root.join("database-local-copies.json"));
         let kv_copies = KvDatabase::open(control_root.join("database-kv-copies.redb"))
             .map_err(error)?
@@ -71,7 +70,6 @@ impl DatabaseRuntime {
             kv_copies,
             catalog,
             kv_catalog,
-            selections,
             kv_local_copies: LocalCopyPolicy::with_store(kv_copies_clone),
             local_copies,
             open: Mutex::new(BTreeMap::new()),
@@ -101,15 +99,13 @@ impl DatabaseRuntime {
             KvDatabase::open_shared(&storage, "storage-database-copy-policy").map_err(error)?;
         let kv_policy =
             KvDatabase::open_shared(&storage, "storage-kv-copy-policy").map_err(error)?;
-        let catalog = DatabaseCatalog::with_client(client.clone())?;
-        let selections = SelectionCatalog::with_client(client)?;
+        let catalog = DatabaseCatalog::with_client(client)?;
         let kv_catalog = catalog.kv();
         Ok(Self {
             root: replica_root,
             kv_copies: kv_policy.client(),
             catalog,
             kv_catalog,
-            selections,
             kv_local_copies: LocalCopyPolicy::with_store(kv_policy.client()),
             local_copies: LocalCopyPolicy::with_store(policy.client()),
             open: Mutex::new(BTreeMap::new()),
@@ -166,10 +162,6 @@ impl DatabaseRuntime {
     #[must_use]
     pub const fn catalog(&self) -> &DatabaseCatalog {
         &self.catalog
-    }
-
-    pub const fn selections(&self) -> &SelectionCatalog {
-        &self.selections
     }
 
     /// Creates and opens a database Resource.
@@ -427,31 +419,6 @@ impl DatabaseRuntime {
         self.catalog.is_tombstoned(scope, id)
     }
 
-    /// Requires the current trusted local Device selection, not handshake claims.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if selection policy or a pending local copy cannot be reconciled.
-    pub async fn reconcile_selected_copies(
-        &self,
-        selected: &[(String, Id, DatabaseId)],
-    ) -> io::Result<()> {
-        match self.local_copies.reconcile_selected(selected) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
-            Err(error) => return Err(error),
-        }
-        for (owner, app, id) in self.local_copies.pending()? {
-            let scope = CopyScope(owner, app);
-            if self.catalog.lifecycle(&scope, id)?.is_none() {
-                self.local_copies.complete(&scope, id)?;
-            } else {
-                self.remove_local_copy(&scope, id).await?;
-            }
-        }
-        Ok(())
-    }
-
     /// Checks that a local database copy is available.
     ///
     /// # Errors
@@ -466,55 +433,130 @@ impl DatabaseRuntime {
         self.local_copies.require_available(scope, id)
     }
 
-    /// Retires and removes a managed local database copy.
+    /// Whether this Node keeps data of a database. A Tombstone alone is not data.
     ///
     /// # Errors
     ///
-    /// Returns an error if the Resource is unknown or retirement cannot be completed.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send is conditional on the caller's namespace type; preserve the public API"
-    )]
-    pub async fn remove_local_copy<S: StorageNamespace>(
+    /// Returns an error if the catalog or the local copy cannot be inspected.
+    pub fn holds_copy<S: StorageNamespace>(&self, scope: &S, id: DatabaseId) -> io::Result<bool> {
+        Ok(match self.catalog.lifecycle(scope, id)? {
+            None => false,
+            Some(_) if self.catalog.is_tombstoned(scope, id)? => {
+                self.copy_path(scope, id)?.try_exists()?
+            }
+            Some(_) => true,
+        })
+    }
+
+    /// Opens the history that this Node keeps, also after a deletion. Creates nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the local copy is fenced or cannot be opened.
+    pub fn open_retained<S: StorageNamespace>(
         &self,
         scope: &S,
         id: DatabaseId,
-    ) -> io::Result<()> {
-        let _cleanup = self.cleanup.lock().await;
-        self.copy_path(scope, id)?;
-        let Some(initializing) = self.catalog.lifecycle(scope, id)? else {
-            return Err(io::Error::new(
-                io::ErrorKind::NotFound,
-                "unknown local database resource",
-            ));
-        };
+    ) -> io::Result<Option<Arc<Database>>> {
+        let mut open = self
+            .open
+            .lock()
+            .map_err(|_e| io::Error::other("database runtime lock poisoned"))?;
+        self.require_local_copy(scope, id)?;
         let key = database_key(scope, id);
-        let database = {
-            let open = self
-                .open
-                .lock()
-                .map_err(|_e| io::Error::other("database runtime lock poisoned"))?;
-            self.local_copies.retire(scope, id)?;
-            open.get(&key).cloned()
-        };
-        if !self
-            .local_copies
-            .pending()?
-            .contains(&database_key(scope, id))
-        {
-            return Ok(());
+        if let Some(database) = open.get(&key) {
+            return Ok(Some(Arc::clone(database)));
         }
         let path = self.copy_path(scope, id)?;
-        if initializing {
-            remove_initializing_file(&path.with_extension("initializing.redb"))?;
+        if self.catalog.lifecycle(scope, id)? != Some(false) || !path.try_exists()? {
+            return Ok(None);
         }
+        let database = Arc::new(self.open_sql_replica(&path, false)?);
+        open.insert(key, Arc::clone(&database));
+        drop(open);
+        Ok(Some(database))
+    }
+
+    /// Retires the local copy if its history is still exactly `confirmed`, or, for `None`,
+    /// if the Resource has a Tombstone. `permit` runs when no other owner can write, and its
+    /// output lives until the decision is durable. `remove_retired_copies` removes the data.
+    /// This records no Tombstone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the copy is unavailable or the decision cannot be saved.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the exclusive access must live until the retirement is durable"
+    )]
+    pub async fn retire_copy<S: StorageNamespace + Sync, P: Send>(
+        &self,
+        scope: &S,
+        id: DatabaseId,
+        confirmed: Option<HistoryRevision>,
+        permit: impl Future<Output = Option<P>> + Send,
+    ) -> io::Result<bool> {
+        let _cleanup = self.cleanup.lock().await;
+        let Some(confirmed) = confirmed else {
+            if !self.is_tombstoned(scope, id)? {
+                return Ok(false);
+            }
+            let Some(_permit) = permit.await else {
+                return Ok(false);
+            };
+            self.local_copies.retire(scope, id)?;
+            return Ok(true);
+        };
+        let Some(database) = self.open_retained(scope, id)? else {
+            return Ok(false);
+        };
+        let history = database.exclusive_history().await?;
+        if history.revision().await.map_err(error)? != confirmed {
+            return Ok(false);
+        }
+        let Some(_permit) = permit.await else {
+            return Ok(false);
+        };
+        self.local_copies.retire(scope, id)?;
+        history.retire();
+        Ok(true)
+    }
+
+    /// Removes every retired SQL and KV copy. An interrupted removal continues here.
+    ///
+    /// # Errors
+    ///
+    /// Returns the last error after it tried every copy.
+    pub async fn remove_retired_copies(&self) -> io::Result<()> {
+        let mut result = Ok(());
+        for (owner, app, id) in self.local_copies.pending()? {
+            let removed = self.remove_retired_copy(&CopyScope(owner, app), id).await;
+            result = removed.and(result);
+        }
+        for (owner, app, id) in self.kv_local_copies.pending()? {
+            let removed = self
+                .remove_retired_kv_copy(&CopyScope(owner, app), id)
+                .await;
+            result = removed.and(result);
+        }
+        result
+    }
+
+    async fn remove_retired_copy(&self, scope: &CopyScope, id: DatabaseId) -> io::Result<()> {
+        let _cleanup = self.cleanup.lock().await;
+        let path = self.copy_path(scope, id)?;
+        let key = database_key(scope, id);
+        let database = self
+            .open
+            .lock()
+            .map_err(|_e| io::Error::other("database runtime lock poisoned"))?
+            .get(&key)
+            .cloned();
+        remove_initializing_file(&path.with_extension("initializing.redb"))?;
         if let Some(database) = database {
             database.retire_and_remove().await?;
         } else if retirement_marker(&path).exists() {
             Database::remove_retired(&path)?;
-        } else if initializing {
-            // No ready or selected handle can be issued for an initializing resource.
-            remove_initializing_file(&path)?;
         } else if path.exists() {
             self.open_sql_replica(&path, false)?
                 .retire_and_remove()
@@ -525,8 +567,10 @@ impl DatabaseRuntime {
             .map_err(|_e| io::Error::other("database runtime lock poisoned"))?
             .remove(&key);
         remove_initializing_file(&retirement_marker(&path))?;
-        self.local_copies.set_sql_initializing(scope, id, true)?;
-        self.local_copies.complete(scope, id)
+        self.catalog.forget(scope, id)?;
+        self.local_copies.complete(scope, id)?;
+        self.changes.send_replace(());
+        Ok(())
     }
 
     fn register_selected(&self, scope: &impl StorageNamespace, id: DatabaseId) -> io::Result<bool> {
@@ -789,60 +833,92 @@ impl DatabaseRuntime {
         Ok(store)
     }
 
-    /// Retires deselected KV copies without touching SQL copies or recording Tombstones.
+    /// Whether this Node keeps data of a KV store. A Tombstone alone is not data.
     ///
     /// # Errors
-    /// Returns an error if the policy or a pending local copy cannot be reconciled.
-    pub async fn reconcile_kv_selected_copies(
-        &self,
-        selected: &[(String, Id, DatabaseId)],
-    ) -> io::Result<()> {
-        match self.kv_local_copies.reconcile_selected(selected) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
-            Err(error) => return Err(error),
-        }
-        for (owner, app, id) in self.kv_local_copies.pending()? {
-            let scope = CopyScope(owner, app);
-            if self.kv_catalog.lifecycle(&scope, id)?.is_none() {
-                self.kv_local_copies.complete(&scope, id)?;
-            } else {
-                self.remove_kv_local_copy(&scope, id).await?;
-            }
-        }
-        Ok(())
-    }
-
-    /// Retires and removes only the managed KV copy.
     ///
-    /// # Errors
-    /// Returns an error if the Resource is unknown or local retirement fails.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send is conditional on the namespace type"
-    )]
-    pub async fn remove_kv_local_copy<S: StorageNamespace>(
+    /// Returns an error if the catalog or the local copy cannot be inspected.
+    pub fn holds_kv_copy<S: StorageNamespace>(
         &self,
         scope: &S,
         id: DatabaseId,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
+        Ok(match self.kv_catalog.lifecycle(scope, id)? {
+            None => false,
+            Some(_) if self.kv_catalog.is_tombstoned(scope, id)? => {
+                self.kv_copy_path(scope, id)?.try_exists()?
+            }
+            Some(_) => true,
+        })
+    }
+
+    /// Opens the KV history that this Node keeps, also after a deletion. Creates nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the local copy is fenced or cannot be opened.
+    pub fn open_kv_retained<S: StorageNamespace>(
+        &self,
+        scope: &S,
+        id: DatabaseId,
+    ) -> io::Result<Option<Arc<KvDatabase>>> {
+        let mut open = self.lock_kv()?;
+        self.require_kv_local_copy(scope, id)?;
+        if self.kv_catalog.lifecycle(scope, id)?.is_none()
+            || self.kv_retained(&kv_copy_key(scope, id))? != Some(true)
+        {
+            return Ok(None);
+        }
+        self.open_kv_copy(scope, id, &mut open, false).map(Some)
+    }
+
+    /// The same as `retire_copy` for a KV store.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the copy is unavailable or the decision cannot be saved.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the exclusive access must live until the retirement is durable"
+    )]
+    pub async fn retire_kv_copy<S: StorageNamespace + Sync, P: Send>(
+        &self,
+        scope: &S,
+        id: DatabaseId,
+        confirmed: Option<&[KvHeads]>,
+        permit: impl Future<Output = Option<P>> + Send,
+    ) -> io::Result<bool> {
+        let _cleanup = self.kv_cleanup.lock().await;
+        let Some(confirmed) = confirmed else {
+            if !self.is_kv_tombstoned(scope, id)? {
+                return Ok(false);
+            }
+            let Some(_permit) = permit.await else {
+                return Ok(false);
+            };
+            self.kv_local_copies.retire(scope, id)?;
+            return Ok(true);
+        };
+        let Some(database) = self.open_kv_retained(scope, id)? else {
+            return Ok(false);
+        };
+        let history = database.exclusive_history().await?;
+        if history.heads().await.map_err(error)? != confirmed {
+            return Ok(false);
+        }
+        let Some(_permit) = permit.await else {
+            return Ok(false);
+        };
+        self.kv_local_copies.retire(scope, id)?;
+        history.retire();
+        Ok(true)
+    }
+
+    async fn remove_retired_kv_copy(&self, scope: &CopyScope, id: DatabaseId) -> io::Result<()> {
         let _cleanup = self.kv_cleanup.lock().await;
         let kv_path = self.kv_copy_path(scope, id)?;
         let key = database_key(scope, id);
-        let kv = {
-            let open = self.lock_kv()?;
-            if self.kv_catalog.lifecycle(scope, id)?.is_none() {
-                return Err(io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "unknown local KV resource",
-                ));
-            }
-            self.kv_local_copies.retire(scope, id)?;
-            open.get(&key).cloned()
-        };
-        if !self.kv_local_copies.pending()?.contains(&key) {
-            return Ok(());
-        }
+        let kv = self.lock_kv()?.get(&key).cloned();
         let kv_marker = retirement_marker(&kv_path);
         let kv_key = kv_copy_key(scope, id);
         let kv_retained = self.kv_retained(&kv_key)?;
@@ -867,7 +943,10 @@ impl DatabaseRuntime {
             remove_initializing_file(&kv_marker)?;
             run(async { self.kv_copies.delete(&kv_key).await.map_err(error) })?;
         }
-        self.kv_local_copies.complete(scope, id)
+        self.kv_catalog.forget(scope, id)?;
+        self.kv_local_copies.complete(scope, id)?;
+        self.changes.send_replace(());
+        Ok(())
     }
 
     /// Opens a live SQL database copy.
@@ -1244,7 +1323,28 @@ mod tests {
         }
     }
 
-    async fn assert_retired_copy_reselection(
+    async fn free(runtime: &DatabaseRuntime, scope: &Scope, id: Id) {
+        let database = runtime.open_retained(scope, id).expect("SQL copy");
+        let database = database.expect("local copy");
+        let revision = database.history_revision().await.expect("history");
+        let retired = runtime
+            .retire_copy(scope, id, Some(revision), async { Some(()) })
+            .await;
+        assert!(retired.expect("retire SQL copy"));
+        runtime.remove_retired_copies().await.expect("remove copy");
+    }
+
+    async fn retire_kv(runtime: &DatabaseRuntime, scope: &Scope, id: Id) {
+        let database = runtime.open_kv_retained(scope, id).expect("KV copy");
+        let heads = database.expect("local copy").history_heads().await;
+        let heads = heads.expect("history");
+        let retired = runtime
+            .retire_kv_copy(scope, id, Some(&heads), async { Some(()) })
+            .await;
+        assert!(retired.expect("retire KV copy"));
+    }
+
+    async fn assert_freed_copy_can_arrive_again(
         root: &Path,
         replica_root: &Path,
         scope: &Scope,
@@ -1254,19 +1354,13 @@ mod tests {
             .await
             .expect("restart retired host");
         let runtime = shared_runtime(&database, replica_root);
-        runtime.open_existing(scope, resource.id).unwrap_err();
-        assert_eq!(
-            runtime.list(scope).expect("retained identity"),
-            vec![resource.clone()]
+        assert!(
+            runtime
+                .open_existing(scope, resource.id)
+                .expect("catalog")
+                .is_none()
         );
-        runtime
-            .reconcile_selected_copies(&[(
-                scope.subject.to_owned(),
-                scope.application,
-                resource.id,
-            )])
-            .await
-            .expect("reselect a fresh generation");
+        assert_eq!(runtime.list(scope).expect("catalog").len(), 0);
         let fresh = runtime
             .open_selected(scope, resource.id)
             .expect("fresh SQL")
@@ -1709,10 +1803,7 @@ mod tests {
             kv.client().get("saved").await.expect("retained KV"),
             Some(KvValue::Text("durable".into()))
         );
-        runtime
-            .remove_local_copy(&scope, resource.id)
-            .await
-            .expect("retire resource");
+        free(&runtime, &scope, resource.id).await;
         sql.client()
             .execute_sql("SELECT * FROM notes", None)
             .await
@@ -1724,10 +1815,7 @@ mod tests {
                 .expect("SQL retirement leaves KV live"),
             Some(KvValue::Text("durable".into()))
         );
-        runtime
-            .remove_kv_local_copy(&scope, resource.id)
-            .await
-            .expect("retire KV only");
+        retire_kv(&runtime, &scope, resource.id).await;
         kv.client().get("saved").await.unwrap_err();
         database
             .client()
@@ -1742,7 +1830,7 @@ mod tests {
         drop(sql);
         drop(runtime);
         drop(database);
-        assert_retired_copy_reselection(&root, &replica_root, &scope, &resource).await;
+        assert_freed_copy_can_arrive_again(&root, &replica_root, &scope, &resource).await;
         fs::remove_dir_all(root).expect("cleanup");
         fs::remove_dir_all(replica_root).expect("remove Replica root");
     }
@@ -1856,7 +1944,7 @@ mod tests {
         clippy::too_many_lines,
         reason = "complex test with multiple setup and verification steps"
     )]
-    async fn local_copy_retirement_fences_stale_handles_when_reselection_reuses_paths() {
+    async fn a_freed_copy_fences_stale_handles_when_the_resource_arrives_again() {
         let root = env::temp_dir().join(format!("database-retirement-{}", Id::now_v7()));
         let scope = Scope {
             subject: "owner",
@@ -1865,7 +1953,6 @@ mod tests {
         let runtime = standalone_runtime(&root);
         let (retired, handle) = runtime.create(&scope, None).expect("managed local copy");
         let (unrelated, other_handle) = runtime.create(&scope, None).expect("unrelated copy");
-        let selected = [(scope.subject.to_owned(), scope.application, retired.id)];
         let kv = runtime
             .open_kv_selected(&scope, retired.id)
             .expect("KV copy")
@@ -1874,14 +1961,30 @@ mod tests {
             .set("old", KvValue::Integer(1), None)
             .await
             .expect("KV source");
-        runtime
-            .reconcile_selected_copies(&selected)
+        let confirmed = handle.history_revision().await.expect("history");
+        handle
+            .client()
+            .translate_and_execute("CREATE TABLE late (id UUID PRIMARY KEY)", &SqlTranslator)
             .await
-            .expect("observe trusted selection without a peer");
-        runtime
-            .reconcile_selected_copies(&[])
+            .expect("write after the confirmation");
+        let retired_early = runtime
+            .retire_copy(&scope, retired.id, Some(confirmed), async { Some(()) })
+            .await;
+        assert!(
+            !retired_early.expect("check"),
+            "a later write keeps the copy"
+        );
+        let confirmed = handle.history_revision().await.expect("history");
+        let refused = runtime
+            .retire_copy(&scope, retired.id, Some(confirmed), async { None::<()> })
+            .await;
+        assert!(!refused.expect("check"), "a changed group keeps the copy");
+        handle
+            .client()
+            .execute_sql("SELECT * FROM late", None)
             .await
-            .expect("learned deselection retires managed copy");
+            .expect("the copy stays usable");
+        free(&runtime, &scope, retired.id).await;
         assert!(
             handle
                 .client()
@@ -1894,17 +1997,24 @@ mod tests {
             kv.client()
                 .get("old")
                 .await
-                .expect("KV unaffected by SQL deselection"),
+                .expect("KV unaffected by SQL retirement"),
             Some(KvValue::Integer(1))
         );
-        runtime
-            .reconcile_kv_selected_copies(&selected)
+        let confirmed = kv.history_heads().await.expect("KV history");
+        kv.client()
+            .set("late", KvValue::Integer(1), None)
             .await
-            .expect("observe KV selection");
-        runtime
-            .reconcile_kv_selected_copies(&[])
-            .await
-            .expect("deselect KV");
+            .expect("KV write after the confirmation");
+        let retired_early = runtime
+            .retire_kv_copy(&scope, retired.id, Some(&confirmed), async { Some(()) })
+            .await;
+        assert!(
+            !retired_early.expect("check"),
+            "a later write keeps the copy"
+        );
+        retire_kv(&runtime, &scope, retired.id).await;
+        runtime.open_kv_selected(&scope, retired.id).unwrap_err();
+        runtime.remove_retired_copies().await.expect("remove KV");
         assert!(
             kv.client().get("old").await.is_err(),
             "issued KV client revoked"
@@ -1918,9 +2028,7 @@ mod tests {
                 .expect("KV path")
                 .exists()
         );
-        runtime.open(&scope, retired.id).unwrap_err();
-        runtime.open_selected(&scope, retired.id).unwrap_err();
-        runtime.open_kv_selected(&scope, retired.id).unwrap_err();
+        assert!(runtime.open(&scope, retired.id).expect("catalog").is_none());
         assert!(
             !runtime
                 .is_tombstoned(&scope, retired.id)
@@ -1929,15 +2037,10 @@ mod tests {
         drop(other_handle);
         drop(runtime);
         let reopened = standalone_runtime(&root);
-        reopened.open(&scope, retired.id).unwrap_err();
         reopened
-            .remove_local_copy(&scope, retired.id)
+            .remove_retired_copies()
             .await
-            .expect("completed retry is idempotent");
-        reopened
-            .reconcile_selected_copies(&selected)
-            .await
-            .expect("causally later trusted selection");
+            .expect("completed removal is idempotent");
         let fresh = reopened
             .open_selected(&scope, retired.id)
             .expect("fresh copy generation")
@@ -1950,10 +2053,6 @@ mod tests {
         assert!(handle.retire_and_remove().await.is_err());
         drop(handle);
         drop(fresh);
-        reopened
-            .reconcile_kv_selected_copies(&selected)
-            .await
-            .expect("reselect KV independently");
         let fresh_kv = reopened
             .open_kv_selected(&scope, retired.id)
             .expect("fresh KV")
@@ -2016,17 +2115,22 @@ mod tests {
         drop(runtime);
         let foreign_kv =
             ofdb_kv::Database::open_existing(&kv_path).expect("separately issued native owner");
+        let confirmed = foreign_kv.history_heads().await.expect("KV history");
         let runtime = standalone_runtime(&root);
         let sql = runtime
             .open_existing(&scope, resource.id)
             .expect("reopen SQL")
             .expect("SQL owner");
+        let retired = runtime
+            .retire_kv_copy(&scope, resource.id, Some(&confirmed), async { Some(()) })
+            .await;
+        retired.expect_err("another live native owner");
         runtime
-            .reconcile_kv_selected_copies(&[("owner".into(), scope.application, resource.id)])
-            .await
-            .expect("observe");
+            .kv_local_copies
+            .retire(&scope, resource.id)
+            .expect("a retirement that started before");
         runtime
-            .reconcile_kv_selected_copies(&[])
+            .remove_retired_copies()
             .await
             .expect_err("KV live native owner prevents completion");
         assert!(sql_path.exists());
@@ -2040,31 +2144,18 @@ mod tests {
             .await
             .expect("SQL stays live");
         runtime
-            .reconcile_kv_selected_copies(&[("owner".into(), scope.application, resource.id)])
-            .await
-            .expect_err("reselection while KV cleanup is pending");
-        runtime
-            .reconcile_kv_selected_copies(&[])
-            .await
-            .expect_err("newer deselection wins pending reselection");
+            .open_kv_selected(&scope, resource.id)
+            .expect_err("the Resource cannot arrive while its removal is pending");
         drop(sql);
         drop(runtime);
         drop(foreign_kv);
         let reopened = standalone_runtime(&root);
         reopened.open_kv_existing(&scope, resource.id).unwrap_err();
         reopened
-            .reconcile_kv_selected_copies(&[])
+            .remove_retired_copies()
             .await
-            .expect("owner-only retry completes remaining phase");
+            .expect("a retry completes the removal");
         assert!(!kv_path.exists());
-        assert!(
-            reopened.open_kv_existing(&scope, resource.id).is_err(),
-            "pending reselection cancelled by newer deselection cannot reactivate"
-        );
-        reopened
-            .reconcile_kv_selected_copies(&[("owner".into(), scope.application, resource.id)])
-            .await
-            .expect("later selection after retry");
         let fresh = reopened
             .open_kv_selected(&scope, resource.id)
             .expect("fresh KV generation")
@@ -2556,10 +2647,7 @@ mod tests {
                 .len(),
             1
         );
-        runtime
-            .remove_local_copy(&scope, resource.id)
-            .await
-            .expect("retire local Replica");
+        free(&runtime, &scope, resource.id).await;
         assert!(!replica.exists(), "retirement removes the canonical path");
         database
             .client()

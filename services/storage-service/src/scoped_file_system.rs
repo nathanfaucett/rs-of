@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fmt::{self, Debug},
     fs, io,
     path::{Path, PathBuf},
@@ -8,8 +8,8 @@ use std::{
 };
 
 use file_system::{
-    CatalogEntry, FileSystem, FileSystemCatalog, FileSystemId, FileSystemResource, OpenRequest,
-    Residency,
+    CatalogEntry, FileSystem, FileSystemCatalog, FileSystemId, FileSystemReadiness,
+    FileSystemResource, OpenRequest, Residency,
 };
 use of_model::{
     id::Id,
@@ -18,9 +18,11 @@ use of_model::{
         resource_catalog::{ResourceCatalog, ResourceIdentity, ResourceKind},
     },
 };
-use ofdb_kv::{Database as KvDatabase, SharedHost as KvSharedHost, Value as KvValue};
+use ofdb_kv::{
+    Database as KvDatabase, SharedHost as KvSharedHost, Value as KvValue, history::KvHeads,
+};
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::{Mutex, watch};
+use tokio::sync::{Mutex, OwnedMutexGuard, watch};
 
 use crate::{
     ResourceOwner,
@@ -155,6 +157,21 @@ where
             residency_updates: StdMutex::new(BTreeMap::new()),
         };
         Ok(runtime)
+    }
+
+    /// Enumerates published filesystem identities, including tombstones.
+    ///
+    /// # Errors
+    /// Returns an error if the identity index or a catalog cannot be read.
+    pub async fn identities(&self) -> io::Result<Vec<(ResourceOwner, Id)>> {
+        let mut resources = Vec::new();
+        for (key, _) in self.identity_index.scan_all().await.map_err(error)? {
+            let id = FileSystemId::parse(&key).map_err(error)?;
+            if let Some(owner) = self.owner_scope(id).await? {
+                resources.push((owner, id.as_uuid()));
+            }
+        }
+        Ok(resources)
     }
 
     /// Finds the owner of a filesystem identity, including tombstones.
@@ -524,69 +541,231 @@ where
             .map_err(|error| error.to_string())
     }
 
-    /// Retires and removes a managed local filesystem copy.
+    /// Whether this Node keeps data of a File System. A Tombstone alone is not data.
     ///
     /// # Errors
     ///
-    /// Returns an error if the Resource is unknown or retirement cannot be completed.
-    #[allow(
-        clippy::future_not_send,
-        reason = "Send is conditional on the caller's namespace type; preserve the public API"
-    )]
-    pub async fn remove_local_copy<S: StorageNamespace>(
+    /// Returns an error if the catalog or the local copy cannot be inspected.
+    pub async fn holds_copy<S: StorageNamespace + Sync>(
         &self,
         scope: &S,
         resource_id: FileSystemId,
-    ) -> Result<(), String> {
-        let namespace = storage_namespace_id(scope)?;
-        let mut resources = self.resources.lock().await;
-        let catalog = self.catalog(&namespace)?;
-        if !catalog
-            .snapshot()
-            .await
-            .map_err(|error| error.to_string())?
-            .iter()
-            .any(|entry| entry.resource.id == resource_id)
-        {
-            return Err("unknown local filesystem resource".into());
-        }
+    ) -> Result<bool, String> {
+        Ok(match self.catalog_entry(scope, resource_id).await? {
+            None => false,
+            Some(entry) if entry.deleted => self
+                .replica_path(&storage_namespace_id(scope)?, resource_id)?
+                .is_dir(),
+            Some(_) => true,
+        })
+    }
+
+    /// Opens the files that this Node keeps, also after a deletion. Creates nothing.
+    async fn open_retained(
+        &self,
+        id: &StorageNamespaceId,
+        resource_id: FileSystemId,
+    ) -> Result<Option<Arc<ScopedFileSystem<PeerId>>>, String> {
+        let resources = self.resources.lock().await;
         self.local_copies
-            .retire(scope, resource_id.as_uuid())
+            .require_available(id, resource_id.as_uuid())
             .map_err(|error| error.to_string())?;
-        if !self
+        if let Some(cached) = resources.get(&(id.clone(), resource_id)) {
+            return Ok(Some(Arc::clone(cached)));
+        }
+        let ready = self
+            .local_copies
+            .filesystem_ready(id, resource_id.as_uuid())
+            .map_err(|error| error.to_string())?;
+        let path = self.replica_path(id, resource_id)?;
+        if ready != Some(true) || !path.is_dir() {
+            return Ok(None);
+        }
+        let residency = if self
+            .local_copies
+            .passthrough(id, resource_id.as_uuid())
+            .map_err(|error| error.to_string())?
+        {
+            Residency::Passthrough
+        } else {
+            Residency::Full
+        };
+        let file_system =
+            FileSystem::open_existing_with_residency(path, self.local_peer.clone(), residency)
+                .await
+                .map_err(|error| error.to_string())?;
+        drop(resources);
+        Ok(Some(Arc::new(file_system)))
+    }
+
+    /// Returns whether this Node already holds every metadata change up to `heads`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the local copy is fenced or cannot be read.
+    pub async fn contains_history<S: StorageNamespace + Sync>(
+        &self,
+        scope: &S,
+        resource_id: FileSystemId,
+        heads: &[KvHeads],
+    ) -> Result<bool, String> {
+        let id = storage_namespace_id(scope)?;
+        match self.open_retained(&id, resource_id).await? {
+            Some(file_system) => file_system
+                .contains_history(heads)
+                .await
+                .map_err(|error| error.to_string()),
+            None => Ok(false),
+        }
+    }
+
+    /// Checks that this Node holds `entry` and the verified content of every current file.
+    /// The content stays here while the returned value lives: a change of Residency waits.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the local copy is fenced or its content is not valid.
+    pub async fn hold_content<S: StorageNamespace + Sync>(
+        &self,
+        scope: &S,
+        entry: &CatalogEntry,
+    ) -> Result<Option<OwnedMutexGuard<()>>, String> {
+        let id = storage_namespace_id(scope)?;
+        let resource_id = entry.resource.id;
+        let hold = self.residency_update(&id, resource_id)?.lock_owned().await;
+        let named = self
+            .catalog_entry(scope, resource_id)
+            .await?
+            .is_some_and(|known| {
+                known.deleted
+                    || (known.revision, &known.resource.name)
+                        >= (entry.revision, &entry.resource.name)
+            });
+        let Some(file_system) = self.open_retained(&id, resource_id).await? else {
+            return Ok(None);
+        };
+        let readiness = file_system
+            .inspect_offline_readiness()
+            .await
+            .map_err(|error| error.to_string())?;
+        let holds = named
+            && matches!(
+                readiness,
+                FileSystemReadiness::AvailableOffline | FileSystemReadiness::Empty
+            );
+        Ok(holds.then_some(hold))
+    }
+
+    /// Retires the local copy if it is still exactly `confirmed`, or, for `None`, if the
+    /// Resource has a Tombstone. `permit` runs when no other owner can write, and its output
+    /// lives until the decision is durable. `remove_retired_copies` removes the files.
+    /// This records no Tombstone.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the copy is unavailable or the decision cannot be saved.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the exclusive access must live until the retirement is durable"
+    )]
+    pub async fn retire_copy<S: StorageNamespace + Sync, P: Send>(
+        &self,
+        scope: &S,
+        resource_id: FileSystemId,
+        confirmed: Option<(&CatalogEntry, &[KvHeads])>,
+        permit: impl Future<Output = Option<P>> + Send,
+    ) -> Result<bool, String> {
+        let id = storage_namespace_id(scope)?;
+        let file_system = match confirmed {
+            Some(_) => match self.open_retained(&id, resource_id).await? {
+                Some(file_system) => Some(file_system),
+                None => return Ok(false),
+            },
+            None => None,
+        };
+        let mut resources = self.resources.lock().await;
+        let entry = self.catalog_entry(scope, resource_id).await?;
+        let history = match (&file_system, confirmed) {
+            (Some(file_system), Some((confirmed, heads))) => {
+                let history = file_system
+                    .exclusive_history()
+                    .await
+                    .map_err(|error| error.to_string())?;
+                if entry.as_ref() != Some(confirmed)
+                    || history.heads().await.map_err(|error| error.to_string())? != heads
+                {
+                    return Ok(false);
+                }
+                Some(history)
+            }
+            _ if entry.is_some_and(|entry| entry.deleted) => None,
+            _ => return Ok(false),
+        };
+        let Some(_permit) = permit.await else {
+            return Ok(false);
+        };
+        self.local_copies
+            .retire(&id, resource_id.as_uuid())
+            .map_err(|error| error.to_string())?;
+        if let Some(history) = history {
+            history.retire();
+        }
+        resources.remove(&(id, resource_id));
+        drop(resources);
+        Ok(true)
+    }
+
+    /// Removes every retired copy. An interrupted removal continues here.
+    ///
+    /// # Errors
+    ///
+    /// Returns the last error after it tried every copy.
+    pub async fn remove_retired_copies(&self) -> Result<(), String> {
+        let mut result = Ok(());
+        let pending = self
             .local_copies
             .pending()
-            .map_err(|error| error.to_string())?
-            .contains(&(
-                namespace.user_sub.clone(),
-                namespace.application_id,
-                resource_id.as_uuid(),
-            ))
-        {
-            return Ok(());
+            .map_err(|error| error.to_string())?;
+        for (owner, app, id) in pending {
+            let removed = self.remove_retired_copy(&CopyScope(owner, app), id).await;
+            result = removed.and(result);
         }
+        result
+    }
+
+    async fn remove_retired_copy(&self, scope: &CopyScope, id: Id) -> Result<(), String> {
+        let namespace = storage_namespace_id(scope)?;
+        let resource_id =
+            FileSystemId::parse(&id.to_string()).map_err(|error| error.to_string())?;
+        let mut resources = self.resources.lock().await;
         let path = self.replica_path(&namespace, resource_id)?;
         let ready = self
             .local_copies
-            .filesystem_ready(scope, resource_id.as_uuid())
+            .filesystem_ready(scope, id)
             .map_err(|error| error.to_string())?;
-        if ready == Some(true) || (ready == Some(false) && path.parent().is_some_and(Path::is_dir))
-        {
+        if ready.is_some() && path.parent().is_some_and(Path::is_dir) {
             FileSystem::<PeerId>::remove_replica(path)
                 .await
                 .map_err(|error| error.to_string())?;
         }
-        catalog
-            .mark_projected_removed(resource_id)
-            .await
+        resources.remove(&(namespace.clone(), resource_id));
+        if !self.is_tombstoned(scope, resource_id).await? {
+            // The index comes last, because it is how this Node finds the catalog entry.
+            self.catalog(&namespace)?
+                .forget(resource_id)
+                .await
+                .map_err(|error| error.to_string())?;
+            self.identity_index
+                .delete(&id.to_string())
+                .await
+                .map_err(|error| error.to_string())?;
+        }
+        self.local_copies
+            .complete(scope, id)
             .map_err(|error| error.to_string())?;
-        resources.remove(&(namespace, resource_id));
-        let result = self
-            .local_copies
-            .complete_filesystem(scope, resource_id.as_uuid())
-            .map_err(|error| error.to_string());
         drop(resources);
-        result
+        self.changes.send_replace(());
+        Ok(())
     }
 
     /// Reads the exact Resource catalog entry for authorized replica exchange.
@@ -671,10 +850,6 @@ where
             return if entry.deleted {
                 Err("selected filesystem has a local deletion tombstone".into())
             } else {
-                catalog
-                    .mark_projected_selected(resource_id)
-                    .await
-                    .map_err(|error| error.to_string())?;
                 Ok(())
             };
         }
@@ -692,86 +867,7 @@ where
             }])
             .await
             .map_err(|error| error.to_string())?;
-        catalog
-            .mark_projected(resource_id)
-            .await
-            .map_err(|error| error.to_string())?;
         self.changes.send_replace(());
-        Ok(())
-    }
-
-    /// Retires projected Resources that are no longer selected.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if selection policy or a pending local copy cannot be reconciled.
-    pub async fn remove_unselected_projected_resources(
-        &self,
-        selected: &[(String, Id, FileSystemId)],
-    ) -> Result<(), String> {
-        let tracked = selected
-            .iter()
-            .map(|(owner, application_id, resource_id)| {
-                (owner.clone(), *application_id, resource_id.as_uuid())
-            })
-            .collect::<Vec<_>>();
-        match self.local_copies.reconcile_selected(&tracked) {
-            Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::Unsupported => {}
-            Err(error) => return Err(error.to_string()),
-        }
-        let selected = selected
-            .iter()
-            .map(|(owner, application_id, resource_id)| {
-                (
-                    StorageNamespaceId {
-                        user_sub: owner.clone(),
-                        application_id: *application_id,
-                    },
-                    *resource_id,
-                )
-            })
-            .collect::<BTreeSet<_>>();
-        let catalogs = self.catalogs_on_disk()?;
-
-        for (namespace, catalog) in catalogs {
-            for resource_id in catalog
-                .projected_selected()
-                .await
-                .map_err(|error| error.to_string())?
-            {
-                if selected.contains(&(namespace.clone(), resource_id)) {
-                    continue;
-                }
-                self.local_copies
-                    .retire(&namespace, resource_id.as_uuid())
-                    .map_err(|error| error.to_string())?;
-            }
-        }
-        for (owner, app, id) in self
-            .local_copies
-            .pending()
-            .map_err(|error| error.to_string())?
-        {
-            let scope = CopyScope(owner, app);
-            let namespace = storage_namespace_id(&scope)?;
-            let resource_id =
-                FileSystemId::parse(&id.to_string()).map_err(|error| error.to_string())?;
-            if self
-                .catalog(&namespace)?
-                .snapshot()
-                .await
-                .map_err(|error| error.to_string())?
-                .iter()
-                .any(|entry| entry.resource.id == resource_id)
-            {
-                self.remove_local_copy(&scope, resource_id).await?;
-            } else {
-                self.local_copies
-                    .complete(&scope, id)
-                    .map_err(|error| error.to_string())?;
-            }
-        }
         Ok(())
     }
 
@@ -819,13 +915,9 @@ where
         E: From<String>,
     {
         let key = (storage_namespace_id(scope).map_err(E::from)?, resource_id);
-        let update = Arc::clone(
-            self.residency_updates
-                .lock()
-                .map_err(|_error| E::from("residency update locks poisoned".to_owned()))?
-                .entry(key.clone())
-                .or_default(),
-        );
+        let update = self
+            .residency_update(&key.0, resource_id)
+            .map_err(E::from)?;
         let _update = update.lock().await;
         let generation = self
             .local_copies
@@ -894,6 +986,20 @@ where
             })?;
         drop(resources);
         Ok(())
+    }
+
+    fn residency_update(
+        &self,
+        id: &StorageNamespaceId,
+        resource_id: FileSystemId,
+    ) -> Result<Arc<Mutex<()>>, String> {
+        Ok(Arc::clone(
+            self.residency_updates
+                .lock()
+                .map_err(|_error| "residency update locks poisoned".to_owned())?
+                .entry((id.clone(), resource_id))
+                .or_default(),
+        ))
     }
 
     /// Opens a retained filesystem Replica without creating a copy.
@@ -1057,83 +1163,6 @@ where
             }
         }
         Ok(path)
-    }
-
-    fn catalogs_on_disk(
-        &self,
-    ) -> Result<Vec<(StorageNamespaceId, Arc<FileSystemCatalog>)>, String> {
-        if let Some(storage) = &self.shared {
-            let registry = KvDatabase::open_shared(storage, "storage-filesystem-namespaces")
-                .map_err(|error| error.to_string())?
-                .client();
-            let namespaces: Vec<StorageNamespaceId> = run(async {
-                registry
-                    .scan_prefix("namespace:")
-                    .await
-                    .map_err(error)?
-                    .into_iter()
-                    .map(|(_, value)| match value {
-                        KvValue::Blob(value) => {
-                            serde_json::from_slice(&value).map_err(io::Error::other)
-                        }
-                        KvValue::Json(value) => serde_json::from_value(
-                            serde_json::Value::try_from(value).map_err(error)?,
-                        )
-                        .map_err(io::Error::other),
-                        _ => Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "invalid filesystem namespace record",
-                        )),
-                    })
-                    .collect()
-            })
-            .map_err(|error| error.to_string())?;
-            return namespaces
-                .into_iter()
-                .map(|namespace| self.catalog(&namespace).map(|catalog| (namespace, catalog)))
-                .collect();
-        }
-        let root = self.root.join("filesystems");
-        let subjects = match fs::read_dir(root) {
-            Ok(subjects) => subjects,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-            Err(error) => return Err(error.to_string()),
-        };
-        let mut catalogs = Vec::new();
-        for subject in subjects {
-            let subject = subject.map_err(|error| error.to_string())?;
-            if !subject
-                .file_type()
-                .map_err(|error| error.to_string())?
-                .is_dir()
-            {
-                continue;
-            }
-            let Some(user_sub) = subject.file_name().to_str().map(str::to_owned) else {
-                continue;
-            };
-            for application in fs::read_dir(subject.path()).map_err(|error| error.to_string())? {
-                let application = application.map_err(|error| error.to_string())?;
-                if !application
-                    .file_type()
-                    .map_err(|error| error.to_string())?
-                    .is_dir()
-                {
-                    continue;
-                }
-                let Ok(application_id) = application.file_name().to_string_lossy().parse() else {
-                    continue;
-                };
-                let namespace = StorageNamespaceId {
-                    user_sub: user_sub.clone(),
-                    application_id,
-                };
-                if application.path().join("catalog.redb").is_file() {
-                    catalogs.push((namespace.clone(), self.catalog(&namespace)?));
-                }
-            }
-        }
-        Ok(catalogs)
     }
 
     fn catalog(&self, id: &StorageNamespaceId) -> Result<Arc<FileSystemCatalog>, String> {
@@ -1482,6 +1511,33 @@ mod tests {
         fs::remove_dir_all(root).expect("cleanup");
     }
 
+    async fn retire(
+        runtime: &ScopedFileSystemRuntime<u8>,
+        scope: &Namespace,
+        resource_id: file_system::FileSystemId,
+    ) {
+        let file_system = runtime.open_resource(scope, resource_id).await;
+        let heads = file_system.expect("local copy").history_heads().await;
+        let heads = heads.expect("history");
+        let entry = runtime.catalog_entry(scope, resource_id).await;
+        let entry = entry.expect("catalog").expect("entry");
+        let retired = runtime
+            .retire_copy(scope, resource_id, Some((&entry, &heads)), async {
+                Some(())
+            })
+            .await;
+        assert!(retired.expect("retire copy"));
+    }
+
+    async fn free(
+        runtime: &ScopedFileSystemRuntime<u8>,
+        scope: &Namespace,
+        resource_id: file_system::FileSystemId,
+    ) {
+        retire(runtime, scope, resource_id).await;
+        runtime.remove_retired_copies().await.expect("remove copy");
+    }
+
     async fn assert_tombstone_blocks_cached_reopen(
         runtime: &ScopedFileSystemRuntime<u8>,
         scope: &Namespace,
@@ -1524,49 +1580,17 @@ mod tests {
                 .is_err(),
             "selection cannot revive the logical ID"
         );
-        runtime
-            .remove_local_copy(scope, resource_id)
-            .await
-            .expect("tombstoned generation still permits managed-copy cleanup");
-    }
-
-    async fn retire_locally_created_copy(
-        runtime: &ScopedFileSystemRuntime<u8>,
-        root: &Path,
-        namespace: &Namespace,
-    ) -> file_system::FileSystemId {
-        let local = runtime
-            .create_resource(namespace, Some("local".into()))
-            .await
-            .expect("create local resource");
-        let local_fs = runtime
-            .open_resource(namespace, local.id)
-            .await
-            .expect("local resource opens");
-        local_fs
-            .write("local.txt", b"keep")
-            .await
-            .expect("write owner content");
-        let local_root = root
-            .join("replicas/databases")
-            .join(namespace.user_sub)
-            .join(namespace.application_id.to_string())
-            .join(format!("{}.fs", local.id.as_uuid()));
-        runtime
-            .remove_unselected_projected_resources(&[])
-            .await
-            .expect("unrelated never-selected copy survives");
-        assert!(local_root.exists());
-        runtime
-            .remove_local_copy(namespace, local.id)
-            .await
-            .expect("locally created copy is retired through owner");
-        runtime
-            .open_resource(namespace, local.id)
-            .await
-            .expect_err("retired local copy cannot reopen");
-        drop(local_fs);
-        local.id
+        let retired = runtime
+            .retire_copy(scope, resource_id, None, async { Some(()) })
+            .await;
+        assert!(retired.expect("a Tombstone permits cleanup"));
+        runtime.remove_retired_copies().await.expect("remove copy");
+        assert!(
+            runtime
+                .is_tombstoned(scope, resource_id)
+                .await
+                .expect("cleanup keeps the Tombstone")
+        );
     }
 
     #[tokio::test]
@@ -1912,7 +1936,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn retirement_reselection_preserves_id_but_revokes_old_scoped_session() {
+    async fn a_freed_copy_can_arrive_again_but_revokes_old_scoped_session() {
         let root = env::temp_dir().join(format!("fs-generation-{}", Id::now_v7()));
         let scope = Namespace {
             user_sub: "owner",
@@ -1933,32 +1957,28 @@ mod tests {
         let session = ScopedStorageService::open_resource(&runtime, scope, resource.id)
             .await
             .expect("retained scoped session");
-        runtime
-            .remove_unselected_projected_resources(&[(
-                "owner".into(),
-                scope.application_id,
-                resource.id,
-            )])
-            .await
-            .expect("observe selection");
-        runtime
-            .remove_unselected_projected_resources(&[])
-            .await
-            .expect("public owner cleanup succeeds with live handles");
+        let confirmed = old.history_heads().await.expect("history");
+        let entry = runtime.catalog_entry(&scope, resource.id).await;
+        let entry = entry.expect("catalog").expect("entry");
+        old.write("late.txt", b"late").await.expect("late write");
+        let retired = runtime
+            .retire_copy(&scope, resource.id, Some((&entry, &confirmed)), async {
+                Some(())
+            })
+            .await;
+        assert!(!retired.expect("check"), "a later write keeps the copy");
+        assert_eq!(old.read("late.txt").await.expect("usable"), b"late");
+        free(&runtime, &scope, resource.id).await;
         assert!(!replica.exists());
         old.write("denied.txt", b"no").await.unwrap_err();
         runtime
             .open_resource(&scope, resource.id)
             .await
-            .expect_err("retired copy cannot reopen");
+            .expect_err("a freed copy cannot reopen");
         runtime
-            .remove_unselected_projected_resources(&[(
-                "owner".into(),
-                scope.application_id,
-                resource.id,
-            )])
+            .register_selected_resource(&scope, resource.id)
             .await
-            .expect("later trusted reselection");
+            .expect("the Resource arrives again");
         let fresh = runtime
             .open_resource(&scope, resource.id)
             .await
@@ -1990,7 +2010,10 @@ mod tests {
                 .list_resources(&scope)
                 .await
                 .expect("stable catalog"),
-            vec![resource.clone()]
+            vec![file_system::FileSystemResource {
+                id: resource.id,
+                name: None,
+            }]
         );
         drop(fresh);
         drop(old);
@@ -2036,19 +2059,11 @@ mod tests {
             .open_resource(&scope, resource.id)
             .await
             .expect("original generation opens");
-        let selected = [("owner".into(), scope.application_id, resource.id)];
+        free(&runtime, &scope, resource.id).await;
         runtime
-            .remove_unselected_projected_resources(&selected)
+            .register_selected_resource(&scope, resource.id)
             .await
-            .expect("selection observed");
-        runtime
-            .remove_unselected_projected_resources(&[])
-            .await
-            .expect("original generation retires");
-        runtime
-            .remove_unselected_projected_resources(&selected)
-            .await
-            .expect("later trusted reselection");
+            .expect("the Resource arrives again");
         let session = ScopedStorageService::open_resource(
             &runtime,
             Namespace {
@@ -2068,7 +2083,10 @@ mod tests {
             .expect("fresh scoped generation writes");
         assert_eq!(
             runtime.list_resources(&scope).await.expect("live catalog"),
-            vec![resource.clone()]
+            vec![file_system::FileSystemResource {
+                id: resource.id,
+                name: None,
+            }]
         );
         if learned {
             runtime
@@ -2190,8 +2208,8 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn deselection_retires_projected_and_created_copies_without_tombstones() {
-        let root = env::temp_dir().join(format!("deselected-filesystem-runtime-{}", process::id()));
+    async fn an_interrupted_removal_completes_after_restart_without_a_tombstone() {
+        let root = env::temp_dir().join(format!("retired-filesystem-runtime-{}", process::id()));
         let _ = fs::remove_dir_all(&root);
         let namespace = Namespace {
             user_sub: "user",
@@ -2219,12 +2237,9 @@ mod tests {
         assert!(projected_root.exists());
         let session = ScopedStorageService::open_resource(&runtime, namespace, projected_id)
             .await
-            .expect("open domain session before deselection");
+            .expect("open domain session before retirement");
 
-        runtime
-            .remove_unselected_projected_resources(&[])
-            .await
-            .expect("public owner drains and retires active handles");
+        retire(&runtime, &namespace, projected_id).await;
         assert!(
             session
                 .execute(StorageRequest::Write {
@@ -2235,43 +2250,31 @@ mod tests {
                 .is_err(),
             "issued domain session must not continue after retirement"
         );
-        assert!(!projected_root.exists(), "public owner removed content");
         drop(projected);
-
-        runtime
-            .remove_unselected_projected_resources(&[])
-            .await
-            .expect("completed cleanup is idempotent");
-        assert!(!projected_root.exists());
-        assert_eq!(
-            runtime
-                .list_resources(&namespace)
-                .await
-                .expect("projection identity remains in catalog")
-                .len(),
-            1
-        );
-        runtime
-            .open_resource(&namespace, projected_id)
-            .await
-            .expect_err("deselected copy cannot reopen");
         runtime
             .register_selected_resource(&namespace, projected_id)
             .await
-            .expect_err("reselection cannot bypass pending cleanup");
-
-        let local_id = retire_locally_created_copy(&runtime, &root, &namespace).await;
+            .expect_err("the Resource cannot arrive while its removal is pending");
         drop(session);
         drop(runtime);
-        let reopened = standalone(&root).expect("offline restart");
+        assert!(projected_root.exists());
+
+        let reopened = standalone(&root).expect("restart");
         reopened
             .open_resource(&namespace, projected_id)
             .await
-            .expect_err("deselection survives restart");
-        reopened
-            .open_resource(&namespace, local_id)
-            .await
-            .expect_err("local retirement survives restart");
+            .expect_err("retirement survives a restart");
+        for _ in 0..2 {
+            reopened.remove_retired_copies().await.expect("remove copy");
+            assert!(!projected_root.exists());
+        }
+        assert_eq!(reopened.identities().await.expect("identities").len(), 0);
+        assert!(
+            !reopened
+                .is_tombstoned(&namespace, projected_id)
+                .await
+                .expect("catalog")
+        );
         drop(reopened);
         let _ = fs::remove_dir_all(root);
     }

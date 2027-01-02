@@ -19,7 +19,6 @@ use super::resources::{
 };
 use super::routes::health::{__path_health, health};
 use super::routes::version::{__path_version, version};
-use super::selections::{__path_create_selection, __path_delete_selection, __path_list_selections};
 use super::storage_socket::__path_upgrade_socket;
 use of_model::server::storage::residency::{ResidencyMode, ResourceResidency};
 use of_model::server::storage::resources::{
@@ -36,9 +35,6 @@ use of_model::server::storage::resources::{
         check_sql_changes,
         list_databases,
         list_storage_inventory,
-        create_selection,
-        list_selections,
-        delete_selection,
         get_database,
         get_database_by_creation_key,
         delete_database,
@@ -64,12 +60,6 @@ use of_model::server::storage::resources::{
         of_model::storage::resource_catalog::ResourceKind,
         StorageInventoryResponse,
         ResourceSummary,
-        of_model::server::storage::selection::ReplicaReadiness,
-        of_model::server::storage::selection::Selection,
-        of_model::server::storage::selection::ReplicaReadiness,
-        of_model::server::storage::selection::SelectionReadiness,
-        of_model::server::storage::selection::SelectionListResponse,
-        of_model::server::storage::selection::SelectionReadiness,
         ResidencyMode,
         ResourceResidency
     )),
@@ -254,8 +244,6 @@ mod tests {
             "/storage/grants/{kind}/{resource_id}",
             "/storage/grants/{kind}/{resource_id}/claim",
             "/storage/grants/{kind}/{resource_id}/members/{member_subject}",
-            "/storage/selections",
-            "/storage/selections/{device_id}/{user_id}/{application_id}/{resource_kind}/{resource_id}",
             "/storage/kv",
             "/storage/kv/{id}",
             "/storage/filesystems",

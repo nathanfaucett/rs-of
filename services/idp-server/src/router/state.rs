@@ -1,12 +1,10 @@
 use std::sync::Arc;
 
-use device_service::{DeviceIdentity, HostedControlPlane, ofdb::DbDeviceRepo};
+use device_service::HostedControlPlane;
 use management_service::LocalPermissions;
 
-use crate::management_permission_client::ManagementPermissionClient;
 use crate::native_oauth2_service::NativeOAuth2Service;
-
-pub type NativeDeviceRepo = DbDeviceRepo;
+use device_service::ManagementPermissionClient;
 
 #[derive(Clone)]
 pub struct RouterState {
@@ -15,8 +13,6 @@ pub struct RouterState {
     pub service_audience: String,
     pub engine: ofdb_sql::Client,
     pub oauth2_service: Arc<NativeOAuth2Service>,
-    pub devices: Option<Arc<NativeDeviceRepo>>,
-    pub(crate) device_identity: Option<Arc<DeviceIdentity>>,
     pub hosted_control_plane: Option<Arc<HostedControlPlane>>,
     pub local_permissions: Option<Arc<LocalPermissions>>,
     pub management_permissions: Option<Arc<ManagementPermissionClient>>,
@@ -24,20 +20,6 @@ pub struct RouterState {
 
 impl RouterState {
     pub fn new(
-        ui_base_uri: impl Into<String>,
-        api_base_uri: impl Into<String>,
-        engine: ofdb_sql::Client,
-        oauth2_service: Arc<NativeOAuth2Service>,
-        devices: Option<Arc<NativeDeviceRepo>>,
-        device_identity: Arc<DeviceIdentity>,
-    ) -> Self {
-        let mut state = Self::new_oauth(ui_base_uri, api_base_uri, engine, oauth2_service);
-        state.devices = devices;
-        state.device_identity = Some(device_identity);
-        state
-    }
-
-    pub fn new_oauth(
         ui_base_uri: impl Into<String>,
         api_base_uri: impl Into<String>,
         engine: ofdb_sql::Client,
@@ -51,22 +33,10 @@ impl RouterState {
             service_audience: api_base_uri,
             engine,
             oauth2_service,
-            devices: None,
-            device_identity: None,
             hosted_control_plane: None,
             local_permissions: None,
             management_permissions: None,
         }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn transport_identity(&self) -> std::io::Result<&Arc<DeviceIdentity>> {
-        self.device_identity.as_ref().ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "Management transport identity is unavailable",
-            )
-        })
     }
 
     #[must_use]

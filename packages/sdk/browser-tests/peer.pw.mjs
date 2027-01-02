@@ -418,6 +418,51 @@ test("SQL rejects a received batch after removal and re-add before apply", async
     })
   ).toEqual([true, true, 1, 1]);
 });
+test("connects when the browser loses a message that the responder sends first", async ({
+  peers,
+}) => {
+  // Chromium can lose a message that arrives while the opener's channel opens.
+  await peers[1].evaluate(() => {
+    const RTC = window.RTCPeerConnection;
+    const send = RTCDataChannel.prototype.send;
+    const heard = new WeakSet();
+    window.RTCPeerConnection = class extends RTC {
+      constructor(...args) {
+        super(...args);
+        this.addEventListener("datachannel", ({ channel }) =>
+          channel.addEventListener("message", () => heard.add(channel), { once: true })
+        );
+      }
+    };
+    RTCDataChannel.prototype.send = function (data) {
+      if (heard.has(this)) send.call(this, data);
+    };
+  });
+  await attempt(peers);
+  expect(await Promise.all(peers.map((p) => p.evaluate(() => result)))).toEqual([true, true]);
+});
+test("connects when the channel opens before the answer is reported as applied", async ({
+  peers,
+}) => {
+  await peers[0].evaluate(() => {
+    const RTC = window.RTCPeerConnection;
+    window.RTCPeerConnection = class extends RTC {
+      #applying = false;
+      async setRemoteDescription(description) {
+        this.#applying = true;
+        await super.setRemoteDescription(description);
+        await new Promise((resolve) => this.addEventListener("connectionstatechange", resolve));
+        await new Promise((resolve) => setTimeout(resolve, 200));
+        this.#applying = false;
+      }
+      get remoteDescription() {
+        return this.#applying ? null : super.remoteDescription;
+      }
+    };
+  });
+  await attempt(peers);
+  expect(await Promise.all(peers.map((p) => p.evaluate(() => result)))).toEqual([true, true]);
+});
 test("substituted signaling cannot create responder RTC", async ({ peers }) => {
   const [a, b] = peers;
   await a.evaluate(() => {

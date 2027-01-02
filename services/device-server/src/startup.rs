@@ -13,13 +13,13 @@ use std::{io, net::SocketAddr, path::Path};
 
 use setup::IndependentSetupHost;
 
-use crate::AppConfig;
+use crate::{AppConfig, config::environment};
 
 #[cfg(feature = "cli")]
 pub(crate) fn load_config(path: &Path) -> io::Result<AppConfig> {
     let raw = config::Config::builder()
         .add_source(config::File::from(path).required(false))
-        .add_source(config::Environment::with_prefix("SERVER"))
+        .add_source(environment())
         .build()
         .map_err(|_| io::Error::other("invalid Device configuration"))?;
     let explicit_data = raw.get_string("data_dir").is_ok();
@@ -48,20 +48,9 @@ pub fn prepare_setup(
     config: &AppConfig,
     address: SocketAddr,
 ) -> io::Result<Option<IndependentSetupHost>> {
-    if let Some(remote) = &config.device_database {
-        remote.validate()?;
-        if Path::new(&config.data_dir)
-            .join("devices.redb")
-            .try_exists()?
-        {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "remote Device consumer cannot also own devices.redb",
-            ));
-        }
-        if std::env::var_os("SERVER_IDP_OAUTH_CLIENT_ID").is_some() {
-            return Ok(None);
-        }
+    // A service that uses a Node has no data directory. The operator provides its credentials.
+    if config.node.is_some() {
+        return Ok(None);
     }
     IndependentSetupHost::prepare(
         "device",
@@ -73,13 +62,12 @@ pub fn prepare_setup(
             .as_deref()
             .unwrap_or("https://lidp.localhost:1355"),
         config.server.prefix(),
-        config.idp_permission_evaluator_client_id.is_some()
-            || [
-                "SERVER_IDP_OAUTH_CLIENT_ID",
-                "SERVER_IDP_OAUTH_CLIENT_SECRET",
-            ]
-            .iter()
-            .any(|name| std::env::var_os(name).is_some()),
+        [
+            "SERVER_IDP_OAUTH_CLIENT_ID",
+            "SERVER_IDP_OAUTH_CLIENT_SECRET",
+        ]
+        .iter()
+        .any(|name| std::env::var_os(name).is_some()),
     )
 }
 
@@ -184,7 +172,6 @@ mod tests {
             idp_api_base: "https://127.0.0.1:3000".into(),
             storage_api_base: "https://127.0.0.1:3002".into(),
             expected_issuer: "https://127.0.0.1:3000/idp".into(),
-            storage_audience: "storage:databases".into(),
             ..crate::AppConfig::default()
         };
         let host =

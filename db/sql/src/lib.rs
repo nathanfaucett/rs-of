@@ -141,6 +141,8 @@ pub use client::{Client, Transaction};
 pub use database::Database;
 pub use error::{Error, ErrorKind};
 
+#[cfg(all(feature = "validated-history", feature = "redb"))]
+pub use database::ExclusiveHistory;
 #[cfg(feature = "validated-history")]
 pub use database::{HistoryRecord, HistorySession, StagedHistory};
 #[cfg(all(

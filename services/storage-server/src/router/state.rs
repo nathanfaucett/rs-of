@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use crate::{device_client::DeviceClient, idp_client::IdpClient};
+use crate::idp_client::IdpClient;
 use management_service::{
     ManagementService,
     ofdb::{DbPermissionRepo, DbRoleRepo},
@@ -11,7 +11,6 @@ use of_model::id::Id;
 pub struct RouterState {
     pub api_base_uri: String,
     pub idp_client: Option<IdpClient>,
-    pub device_client: Option<DeviceClient>,
     pub endpoint_id: String,
     pub management_application_id: Option<Id>,
     pub management_service: Option<Arc<ManagementService<DbPermissionRepo, DbRoleRepo>>>,
@@ -22,7 +21,6 @@ impl RouterState {
         Self {
             api_base_uri: api_base_uri.into(),
             idp_client: None,
-            device_client: None,
             endpoint_id: endpoint_id.into(),
             management_application_id: None,
             management_service: None,
@@ -43,12 +41,6 @@ impl RouterState {
     #[must_use]
     pub fn with_idp_client(mut self, idp_client: IdpClient) -> Self {
         self.idp_client = Some(idp_client);
-        self
-    }
-
-    #[must_use]
-    pub fn with_device_client(mut self, device_client: DeviceClient) -> Self {
-        self.device_client = Some(device_client);
         self
     }
 }

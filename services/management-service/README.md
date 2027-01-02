@@ -7,10 +7,10 @@ Roles, permissions and assignments. See [services/management-server](../manageme
 Use the repository Rust toolchain. Run from the repository root.
 
 ```sh
-cargo test --locked -p management-service --features ofdb --test history
+cargo test --locked -p management-service --features ofdb
 ```
 
-The tests check the policy schema and history.
+The tests check the policy schema and permission decisions.
 
 ## Reference
 
@@ -24,6 +24,6 @@ The setup receipt binds Installation policy to the Management Application ID and
 
 Completed Installations keep their earlier Client registrations and policy. They are not migrated on restart or setup retry, and removed grants are not restored.
 
-Management owns the reviewed policy history. Installation security exchanges it through `ManagementHistory` before Device history, with peer admission checked again before apply. The persisted schema and history wire format are unchanged.
+Full Nodes [sync the policy](../idp-service/docs/local-security.md#sync-between-nodes). Management contains no sync code.
 
 See the [management glossary](GLOSSARY.md) for the service terms.

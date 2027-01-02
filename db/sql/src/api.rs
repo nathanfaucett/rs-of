@@ -17,7 +17,7 @@ pub use query::{
 };
 pub use schema::{IndexSchema, SchemaSnapshot, TableSchema};
 #[cfg(feature = "server")]
-pub use sql_server::Server;
+pub use sql_server::{Routes, Server};
 #[cfg(feature = "sql")]
 pub use sql_translator::SqlTranslator;
 

@@ -17,16 +17,15 @@ COPY . .
 FROM build-base AS builder
 RUN cargo build --locked --release \
     -p unified-server --bin unified-server \
-    -p idp-server --bin idp-server \
+    -p idp-server --bin idp-server --bin rewrap-signing-keys \
     -p management-server --bin management-server \
     -p device-server --bin device-server \
     -p signaling-server --bin signaling-server \
+    -p data-node --bin data-node \
     && cargo build --locked --release -p storage-server --bin storage-server --features sync
 
 FROM build-base AS database-builder
 RUN cargo build --locked --release \
-    -p idp-server --bin identity-database \
-    -p device-server --bin device-database \
     -p ofdb-sql-server-cli --bin sql-server-cli \
     -p ofdb-kv-server-cli --bin kv-server-cli
 
@@ -50,11 +49,13 @@ ENTRYPOINT ["/app/run"]
 FROM runtime-base AS unified-server
 LABEL org.opencontainers.image.title="unified-server"
 COPY --from=builder /workspace/of/target/release/unified-server /app/run
+COPY --from=builder /workspace/of/target/release/rewrap-signing-keys /app/rewrap-signing-keys
 CMD ["serve"]
 
 FROM runtime-base AS idp-server
 LABEL org.opencontainers.image.title="idp-server"
 COPY --from=builder /workspace/of/target/release/idp-server /app/run
+COPY --from=builder /workspace/of/target/release/rewrap-signing-keys /app/rewrap-signing-keys
 CMD ["serve"]
 
 FROM runtime-base AS management-server
@@ -69,17 +70,14 @@ CMD ["serve"]
 
 FROM runtime-base AS storage-server
 LABEL org.opencontainers.image.title="storage-server"
-RUN mkdir -p /app/data/replicas
 COPY --from=builder /workspace/of/target/release/storage-server /app/run
 CMD ["serve"]
 
-FROM runtime-base AS identity-database
-LABEL org.opencontainers.image.title="identity-database"
-COPY --from=database-builder /workspace/of/target/release/identity-database /app/run
-
-FROM runtime-base AS device-database
-LABEL org.opencontainers.image.title="device-database"
-COPY --from=database-builder /workspace/of/target/release/device-database /app/run
+FROM runtime-base AS data-node
+LABEL org.opencontainers.image.title="data-node"
+VOLUME ["/app/data"]
+COPY --from=builder /workspace/of/target/release/data-node /app/run
+CMD ["run", "/app/data"]
 
 FROM runtime-base AS ofdb-sql-server
 LABEL org.opencontainers.image.title="ofdb-sql-server"

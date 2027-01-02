@@ -1,6 +1,5 @@
 use std::sync::Arc;
 
-use device_service::DeviceRepo;
 use idp_service::oauth2::node_signer::NodeSignerBinding;
 use iroh::SecretKey;
 use of_model::id::Id;
@@ -18,7 +17,6 @@ use crate::{config::app_config::AppConfig, provisioning::OwnerProvisioner};
 
 pub struct OwnerFixture {
     pub(crate) state: crate::router::state::RouterState,
-    pub(crate) server: iroh_chain::Server,
     pub(crate) issuer: String,
     pub(crate) root: std::path::PathBuf,
     pub(crate) owner: Id,
@@ -36,29 +34,18 @@ pub async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
         ..AppConfig::default()
     };
     config.oauth2.issuer = issuer.clone();
-    let store = TestStore::new();
-    let secret = SecretKey::generate();
-    let server = iroh_chain::Server::bind_with_secret_key(
-        iroh::endpoint::presets::Minimal,
-        secret.clone(),
-        iroh_chain::EndpointIdStore::default(),
-    )
-    .await
-    .expect("peer endpoint");
     let peer_binding = NodeSignerBinding {
         member_id: Id::now_v7(),
         key_id: Id::now_v7(),
-        endpoint_id: server.endpoint().id().to_string(),
+        endpoint_id: SecretKey::generate().public().to_string(),
     };
-    config.oauth2.local_signer = Some(peer_binding.clone());
-    let private_keys =
-        idp_service::repo::PrivateKeyKeyringRepo::new_with_store(&issuer, Arc::clone(&store));
-    let provisioner = OwnerProvisioner::open_with_private_keys(&config, private_keys)
+    let private_keys = idp_service::repo::EncryptedKeys::in_memory([1; 32]);
+    let provisioner = OwnerProvisioner::open_with_private_keys(&config, private_keys.clone())
         .await
         .expect("native owner");
     let keys = idp_service::repo::KeyService::new(
         idp_service::ofdb::DbKeyRepo::new(provisioner.client()),
-        idp_service::repo::PrivateKeyKeyringRepo::new_with_store(&issuer, store),
+        private_keys,
         &config.key_namespace,
     );
     let owner = Id::now_v7();
@@ -141,39 +128,18 @@ pub async fn owner_fixture_for_issuer(issuer: String) -> OwnerFixture {
     management_service::ofdb::up(&management.client())
         .await
         .expect("identity policy schema");
-    device_service::ofdb::schema::up(&management)
-        .await
-        .expect("device schema");
-    let devices = device_service::ofdb::DbDeviceRepo::new(management.client());
-    let device = devices
-        .create_first(
-            owner.to_string(),
-            "first-device-key".into(),
-            peer_binding.endpoint_id,
-        )
-        .await
-        .expect("first fixture Device")
-        .expect("no Device exists");
-    assert_eq!(device.state, device_service::DeviceState::Approved);
     let engine = provisioner.engine.clone();
     let state = crate::router::state::RouterState::new(
         "https://ui.test",
         "idp-services",
         engine,
-        Arc::new(provisioner.oauth2),
-        Some(Arc::new(device_service::ofdb::DbDeviceRepo::new(
-            management.clone().client(),
-        ))),
-        Arc::new(
-            device_service::device_identity_from_server(&server, secret).expect("peer identity"),
-        ),
+        provisioner.oauth2,
     )
     .with_local_permissions(management_service::LocalPermissions::new(
         management.client(),
     ));
     OwnerFixture {
         state,
-        server,
         issuer,
         root,
         owner,
@@ -241,42 +207,4 @@ pub async fn user_token_with_details(
         .expect("purpose-audience User session token")
         .access_token
         .0
-}
-
-pub struct TestStore(std::sync::Arc<keyring_core::mock::Store>);
-impl TestStore {
-    #[allow(
-        clippy::new_ret_no_self,
-        reason = "Test helper returns CredentialStore, not Self"
-    )]
-    pub(crate) fn new() -> Arc<keyring_core::CredentialStore> {
-        Arc::new(Self(
-            keyring_core::mock::Store::new().expect("test keyring"),
-        ))
-    }
-}
-impl keyring_core::api::CredentialStoreApi for TestStore {
-    fn vendor(&self) -> String {
-        self.0.vendor()
-    }
-    fn id(&self) -> String {
-        self.0.id()
-    }
-    fn build(
-        &self,
-        service: &str,
-        user: &str,
-        _: Option<&std::collections::HashMap<&str, &str>>,
-    ) -> keyring_core::Result<keyring_core::Entry> {
-        keyring_core::api::CredentialStoreApi::build(&*self.0, service, user, None)
-    }
-    fn search(
-        &self,
-        spec: &std::collections::HashMap<&str, &str>,
-    ) -> keyring_core::Result<Vec<keyring_core::Entry>> {
-        self.0.search(spec)
-    }
-    fn as_any(&self) -> &dyn std::any::Any {
-        self
-    }
 }

@@ -17,11 +17,6 @@ name = "device-server"
 path = "src/main.rs"
 required-features = ["cli"]
 
-[[bin]]
-name = "device-database"
-path = "src/device_database_main.rs"
-required-features = ["cli"]
-
 [features]
 default = ["cli", "completions"]
 independent = [
@@ -37,13 +32,8 @@ management-service = { path = "../management-service", default-features = false,
     "std",
     "utoipa",
 ] }
-device-service = { path = "../device-service", default-features = false, features = [
-    "ofdb",
-    "std",
-    "utoipa",
-] }
-of-idp-client = { path = "../idp-client", default-features = false }
-# Generated HTTP operations
+device-service = { path = "../device-service", default-features = false }
+data-node = { path = "../data-node", default-features = false }
 
 # CLI
 dotenvy = { version = "0.15", default-features = false, features = [
@@ -65,7 +55,6 @@ db = { package = "of-db", path = "../db", default-features = false, features = [
     "native",
     "ofdb",
     "remote",
-    "server",
 ] }
 of-model = { path = "../model", default-features = false, features = [
     "axum",

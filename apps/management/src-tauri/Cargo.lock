@@ -16,6 +16,16 @@ checksum = "5a7de6b57eacbfc41e2b56113b8ddc1e884ec7f65c10f8613d90923444f195bc"
 
 [[package]]
 name = "aead"
+version = "0.5.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d122413f284cf2d62fb1b7db97e02edb8cda96d769b16e443a4f6195e35662b0"
+dependencies = [
+ "crypto-common 0.1.7",
+ "generic-array",
+]
+
+[[package]]
+name = "aead"
 version = "0.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1973cfbc1a2daf9cf550e74e1f088c28e7f7d8c1e1418fb6c9dc5184b7e84c99"
@@ -48,16 +58,30 @@ dependencies = [
 
 [[package]]
 name = "aes-gcm"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "831010a0f742e1209b3bcea8fab6a8e149051ba6099432c8cb2cc117dec3ead1"
+dependencies = [
+ "aead 0.5.2",
+ "aes 0.8.4",
+ "cipher 0.4.4",
+ "ctr 0.9.2",
+ "ghash 0.5.1",
+ "subtle",
+]
+
+[[package]]
+name = "aes-gcm"
 version = "0.11.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f2b8006a0c83f52b62ba44a97b58bf76fe2f70a329e588f67f89691d93d498f"
 dependencies = [
- "aead",
+ "aead 0.6.1",
  "aes 0.9.4",
  "cipher 0.5.3",
- "ctr",
+ "ctr 0.10.1",
  "ctutils",
- "ghash",
+ "ghash 0.6.0",
 ]
 
 [[package]]
@@ -112,6 +136,12 @@ checksum = "204ddd8b860c1ff4b89d3cef1d23180caa4d0c34d34c9c2b009bc441ffb94d0f"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "anstyle"
+version = "1.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "6c7a9e344b352bef7873e51ff425c2f90d5aa2a252db2b84289c93ff30beb3d7"
 
 [[package]]
 name = "anyhow"
@@ -955,6 +985,54 @@ dependencies = [
 ]
 
 [[package]]
+name = "clap"
+version = "4.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "50066ca966813ca8957ee15361752f19424a8ff620dbe9c8993d9f99d99b04b3"
+dependencies = [
+ "clap_builder",
+ "clap_derive",
+]
+
+[[package]]
+name = "clap_builder"
+version = "4.6.10"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "a0ed97c96ef4efb3cc84e09fa388df4463e7cc3224ec38d7b1d9e45749333590"
+dependencies = [
+ "anstyle",
+ "clap_lex",
+]
+
+[[package]]
+name = "clap_derive"
+version = "4.6.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b4c174f11f949b9ca8c60580925e282b9cbd5454750e506f08648b2038080cd7"
+dependencies = [
+ "heck",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.14",
+]
+
+[[package]]
+name = "clap_lex"
+version = "1.1.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "e0921b3876b3a1df8a1c9f912e7f94342458022c2e84288015893d83c4d62a79"
+
+[[package]]
+name = "cli"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "log",
+ "tokio",
+ "tokio-util",
+]
+
+[[package]]
 name = "cmov"
 version = "0.5.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1083,6 +1161,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "cookie-factory"
+version = "0.3.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "396de984970346b0d9e93d1415082923c679e5ae5c3ee3dcbd104f5610af126b"
+
+[[package]]
 name = "cordyceps"
 version = "0.3.5"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1137,6 +1221,12 @@ checksum = "792875f53bfca91efff5671af88fdc4e2522c9f2252002f23045316c3aaaba4f"
 dependencies = [
  "libc",
 ]
+
+[[package]]
+name = "crc16"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "338089f42c427b86394a5ee60ff321da23a5c89c9d89514c829687b26359fcff"
 
 [[package]]
 name = "crc32fast"
@@ -1236,6 +1326,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "634fddd2efdd9320b175eef51a91fa8c787e76f8f848024daf372cf4fd286392"
 dependencies = [
  "link-section",
+]
+
+[[package]]
+name = "ctr"
+version = "0.9.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0369ee1ad671834580515889b80f2ea915f23b8be8d0daa4bbaf2ac5c7590835"
+dependencies = [
+ "cipher 0.4.4",
 ]
 
 [[package]]
@@ -1343,6 +1442,40 @@ checksum = "bdde6c5e6e982dc2c4808450ab3c79af70c3d7cfb7b8b4619e8a4399297882d7"
 dependencies = [
  "data-encoding",
  "syn 3.0.14",
+]
+
+[[package]]
+name = "data-node"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.22.1",
+ "bytes",
+ "cli",
+ "env_logger",
+ "file-system",
+ "futures",
+ "iroh",
+ "iroh-chain",
+ "log",
+ "of-db",
+ "of-model",
+ "ofdb-kv",
+ "ofdb-sql",
+ "ofdb-sync",
+ "postcard",
+ "prost",
+ "rustls-pki-types",
+ "serde",
+ "serde_json",
+ "storage-service",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "uuid",
 ]
 
 [[package]]
@@ -1459,6 +1592,7 @@ dependencies = [
  "axum",
  "base64 0.22.1",
  "config",
+ "data-node",
  "device-service",
  "env_logger",
  "http",
@@ -1468,7 +1602,6 @@ dependencies = [
  "log",
  "management-service",
  "of-db",
- "of-idp-client",
  "of-model",
  "ofdb-sql",
  "reqwest 0.12.28",
@@ -1487,23 +1620,14 @@ dependencies = [
 name = "device-service"
 version = "0.1.0"
 dependencies = [
- "base64 0.22.1",
- "chrono",
- "idp-service",
- "iroh",
- "iroh-chain",
- "of-db",
+ "management-service",
  "of-idp-client",
+ "of-management-client",
  "of-model",
- "ofdb-kv",
- "ofdb-sql",
  "reqwest 0.12.28",
  "serde",
  "serde_json",
- "thiserror 2.0.27",
- "tokio",
- "utoipa",
- "uuid",
+ "server-common",
 ]
 
 [[package]]
@@ -2247,11 +2371,21 @@ dependencies = [
 
 [[package]]
 name = "ghash"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0d8a4362ccb29cb0b265253fb0a2728f592895ee6854fd9bc13f2ffda266ff1"
+dependencies = [
+ "opaque-debug",
+ "polyval 0.6.2",
+]
+
+[[package]]
+name = "ghash"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2eecf2d5dc9b66b732b97707a0210906b1d30523eb773193ab777c0c84b3e8d5"
 dependencies = [
- "polyval",
+ "polyval 0.7.3",
 ]
 
 [[package]]
@@ -2881,14 +3015,13 @@ dependencies = [
  "http",
  "idp-service",
  "iroh",
- "iroh-chain",
  "key",
  "log",
  "management-service",
  "of-db",
  "of-idp-client",
- "of-management-client",
  "of-model",
+ "ofdb-kv",
  "ofdb-sql",
  "reqwest 0.12.28",
  "rust-argon2",
@@ -2909,6 +3042,7 @@ dependencies = [
 name = "idp-service"
 version = "0.1.0"
 dependencies = [
+ "aes-gcm 0.10.3",
  "base64 0.22.1",
  "bip32",
  "chrono",
@@ -3568,12 +3702,8 @@ dependencies = [
  "axum",
  "device-server",
  "idp-server",
- "idp-service",
- "iroh",
- "keyring-core",
  "log",
  "management-server",
- "of-device-client",
  "of-idp-client",
  "of-model",
  "reqwest 0.12.28",
@@ -4122,7 +4252,7 @@ version = "1.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "554fa94a7dd9ef63d7b2dbf7d851466945d4ee6a0f76f512dba1f3a406d2a872"
 dependencies = [
- "aes-gcm",
+ "aes-gcm 0.11.1",
  "bytes",
  "derive_more",
  "enum-assoc",
@@ -4513,24 +4643,12 @@ name = "of-db"
 version = "0.1.0"
 dependencies = [
  "iroh",
+ "ofdb-kv",
  "ofdb-sql",
  "serde",
  "serde_json",
  "thiserror 2.0.27",
  "tokio",
- "url",
-]
-
-[[package]]
-name = "of-device-client"
-version = "0.1.0"
-dependencies = [
- "of-model",
- "reqwest 0.12.28",
- "serde",
- "serde_json",
- "serde_repr",
- "serde_with",
  "url",
 ]
 
@@ -4636,9 +4754,12 @@ name = "ofdb-kv"
 version = "0.1.0"
 dependencies = [
  "automerge",
+ "hyper-util",
  "ofdb-btree",
  "ofdb-btree-indexeddb",
  "ofdb-btree-redb",
+ "ofdb-kv-proto",
+ "ofdb-kv-server",
  "ofdb-kv-store",
  "ofdb-platform",
  "ofdb-sync",
@@ -4647,7 +4768,37 @@ dependencies = [
  "redb",
  "serde",
  "sha2 0.10.9",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower",
  "uuid",
+]
+
+[[package]]
+name = "ofdb-kv-proto"
+version = "0.1.0"
+dependencies = [
+ "ofdb-value",
+ "prost",
+ "tonic",
+ "tonic-prost",
+ "tonic-prost-build",
+ "uuid",
+]
+
+[[package]]
+name = "ofdb-kv-server"
+version = "0.1.0"
+dependencies = [
+ "ofdb-btree",
+ "ofdb-kv-proto",
+ "ofdb-kv-store",
+ "ofdb-value",
+ "redis-protocol",
+ "tokio",
+ "tokio-stream",
+ "tonic",
 ]
 
 [[package]]
@@ -4894,6 +5045,12 @@ name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
+
+[[package]]
+name = "opaque-debug"
+version = "0.3.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
 name = "open"
@@ -5226,13 +5383,25 @@ dependencies = [
 
 [[package]]
 name = "polyval"
+version = "0.6.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9d1fe60d06143b2430aa532c94cfe9e29783047f06c0d7fd359a9a51b729fa25"
+dependencies = [
+ "cfg-if",
+ "cpufeatures 0.2.17",
+ "opaque-debug",
+ "universal-hash 0.5.1",
+]
+
+[[package]]
+name = "polyval"
 version = "0.7.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f0fa31d631f2b2cb2a544d0aa321ce847a94764d701ca2becc411138b93d49cd"
 dependencies = [
  "cpubits",
  "cpufeatures 0.3.2",
- "universal-hash",
+ "universal-hash 0.6.1",
 ]
 
 [[package]]
@@ -5586,6 +5755,18 @@ checksum = "096b1dd5ec053c9c2a5a26a93aafeadf73ebcb710ea54dc3151f17a8e20535ef"
 dependencies = [
  "libc",
  "uuid",
+]
+
+[[package]]
+name = "redis-protocol"
+version = "6.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9cdba59219406899220fc4cdfd17a95191ba9c9afb719b5fa5a083d63109a9f1"
+dependencies = [
+ "cookie-factory",
+ "crc16",
+ "log",
+ "nom",
 ]
 
 [[package]]
@@ -6601,20 +6782,17 @@ version = "0.1.0"
 dependencies = [
  "axum",
  "base64 0.22.1",
- "bytes",
  "config",
+ "data-node",
  "device-service",
  "file-system",
- "futures",
  "http",
  "idp-service",
  "iroh",
- "iroh-chain",
  "key",
  "log",
  "management-service",
  "of-db",
- "of-device-client",
  "of-idp-client",
  "of-model",
  "ofdb-kv",
@@ -7761,6 +7939,16 @@ name = "unicode-xid"
 version = "0.2.6"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ebc1c04c71510c7f702b52b7c350734c9ff1295c464a03335b00bb84fc54f853"
+
+[[package]]
+name = "universal-hash"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fc1de2c688dc15305988b563c3854064043356019f97a4b46276fe734c4f07ea"
+dependencies = [
+ "crypto-common 0.1.7",
+ "subtle",
+]
 
 [[package]]
 name = "universal-hash"

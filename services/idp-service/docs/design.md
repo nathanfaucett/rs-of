@@ -32,9 +32,25 @@ This Rust interface has no compatibility layer. OAuth/OIDC behavior, persisted s
 
 A token subject is a stable Principal identity, not a raw authentication key or transport endpoint. Root rotation changes key ancestry without requiring a new User subject.
 
-One IdP authority issues tokens for an issuer. It keeps private signing keys in its local key store and serves public keys through JWKS. The issuer key ring is not part of peer history exchange. A relying Node uses trusted public keys and has no signing capability. Device enrollment and approval do not grant token-signing trust.
+The IdP publishes the active issuer key through JWKS. Its private material is encrypted with AES-256-GCM in the `idp-private-keys` KV database. Each write uses a fresh random nonce and authenticates the record identifier. Standalone services use `idp-keys.redb`. Unified uses `unified.redb`. An IdP that [uses a Node](../../data-node/README.md#accept-services) keeps the encrypted records on that Node. The Installation’s issuer key ID is independent of the serving Node. Full Nodes [sync the encrypted records](local-security.md#sync-between-nodes).
 
-Configure a verifier with `oauth2.trusted_issuer_jwks` and no `local_signer`. Use a trusted snapshot from the configured issuer. Install an updated snapshot to accept tokens signed by a new key. Device approval does not add an issuer or provision OAuth Clients.
+Setup creates an owner-only `idp-signing.secret` in the services data directory. An IdP that uses a Node has no data directory and reads the secret from the path in `signing_secret`. Back it up separately. Never include it in a database copy sent to a Node. Restore the same secret on a replacement services host. Startup requires both the secret and the active key. Unencrypted development data must be reset.
+
+To replace the deployment secret, stop the IdP, take a consistent backup and run `cargo run -p idp-server --bin rewrap-signing-keys -- /path/to/data`. The IdP and unified container images include it as `/app/rewrap-signing-keys`. Back up the new secret. If interrupted, rerun the command with the staged file intact. Rewrapping preserves the issuer key and sessions.
+
+If someone may have the deployment secret, replace it and then rotate the issuer key in Management. Replacing the secret alone does not protect the issuer key. KV history keeps records encrypted with the old secret, so the old secret still opens any database copy, including one made later. Keep this order: a key created before the replacement is also stored under the old secret. Rotation signs everyone out.
+
+If the secret is lost, first try to restore a matching database and secret backup. Without one, stop the IdP, take a consistent backup and run:
+
+```sh
+cargo run -p idp-server --bin rewrap-signing-keys -- --replace-lost-secret /path/to/data
+```
+
+This creates a new secret and issuer key and removes the unreadable records. Everyone must sign in again. Accounts, Clients and grants do not change. The command refuses to run if the current secret still works. If interrupted, rerun it. If the IdP configuration sets `key_namespace`, pass the same value with `--key-namespace`.
+
+For an IdP that uses a Node, stop the IdP, keep the Node running and pass `--config /path/to/idp.yaml` instead of the data directory to either command.
+
+Rotation from Management also invalidates all existing tokens immediately. It stages the replacement in KV, switches public trust in one SQL transaction, then deletes the old private key. A retry finishes interrupted cleanup.
 
 Access JWT verification uses trusted issuer public keys and signed claims, not records for the User, Client, or authentication root. A verifier with a trusted JWKS snapshot can check a JWT without contacting the issuer. The OAuth token endpoint still checks current Principal, Client, and grant state before it issues or refreshes tokens. Resource and Device authorization remain separate. An actor header or authenticated transport endpoint does not prove API identity.
 
@@ -42,8 +58,8 @@ Access JWT verification uses trusted issuer public keys and signed claims, not r
 
 Consume authorization codes and rotate refresh tokens atomically and durably on the executing Node. Local concurrent requests have one winner, including after reopen.
 
-Only the issuer can consume grants or issue replacements. A relying Node can continue to verify an unexpired access token using a retained trusted key during a partition. Raw codes, raw tokens, password verifiers, and private keys are never synchronization payloads.
+Only the issuer can consume grants or issue replacements. Joined Storage requires current issuer keys and denies access when it cannot obtain them. Raw codes, raw tokens, password verifiers, and private keys are never synchronization payloads.
 
 ## Devices and replication
 
-Device owns Installation-level Device records. Storage owns Resource Selection and drives native replication for approved Devices. See the [native replication lifecycle](../../storage-server/REPLICATION.md).
+Device owns the Node group of the Installation and its Sync Rules. Nodes replicate Resources with each other. See the [native replication lifecycle](../../storage-server/REPLICATION.md).

@@ -55,9 +55,6 @@ async fn public_verifier(
         .list_jwks()
         .await
         .expect("snapshot of issuer JWKS");
-    assert!(
-        !crate::security_sync::public_security_tables().any(|table| table.name() == "issuer_keys")
-    );
     let mut history = source.export_history().await.expect("read fixture history");
     history.retain(|unit| {
         let ofdb_sql::SyncKey::Row { table, .. } = &unit.key;
@@ -176,42 +173,30 @@ async fn access_jwts_verify_with_retained_issuer_keys_without_identity_or_privat
             .len(),
         1
     );
-    let binding = service
-        .oauth_config
-        .local_signer
-        .as_ref()
-        .expect("source binding");
+    let key_id = retained_jwks.keys[0].kid.parse().expect("key ID");
     assert!(
         verifier
             .key_service
-            .load_node_signer(
-                binding,
-                &service.oauth_config.issuer,
-                chrono::Utc::now().timestamp()
-            )
+            .load_issuer_key(&service.oauth_config.issuer, chrono::Utc::now().timestamp())
             .await
             .is_err(),
         "approved public trust is not private capability"
     );
     let different_public = verifier
         .key_service
-        .prepare_node_signer(binding)
+        .prepare_issuer_key(key_id)
         .expect("prepare independent local material without approving it");
     assert_ne!(
         different_public,
         service
-            .find_public_jwk(binding.key_id)
+            .find_public_jwk(key_id)
             .await
             .expect("approved public material")
     );
     assert!(
         verifier
             .key_service
-            .load_node_signer(
-                binding,
-                &service.oauth_config.issuer,
-                chrono::Utc::now().timestamp()
-            )
+            .load_issuer_key(&service.oauth_config.issuer, chrono::Utc::now().timestamp())
             .await
             .is_err(),
         "a different local private signer cannot impersonate an approved signer"
@@ -567,41 +552,72 @@ async fn issuer_rotation_publishes_new_key_without_enabling_verifier_issuance() 
         .await
         .expect("rotate at the authority");
     assert_ne!(replacement.kid, old_kid);
-    let renewed = authority
-        .token(grant(&refresh, None), Some(auth(&client)))
-        .await
-        .expect("old refresh works during verification overlap");
-    let new_kid = decode_jwt::<StandardClaims>(&renewed.access_token.0)
-        .expect("new claims")
-        .0
-        .kid;
-    assert_eq!(new_kid, replacement.kid);
-    let keys = authority.list_jwks().await.expect("current JWKS");
-    assert_eq!(keys.keys.len(), 2);
-    assert!(keys.keys.contains(&replacement));
+    assert!(
+        authority
+            .token(grant(&refresh, None), Some(auth(&client)))
+            .await
+            .is_err()
+    );
     assert!(
         authority
             .validate_access_token(&old.access_token.0, &client.client_id)
             .await
-            .is_ok()
+            .is_err()
     );
+    assert_eq!(
+        authority.list_jwks().await.expect("current JWKS").keys,
+        vec![replacement.clone()]
+    );
+    let renewed = issue(&authority, &client, &principal).await;
+    let (_, refreshed_verifier) = public_verifier(&source, &authority).await;
+    refreshed_verifier
+        .validate_access_token(&renewed.access_token.0, &client.client_id)
+        .await
+        .expect("new key verifies");
     assert!(
-        verifier
+        refreshed_verifier
             .validate_access_token(&old.access_token.0, &client.client_id)
-            .await
-            .is_ok()
-    );
-    assert!(
-        verifier
-            .validate_access_token(&renewed.access_token.0, &client.client_id)
             .await
             .is_err()
     );
-    let (_, refreshed_verifier) = public_verifier(&source, &authority).await;
+}
+
+#[tokio::test]
+async fn retry_after_publication_finishes_the_same_rotation() {
+    let (engine, authority, client, principal) = setup().await;
+    let original = issue(&authority, &client, &principal).await;
+    authority
+        .key_service
+        .private_key_repo()
+        .1
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(authority.rotate_issuer_key().await.is_err());
+    let current = authority.list_jwks().await.expect("published JWKS").keys;
+    assert_eq!(current.len(), 1);
     assert!(
-        refreshed_verifier
-            .validate_access_token(&renewed.access_token.0, &client.client_id)
+        authority
+            .validate_access_token(&original.access_token.0, &client.client_id)
             .await
-            .is_ok()
+            .is_err()
+    );
+    let token = issue(&authority, &client, &principal).await;
+    let reopened = super::reopened_service(&engine, &authority);
+    assert_eq!(
+        reopened.rotate_issuer_key().await.expect("finish cleanup"),
+        current[0]
+    );
+    reopened
+        .validate_access_token(&token.access_token.0, &client.client_id)
+        .await
+        .expect("retry preserves the published key");
+    assert_eq!(
+        reopened
+            .key_service
+            .private_key_repo()
+            .0
+            .lock()
+            .expect("private keys")
+            .len(),
+        1
     );
 }

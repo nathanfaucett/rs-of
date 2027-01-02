@@ -10,8 +10,8 @@ use engine::{
 use engine_automerge::AutomergeRowCodec;
 use history::{
     HistoryRevision, RemoteDelta, SessionConfig, SyncError, SyncKey, SyncStateUnit, SyncTransport,
-    export_sync_state_bounded_for, export_sync_state_keys_for, history_revision_from_digests,
-    sync_manifest_for,
+    contains_sync_state_for, export_sync_state_bounded_for, export_sync_state_keys_for,
+    history_revision_from_digests, sync_manifest_for,
 };
 use platform::MaybeSend;
 use schema::{IndexSchema, TableSchema};
@@ -39,6 +39,8 @@ macro_rules! with_engine {
         }
     };
 }
+
+pub(super) use with_engine;
 
 /// A table whose sole primary key is its application record identity.
 ///
@@ -287,6 +289,36 @@ impl Database {
             conflict_stage(|| sync_manifest_for(engine)).await?
         });
         Ok(manifest.entries.into_iter().collect())
+    }
+
+    /// Exports the history of these rows only.
+    ///
+    /// # Errors
+    /// Returns an error if the read fails or the rows exceed the replica budget.
+    pub async fn export_history_rows(
+        &self,
+        keys: Vec<SyncKey>,
+    ) -> Result<Vec<SyncStateUnit>, Error> {
+        let export = async {
+            Ok(with_engine!(self, |engine| {
+                conflict_stage(|| export_sync_state_keys_for(engine, keys, MAX_REPLICA_BYTES))
+                    .await?
+            }))
+        };
+        export.await.map_err(from_engine)
+    }
+
+    /// Returns whether this database already holds every change of `units`.
+    ///
+    /// # Errors
+    /// Returns an error if the read fails or a unit cannot be decoded.
+    pub async fn contains_history(&self, units: Vec<SyncStateUnit>) -> Result<bool, Error> {
+        let contains = async {
+            Ok(with_engine!(self, |engine| {
+                conflict_stage(|| contains_sync_state_for(engine, units)).await?
+            }))
+        };
+        contains.await.map_err(from_engine)
     }
 
     /// Returns the local revision, and the revision of the peer that sent `delta`.

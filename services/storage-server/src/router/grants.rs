@@ -4,7 +4,10 @@ use axum::{
     http::{HeaderMap, StatusCode},
 };
 use base64::{Engine, engine::general_purpose::STANDARD};
-use file_system::resource::FileSystemId;
+use data_node::resources::api::{
+    ClaimGrant, GetGrant, GrantsOnResource, GrantsToMember, List, PutGrant, RemoveGrant,
+    SubmitGrantKey, WrapGrant,
+};
 use of_model::{
     id::Id,
     server::storage::resources::{ResourceGrantState, ResourceMemberRole},
@@ -12,13 +15,15 @@ use of_model::{
 };
 use serde::{Deserialize, Serialize};
 use storage_service::{
-    GrantState, MAX_WRAPPED_KEY_BYTES, MemberRole, ResourceGrant, ResourceGrants, ResourceOwner,
-    database_runtime::DatabaseRuntime,
+    GrantState, MAX_WRAPPED_KEY_BYTES, MemberRole, ResourceGrant, ResourceOwner,
 };
 use utoipa::ToSchema;
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-use super::resources::{ResourceState, authorization, namespace};
+use super::{
+    resource_access::resolve_catalog_resource,
+    resources::{ResourceState, authorization, namespace},
+};
 
 #[derive(Deserialize, ToSchema)]
 #[serde(rename_all = "camelCase")]
@@ -76,17 +81,6 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     routes().split_for_parts().1
 }
 
-fn database(state: &ResourceState) -> Result<&DatabaseRuntime, StatusCode> {
-    state
-        .databases
-        .as_deref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)
-}
-
-fn store(state: &ResourceState) -> Result<ResourceGrants, StatusCode> {
-    Ok(database(state)?.catalog().grants())
-}
-
 fn unavailable<T>(_: T) -> StatusCode {
     StatusCode::SERVICE_UNAVAILABLE
 }
@@ -103,78 +97,21 @@ async fn caller(
     if !(if write { can_write } else { read }) {
         return Err(StatusCode::FORBIDDEN);
     }
-    Ok(ResourceOwner {
-        application_id: scope.application_id,
-        user_sub: scope.user_sub,
-    })
+    Ok(scope)
 }
 
-async fn indexed_owner(
+/// Requires a live Resource that is shared with the caller.
+async fn require_member(
     state: &ResourceState,
+    scope: &ResourceOwner,
     kind: ResourceKind,
     id: Id,
-) -> Result<Option<ResourceOwner>, StatusCode> {
-    match kind {
-        ResourceKind::Sql | ResourceKind::Kv => database(state)?
-            .catalog()
-            .owner_scope(kind, id)
-            .map_err(unavailable),
-        ResourceKind::FileSystem => state
-            .file_systems
-            .as_ref()
-            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-            .owner_scope(filesystem_id(id)?)
-            .await
-            .map_err(unavailable),
-    }
-}
-
-async fn live_owner(
-    state: &ResourceState,
-    kind: ResourceKind,
-    id: Id,
-    application: Id,
-) -> Result<Option<ResourceOwner>, StatusCode> {
-    let Some(owner) = indexed_owner(state, kind, id)
+) -> Result<(), StatusCode> {
+    resolve_catalog_resource(&state.resources, scope, kind, id)
         .await?
-        .filter(|owner| owner.application_id == application)
-    else {
-        return Ok(None);
-    };
-    Ok(live(state, kind, id, &owner).await?.then_some(owner))
-}
-
-fn filesystem_id(id: Id) -> Result<FileSystemId, StatusCode> {
-    FileSystemId::parse(&id.to_string()).map_err(|_| StatusCode::NOT_FOUND)
-}
-
-async fn live(
-    state: &ResourceState,
-    kind: ResourceKind,
-    id: Id,
-    owner: &ResourceOwner,
-) -> Result<bool, StatusCode> {
-    Ok(match kind {
-        ResourceKind::Sql => database(state)?
-            .get(owner, id)
-            .map_err(unavailable)?
-            .is_some(),
-        ResourceKind::Kv => database(state)?
-            .get_kv(owner, id)
-            .map_err(unavailable)?
-            .is_some(),
-        ResourceKind::FileSystem => {
-            let id = filesystem_id(id)?;
-            state
-                .file_systems
-                .as_ref()
-                .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-                .catalog_entry(owner, id)
-                .await
-                .map_err(unavailable)?
-                .is_some_and(|entry| !entry.deleted)
-        }
-    })
+        .filter(|resource| resource.role.is_some())
+        .map(|_| ())
+        .ok_or(StatusCode::NOT_FOUND)
 }
 
 async fn require_owner(
@@ -185,12 +122,11 @@ async fn require_owner(
     write: bool,
 ) -> Result<ResourceOwner, StatusCode> {
     let scope = caller(state, headers, kind, write).await?;
-    if indexed_owner(state, kind, id).await?.as_ref() != Some(&scope)
-        || !live(state, kind, id, &scope).await?
-    {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    Ok(scope)
+    resolve_catalog_resource(&state.resources, &scope, kind, id)
+        .await?
+        .filter(|resource| resource.role.is_none())
+        .map(|_| scope)
+        .ok_or(StatusCode::NOT_FOUND)
 }
 
 fn response(owner: &ResourceOwner, resource_id: Id, grant: ResourceGrant) -> ResourceGrantResponse {
@@ -247,50 +183,41 @@ async fn list_resource_grants(
     Path(kind): Path<ResourceKind>,
 ) -> Result<Json<Vec<ResourceGrantResponse>>, StatusCode> {
     let scope = caller(&state, &headers, kind, false).await?;
-    let grants = store(&state)?;
-    let owned: Vec<Id> = match kind {
-        ResourceKind::Sql => database(&state)?
-            .list(&scope)
-            .map_err(unavailable)?
-            .into_iter()
-            .map(|resource| resource.id)
-            .collect(),
-        ResourceKind::Kv => database(&state)?
-            .list_kv(&scope)
-            .map_err(unavailable)?
-            .into_iter()
-            .map(|resource| resource.id)
-            .collect(),
-        ResourceKind::FileSystem => state
-            .file_systems
-            .as_ref()
-            .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-            .list_registered_resources(&scope)
-            .await
-            .map_err(unavailable)?
-            .into_iter()
-            .map(|resource| resource.id.as_uuid())
-            .collect(),
-    };
+    let resources = &state.resources;
+    let owned = resources
+        .call(List {
+            owner: scope.clone(),
+            kind,
+        })
+        .await
+        .map_err(unavailable)?;
     let mut result = Vec::new();
-    for id in owned {
-        if indexed_owner(&state, kind, id).await?.as_ref() != Some(&scope) {
-            continue;
-        }
+    for resource in owned {
+        let grants = resources
+            .call(GrantsOnResource {
+                application_id: scope.application_id,
+                kind,
+                id: resource.id,
+            })
+            .await
+            .map_err(unavailable)?;
         result.extend(
             grants
-                .for_resource(scope.application_id, kind, id)
-                .map_err(unavailable)?
                 .into_iter()
-                .map(|grant| response(&scope, id, grant)),
+                .map(|grant| response(&scope, resource.id, grant)),
         );
     }
-    for (id, grant) in grants
-        .for_member(scope.application_id, kind, &scope.user_sub)
-        .map_err(unavailable)?
-    {
-        if let Some(owner) = live_owner(&state, kind, id, scope.application_id).await? {
-            result.push(response(&owner, id, grant));
+    let shared = resources
+        .call(GrantsToMember {
+            application_id: scope.application_id,
+            kind,
+            member: scope.user_sub.clone(),
+        })
+        .await
+        .map_err(unavailable)?;
+    for (id, grant) in shared {
+        if let Some(resource) = resolve_catalog_resource(resources, &scope, kind, id).await? {
+            result.push(response(&resource.owner, id, grant));
         }
     }
     Ok(Json(result))
@@ -307,8 +234,14 @@ async fn list_owned_resource_grants(
 ) -> Result<Json<Vec<ResourceGrantResponse>>, StatusCode> {
     let scope = require_owner(&state, &headers, kind, id, false).await?;
     Ok(Json(
-        store(&state)?
-            .for_resource(scope.application_id, kind, id)
+        state
+            .resources
+            .call(GrantsOnResource {
+                application_id: scope.application_id,
+                kind,
+                id,
+            })
+            .await
             .map_err(unavailable)?
             .into_iter()
             .map(|grant| response(&scope, id, grant))
@@ -328,12 +261,13 @@ async fn put_resource_grant(
 ) -> Result<StatusCode, StatusCode> {
     let scope = require_owner(&state, &headers, kind, id, true).await?;
     let Json(request) = request.map_err(|error| error.status())?;
-    store(&state)?
-        .put(
-            scope.application_id,
+    state
+        .resources
+        .call(PutGrant {
+            application_id: scope.application_id,
             kind,
             id,
-            &ResourceGrant {
+            grant: ResourceGrant {
                 member_subject: grant_subject(&request.member_subject, &scope.user_sub)?,
                 role: match request.role {
                     ResourceMemberRole::ReadOnly => MemberRole::ReadOnly,
@@ -343,7 +277,8 @@ async fn put_resource_grant(
                 wrapped_key: Vec::new(),
                 state: GrantState::Pending,
             },
-        )
+        })
+        .await
         .map_err(unavailable)?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -359,26 +294,18 @@ async fn submit_resource_grant_public_key(
     request: Result<Json<SubmitResourceGrantPublicKeyRequest>, JsonRejection>,
 ) -> Result<StatusCode, StatusCode> {
     let scope = caller(&state, &headers, kind, true).await?;
-    let grants = store(&state)?;
-    if grants
-        .get(scope.application_id, kind, id, &scope.user_sub)
-        .map_err(unavailable)?
-        .is_none()
-        || live_owner(&state, kind, id, scope.application_id)
-            .await?
-            .is_none()
-    {
-        return Err(StatusCode::NOT_FOUND);
-    }
+    require_member(&state, &scope, kind, id).await?;
     let Json(request) = request.map_err(|error| error.status())?;
-    if !grants
-        .submit_public_key(
-            scope.application_id,
+    if !state
+        .resources
+        .call(SubmitGrantKey {
+            application_id: scope.application_id,
             kind,
             id,
-            &scope.user_sub,
-            opaque_key(&request.public_key)?,
-        )
+            member: scope.user_sub,
+            key: opaque_key(&request.public_key)?,
+        })
+        .await
         .map_err(unavailable)?
     {
         return Err(StatusCode::CONFLICT);
@@ -399,22 +326,29 @@ async fn wrap_resource_grant(
     let scope = require_owner(&state, &headers, kind, id, true).await?;
     let Json(request) = request.map_err(|error| error.status())?;
     let member = grant_subject(&request.member_subject, &scope.user_sub)?;
-    let grants = store(&state)?;
-    if grants
-        .get(scope.application_id, kind, id, &member)
+    let resources = &state.resources;
+    if resources
+        .call(GetGrant {
+            application_id: scope.application_id,
+            kind,
+            id,
+            member: member.clone(),
+        })
+        .await
         .map_err(unavailable)?
         .is_none()
     {
         return Err(StatusCode::NOT_FOUND);
     }
-    if !grants
-        .wrap(
-            scope.application_id,
+    if !resources
+        .call(WrapGrant {
+            application_id: scope.application_id,
             kind,
             id,
-            &member,
-            opaque_key(&request.wrapped_key)?,
-        )
+            member,
+            key: opaque_key(&request.wrapped_key)?,
+        })
+        .await
         .map_err(unavailable)?
     {
         return Err(StatusCode::CONFLICT);
@@ -432,19 +366,16 @@ async fn claim_resource_grant(
     Path((kind, id)): Path<(ResourceKind, Id)>,
 ) -> Result<StatusCode, StatusCode> {
     let scope = caller(&state, &headers, kind, true).await?;
-    let grants = store(&state)?;
-    if grants
-        .get(scope.application_id, kind, id, &scope.user_sub)
-        .map_err(unavailable)?
-        .is_none()
-        || live_owner(&state, kind, id, scope.application_id)
-            .await?
-            .is_none()
-    {
-        return Err(StatusCode::NOT_FOUND);
-    }
-    if !grants
-        .claim(scope.application_id, kind, id, &scope.user_sub)
+    require_member(&state, &scope, kind, id).await?;
+    if !state
+        .resources
+        .call(ClaimGrant {
+            application_id: scope.application_id,
+            kind,
+            id,
+            member: scope.user_sub,
+        })
+        .await
         .map_err(unavailable)?
     {
         return Err(StatusCode::CONFLICT);
@@ -462,8 +393,15 @@ async fn revoke_resource_grant(
     Path((kind, id, member)): Path<(ResourceKind, Id, String)>,
 ) -> Result<StatusCode, StatusCode> {
     let scope = require_owner(&state, &headers, kind, id, true).await?;
-    store(&state)?
-        .remove(scope.application_id, kind, id, &member)
+    state
+        .resources
+        .call(RemoveGrant {
+            application_id: scope.application_id,
+            kind,
+            id,
+            member,
+        })
+        .await
         .map_err(unavailable)?;
     Ok(StatusCode::NO_CONTENT)
 }

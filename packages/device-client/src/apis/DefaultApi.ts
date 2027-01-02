@@ -14,175 +14,79 @@
 
 import * as runtime from '../runtime.js';
 import {
-    type ApprovedDeviceEndpoints,
-    ApprovedDeviceEndpointsFromJSON,
-    ApprovedDeviceEndpointsToJSON,
-} from '../models/ApprovedDeviceEndpoints.js';
+    type ConfirmDeviceRequest,
+    ConfirmDeviceRequestFromJSON,
+    ConfirmDeviceRequestToJSON,
+} from '../models/ConfirmDeviceRequest.js';
 import {
-    type Device,
-    DeviceFromJSON,
-    DeviceToJSON,
-} from '../models/Device.js';
-import {
-    type DeviceEndpointIdentity,
-    DeviceEndpointIdentityFromJSON,
-    DeviceEndpointIdentityToJSON,
-} from '../models/DeviceEndpointIdentity.js';
-import {
-    type DeviceEnrollment,
-    DeviceEnrollmentFromJSON,
-    DeviceEnrollmentToJSON,
-} from '../models/DeviceEnrollment.js';
-import {
-    type DeviceEnrollmentRequest,
-    DeviceEnrollmentRequestFromJSON,
-    DeviceEnrollmentRequestToJSON,
-} from '../models/DeviceEnrollmentRequest.js';
-import {
-    type DeviceInfo,
-    DeviceInfoFromJSON,
-    DeviceInfoToJSON,
-} from '../models/DeviceInfo.js';
-import {
-    type DevicePairingApprovalPayload,
-    DevicePairingApprovalPayloadFromJSON,
-    DevicePairingApprovalPayloadToJSON,
-} from '../models/DevicePairingApprovalPayload.js';
-import {
-    type DevicePairingApprovalRequest,
-    DevicePairingApprovalRequestFromJSON,
-    DevicePairingApprovalRequestToJSON,
-} from '../models/DevicePairingApprovalRequest.js';
-import {
-    type DevicePairingRequest,
-    DevicePairingRequestFromJSON,
-    DevicePairingRequestToJSON,
-} from '../models/DevicePairingRequest.js';
-import {
-    type DeviceRestriction,
-    DeviceRestrictionFromJSON,
-    DeviceRestrictionToJSON,
-} from '../models/DeviceRestriction.js';
-import {
-    type DeviceSelfRevocationRequest,
-    DeviceSelfRevocationRequestFromJSON,
-    DeviceSelfRevocationRequestToJSON,
-} from '../models/DeviceSelfRevocationRequest.js';
+    type DeviceList,
+    DeviceListFromJSON,
+    DeviceListToJSON,
+} from '../models/DeviceList.js';
 import {
     type HealthResponse,
     HealthResponseFromJSON,
     HealthResponseToJSON,
 } from '../models/HealthResponse.js';
 import {
-    type TrustedDevice,
-    TrustedDeviceFromJSON,
-    TrustedDeviceToJSON,
-} from '../models/TrustedDevice.js';
+    type InviteDeviceResponse,
+    InviteDeviceResponseFromJSON,
+    InviteDeviceResponseToJSON,
+} from '../models/InviteDeviceResponse.js';
 import {
-    type UpdateDeviceRequest,
-    UpdateDeviceRequestFromJSON,
-    UpdateDeviceRequestToJSON,
-} from '../models/UpdateDeviceRequest.js';
+    type RenameDeviceRequest,
+    RenameDeviceRequestFromJSON,
+    RenameDeviceRequestToJSON,
+} from '../models/RenameDeviceRequest.js';
+import {
+    type SyncRule,
+    SyncRuleFromJSON,
+    SyncRuleToJSON,
+} from '../models/SyncRule.js';
 import {
     type VersionResponse,
     VersionResponseFromJSON,
     VersionResponseToJSON,
 } from '../models/VersionResponse.js';
 
-export interface ApprovePairingRequest {
+export interface ConfirmDeviceOperationRequest {
     /**
-     * Device record ID
-     */
-    deviceId: string;
-    /**
-     * 
-     */
-    devicePairingApprovalRequest: DevicePairingApprovalRequest;
-}
-
-export interface EnrollDeviceRequest {
-    /**
-     * 
-     */
-    deviceEnrollmentRequest: DeviceEnrollmentRequest;
-}
-
-export interface GetDeviceRestrictionRequest {
-    /**
-     * Device record ID
-     */
-    deviceId: string;
-}
-
-export interface LookupDeviceEndpointRequest {
-    /**
-     * Iroh endpoint public key
-     */
-    endpointId: string;
-}
-
-export interface LookupDeviceIdentityRequest {
-    /**
-     * Device record ID
-     */
-    deviceId: string;
-}
-
-export interface PairingApprovalPayloadRequest {
-    /**
-     * Device record ID
-     */
-    deviceId: string;
-}
-
-export interface PutDeviceRestrictionRequest {
-    /**
-     * Device record ID
-     */
-    deviceId: string;
-    /**
-     * 
-     */
-    deviceRestriction: DeviceRestriction;
-}
-
-export interface RequestPairingRequest {
-    /**
-     * 
-     */
-    devicePairingRequest: DevicePairingRequest;
-}
-
-export interface RequestPairingOnceRequest {
-    /**
-     * 
-     */
-    devicePairingRequest: DevicePairingRequest;
-}
-
-export interface RevokeDeviceRequest {
-    /**
-     * Device record ID
-     */
-    id: string;
-}
-
-export interface RevokeSelfRequest {
-    /**
-     * 
-     */
-    deviceSelfRevocationRequest: DeviceSelfRevocationRequest;
-}
-
-export interface UpdateDeviceOperationRequest {
-    /**
-     * Device record ID
+     * Invitation ID
      */
     id: string;
     /**
      * 
      */
-    updateDeviceRequest: UpdateDeviceRequest;
+    confirmDeviceRequest: ConfirmDeviceRequest;
+}
+
+export interface RemoveDeviceRequest {
+    /**
+     * Device ID or invitation ID
+     */
+    id: string;
+}
+
+export interface RenameDeviceOperationRequest {
+    /**
+     * Device ID
+     */
+    id: string;
+    /**
+     * 
+     */
+    renameDeviceRequest: RenameDeviceRequest;
+}
+
+export interface SetDeviceRuleRequest {
+    /**
+     * Device ID
+     */
+    id: string;
+    /**
+     * 
+     */
+    syncRule: SyncRule;
 }
 
 /**
@@ -193,89 +97,28 @@ export interface UpdateDeviceOperationRequest {
  */
 export interface DefaultApiInterface {
     /**
-     * Creates request options for approvePairing without sending the request
-     * @param {string} deviceId Device record ID
-     * @param {DevicePairingApprovalRequest} devicePairingApprovalRequest 
+     * Creates request options for confirmDevice without sending the request
+     * @param {string} id Invitation ID
+     * @param {ConfirmDeviceRequest} confirmDeviceRequest 
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    approvePairingRequestOpts(requestParameters: ApprovePairingRequest): Promise<runtime.RequestOpts>;
+    confirmDeviceRequestOpts(requestParameters: ConfirmDeviceOperationRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.
-     * @param {string} deviceId Device record ID
-     * @param {DevicePairingApprovalRequest} devicePairingApprovalRequest 
+     * Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.
+     * @param {string} id Invitation ID
+     * @param {ConfirmDeviceRequest} confirmDeviceRequest 
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    approvePairingRaw(requestParameters: ApprovePairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceInfo>>;
+    confirmDeviceRaw(requestParameters: ConfirmDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
-     * The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.
+     * Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.
      */
-    approvePairing(requestParameters: ApprovePairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceInfo>;
-
-    /**
-     * Creates request options for device without sending the request
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    deviceRequestOpts(): Promise<runtime.RequestOpts>;
-
-    /**
-     * 
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    deviceRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Device>>;
-
-    /**
-     */
-    device(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Device>;
-
-    /**
-     * Creates request options for enrollDevice without sending the request
-     * @param {DeviceEnrollmentRequest} deviceEnrollmentRequest 
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    enrollDeviceRequestOpts(requestParameters: EnrollDeviceRequest): Promise<runtime.RequestOpts>;
-
-    /**
-     * 
-     * @param {DeviceEnrollmentRequest} deviceEnrollmentRequest 
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    enrollDeviceRaw(requestParameters: EnrollDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEnrollment>>;
-
-    /**
-     */
-    enrollDevice(requestParameters: EnrollDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEnrollment>;
-
-    /**
-     * Creates request options for getDeviceRestriction without sending the request
-     * @param {string} deviceId Device record ID
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    getDeviceRestrictionRequestOpts(requestParameters: GetDeviceRestrictionRequest): Promise<runtime.RequestOpts>;
-
-    /**
-     * 
-     * @param {string} deviceId Device record ID
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    getDeviceRestrictionRaw(requestParameters: GetDeviceRestrictionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceRestriction>>;
-
-    /**
-     */
-    getDeviceRestriction(requestParameters: GetDeviceRestrictionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceRestriction>;
+    confirmDevice(requestParameters: ConfirmDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
     /**
      * Creates request options for health without sending the request
@@ -297,23 +140,24 @@ export interface DefaultApiInterface {
     health(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<HealthResponse>;
 
     /**
-     * Creates request options for listApprovedDeviceEndpoints without sending the request
+     * Creates request options for inviteDevice without sending the request
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    listApprovedDeviceEndpointsRequestOpts(): Promise<runtime.RequestOpts>;
+    inviteDeviceRequestOpts(): Promise<runtime.RequestOpts>;
 
     /**
-     * 
+     * Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    listApprovedDeviceEndpointsRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ApprovedDeviceEndpoints>>;
+    inviteDeviceRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<InviteDeviceResponse>>;
 
     /**
+     * Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.
      */
-    listApprovedDeviceEndpoints(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ApprovedDeviceEndpoints>;
+    inviteDevice(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<InviteDeviceResponse>;
 
     /**
      * Creates request options for listDevices without sending the request
@@ -323,77 +167,17 @@ export interface DefaultApiInterface {
     listDevicesRequestOpts(): Promise<runtime.RequestOpts>;
 
     /**
-     * 
+     * Lists the trusted Nodes and the open invitations. Requires the Installation permission management.devices.read.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    listDevicesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<DeviceInfo>>>;
+    listDevicesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceList>>;
 
     /**
+     * Lists the trusted Nodes and the open invitations. Requires the Installation permission management.devices.read.
      */
-    listDevices(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<DeviceInfo>>;
-
-    /**
-     * Creates request options for listPendingEnrollments without sending the request
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    listPendingEnrollmentsRequestOpts(): Promise<runtime.RequestOpts>;
-
-    /**
-     * 
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    listPendingEnrollmentsRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<DeviceEnrollment>>>;
-
-    /**
-     */
-    listPendingEnrollments(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<DeviceEnrollment>>;
-
-    /**
-     * Creates request options for lookupDeviceEndpoint without sending the request
-     * @param {string} endpointId Iroh endpoint public key
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    lookupDeviceEndpointRequestOpts(requestParameters: LookupDeviceEndpointRequest): Promise<runtime.RequestOpts>;
-
-    /**
-     * 
-     * @param {string} endpointId Iroh endpoint public key
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    lookupDeviceEndpointRaw(requestParameters: LookupDeviceEndpointRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEndpointIdentity>>;
-
-    /**
-     */
-    lookupDeviceEndpoint(requestParameters: LookupDeviceEndpointRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEndpointIdentity>;
-
-    /**
-     * Creates request options for lookupDeviceIdentity without sending the request
-     * @param {string} deviceId Device record ID
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    lookupDeviceIdentityRequestOpts(requestParameters: LookupDeviceIdentityRequest): Promise<runtime.RequestOpts>;
-
-    /**
-     * 
-     * @param {string} deviceId Device record ID
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    lookupDeviceIdentityRaw(requestParameters: LookupDeviceIdentityRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEndpointIdentity>>;
-
-    /**
-     */
-    lookupDeviceIdentity(requestParameters: LookupDeviceIdentityRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEndpointIdentity>;
+    listDevices(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceList>;
 
     /**
      * Creates request options for openapiJson without sending the request
@@ -415,180 +199,74 @@ export interface DefaultApiInterface {
     openapiJson(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
     /**
-     * Creates request options for pairingApprovalPayload without sending the request
-     * @param {string} deviceId Device record ID
+     * Creates request options for removeDevice without sending the request
+     * @param {string} id Device ID or invitation ID
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    pairingApprovalPayloadRequestOpts(requestParameters: PairingApprovalPayloadRequest): Promise<runtime.RequestOpts>;
+    removeDeviceRequestOpts(requestParameters: RemoveDeviceRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * Use a Device-audience access token for an active User with the Installation permission management.devices.enroll. Give the exact payload to the new endpoint to sign.
-     * @param {string} deviceId Device record ID
+     * Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.
+     * @param {string} id Device ID or invitation ID
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    pairingApprovalPayloadRaw(requestParameters: PairingApprovalPayloadRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DevicePairingApprovalPayload>>;
+    removeDeviceRaw(requestParameters: RemoveDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
-     * Use a Device-audience access token for an active User with the Installation permission management.devices.enroll. Give the exact payload to the new endpoint to sign.
+     * Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.
      */
-    pairingApprovalPayload(requestParameters: PairingApprovalPayloadRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DevicePairingApprovalPayload>;
+    removeDevice(requestParameters: RemoveDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
     /**
-     * Creates request options for putDeviceRestriction without sending the request
-     * @param {string} deviceId Device record ID
-     * @param {DeviceRestriction} deviceRestriction 
+     * Creates request options for renameDevice without sending the request
+     * @param {string} id Device ID
+     * @param {RenameDeviceRequest} renameDeviceRequest 
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    putDeviceRestrictionRequestOpts(requestParameters: PutDeviceRestrictionRequest): Promise<runtime.RequestOpts>;
+    renameDeviceRequestOpts(requestParameters: RenameDeviceOperationRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * 
-     * @param {string} deviceId Device record ID
-     * @param {DeviceRestriction} deviceRestriction 
+     * Renames a Node. Requires the Installation permission management.devices.rename.
+     * @param {string} id Device ID
+     * @param {RenameDeviceRequest} renameDeviceRequest 
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    putDeviceRestrictionRaw(requestParameters: PutDeviceRestrictionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
+    renameDeviceRaw(requestParameters: RenameDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
+     * Renames a Node. Requires the Installation permission management.devices.rename.
      */
-    putDeviceRestriction(requestParameters: PutDeviceRestrictionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
+    renameDevice(requestParameters: RenameDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
     /**
-     * Creates request options for requestPairing without sending the request
-     * @param {DevicePairingRequest} devicePairingRequest 
+     * Creates request options for setDeviceRule without sending the request
+     * @param {string} id Device ID
+     * @param {SyncRule} syncRule 
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    requestPairingRequestOpts(requestParameters: RequestPairingRequest): Promise<runtime.RequestOpts>;
+    setDeviceRuleRequestOpts(requestParameters: SetDeviceRuleRequest): Promise<runtime.RequestOpts>;
 
     /**
-     * An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.
-     * @param {DevicePairingRequest} devicePairingRequest 
+     * Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.
+     * @param {string} id Device ID
+     * @param {SyncRule} syncRule 
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
      */
-    requestPairingRaw(requestParameters: RequestPairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEnrollment>>;
+    setDeviceRuleRaw(requestParameters: SetDeviceRuleRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
 
     /**
-     * An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.
+     * Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.
      */
-    requestPairing(requestParameters: RequestPairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEnrollment>;
-
-    /**
-     * Creates request options for requestPairingOnce without sending the request
-     * @param {DevicePairingRequest} devicePairingRequest 
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    requestPairingOnceRequestOpts(requestParameters: RequestPairingOnceRequest): Promise<runtime.RequestOpts>;
-
-    /**
-     * Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.
-     * @param {DevicePairingRequest} devicePairingRequest 
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    requestPairingOnceRaw(requestParameters: RequestPairingOnceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEnrollment>>;
-
-    /**
-     * Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.
-     */
-    requestPairingOnce(requestParameters: RequestPairingOnceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEnrollment>;
-
-    /**
-     * Creates request options for revokeDevice without sending the request
-     * @param {string} id Device record ID
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    revokeDeviceRequestOpts(requestParameters: RevokeDeviceRequest): Promise<runtime.RequestOpts>;
-
-    /**
-     * Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
-     * @param {string} id Device record ID
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    revokeDeviceRaw(requestParameters: RevokeDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
-
-    /**
-     * Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
-     */
-    revokeDevice(requestParameters: RevokeDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
-
-    /**
-     * Creates request options for revokeSelf without sending the request
-     * @param {DeviceSelfRevocationRequest} deviceSelfRevocationRequest 
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    revokeSelfRequestOpts(requestParameters: RevokeSelfRequest): Promise<runtime.RequestOpts>;
-
-    /**
-     * Revoke the Device identified by its endpoint public key. The signature proves possession of that key. No User token or Management permission is required.
-     * @param {DeviceSelfRevocationRequest} deviceSelfRevocationRequest 
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    revokeSelfRaw(requestParameters: RevokeSelfRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>>;
-
-    /**
-     * Revoke the Device identified by its endpoint public key. The signature proves possession of that key. No User token or Management permission is required.
-     */
-    revokeSelf(requestParameters: RevokeSelfRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
-
-    /**
-     * Creates request options for trustedDevices without sending the request
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    trustedDevicesRequestOpts(): Promise<runtime.RequestOpts>;
-
-    /**
-     * 
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    trustedDevicesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<TrustedDevice>>>;
-
-    /**
-     */
-    trustedDevices(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<TrustedDevice>>;
-
-    /**
-     * Creates request options for updateDevice without sending the request
-     * @param {string} id Device record ID
-     * @param {UpdateDeviceRequest} updateDeviceRequest 
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    updateDeviceRequestOpts(requestParameters: UpdateDeviceOperationRequest): Promise<runtime.RequestOpts>;
-
-    /**
-     * Rename by Device record ID with the Installation permission management.devices.rename.
-     * @param {string} id Device record ID
-     * @param {UpdateDeviceRequest} updateDeviceRequest 
-     * @param {*} [options] Override http request option.
-     * @throws {RequiredError}
-     * @memberof DefaultApiInterface
-     */
-    updateDeviceRaw(requestParameters: UpdateDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceInfo>>;
-
-    /**
-     * Rename by Device record ID with the Installation permission management.devices.rename.
-     */
-    updateDevice(requestParameters: UpdateDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceInfo>;
+    setDeviceRule(requestParameters: SetDeviceRuleRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void>;
 
     /**
      * Creates request options for version without sending the request
@@ -617,111 +295,20 @@ export interface DefaultApiInterface {
 export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
 
     /**
-     * Creates request options for approvePairing without sending the request
+     * Creates request options for confirmDevice without sending the request
      */
-    async approvePairingRequestOpts(requestParameters: ApprovePairingRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['deviceId'] == null) {
+    async confirmDeviceRequestOpts(requestParameters: ConfirmDeviceOperationRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['id'] == null) {
             throw new runtime.RequiredError(
-                'deviceId',
-                'Required parameter "deviceId" was null or undefined when calling approvePairing().'
+                'id',
+                'Required parameter "id" was null or undefined when calling confirmDevice().'
             );
         }
 
-        if (requestParameters['devicePairingApprovalRequest'] == null) {
+        if (requestParameters['confirmDeviceRequest'] == null) {
             throw new runtime.RequiredError(
-                'devicePairingApprovalRequest',
-                'Required parameter "devicePairingApprovalRequest" was null or undefined when calling approvePairing().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/pairings/{device_id}/approve`;
-        urlPath = urlPath.replace('{device_id}', encodeURIComponent(String(requestParameters['deviceId'])));
-
-        return {
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-            body: DevicePairingApprovalRequestToJSON(requestParameters['devicePairingApprovalRequest']),
-        };
-    }
-
-    /**
-     * The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.
-     */
-    async approvePairingRaw(requestParameters: ApprovePairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceInfo>> {
-        const requestOptions = await this.approvePairingRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => DeviceInfoFromJSON(jsonValue));
-    }
-
-    /**
-     * The Device-audience access token identifies the active User, who must have the Installation permission management.devices.enroll. Device checks that the accepting endpoint is still approved, then verifies the new endpoint signature. Approval does not grant Resource access.
-     */
-    async approvePairing(requestParameters: ApprovePairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceInfo> {
-        const response = await this.approvePairingRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Creates request options for device without sending the request
-     */
-    async deviceRequestOpts(): Promise<runtime.RequestOpts> {
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-
-        let urlPath = `/device`;
-
-        return {
-            path: urlPath,
-            method: 'GET',
-            headers: headerParameters,
-            query: queryParameters,
-        };
-    }
-
-    /**
-     */
-    async deviceRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Device>> {
-        const requestOptions = await this.deviceRequestOpts();
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => DeviceFromJSON(jsonValue));
-    }
-
-    /**
-     */
-    async device(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Device> {
-        const response = await this.deviceRaw(initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Creates request options for enrollDevice without sending the request
-     */
-    async enrollDeviceRequestOpts(requestParameters: EnrollDeviceRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['deviceEnrollmentRequest'] == null) {
-            throw new runtime.RequiredError(
-                'deviceEnrollmentRequest',
-                'Required parameter "deviceEnrollmentRequest" was null or undefined when calling enrollDevice().'
+                'confirmDeviceRequest',
+                'Required parameter "confirmDeviceRequest" was null or undefined when calling confirmDevice().'
             );
         }
 
@@ -740,82 +327,33 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
             }
         }
 
-        let urlPath = `/devices/enrollments`;
+        let urlPath = `/devices/{id}/confirm`;
+        urlPath = urlPath.replace('{id}', encodeURIComponent(String(requestParameters['id'])));
 
         return {
             path: urlPath,
             method: 'POST',
             headers: headerParameters,
             query: queryParameters,
-            body: DeviceEnrollmentRequestToJSON(requestParameters['deviceEnrollmentRequest']),
+            body: ConfirmDeviceRequestToJSON(requestParameters['confirmDeviceRequest']),
         };
     }
 
     /**
+     * Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.
      */
-    async enrollDeviceRaw(requestParameters: EnrollDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEnrollment>> {
-        const requestOptions = await this.enrollDeviceRequestOpts(requestParameters);
+    async confirmDeviceRaw(requestParameters: ConfirmDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        const requestOptions = await this.confirmDeviceRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => DeviceEnrollmentFromJSON(jsonValue));
+        return new runtime.VoidApiResponse(response);
     }
 
     /**
+     * Adds the Node that used an invitation, after a person compared its key. The new Node then gets the group. Requires the Installation permission management.devices.enroll.
      */
-    async enrollDevice(requestParameters: EnrollDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEnrollment> {
-        const response = await this.enrollDeviceRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Creates request options for getDeviceRestriction without sending the request
-     */
-    async getDeviceRestrictionRequestOpts(requestParameters: GetDeviceRestrictionRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['deviceId'] == null) {
-            throw new runtime.RequiredError(
-                'deviceId',
-                'Required parameter "deviceId" was null or undefined when calling getDeviceRestriction().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/{device_id}/restriction`;
-        urlPath = urlPath.replace('{device_id}', encodeURIComponent(String(requestParameters['deviceId'])));
-
-        return {
-            path: urlPath,
-            method: 'GET',
-            headers: headerParameters,
-            query: queryParameters,
-        };
-    }
-
-    /**
-     */
-    async getDeviceRestrictionRaw(requestParameters: GetDeviceRestrictionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceRestriction>> {
-        const requestOptions = await this.getDeviceRestrictionRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => DeviceRestrictionFromJSON(jsonValue));
-    }
-
-    /**
-     */
-    async getDeviceRestriction(requestParameters: GetDeviceRestrictionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceRestriction> {
-        const response = await this.getDeviceRestrictionRaw(requestParameters, initOverrides);
-        return await response.value();
+    async confirmDevice(requestParameters: ConfirmDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.confirmDeviceRaw(requestParameters, initOverrides);
     }
 
     /**
@@ -854,9 +392,9 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * Creates request options for listApprovedDeviceEndpoints without sending the request
+     * Creates request options for inviteDevice without sending the request
      */
-    async listApprovedDeviceEndpointsRequestOpts(): Promise<runtime.RequestOpts> {
+    async inviteDeviceRequestOpts(): Promise<runtime.RequestOpts> {
         const queryParameters: any = {};
 
         const headerParameters: runtime.HTTPHeaders = {};
@@ -870,29 +408,31 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
             }
         }
 
-        let urlPath = `/devices/endpoints`;
+        let urlPath = `/devices`;
 
         return {
             path: urlPath,
-            method: 'GET',
+            method: 'POST',
             headers: headerParameters,
             query: queryParameters,
         };
     }
 
     /**
+     * Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.
      */
-    async listApprovedDeviceEndpointsRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<ApprovedDeviceEndpoints>> {
-        const requestOptions = await this.listApprovedDeviceEndpointsRequestOpts();
+    async inviteDeviceRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<InviteDeviceResponse>> {
+        const requestOptions = await this.inviteDeviceRequestOpts();
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => ApprovedDeviceEndpointsFromJSON(jsonValue));
+        return new runtime.JSONApiResponse(response, (jsonValue) => InviteDeviceResponseFromJSON(jsonValue));
     }
 
     /**
+     * Creates a one-time invitation for one new Node. It expires after five minutes. Requires the Installation permission management.devices.enroll.
      */
-    async listApprovedDeviceEndpoints(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<ApprovedDeviceEndpoints> {
-        const response = await this.listApprovedDeviceEndpointsRaw(initOverrides);
+    async inviteDevice(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<InviteDeviceResponse> {
+        const response = await this.inviteDeviceRaw(initOverrides);
         return await response.value();
     }
 
@@ -924,163 +464,20 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
+     * Lists the trusted Nodes and the open invitations. Requires the Installation permission management.devices.read.
      */
-    async listDevicesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<DeviceInfo>>> {
+    async listDevicesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceList>> {
         const requestOptions = await this.listDevicesRequestOpts();
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(DeviceInfoFromJSON));
+        return new runtime.JSONApiResponse(response, (jsonValue) => DeviceListFromJSON(jsonValue));
     }
 
     /**
+     * Lists the trusted Nodes and the open invitations. Requires the Installation permission management.devices.read.
      */
-    async listDevices(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<DeviceInfo>> {
+    async listDevices(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceList> {
         const response = await this.listDevicesRaw(initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Creates request options for listPendingEnrollments without sending the request
-     */
-    async listPendingEnrollmentsRequestOpts(): Promise<runtime.RequestOpts> {
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/enrollments`;
-
-        return {
-            path: urlPath,
-            method: 'GET',
-            headers: headerParameters,
-            query: queryParameters,
-        };
-    }
-
-    /**
-     */
-    async listPendingEnrollmentsRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<DeviceEnrollment>>> {
-        const requestOptions = await this.listPendingEnrollmentsRequestOpts();
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(DeviceEnrollmentFromJSON));
-    }
-
-    /**
-     */
-    async listPendingEnrollments(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<DeviceEnrollment>> {
-        const response = await this.listPendingEnrollmentsRaw(initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Creates request options for lookupDeviceEndpoint without sending the request
-     */
-    async lookupDeviceEndpointRequestOpts(requestParameters: LookupDeviceEndpointRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['endpointId'] == null) {
-            throw new runtime.RequiredError(
-                'endpointId',
-                'Required parameter "endpointId" was null or undefined when calling lookupDeviceEndpoint().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/endpoints/{endpoint_id}`;
-        urlPath = urlPath.replace('{endpoint_id}', encodeURIComponent(String(requestParameters['endpointId'])));
-
-        return {
-            path: urlPath,
-            method: 'GET',
-            headers: headerParameters,
-            query: queryParameters,
-        };
-    }
-
-    /**
-     */
-    async lookupDeviceEndpointRaw(requestParameters: LookupDeviceEndpointRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEndpointIdentity>> {
-        const requestOptions = await this.lookupDeviceEndpointRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => DeviceEndpointIdentityFromJSON(jsonValue));
-    }
-
-    /**
-     */
-    async lookupDeviceEndpoint(requestParameters: LookupDeviceEndpointRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEndpointIdentity> {
-        const response = await this.lookupDeviceEndpointRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Creates request options for lookupDeviceIdentity without sending the request
-     */
-    async lookupDeviceIdentityRequestOpts(requestParameters: LookupDeviceIdentityRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['deviceId'] == null) {
-            throw new runtime.RequiredError(
-                'deviceId',
-                'Required parameter "deviceId" was null or undefined when calling lookupDeviceIdentity().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/identities/{device_id}`;
-        urlPath = urlPath.replace('{device_id}', encodeURIComponent(String(requestParameters['deviceId'])));
-
-        return {
-            path: urlPath,
-            method: 'GET',
-            headers: headerParameters,
-            query: queryParameters,
-        };
-    }
-
-    /**
-     */
-    async lookupDeviceIdentityRaw(requestParameters: LookupDeviceIdentityRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEndpointIdentity>> {
-        const requestOptions = await this.lookupDeviceIdentityRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => DeviceEndpointIdentityFromJSON(jsonValue));
-    }
-
-    /**
-     */
-    async lookupDeviceIdentity(requestParameters: LookupDeviceIdentityRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEndpointIdentity> {
-        const response = await this.lookupDeviceIdentityRaw(requestParameters, initOverrides);
         return await response.value();
     }
 
@@ -1119,236 +516,13 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * Creates request options for pairingApprovalPayload without sending the request
+     * Creates request options for removeDevice without sending the request
      */
-    async pairingApprovalPayloadRequestOpts(requestParameters: PairingApprovalPayloadRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['deviceId'] == null) {
-            throw new runtime.RequiredError(
-                'deviceId',
-                'Required parameter "deviceId" was null or undefined when calling pairingApprovalPayload().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/pairings/{device_id}/payload`;
-        urlPath = urlPath.replace('{device_id}', encodeURIComponent(String(requestParameters['deviceId'])));
-
-        return {
-            path: urlPath,
-            method: 'GET',
-            headers: headerParameters,
-            query: queryParameters,
-        };
-    }
-
-    /**
-     * Use a Device-audience access token for an active User with the Installation permission management.devices.enroll. Give the exact payload to the new endpoint to sign.
-     */
-    async pairingApprovalPayloadRaw(requestParameters: PairingApprovalPayloadRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DevicePairingApprovalPayload>> {
-        const requestOptions = await this.pairingApprovalPayloadRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => DevicePairingApprovalPayloadFromJSON(jsonValue));
-    }
-
-    /**
-     * Use a Device-audience access token for an active User with the Installation permission management.devices.enroll. Give the exact payload to the new endpoint to sign.
-     */
-    async pairingApprovalPayload(requestParameters: PairingApprovalPayloadRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DevicePairingApprovalPayload> {
-        const response = await this.pairingApprovalPayloadRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Creates request options for putDeviceRestriction without sending the request
-     */
-    async putDeviceRestrictionRequestOpts(requestParameters: PutDeviceRestrictionRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['deviceId'] == null) {
-            throw new runtime.RequiredError(
-                'deviceId',
-                'Required parameter "deviceId" was null or undefined when calling putDeviceRestriction().'
-            );
-        }
-
-        if (requestParameters['deviceRestriction'] == null) {
-            throw new runtime.RequiredError(
-                'deviceRestriction',
-                'Required parameter "deviceRestriction" was null or undefined when calling putDeviceRestriction().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/{device_id}/restriction`;
-        urlPath = urlPath.replace('{device_id}', encodeURIComponent(String(requestParameters['deviceId'])));
-
-        return {
-            path: urlPath,
-            method: 'PUT',
-            headers: headerParameters,
-            query: queryParameters,
-            body: DeviceRestrictionToJSON(requestParameters['deviceRestriction']),
-        };
-    }
-
-    /**
-     */
-    async putDeviceRestrictionRaw(requestParameters: PutDeviceRestrictionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
-        const requestOptions = await this.putDeviceRestrictionRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.VoidApiResponse(response);
-    }
-
-    /**
-     */
-    async putDeviceRestriction(requestParameters: PutDeviceRestrictionRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.putDeviceRestrictionRaw(requestParameters, initOverrides);
-    }
-
-    /**
-     * Creates request options for requestPairing without sending the request
-     */
-    async requestPairingRequestOpts(requestParameters: RequestPairingRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['devicePairingRequest'] == null) {
-            throw new runtime.RequiredError(
-                'devicePairingRequest',
-                'Required parameter "devicePairingRequest" was null or undefined when calling requestPairing().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/pairings`;
-
-        return {
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-            body: DevicePairingRequestToJSON(requestParameters['devicePairingRequest']),
-        };
-    }
-
-    /**
-     * An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.
-     */
-    async requestPairingRaw(requestParameters: RequestPairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEnrollment>> {
-        const requestOptions = await this.requestPairingRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => DeviceEnrollmentFromJSON(jsonValue));
-    }
-
-    /**
-     * An active User with the Installation permission management.devices.enroll creates a pending pairing. The accepting endpoint must already be approved.
-     */
-    async requestPairing(requestParameters: RequestPairingRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEnrollment> {
-        const response = await this.requestPairingRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Creates request options for requestPairingOnce without sending the request
-     */
-    async requestPairingOnceRequestOpts(requestParameters: RequestPairingOnceRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['devicePairingRequest'] == null) {
-            throw new runtime.RequiredError(
-                'devicePairingRequest',
-                'Required parameter "devicePairingRequest" was null or undefined when calling requestPairingOnce().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/pairings`;
-
-        return {
-            path: urlPath,
-            method: 'PUT',
-            headers: headerParameters,
-            query: queryParameters,
-            body: DevicePairingRequestToJSON(requestParameters['devicePairingRequest']),
-        };
-    }
-
-    /**
-     * Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.
-     */
-    async requestPairingOnceRaw(requestParameters: RequestPairingOnceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceEnrollment>> {
-        const requestOptions = await this.requestPairingOnceRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => DeviceEnrollmentFromJSON(jsonValue));
-    }
-
-    /**
-     * Create or replay one pending pairing in this Installation. The new endpoint public key is the retry key. Only the original authenticated User, still authorized to enroll Devices, can replay it with the exact same accepting key, name and address. The accepting endpoint must still be approved.
-     */
-    async requestPairingOnce(requestParameters: RequestPairingOnceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceEnrollment> {
-        const response = await this.requestPairingOnceRaw(requestParameters, initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Creates request options for revokeDevice without sending the request
-     */
-    async revokeDeviceRequestOpts(requestParameters: RevokeDeviceRequest): Promise<runtime.RequestOpts> {
+    async removeDeviceRequestOpts(requestParameters: RemoveDeviceRequest): Promise<runtime.RequestOpts> {
         if (requestParameters['id'] == null) {
             throw new runtime.RequiredError(
                 'id',
-                'Required parameter "id" was null or undefined when calling revokeDevice().'
+                'Required parameter "id" was null or undefined when calling removeDevice().'
             );
         }
 
@@ -1377,126 +551,37 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
+     * Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.
      */
-    async revokeDeviceRaw(requestParameters: RevokeDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
-        const requestOptions = await this.revokeDeviceRequestOpts(requestParameters);
+    async removeDeviceRaw(requestParameters: RemoveDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        const requestOptions = await this.removeDeviceRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
         return new runtime.VoidApiResponse(response);
     }
 
     /**
-     * Revoke by Device record ID. The Device-audience access token identifies the active User, who must have the Installation Management permission management.devices.revoke. This operation does not use an endpoint signature or erase existing copies.
+     * Removes a Node, or withdraws an open invitation. The removed Node keeps the data it has. Requires the Installation permission management.devices.revoke.
      */
-    async revokeDevice(requestParameters: RevokeDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.revokeDeviceRaw(requestParameters, initOverrides);
+    async removeDevice(requestParameters: RemoveDeviceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.removeDeviceRaw(requestParameters, initOverrides);
     }
 
     /**
-     * Creates request options for revokeSelf without sending the request
+     * Creates request options for renameDevice without sending the request
      */
-    async revokeSelfRequestOpts(requestParameters: RevokeSelfRequest): Promise<runtime.RequestOpts> {
-        if (requestParameters['deviceSelfRevocationRequest'] == null) {
-            throw new runtime.RequiredError(
-                'deviceSelfRevocationRequest',
-                'Required parameter "deviceSelfRevocationRequest" was null or undefined when calling revokeSelf().'
-            );
-        }
-
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        headerParameters['Content-Type'] = 'application/json';
-
-
-        let urlPath = `/devices/revoke-self`;
-
-        return {
-            path: urlPath,
-            method: 'POST',
-            headers: headerParameters,
-            query: queryParameters,
-            body: DeviceSelfRevocationRequestToJSON(requestParameters['deviceSelfRevocationRequest']),
-        };
-    }
-
-    /**
-     * Revoke the Device identified by its endpoint public key. The signature proves possession of that key. No User token or Management permission is required.
-     */
-    async revokeSelfRaw(requestParameters: RevokeSelfRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
-        const requestOptions = await this.revokeSelfRequestOpts(requestParameters);
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.VoidApiResponse(response);
-    }
-
-    /**
-     * Revoke the Device identified by its endpoint public key. The signature proves possession of that key. No User token or Management permission is required.
-     */
-    async revokeSelf(requestParameters: RevokeSelfRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
-        await this.revokeSelfRaw(requestParameters, initOverrides);
-    }
-
-    /**
-     * Creates request options for trustedDevices without sending the request
-     */
-    async trustedDevicesRequestOpts(): Promise<runtime.RequestOpts> {
-        const queryParameters: any = {};
-
-        const headerParameters: runtime.HTTPHeaders = {};
-
-        if (this.configuration && this.configuration.accessToken) {
-            const token = this.configuration.accessToken;
-            const tokenString = await token("authorization", []);
-
-            if (tokenString) {
-                headerParameters["Authorization"] = `Bearer ${tokenString}`;
-            }
-        }
-
-        let urlPath = `/devices/trusted`;
-
-        return {
-            path: urlPath,
-            method: 'GET',
-            headers: headerParameters,
-            query: queryParameters,
-        };
-    }
-
-    /**
-     */
-    async trustedDevicesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<TrustedDevice>>> {
-        const requestOptions = await this.trustedDevicesRequestOpts();
-        const response = await this.request(requestOptions, initOverrides);
-
-        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(TrustedDeviceFromJSON));
-    }
-
-    /**
-     */
-    async trustedDevices(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<TrustedDevice>> {
-        const response = await this.trustedDevicesRaw(initOverrides);
-        return await response.value();
-    }
-
-    /**
-     * Creates request options for updateDevice without sending the request
-     */
-    async updateDeviceRequestOpts(requestParameters: UpdateDeviceOperationRequest): Promise<runtime.RequestOpts> {
+    async renameDeviceRequestOpts(requestParameters: RenameDeviceOperationRequest): Promise<runtime.RequestOpts> {
         if (requestParameters['id'] == null) {
             throw new runtime.RequiredError(
                 'id',
-                'Required parameter "id" was null or undefined when calling updateDevice().'
+                'Required parameter "id" was null or undefined when calling renameDevice().'
             );
         }
 
-        if (requestParameters['updateDeviceRequest'] == null) {
+        if (requestParameters['renameDeviceRequest'] == null) {
             throw new runtime.RequiredError(
-                'updateDeviceRequest',
-                'Required parameter "updateDeviceRequest" was null or undefined when calling updateDevice().'
+                'renameDeviceRequest',
+                'Required parameter "renameDeviceRequest" was null or undefined when calling renameDevice().'
             );
         }
 
@@ -1523,26 +608,87 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
             method: 'PATCH',
             headers: headerParameters,
             query: queryParameters,
-            body: UpdateDeviceRequestToJSON(requestParameters['updateDeviceRequest']),
+            body: RenameDeviceRequestToJSON(requestParameters['renameDeviceRequest']),
         };
     }
 
     /**
-     * Rename by Device record ID with the Installation permission management.devices.rename.
+     * Renames a Node. Requires the Installation permission management.devices.rename.
      */
-    async updateDeviceRaw(requestParameters: UpdateDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceInfo>> {
-        const requestOptions = await this.updateDeviceRequestOpts(requestParameters);
+    async renameDeviceRaw(requestParameters: RenameDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        const requestOptions = await this.renameDeviceRequestOpts(requestParameters);
         const response = await this.request(requestOptions, initOverrides);
 
-        return new runtime.JSONApiResponse(response, (jsonValue) => DeviceInfoFromJSON(jsonValue));
+        return new runtime.VoidApiResponse(response);
     }
 
     /**
-     * Rename by Device record ID with the Installation permission management.devices.rename.
+     * Renames a Node. Requires the Installation permission management.devices.rename.
      */
-    async updateDevice(requestParameters: UpdateDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceInfo> {
-        const response = await this.updateDeviceRaw(requestParameters, initOverrides);
-        return await response.value();
+    async renameDevice(requestParameters: RenameDeviceOperationRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.renameDeviceRaw(requestParameters, initOverrides);
+    }
+
+    /**
+     * Creates request options for setDeviceRule without sending the request
+     */
+    async setDeviceRuleRequestOpts(requestParameters: SetDeviceRuleRequest): Promise<runtime.RequestOpts> {
+        if (requestParameters['id'] == null) {
+            throw new runtime.RequiredError(
+                'id',
+                'Required parameter "id" was null or undefined when calling setDeviceRule().'
+            );
+        }
+
+        if (requestParameters['syncRule'] == null) {
+            throw new runtime.RequiredError(
+                'syncRule',
+                'Required parameter "syncRule" was null or undefined when calling setDeviceRule().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        headerParameters['Content-Type'] = 'application/json';
+
+        if (this.configuration && this.configuration.accessToken) {
+            const token = this.configuration.accessToken;
+            const tokenString = await token("authorization", []);
+
+            if (tokenString) {
+                headerParameters["Authorization"] = `Bearer ${tokenString}`;
+            }
+        }
+
+        let urlPath = `/devices/{id}/rule`;
+        urlPath = urlPath.replace('{id}', encodeURIComponent(String(requestParameters['id'])));
+
+        return {
+            path: urlPath,
+            method: 'PUT',
+            headers: headerParameters,
+            query: queryParameters,
+            body: SyncRuleToJSON(requestParameters['syncRule']),
+        };
+    }
+
+    /**
+     * Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.
+     */
+    async setDeviceRuleRaw(requestParameters: SetDeviceRuleRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        const requestOptions = await this.setDeviceRuleRequestOpts(requestParameters);
+        const response = await this.request(requestOptions, initOverrides);
+
+        return new runtime.VoidApiResponse(response);
+    }
+
+    /**
+     * Sets the Sync Rule of a Node. Two empty lists remove the limit. Requires the Installation permission management.devices.set_rule.
+     */
+    async setDeviceRule(requestParameters: SetDeviceRuleRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.setDeviceRuleRaw(requestParameters, initOverrides);
     }
 
     /**

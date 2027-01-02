@@ -16,7 +16,7 @@ afterEach(() => {
 it("distinguishes incomplete setup from an unavailable or invalid Node", async () => {
   const transport = vi.fn<typeof fetch>();
   vi.stubGlobal("fetch", transport);
-  transport.mockResolvedValueOnce(Response.json({ state: "joining" }));
+  transport.mockResolvedValueOnce(Response.json({ state: "creating" }));
   await expect(createBrowserApplicationSdk(settings)).rejects.toBeInstanceOf(
     NodeSetupRequiredError
   );

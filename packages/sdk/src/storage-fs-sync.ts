@@ -299,7 +299,8 @@ export function watchStorageFileSystem(
       storage: client,
       id: () => (active() && !running && !parked ? resourceId : undefined),
       changed(revision) {
-        if (revision === watermark) return;
+        // An answer also shows that an outage ended. It can have left local work unsent.
+        if (!needsRound && revision === watermark) return;
         detected = revision;
         sync();
       },

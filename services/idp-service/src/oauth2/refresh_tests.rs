@@ -76,7 +76,10 @@ use crate::{
 pub mod public_key_tests;
 
 #[derive(Clone, Default)]
-struct TestPrivateKeyRepo(Arc<Mutex<HashMap<(String, String), DerivedKey>>>);
+struct TestPrivateKeyRepo(
+    Arc<Mutex<HashMap<(String, String), DerivedKey>>>,
+    Arc<std::sync::atomic::AtomicBool>,
+);
 
 impl PrivateKeyRepo for TestPrivateKeyRepo {
     fn load(&self, namespace: &str, path: &DerivationPath) -> RepoResult<Option<DerivedKey>> {
@@ -95,6 +98,11 @@ impl PrivateKeyRepo for TestPrivateKeyRepo {
         Ok(())
     }
     fn delete(&self, namespace: &str, path: &DerivationPath) -> RepoResult<()> {
+        if self.1.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            return Err(crate::repo::RepoError::InvalidInput(
+                "interrupted key deletion".into(),
+            ));
+        }
         self.0
             .lock()
             .expect("test key store lock")
@@ -123,7 +131,7 @@ async fn setup() -> (Arc<TestEngine>, TestService, Client, UserPrincipal) {
         TestPrivateKeyRepo::default(),
         "refresh-test",
     ));
-    let mut service = OAuth2Service::new(
+    let service = OAuth2Service::new(
         DbApplicationRepo::new(engine.client()),
         DbClientRepo::new(engine.client(), Arc::clone(&keys)),
         DbOAuth2AuthorizationCodeRepo::new(engine.client()),
@@ -147,7 +155,7 @@ async fn setup() -> (Arc<TestEngine>, TestService, Client, UserPrincipal) {
         .install_initial(&service.oauth_config.issuer, &public_jwk)
         .await
         .expect("install issuer key");
-    service.oauth_config.local_signer = Some(binding);
+
     let client = service
         .client_repo
         .create_client(ClientRegistration {
@@ -810,12 +818,10 @@ async fn reopened_local_node_can_issue_and_rotate_user_grants_offline() {
     assert!(
         reopened
             .find_public_jwk(
-                first
-                    .oauth_config
-                    .local_signer
-                    .as_ref()
-                    .expect("node binding")
-                    .key_id
+                first.list_jwks().await.expect("issuer").keys[0]
+                    .kid
+                    .parse()
+                    .expect("key ID")
             )
             .await
             .is_ok()
@@ -1089,10 +1095,10 @@ async fn user_token_signer_is_not_the_user_principal() {
 }
 
 #[tokio::test]
-async fn missing_local_signer_does_not_consume_authorization_code() {
+async fn missing_issuer_key_does_not_consume_authorization_code() {
     use crate::repo::OAuth2AuthorizationCodeRepo;
     use of_model::idp::contract::authorization_code_grant_request::AuthorizationCodeGrantRequest;
-    let (_, mut service, client, principal) = setup().await;
+    let (_, service, client, principal) = setup().await;
     let code = service
         .authorization_code_repo
         .create_authorization_code(
@@ -1108,7 +1114,18 @@ async fn missing_local_signer_does_not_consume_authorization_code() {
         )
         .await
         .expect("create local code");
-    service.oauth_config.local_signer = None;
+    let id = service.list_jwks().await.expect("JWKS").keys[0]
+        .kid
+        .parse()
+        .expect("key ID");
+    service
+        .key_service
+        .private_key_repo()
+        .delete(
+            &service.key_service.issuer_namespace(id),
+            &DerivationPath::default(),
+        )
+        .expect("remove issuer key");
     let request = TokenRequest::AuthorizationCode(AuthorizationCodeGrantRequest {
         code: code.code.clone(),
         client_id: Some(client.client_id.clone()),
@@ -1121,7 +1138,7 @@ async fn missing_local_signer_does_not_consume_authorization_code() {
         .expect_err("missing local signer denies");
     assert_eq!(
         error.error_description.as_deref(),
-        Some("local node signer is not configured")
+        Some("invalid input: IdP not ready: active issuer private key is missing")
     );
     assert!(
         service
@@ -1136,7 +1153,7 @@ async fn missing_local_signer_does_not_consume_authorization_code() {
 }
 
 #[tokio::test]
-async fn persisted_node_binding_reopens_for_real_offline_issuance_and_rotation() {
+async fn persisted_issuer_reopens_for_real_offline_issuance_and_rotation() {
     let (source, service, client, principal) = setup().await;
     let tokens = issue(&service, &client, &principal).await;
     let token = tokens.access_token.0;
@@ -1151,12 +1168,7 @@ async fn persisted_node_binding_reopens_for_real_offline_issuance_and_rotation()
         serde_json::to_vec(&service.oauth_config).expect("serialize binding config"),
     )
     .expect("persist local signer binding");
-    let expected_signer = service
-        .oauth_config
-        .local_signer
-        .as_ref()
-        .expect("prepared binding")
-        .key_id;
+    let expected_signer = service.list_jwks().await.expect("JWKS").keys[0].kid.clone();
     {
         let engine = Arc::new(ofdb_sql::Database::open(&path).expect("persist Node identity"));
         let state = source
@@ -1176,26 +1188,16 @@ async fn persisted_node_binding_reopens_for_real_offline_issuance_and_rotation()
         let config: OAuth2Config =
             serde_json::from_slice(&std::fs::read(&config_path).expect("read binding config"))
                 .expect("restore persisted Node binding");
-        let binding = config
-            .local_signer
-            .as_ref()
-            .expect("binding survives reopen");
-        assert_eq!(binding.key_id, expected_signer);
         let keys = Arc::new(KeyService::new(
             DbKeyRepo::new(engine.client()),
             private_store.clone(),
             "refresh-test",
         ));
         let signing = keys
-            .load_node_signer(binding, &config.issuer, chrono::Utc::now().timestamp())
+            .load_issuer_key(&config.issuer, chrono::Utc::now().timestamp())
             .await
             .expect("matching private signer and persisted trust survive reopen");
-        assert_eq!(signing.kid, expected_signer.to_string());
-        assert_eq!(
-            keys.prepare_node_signer(binding)
-                .expect("exact preparation retry"),
-            of_model::idp::contract::jwk_public::JwkPublic::from(signing)
-        );
+        assert_eq!(signing.kid, expected_signer);
         let missing_secret = KeyService::new(
             DbKeyRepo::new(engine.client()),
             TestPrivateKeyRepo::default(),
@@ -1203,7 +1205,7 @@ async fn persisted_node_binding_reopens_for_real_offline_issuance_and_rotation()
         );
         assert!(
             missing_secret
-                .load_node_signer(binding, &config.issuer, chrono::Utc::now().timestamp())
+                .load_issuer_key(&config.issuer, chrono::Utc::now().timestamp())
                 .await
                 .is_err(),
             "persisted public binding does not restore private capability"
@@ -1242,7 +1244,7 @@ async fn persisted_node_binding_reopens_for_real_offline_issuance_and_rotation()
             .expect("real offline refresh issuance after reopen");
         let (header, claims) =
             decode_jwt::<StandardClaims>(&renewed.access_token.0).expect("renewed claims");
-        assert_eq!(header.kid, expected_signer.to_string());
+        assert_eq!(header.kid, expected_signer);
         assert_eq!(claims.sub, principal.user.id.to_string());
         reopened
             .validate_access_token(&renewed.access_token.0, &client.client_id)

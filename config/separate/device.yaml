@@ -1,15 +1,17 @@
 server:
   host: 127.0.0.1
   port: 3003
-data_dir: /app/data
-# Without an explicit root, first setup creates /app/data/replicas here.
 idp_api_base: http://127.0.0.1:3000
 storage_api_base: http://127.0.0.1:3002
 expected_issuer: http://127.0.0.1:3000
-identity_database:
-  endpoint: http://127.0.0.1:8081
-  deadline_ms: 10000
-device_database:
-  endpoint: http://127.0.0.1:8082
-  deadline_ms: 10000
+# The Node group is on the Node.
+node:
+  endpoint: https://localhost:7443
+  ca_certificate: /app/certificates/ca.pem
+  client_certificate: /app/certificates/client.pem
+  client_key: /app/certificates/client.key
+# Management owns the policy. The client ID and secret come from
+# SERVER_MANAGEMENT_PERMISSIONS__CLIENT_ID and SERVER_MANAGEMENT_PERMISSIONS__CLIENT_SECRET.
+management_permissions:
+  api_base_uri: http://127.0.0.1:3001
 log_level: info

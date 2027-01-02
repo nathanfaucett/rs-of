@@ -1,0 +1,116 @@
+[package]
+name = "data-node"
+version = "0.1.0"
+publish = false
+authors.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+description = "Installation data Node and native replication"
+
+[dependencies]
+db = { package = "of-db", path = "../db", default-features = false, features = [
+    "native",
+    "network",
+    "remote",
+    "server",
+] }
+cli = { path = "../cli", default-features = false, features = ["std"] }
+file-system = { path = "../../fs/file-system", default-features = false, features = [
+] }
+of-model = { path = "../model", default-features = false, features = [
+    "axum",
+    "std",
+    "utoipa",
+] }
+ofdb-kv = { path = "../../db/kv", default-features = false, features = [
+    "redb",
+    "server",
+    "sync",
+] }
+ofdb-sql = { package = "ofdb-sql", path = "../../db/sql", default-features = false, features = [
+    "redb",
+    "native-stage",
+] }
+
+idp-service = { path = "../idp-service", default-features = false, features = [
+    "ofdb",
+] }
+management-service = { path = "../management-service", default-features = false, features = [
+    "ofdb",
+    "std",
+] }
+storage-service = { path = "../storage-service", default-features = false, features = [
+] }
+
+base64 = { version = "0.22", default-features = false, features = ["std"] }
+postcard = { version = "1.1", default-features = false, features = ["alloc"] }
+serde = { version = "1.0", default-features = false, features = [
+    "derive",
+    "std",
+] }
+sha2 = { version = "0.10", default-features = false }
+serde_json = { version = "1.0", default-features = false, features = ["std"] }
+
+bytes = { version = "1.11", default-features = false, features = ["std"] }
+uuid = { version = "1.29", default-features = false, features = [
+    "std",
+    "v4",
+    "v7",
+    "serde",
+] }
+tokio = { version = "1.52", default-features = false, features = [
+    "macros",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+tokio-util = { version = "0.7", default-features = false, features = [
+] }
+futures = { version = "0.3", default-features = false, features = [
+    "std",
+] }
+env_logger = { version = "0.10", default-features = false }
+log = { version = "0.4", default-features = false, features = ["std"] }
+ofdb-sync = { package = "ofdb-sync", path = "../../db/sync", default-features = false, features = [
+    "std",
+] }
+
+iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
+iroh-chain = { path = "../../net/iroh-chain", default-features = false }
+
+# Service listener
+axum = { version = "0.8", default-features = false, features = ["tokio"] }
+prost = { version = "0.14", default-features = false, features = ["derive"] }
+rustls-pki-types = { version = "1.13", default-features = false, features = ["std"] }
+tokio-stream = { version = "0.1", default-features = false }
+tonic-prost = { version = "0.14", default-features = false }
+tonic = { version = "0.14", default-features = false, features = [
+    "channel",
+    "codegen",
+    "router",
+    "server",
+    "tls-ring",
+    "transport",
+] }
+
+[build-dependencies]
+tonic-prost-build = { version = "0.14", default-features = false }
+
+[dev-dependencies]
+bip32 = { version = "0.5", default-features = false, features = [] }
+device-server = { path = "../device-server", default-features = false }
+device-service = { path = "../device-service", default-features = false }
+tower = { version = "0.5", default-features = false, features = ["util"] }
+tempfile = { version = "3.24", default-features = false }
+axum = { version = "0.8", default-features = false, features = ["http1","json","tokio"] }
+rcgen = { version = "0.14", default-features = false, features = [
+    "crypto",
+    "pem",
+    "ring",
+] }
+tokio = { version = "1.52", default-features = false, features = ["test-util"] }
+
+[lints]
+workspace = true

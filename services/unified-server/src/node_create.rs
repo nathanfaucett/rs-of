@@ -28,7 +28,7 @@ use storage_server::StorageRuntime;
 
 use crate::{
     node_runtime::{CreateRecord, NodeRuntime},
-    node_setup::{Choice, Descriptor, LoginClient, NodeSetup},
+    node_setup::{Descriptor, LoginClient, NodeSetup},
     setup_store::SetupStore,
 };
 
@@ -176,17 +176,24 @@ impl NodeCreate {
         let (router, mut storage) = runtime
             .build(&mut record, password, cancelled, shutdown)
             .await?;
-        storage.start_background_tasks()?;
+        let result = async {
+            storage.start_background_tasks();
+            if cancelled.is_cancelled() || shutdown.is_cancelled() {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            if password.is_some() {
+                self.store.write(RECORD, &record).await?;
+            }
+            self.node.retire()
+        }
+        .await;
+        if let Err(error) = result {
+            // A retry must be able to open the group and the stores again.
+            storage.shutdown().await?;
+            return Err(error);
+        }
         let mut state = self.state.lock().await;
-        if cancelled.is_cancelled() || shutdown.is_cancelled() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        if password.is_some() {
-            self.store.write(RECORD, &record).await?;
-        }
-        self.node.retire(Choice::Create)?;
         let client_id = record.login.to_string();
-        let accepting_public_key = record.endpoint_id().to_string();
         state.router = Some(router);
         state.storage_runtime = Some(storage);
         state.active = None;
@@ -194,11 +201,10 @@ impl NodeCreate {
         self.node.publish(Descriptor::Ready {
             idp: format!("{}/idp", runtime.base),
             storage: format!("{}/storage", runtime.base),
-            accepting_public_key: Some(accepting_public_key),
-            login_client: Some(LoginClient {
+            login_client: LoginClient {
                 client_id,
                 scopes: vec!["openid"],
-            }),
+            },
         });
         Ok(())
     }

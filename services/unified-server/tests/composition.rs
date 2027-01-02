@@ -9,7 +9,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+use data_node::NodeGroup;
 use futures_util::{SinkExt, StreamExt};
+use iroh::SecretKey;
 use management_service::{
     ManagementService,
     ofdb::{DbPermissionRepo, DbRoleRepo},
@@ -143,56 +145,9 @@ async fn smoke() {
     let mut retained_filesystem = None;
     let mut startup_times = Vec::new();
     for restart in 0..2 {
-        let start = Instant::now();
-        let mut command = Command::new(env!("CARGO_BIN_EXE_unified-server"));
-        command
-            .args(["seeded", "--data-dir"])
-            .arg(root.path())
-            .args([
-                "--port",
-                &port.to_string(),
-                "--origin",
-                "http://localhost:5173",
-            ]);
-        command.arg("--seed").arg(seed.path());
-        let mut server = Server(
-            command
-                .stdout(Stdio::null())
-                .spawn()
-                .expect("start local server"),
-        );
-        let client = loop {
-            assert!(
-                server.0.try_wait().expect("child status").is_none(),
-                "server exited"
-            );
-            assert!(
-                start.elapsed() < Duration::from_secs(3),
-                "startup exceeded three seconds"
-            );
-            let client = reqwest::Client::builder()
-                .no_proxy()
-                .redirect(Policy::none())
-                .timeout(Duration::from_secs(10))
-                .build()
-                .expect("HTTP client");
-            if client
-                .get(format!("{base}/idp/health"))
-                .timeout(Duration::from_millis(200))
-                .send()
-                .await
-                .is_ok_and(|r| r.status().is_success())
-            {
-                let elapsed = start.elapsed();
-                assert!(
-                    elapsed < Duration::from_secs(3),
-                    "startup exceeded three seconds: {elapsed:?}"
-                );
-                startup_times.push(elapsed);
-                break client;
-            }
-            sleep(Duration::from_millis(20)).await;
-        };
+        let (server, client, elapsed) =
+            start_seeded(root.path(), port, &base, Some(seed.path())).await;
+        startup_times.push(elapsed);
         assert_local_surface(&client, &base, root.path(), &mut retained_jwks).await;
         authenticate(&client, &base, restart == 0).await;
         exercise_retained_resources(
@@ -235,8 +190,8 @@ async fn assert_local_surface(
     entries.sort();
     assert_eq!(
         entries,
-        vec!["replicas", "unified.redb"],
-        "local restart must retain separate control and Replica stores"
+        vec!["idp-signing.secret", "node", "replicas", "unified.redb"],
+        "local restart must retain separate signing, Node, control and Replica stores"
     );
     #[cfg(unix)]
     {
@@ -367,7 +322,7 @@ async fn exercise_retained_resources(
         fs::read_dir(root)
             .expect("layout after resource use")
             .count(),
-        2,
+        4,
         "resource use must not create files outside the configured stores"
     );
 }
@@ -465,44 +420,22 @@ async fn exercise_device(client: &reqwest::Client, base: &str, bearer: &str, fir
     );
     let device_bearer = token["access_token"].as_str().expect("Device bearer");
     let listed: Value = serde_json::from_str(&body).expect("Device list JSON");
+    assert_eq!(listed["invitations"], json!([]));
+    let devices = listed["devices"].as_array().expect("Device array");
+    assert_eq!(devices.len(), 1);
+    assert_eq!(devices[0]["servicesNode"], true);
     if first_start {
-        assert_eq!(listed, json!([]));
-        let enrollment = client
-            .post(format!("{base}/device/devices/enrollments"))
-            .bearer_auth(device_bearer)
-            .json(&json!({
-                "name": "Local HTTP device",
-                "publicKey": "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-                "address": "127.0.0.1:23456",
-            }))
-            .send()
-            .await
-            .expect("Device enrollment");
-        let status = enrollment.status();
-        let body = enrollment.text().await.expect("Device enrollment response");
-        assert_eq!(status, 200, "Device enrollment: {body}");
-        let enrollment: Value = serde_json::from_str(&body).expect("enrollment JSON");
-        let device_id = enrollment["id"].as_str().expect("enrollment ID");
-        assert_eq!(enrollment["state"], "approved");
-        let devices: Value = client
-            .get(format!("{base}/device/devices"))
-            .bearer_auth(device_bearer)
-            .send()
-            .await
-            .expect("approved Device list")
-            .json()
-            .await
-            .expect("Device list JSON");
-        assert!(
-            devices
-                .as_array()
-                .expect("Device array")
-                .iter()
-                .any(|device| device["id"] == device_id)
-        );
+        let id = devices[0]["id"].as_str().expect("services Node ID");
+        assert_status(
+            client
+                .patch(format!("{base}/device/devices/{id}"))
+                .bearer_auth(device_bearer)
+                .json(&json!({"name": "Local HTTP device"})),
+            StatusCode::NO_CONTENT,
+        )
+        .await;
     } else {
-        assert_eq!(listed.as_array().expect("retained Device array").len(), 1);
-        assert_eq!(listed[0]["name"], "Local HTTP device");
+        assert_eq!(devices[0]["name"], "Local HTTP device");
     }
 }
 
@@ -769,7 +702,7 @@ async fn assert_saved_resource(client: &reqwest::Client, url: &str, read: &str) 
         .post(url)
         .bearer_auth(read)
         .json(&json!({"statements":[
-            {"sql":"SELECT secret FROM local_private_keys","params":[]}
+            {"sql":"SELECT value FROM \"idp-private-keys\"","params":[]}
         ]}))
         .send()
         .await
@@ -783,8 +716,60 @@ async fn assert_saved_resource(client: &reqwest::Client, url: &str, read: &str) 
 
 #[path = "composition/account_security.rs"]
 mod account_security;
-#[path = "composition/device_lifecycle.rs"]
-mod device_lifecycle;
+
+fn password_grant(client: &Client, base: &str) -> RequestBuilder {
+    client.post(format!("{base}/idp/oauth2/token")).form(&[
+        ("grant_type", "password"),
+        ("client_id", "01a22309-c40d-7a69-be00-aafa0eda997c"),
+        ("username", "retained-user"),
+        ("password", "retained-password"),
+        ("scope", "openid"),
+    ])
+}
+
+#[tokio::test]
+async fn lost_secret_recovery_keeps_accounts_and_rejects_earlier_tokens() {
+    let root = tempfile::tempdir().expect("deployment");
+    let seed = tempfile::NamedTempFile::new().expect("seed file");
+    fs::write(
+        seed.path(),
+        br#"{"users":[{"username":"retained-user","password":"retained-password"}]}"#,
+    )
+    .expect("write seed");
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("available port")
+        .local_addr()
+        .expect("address")
+        .port();
+    let base = format!("http://127.0.0.1:{port}");
+    let userinfo = |client: &Client, token: &str| {
+        client
+            .get(format!("{base}/idp/userinfo"))
+            .bearer_auth(token)
+    };
+
+    let (server, client, _) = start_seeded(root.path(), port, &base, Some(seed.path())).await;
+    let login = response_json(password_grant(&client, &base)).await;
+    let old = login["access_token"].as_str().expect("access token");
+    let subject = response_json(userinfo(&client, old)).await["sub"].clone();
+    drop(server);
+
+    fs::remove_file(root.path().join(idp_server::SIGNING_SECRET)).expect("lose secret");
+    idp_server::replace_lost_signing_secret(
+        &idp_server::SigningDeployment::local(root.path()).expect("signing deployment"),
+        "of:local",
+    )
+    .await
+    .expect("recover signing");
+
+    // This start has no seed, so only the retained account can sign in.
+    let (server, client, _) = start_seeded(root.path(), port, &base, None).await;
+    assert_status(userinfo(&client, old), StatusCode::UNAUTHORIZED).await;
+    let login = response_json(password_grant(&client, &base)).await;
+    let new = login["access_token"].as_str().expect("access token");
+    assert_eq!(response_json(userinfo(&client, new)).await["sub"], subject);
+    drop(server);
+}
 
 struct OwnerFixture {
     server: JoinHandle<()>,
@@ -814,7 +799,6 @@ impl OwnerFixture {
         let base = format!("http://{address}");
         let idp_base = format!("{base}/idp");
         let device_base = format!("{base}/device");
-        let storage_base = format!("{base}/storage");
         let client = reqwest::Client::builder()
             .no_proxy()
             .timeout(Duration::from_secs(20))
@@ -837,14 +821,15 @@ impl OwnerFixture {
             .expect("IdP owner");
         let management_application_id =
             management_application_id.expect("seeded Management Application");
+        let nodes = NodeGroup::create(&root.path().join("node"), SecretKey::generate(), "Server")
+            .await
+            .expect("Node group");
         let device = device_server::build_local_router(
-            root.path(),
-            address.port(),
+            shared.client(),
+            nodes,
             &idp_base,
-            Some(Arc::clone(&database)),
             Some(client.clone()),
         )
-        .await
         .expect("Device owner");
         let replica_root = root.path().join("replicas");
         fs::create_dir(&replica_root).expect("test Replica root");
@@ -852,7 +837,6 @@ impl OwnerFixture {
             root.path(),
             &replica_root,
             &idp_base,
-            &device_base,
             Some(Arc::clone(&database)),
             Some(shared.storage()),
             Some(client.clone()),
@@ -976,7 +960,6 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
     } = &fixture;
     let device_base = format!("{base}/device");
     let admin_login = fixture.sign_in("admin@local.test", "password").await;
-    exercise_device(client, base, &admin_login, true).await;
     let admin_token = exchange_token(
         client,
         base,
@@ -992,7 +975,9 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
             .bearer_auth(&admin_token)
     };
     let listed = response_json(devices()).await;
-    let device_id = listed[0]["id"].as_str().expect("approved Device ID");
+    let device_id = listed["devices"][0]["id"]
+        .as_str()
+        .expect("services Node ID");
     let device_url = format!("{device_base}/devices/{device_id}");
     let restricted_login = fixture
         .sign_in("restricted-user", "restricted-password")
@@ -1034,106 +1019,9 @@ async fn device_administration_rename_requires_device_audience_and_exact_grant()
     .await;
     assert_status(rename(&idp_token), StatusCode::UNAUTHORIZED).await;
     assert_eq!(response_json(devices()).await, listed);
-    let renamed = response_json(rename(&restricted_token)).await;
-    assert_eq!(renamed["id"], device_id);
-    assert_eq!(renamed["name"], "Renamed Device");
-}
-
-#[tokio::test]
-async fn device_administration_policy_read_and_update_require_separate_grants() {
-    let fixture = OwnerFixture::start().await;
-    let OwnerFixture {
-        base,
-        client,
-        management,
-        ..
-    } = &fixture;
-    let device_base = format!("{base}/device");
-    let admin_login = fixture.sign_in("admin@local.test", "password").await;
-    let admin_token = exchange_token(
-        client,
-        base,
-        "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &admin_login,
-        &device_base,
-        None,
-    )
-    .await;
-    exercise_device(client, base, &admin_login, true).await;
-    let list = response_json(
-        client
-            .get(format!("{device_base}/devices"))
-            .bearer_auth(&admin_token),
-    )
-    .await;
-    let id = list[0]["id"].as_str().expect("approved Device ID");
-    let url = format!("{device_base}/devices/{id}/restriction");
-    let restricted_login = fixture
-        .sign_in("restricted-user", "restricted-password")
-        .await;
-    let restricted_user = fixture.subject(&restricted_login).await;
-    let token = exchange_token(
-        client,
-        base,
-        "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &restricted_login,
-        &device_base,
-        None,
-    )
-    .await;
-    let read = || client.get(&url).bearer_auth(&token);
-    let update = |allowed| {
-        client
-            .put(&url)
-            .bearer_auth(&token)
-            .json(&json!({ "adminAllowed": allowed }))
-    };
-
-    assert_status(read(), StatusCode::FORBIDDEN).await;
-    assert_status(update(true), StatusCode::FORBIDDEN).await;
-    grant(
-        management,
-        INSTALLATION_POLICY_ID,
-        restricted_user,
-        "device-policy-write-fixture",
-        &[IdentityAction::DeviceRestrictionsUpdate.permission()],
-    )
-    .await;
-    assert_status(update(false), StatusCode::NO_CONTENT).await;
-    assert_status(read(), StatusCode::FORBIDDEN).await;
-    grant(
-        management,
-        INSTALLATION_POLICY_ID,
-        restricted_user,
-        "device-policy-read-fixture",
-        &[IdentityAction::DeviceRestrictionsRead.permission()],
-    )
-    .await;
-    assert_eq!(
-        response_json(read()).await,
-        json!({ "adminAllowed": false })
-    );
-    assert_status(update(true), StatusCode::NO_CONTENT).await;
-    assert_eq!(response_json(read()).await, json!({ "adminAllowed": true }));
-
-    let idp = exchange_token(
-        client,
-        base,
-        "01a22309-c40d-7a69-be00-aafa0eda997c",
-        &restricted_login,
-        &format!("{base}/idp"),
-        None,
-    )
-    .await;
-    assert_status(
-        client
-            .put(&url)
-            .bearer_auth(idp)
-            .json(&json!({ "adminAllowed": false })),
-        StatusCode::UNAUTHORIZED,
-    )
-    .await;
-    assert_eq!(response_json(read()).await, json!({ "adminAllowed": true }));
+    assert_status(rename(&restricted_token), StatusCode::NO_CONTENT).await;
+    let renamed = response_json(devices()).await;
+    assert_eq!(renamed["devices"][0]["name"], "Renamed Device");
 }
 
 async fn assert_status(request: RequestBuilder, expected: StatusCode) {
@@ -1200,4 +1088,181 @@ async fn grant(
         .add_role_to_user(scope, user, role.id)
         .await
         .expect("fixture role assignment");
+}
+
+#[tokio::test]
+async fn rotation_rejects_existing_idp_and_device_sessions_immediately() {
+    let fixture = OwnerFixture::start().await;
+    let base = &fixture.base;
+    let client = &fixture.client;
+    let login = fixture.sign_in("admin@local.test", "password").await;
+    let user = fixture.subject(&login).await;
+    grant(
+        &fixture.management,
+        INSTALLATION_POLICY_ID,
+        user,
+        "rotate signing key",
+        &[IdentityAction::KeysRotate.permission()],
+    )
+    .await;
+    let idp = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &login,
+        &format!("{base}/idp"),
+        None,
+    )
+    .await;
+    let device = exchange_token(
+        client,
+        base,
+        "01a22309-c40d-7a69-be00-aafa0eda997c",
+        &login,
+        &format!("{base}/device"),
+        None,
+    )
+    .await;
+    let devices = || {
+        client
+            .get(format!("{base}/device/devices"))
+            .bearer_auth(&device)
+    };
+    assert_status(devices(), StatusCode::OK).await;
+    let jwks = || client.get(format!("{base}/idp/.well-known/jwks.json"));
+    let old = response_json(jwks()).await;
+    let new = response_json(
+        client
+            .post(format!("{base}/idp/issuer-keys/rotate"))
+            .bearer_auth(idp),
+    )
+    .await;
+    assert_ne!(old["keys"][0]["kid"], new["kid"]);
+    assert_eq!(response_json(jwks()).await["keys"], json!([new]));
+    assert_status(devices(), StatusCode::UNAUTHORIZED).await;
+    assert_status(
+        client
+            .get(format!("{base}/idp/userinfo"))
+            .bearer_auth(login),
+        StatusCode::UNAUTHORIZED,
+    )
+    .await;
+    let next = fixture.sign_in("admin@local.test", "password").await;
+    assert_eq!(fixture.subject(&next).await, user);
+}
+
+async fn start_seeded(
+    root: &Path,
+    port: u16,
+    base: &str,
+    seed: Option<&Path>,
+) -> (Server, Client, Duration) {
+    let start = Instant::now();
+    let mut command = Command::new(env!("CARGO_BIN_EXE_unified-server"));
+    command.args(["seeded", "--data-dir"]).arg(root).args([
+        "--port",
+        &port.to_string(),
+        "--origin",
+        "http://localhost:5173",
+    ]);
+    if let Some(seed) = seed {
+        command.arg("--seed").arg(seed);
+    }
+    let mut server = Server(
+        command
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("start local server"),
+    );
+    let client = loop {
+        assert!(
+            server.0.try_wait().expect("child status").is_none(),
+            "server exited"
+        );
+        assert!(
+            start.elapsed() < Duration::from_secs(3),
+            "startup exceeded three seconds"
+        );
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .redirect(Policy::none())
+            .timeout(Duration::from_secs(10))
+            .build()
+            .expect("HTTP client");
+        if client
+            .get(format!("{base}/idp/health"))
+            .timeout(Duration::from_millis(200))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+        {
+            let elapsed = start.elapsed();
+            assert!(
+                elapsed < Duration::from_secs(3),
+                "startup exceeded three seconds: {elapsed:?}"
+            );
+
+            break client;
+        }
+        sleep(Duration::from_millis(20)).await;
+    };
+    (server, client, start.elapsed())
+}
+
+#[tokio::test]
+async fn copied_installation_processes_accept_each_others_tokens() {
+    let first = tempfile::tempdir().expect("first deployment");
+    let second = tempfile::tempdir().expect("second deployment");
+    let port = TcpListener::bind("127.0.0.1:0")
+        .expect("available port")
+        .local_addr()
+        .expect("address")
+        .port();
+    let base = format!("http://127.0.0.1:{port}");
+    let mut previous: Option<String> = None;
+    let mut keys = None;
+    for (index, root) in [first.path(), second.path(), first.path()]
+        .into_iter()
+        .enumerate()
+    {
+        let (server, client, _) = start_seeded(root, port, &base, None).await;
+        let current = response_json(client.get(format!("{base}/idp/.well-known/jwks.json"))).await;
+        if let Some(expected) = keys.as_ref() {
+            assert_eq!(&current, expected);
+        }
+        keys = Some(current);
+        if let Some(token) = previous {
+            assert_status(
+                client
+                    .get(format!("{base}/idp/userinfo"))
+                    .bearer_auth(token),
+                StatusCode::OK,
+            )
+            .await;
+        }
+        let login = response_json(client.post(format!("{base}/idp/oauth2/token")).form(&[
+            ("grant_type", "password"),
+            ("client_id", "01a22309-c40d-7a69-be00-aafa0eda997c"),
+            ("username", "admin@local.test"),
+            ("password", "password"),
+            ("scope", "openid"),
+        ]))
+        .await;
+        previous = Some(
+            login["access_token"]
+                .as_str()
+                .expect("access token")
+                .to_owned(),
+        );
+        drop(server);
+        if index == 0 {
+            let copied = Command::new("cp")
+                .arg("-a")
+                .arg(first.path().join("."))
+                .arg(second.path())
+                .status()
+                .expect("copy stopped Installation data");
+            assert!(copied.success());
+        }
+    }
 }

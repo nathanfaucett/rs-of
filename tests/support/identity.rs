@@ -8,14 +8,10 @@
     reason = "integration scenarios exercise generated client APIs end to end"
 )]
 use db::Database;
-use device_service::ofdb::DbDeviceRepo;
 use idp_service::{
     PasswordConfig,
     ofdb::{DbApplicationRepo, DbClientRepo, DbKeyRepo, DbOAuth2UserConsentRepo, DbUserRepo},
-    repo::{
-        ApplicationRepo, ClientRepo, KeyService, OAuth2UserConsentRepo, PrivateKeyKeyringRepo,
-        UserRepo,
-    },
+    repo::{ApplicationRepo, ClientRepo, KeyService, OAuth2UserConsentRepo, UserRepo},
 };
 use of_model::idp::contract::{
     ApplicationRegistration, ClientProfile, ClientRegistration, ClientType, EntityType, GrantType,
@@ -26,7 +22,6 @@ use of_model::idp::contract::{
 use std::{any::Any, collections::HashMap, fs, sync::Arc};
 #[derive(serde::Deserialize, serde::Serialize)]
 pub struct PermissionFixture {
-    pub(crate) local_signer: idp_service::oauth2::NodeSignerBinding,
     pub(crate) application_id: of_model::idp::model::Id,
     pub(crate) other_application_id: of_model::idp::model::Id,
     pub(crate) administrator: of_model::idp::model::Id,
@@ -41,29 +36,26 @@ pub async fn seed_idp(
     root: &std::path::Path,
     issuer: &str,
     endpoint_id: &str,
-    approved_peer_id: &str,
 ) -> PermissionFixture {
     let mut config = idp_server::AppConfig {
         data_dir: root.join("idp").to_string_lossy().into_owned(),
         ..Default::default()
     };
     config.oauth2.issuer = issuer.into();
-    seed_idp_with_config(root, &config, endpoint_id, approved_peer_id).await
+    seed_idp_with_config(&config, endpoint_id).await
 }
 
 pub async fn seed_idp_with_config(
-    root: &std::path::Path,
     config: &idp_server::AppConfig,
     endpoint_id: &str,
-    approved_peer_id: &str,
 ) -> PermissionFixture {
     let issuer = config.oauth2.issuer.as_str();
-    let owner = idp_server::OwnerProvisioner::open_with_private_keys(
-        config,
-        PrivateKeyKeyringRepo::new_with_store(issuer, test_keyring_store()),
-    )
-    .await
-    .expect("fresh native fixture owner");
+    test_keyring_store();
+    idp_server::setup_signing_secret(config).expect("deployment secret");
+    let keys = idp_server::private_key_repo(config).expect("issuer keys");
+    let owner = idp_server::OwnerProvisioner::open_with_private_keys(config, keys.clone())
+        .await
+        .expect("fresh native fixture owner");
     let administrator = of_model::idp::model::Id::now_v7();
     owner
         .prepare_fresh_setup_secret_inventory(administrator, &[])
@@ -85,7 +77,7 @@ pub async fn seed_idp_with_config(
         .expect("create canonical application");
     let key_service = Arc::new(KeyService::new(
         DbKeyRepo::new(engine.clone()),
-        PrivateKeyKeyringRepo::new_with_store(issuer, test_keyring_store()),
+        keys.clone(),
         "lidp".to_owned(),
     ));
     let clients = DbClientRepo::new(engine.clone(), Arc::clone(&key_service));
@@ -109,6 +101,12 @@ pub async fn seed_idp_with_config(
             vec![MANAGEMENT_PERMISSION_EVALUATE_SCOPE],
         ),
         (
+            "device-evaluator",
+            "device-evaluator-secret",
+            vec!["idp-management"],
+            vec![MANAGEMENT_PERMISSION_EVALUATE_SCOPE],
+        ),
+        (
             "untrusted-evaluator",
             "untrusted-evaluator-secret",
             vec!["idp-management"],
@@ -123,17 +121,6 @@ pub async fn seed_idp_with_config(
                 management_service::MANAGEMENT_APPLICATION_URI,
             ],
             vec!["openid"],
-        ),
-        (
-            "storage-device",
-            "storage-device-secret",
-            vec!["storage-service"],
-            vec![
-                "management.device.lookup",
-                "management.device.list",
-                "management.replication.read",
-                "management.replication.admit",
-            ],
         ),
     ] {
         clients
@@ -252,30 +239,20 @@ pub async fn seed_idp_with_config(
         )
         .await
         .expect("seed owner consent");
-    fs::create_dir_all(root.join("device")).expect("create Device fixture directory");
-    let management =
-        Arc::new(Database::open(root.join("device/devices.redb")).expect("Device owner"));
-    device_service::ofdb::up(&management)
-        .await
-        .expect("Device fixture schema");
-    let devices = DbDeviceRepo::new(management.client());
     let member_id = of_model::idp::model::Id::now_v7();
-    crate::support::seed_approved_device(&devices, "owner-test", endpoint_id).await;
-    let local_signer = idp_service::oauth2::NodeSignerBinding {
+    let setup_binding = idp_service::oauth2::NodeSignerBinding {
         member_id,
         key_id: of_model::idp::model::Id::now_v7(),
         endpoint_id: endpoint_id.into(),
     };
     let public_jwk = owner
-        .prepare_node_signer(&local_signer)
+        .prepare_node_signer(&setup_binding)
         .expect("prepare local issuer key");
     idp_service::ofdb::DbIssuerKeyRepo::new(engine.clone())
         .install_initial(issuer, &public_jwk)
         .await
         .expect("publish local issuer key");
-    crate::support::seed_approved_device(&devices, "approved-peer", approved_peer_id).await;
     PermissionFixture {
-        local_signer,
         application_id: application.id,
         other_application_id: other_application.id,
         administrator: user_ids[0],
@@ -365,8 +342,7 @@ pub async fn seed_permissions_on(engine: db::Client, fixture: &mut PermissionFix
         IdentityAction::KeysRevoke,
         IdentityAction::UsersDelete,
         IdentityAction::DevicesRead,
-        IdentityAction::DevicePairingRead,
-        IdentityAction::DevicePairingUpdate,
+        IdentityAction::DevicesEnroll,
     ] {
         let permission = service
             .create_permission(INSTALLATION_POLICY_ID, action.permission(), None)

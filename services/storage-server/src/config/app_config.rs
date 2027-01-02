@@ -5,6 +5,7 @@
 )]
 use std::path::{Path, PathBuf};
 
+use db::NodeConnection;
 use device_service::ReplicaStorage;
 use of_model::config::environment::Environment;
 
@@ -18,6 +19,8 @@ pub struct AppConfig {
     pub log_level: String,
     pub api_public_uri: String,
     pub data_dir: String,
+    /// The Node that holds the Resources. Without it, Storage keeps them in `data_dir`.
+    pub node: Option<NodeConnection>,
     #[serde(skip)]
     pub replica_storage: ReplicaStorage,
     pub idp_api_base_uri: String,
@@ -25,10 +28,6 @@ pub struct AppConfig {
     pub idp_oauth_client_id: Option<String>,
     pub idp_oauth_client_secret: Option<String>,
     pub idp_service_audience: Option<String>,
-    pub device_api_base_uri: String,
-    pub device_oauth_client_id: Option<String>,
-    pub device_oauth_client_secret: Option<String>,
-    pub device_service_audience: Option<String>,
     pub device_endpoint_id: Option<String>,
     pub env: Environment,
 }
@@ -39,16 +38,13 @@ impl Default for AppConfig {
             server: ServerConfig::default(),
             api_public_uri: "https://storage-api.localhost:1355".to_string(),
             data_dir: "storage-data".to_string(),
+            node: None,
             replica_storage: ReplicaStorage::default(),
             idp_api_base_uri: String::new(),
             idp_issuer_uri: String::new(),
             idp_oauth_client_id: None,
             idp_oauth_client_secret: None,
             idp_service_audience: None,
-            device_api_base_uri: String::new(),
-            device_oauth_client_id: None,
-            device_oauth_client_secret: None,
-            device_service_audience: None,
             device_endpoint_id: None,
             log_level: "info".to_string(),
             env: Environment::default(),

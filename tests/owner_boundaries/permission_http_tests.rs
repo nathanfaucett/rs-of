@@ -6,13 +6,9 @@
     reason = "integration scenarios exercise generated client APIs end to end"
 )]
 #[cfg(unix)]
-#[path = "permission_http_tests/remote_identity_process_tests.rs"]
-mod remote_identity_process_tests;
-
 use std::sync::Arc;
 
 use db::Database;
-use device_service::ofdb::DbDeviceRepo;
 use of_model::idp::contract::{
     IdentityAction, IdentityResource, PermissionEvaluationRequest, PermissionSubject,
     PermissionTarget,
@@ -83,42 +79,33 @@ async fn run_separate_permission_acceptance(scenario: Scenario) {
         .expect("Management address");
     let idp_base = format!("http://{idp_address}");
     let management_base = format!("http://{management_address}");
-    let secret = iroh::SecretKey::generate();
     let mut fixture = seed_idp(
         &root,
         &issuer,
-        &secret.public().to_string(),
         &iroh::SecretKey::generate().public().to_string(),
     )
     .await;
     seed_permissions(&root, &mut fixture).await;
     eprintln!("permission HTTP fixtures ready");
-    let server = iroh_chain::Server::bind_with_secret_key(
-        iroh::endpoint::presets::N0,
-        secret.clone(),
-        iroh_chain::EndpointIdStore::default(),
-    )
-    .await
-    .expect("bind test endpoint");
-    let mut config = idp_server::AppConfig::default();
+    let mut config = idp_server::AppConfig {
+        data_dir: root.join("idp").to_string_lossy().into_owned(),
+        ..Default::default()
+    };
     config.oauth2.issuer = issuer.clone();
-    config.oauth2.local_signer = Some(fixture.local_signer.clone());
     config.service_audience = Some("idp-services".into());
     config.server.prefix = Some("/idp".into());
+    // Each runtime exclusively owns its signing database.
+    let unconfigured_dir = root.join("idp-unconfigured");
+    std::fs::create_dir(&unconfigured_dir).expect("second signing directory");
+    for file in ["idp-keys.redb", idp_server::SIGNING_SECRET] {
+        std::fs::copy(root.join("idp").join(file), unconfigured_dir.join(file))
+            .expect("copy signing data");
+    }
     let idp_engine =
         Arc::new(Database::open(root.join("idp/idp.redb")).expect("open IdP owner engine"));
-    let device_engine = Arc::new(
-        Database::open(root.join("device/devices.redb")).expect("open Management owner engine"),
-    );
     let runtime = idp_server::build_runtime(
         &config,
         idp_engine.client(),
-        None,
-        Arc::new(
-            device_service::device_identity_from_server(&server, secret.clone())
-                .expect("create local identity"),
-        ),
-        server.clone(),
         Some(management_service::LocalPermissions::new(
             idp_engine.client(),
         )),
@@ -131,29 +118,16 @@ async fn run_separate_permission_acceptance(scenario: Scenario) {
             .with_idp_service_client("management-idp", "management-idp-secret", "idp-services")
             .expect("configure introspection relationship")
             .with_permission_evaluator("idp-evaluator")
-            .expect("pin distinct assertion client")
-            .with_local_devices(Arc::new(DbDeviceRepo::new(device_engine.clone().client())));
+            .expect("pin distinct assertion client");
     let control_plane = Arc::new(control_plane);
     let router = management_server::build_router(
         idp_engine.client(),
         &management_base,
         "/management",
-        control_plane.clone(),
+        control_plane,
     )
     .await
-    .expect("Management role router")
-    .merge(
-        device_server::build_router(
-            idp_engine.clone().client(),
-            device_engine.client(),
-            &management_base,
-            "/device",
-            "storage-service",
-            control_plane,
-        )
-        .await
-        .expect("Device router"),
-    );
+    .expect("Management role router");
     let idp_router = runtime.router();
     let mut idp_task = tokio::spawn(async move {
         axum::serve(idp_listener, idp_router)
@@ -178,7 +152,6 @@ async fn run_separate_permission_acceptance(scenario: Scenario) {
         management_task.abort();
         let _ = idp_task.await;
         let _ = management_task.await;
-        server.endpoint().close().await;
         drop(runtime);
         std::fs::remove_dir_all(root).expect("remove Client read fixture data");
         return;
@@ -186,19 +159,10 @@ async fn run_separate_permission_acceptance(scenario: Scenario) {
     if matches!(scenario, Scenario::Lifecycle) {
         run_lifecycle_http_checks(&client, &idp_base, &management_base, &fixture).await;
         let actor = user_token(&client, &idp_base, "administrator", "idp-services").await;
-        let unconfigured = idp_server::build_runtime(
-            &config,
-            idp_engine.client(),
-            None,
-            Arc::new(
-                device_service::device_identity_from_server(&server, secret)
-                    .expect("local identity"),
-            ),
-            server.clone(),
-            None,
-        )
-        .await
-        .expect("build without permission relationship");
+        config.data_dir = unconfigured_dir.to_string_lossy().into_owned();
+        let unconfigured = idp_server::build_runtime(&config, idp_engine.client(), None)
+            .await
+            .expect("build without permission relationship");
         let response = unconfigured
             .router()
             .oneshot(
@@ -216,7 +180,6 @@ async fn run_separate_permission_acceptance(scenario: Scenario) {
         management_task.abort();
         let _ = idp_task.await;
         let _ = management_task.await;
-        server.endpoint().close().await;
         drop(runtime);
         std::fs::remove_dir_all(root).expect("remove lifecycle fixture data");
         return;
@@ -321,9 +284,6 @@ async fn run_separate_permission_acceptance(scenario: Scenario) {
     .await;
     idp_task.abort();
     let _ = idp_task.await;
-    eprintln!("closing permission HTTP endpoint");
-    server.endpoint().close().await;
-    eprintln!("permission HTTP endpoint closed");
     drop(runtime);
     std::fs::remove_dir_all(root).expect("remove HTTP fixture data");
 }

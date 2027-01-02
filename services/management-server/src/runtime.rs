@@ -5,7 +5,7 @@
 use crate::router::{openapi_router::openapi_router, state::RouterState};
 use axum::Router;
 use db::local_client;
-use device_service::hosted_control_plane::HostedControlPlane;
+use device_service::HostedControlPlane;
 use management_service::ofdb::{DbPermissionRepo, DbRoleRepo};
 use management_service::service::ManagementService;
 use ofdb_sql::Client;

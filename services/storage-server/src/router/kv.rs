@@ -9,7 +9,9 @@ use of_model::server::storage::resources::{
 use of_model::storage::database_resource::DatabaseId;
 use of_model::storage::resource_catalog::ResourceKind;
 
-use super::{ResourceState, authorization, authorize_response, list_resources, namespace};
+use super::{
+    ResourceState, authorization, authorize_response, create, list_resources, namespace, remove,
+};
 
 use crate::router::resource_access::{authorize_resource_action, recheck_resource_action};
 
@@ -39,15 +41,7 @@ pub async fn create_kv(
     if !can_write {
         return Err(StatusCode::FORBIDDEN);
     }
-    let (resource, _) = state
-        .databases
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .create_kv(&scope, request.name)
-        .map_err(|error| {
-            log::error!("Storage KV creation failed: {error}");
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
+    let resource = create(&state, &scope, KIND, request.name).await?;
     authorize_response(&state, &headers, &scope, AUDIENCE, true).await?;
     Ok((StatusCode::CREATED, Json(resource.into())))
 }
@@ -99,25 +93,14 @@ pub async fn get_kv(
 ) -> Result<Json<ResourceDetail>, StatusCode> {
     let database_id = DatabaseId::parse_str(&id).map_err(|_| StatusCode::BAD_REQUEST)?;
     let auth = authorization(&state, &headers, AUDIENCE).await?;
-    let scope = authorize_resource_action(&state, &auth, KIND, database_id, false)
-        .await?
-        .owner;
-    let resource = state
-        .databases
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .get_kv(&scope, database_id)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
-    recheck_resource_action(&state, &headers, &auth, &scope, KIND, database_id, false).await?;
-    resource
-        .map(|resource| {
-            Json(ResourceDetail {
-                id: resource.id.to_string(),
-                name: resource.name,
-                application_id: scope.application_id.to_string(),
-            })
-        })
-        .ok_or(StatusCode::NOT_FOUND)
+    let access = authorize_resource_action(&state, &auth, KIND, database_id, false).await?;
+    let owner = &access.owner;
+    recheck_resource_action(&state, &headers, &auth, owner, KIND, database_id, false).await?;
+    Ok(Json(ResourceDetail {
+        id: database_id.to_string(),
+        name: access.name,
+        application_id: owner.application_id.to_string(),
+    }))
 }
 
 #[utoipa::path(
@@ -146,12 +129,7 @@ pub async fn delete_kv(
         return Err(StatusCode::FORBIDDEN);
     }
     let (scope, _, _) = namespace(auth, AUDIENCE)?;
-    let deleted = state
-        .databases
-        .as_ref()
-        .ok_or(StatusCode::SERVICE_UNAVAILABLE)?
-        .delete_kv(&access.owner, database_id)
-        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    let deleted = remove(&state, access.owner, KIND, database_id).await?;
     authorize_response(&state, &headers, &scope, AUDIENCE, true).await?;
     if !deleted {
         return Err(StatusCode::NOT_FOUND);

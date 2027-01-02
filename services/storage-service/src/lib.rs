@@ -12,7 +12,6 @@ mod replica_root;
 mod resource_grants;
 mod resource_owner;
 pub mod scoped_file_system;
-pub mod selection_catalog;
 pub mod service;
 
 pub use database_catalog::{DatabaseCatalog, DatabaseId, DatabaseResource};
@@ -26,5 +25,4 @@ pub use resource_grants::{
 };
 pub use resource_owner::ResourceOwner;
 pub use scoped_file_system::{ScopedFileSystem, ScopedFileSystemRuntime};
-pub use selection_catalog::SelectionCatalog;
 pub use service::{ScopedStorageService, StorageService, StorageServiceError};

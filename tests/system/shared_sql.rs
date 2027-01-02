@@ -22,7 +22,7 @@ use super::{Node, authorization::second_user, filesystem::socket_connection};
 
 pub async fn scenario() {
     let mut node = Node::new();
-    node.independent_create(true).await;
+    node.independent().await;
     let session = node.login().await;
     let mut admin = node.config(&node.idp);
     admin.bearer_access_token = Some(node.exchange(&session, &node.idp, "").await);

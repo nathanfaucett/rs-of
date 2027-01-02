@@ -1,6 +1,6 @@
 # Device client
 
-Generated TypeScript client for the Installation-level Device authority: Device lifecycle, endpoint trust, pairing, and restrictions. Device ownership, transfer, cleanup, and Device-owned Resource Selection are not part of this API.
+Generated TypeScript client to list, invite, confirm, rename and remove the Nodes of an Installation, and to set their Sync Rules.
 
 Use the built workspace package from this checkout.
 
@@ -22,6 +22,6 @@ This one-shot request leaves no client connection open. For authorized operation
 
 Use a complete verified Device API base, including its mount prefix exactly once. Unified mounts this service at `/device`; Management's `/management` API is only for roles, permissions, and assignments.
 
-Device administration uses the `idp-management` actor audience and exact Management permissions. The HTTP base is not the OAuth audience. Device approval and Management authorization do not grant Resource access. Storage owns Resource Selection; native shared-Replica synchronization is not qualified.
+Device administration uses the `idp-management` actor audience and exact Management permissions. The HTTP base is not the OAuth audience. Membership of a Node does not grant a User access to Resources.
 
 Regenerate both client families from `openapi/device.json` with `pnpm openapi:device`. Generated decoding does not authorize an operation or imply that Storage is ready.

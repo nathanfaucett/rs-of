@@ -1,13 +1,23 @@
-use std::{io, path::Path};
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
-use db::remote::RemoteDatabaseConfig;
+use db::NodeConnection;
 use of_model::config::environment::Environment;
 
 use idp_service::{oauth2::config::OAuth2Config, password_config::PasswordConfig};
 use of_model::config::server::ServerConfig;
 use serde::{Deserialize, Serialize};
 
-use crate::config::management_permission_config::ManagementPermissionConfig;
+use device_service::ManagementPermissionConfig;
+
+/// Two underscores name a nested setting: `LIDP_MANAGEMENT_PERMISSIONS__CLIENT_SECRET`.
+pub fn environment() -> config::Environment {
+    config::Environment::with_prefix("LIDP")
+        .prefix_separator("_")
+        .separator("__")
+}
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
@@ -16,13 +26,13 @@ pub struct AppConfig {
     #[serde(skip)]
     pub setup_http_client: Option<reqwest::Client>,
     pub data_dir: String,
-    pub identity_database: Option<RemoteDatabaseConfig>,
+    /// The Node that holds accounts and encrypted issuer keys. `data_dir` is then unused.
+    pub node: Option<NodeConnection>,
+    /// The deployment secret that decrypts the issuer keys. Required with `node`.
+    pub signing_secret: Option<PathBuf>,
     pub oauth2: OAuth2Config,
     pub password: PasswordConfig,
     pub key_namespace: String,
-    /// Keeps issuer private keys in `<data_dir>/idp-keys.redb` instead of the OS credential
-    /// store. Configurable as `LIDP_LOCAL_PRIVATE_KEYS`.
-    pub local_private_keys: bool,
     pub control_plane_uri: Option<String>,
     pub log_level: String,
     pub ui_public_uri: String,
@@ -80,11 +90,11 @@ impl Default for AppConfig {
             server: ServerConfig::default(),
             setup_http_client: None,
             data_dir: "data".to_string(),
-            identity_database: None,
+            node: None,
+            signing_secret: None,
             oauth2: OAuth2Config::default(),
             password: PasswordConfig::default(),
             key_namespace: "lidp".to_string(),
-            local_private_keys: false,
             control_plane_uri: None,
             log_level: "info".to_string(),
             ui_public_uri: "https://lidp.localhost:1355".to_string(),
@@ -105,7 +115,7 @@ impl TryFrom<&Path> for AppConfig {
             .add_source(config::File::with_name(
                 config_path.to_string_lossy().as_ref(),
             ))
-            .add_source(config::Environment::with_prefix("LIDP"))
+            .add_source(environment())
             .build()?
             .try_deserialize()
     }

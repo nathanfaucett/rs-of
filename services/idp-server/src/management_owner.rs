@@ -50,7 +50,7 @@ pub async fn active_management_user(state: &RouterState, user_id: Id) -> Result<
 #[cfg(test)]
 mod tests {
     use axum::{body::Body, http::Request};
-    use device_service::hosted_control_plane::HostedControlPlane;
+    use device_service::HostedControlPlane;
     use idp_service::oauth2::verify_access_jwt;
     use of_model::idp::contract::jwks::Jwks;
     use tower::ServiceExt;
@@ -120,7 +120,6 @@ mod tests {
         assert_eq!(verified.application_id, application_id);
         assert_eq!(verified.standard_claims.sub, fixture.owner.to_string());
         drop(control);
-        fixture.server.endpoint().close().await;
         let root = fixture.root.clone();
         drop(fixture);
         std::fs::remove_dir_all(root).expect("remove isolated owner fixture");

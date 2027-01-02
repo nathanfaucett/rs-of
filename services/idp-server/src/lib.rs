@@ -84,8 +84,6 @@
 
 // Shorter namespace aliases for use within this crate
 pub use device_service as device;
-pub use device_service::db_kv;
-pub use device_service::db_sql;
 pub use of_model as model;
 
 #[cfg(feature = "cli")]
@@ -97,9 +95,13 @@ mod startup;
 pub use startup::prepare_setup;
 
 mod management_owner;
-mod management_permission_client;
 mod native_oauth2_service;
 mod private_keys;
+pub use private_keys::{
+    SIGNING_SECRET, private_key_repo, read_signing_secret, setup_signing_secret, signing_secret,
+};
+mod signing_operations;
+pub use signing_operations::{SigningDeployment, replace_lost_signing_secret, rewrap_signing_keys};
 
 mod node_provisioning;
 #[cfg(test)]
@@ -127,16 +129,17 @@ mod independent_reset;
 
 #[cfg(feature = "cli")]
 pub use cli::run;
-pub use config::{AppConfig, ManagementPermissionConfig};
+pub use config::AppConfig;
 
+pub use device_service::{
+    ManagementPermissionClient, ManagementPermissionConfig, PermissionToken, PermissionTokenFuture,
+    PermissionTokenIssuer,
+};
 #[cfg(all(unix, feature = "independent"))]
 pub use independent_create::{run_owner_setup, serve_independent_create};
 #[cfg(all(unix, feature = "independent"))]
 pub use independent_reset::reset_independent;
 pub use management_owner::{active_management_user, authorize_management_bearer};
-pub use management_permission_client::{
-    ManagementPermissionClient, PermissionToken, PermissionTokenFuture, PermissionTokenIssuer,
-};
 
 pub use provisioning::{OwnerProvisioner, ensure_initial_signer, open_local_identity_database};
 pub use router::{

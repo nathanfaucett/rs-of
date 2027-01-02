@@ -2,13 +2,13 @@ use std::{io, net::SocketAddr, path::Path};
 
 use setup::independent_setup::IndependentSetupHost;
 
-use crate::config::app_config::AppConfig;
+use crate::config::{AppConfig, app_config::environment};
 
 #[allow(clippy::redundant_pub_crate, reason = "used by CLI")]
 pub(crate) fn load_config(path: &Path) -> io::Result<AppConfig> {
     let raw = config::Config::builder()
         .add_source(config::File::from(path).required(false))
-        .add_source(config::Environment::with_prefix("LIDP"))
+        .add_source(environment())
         .build()
         .map_err(|_err| io::Error::other("invalid IdP configuration"))?;
     let explicit_data = raw.get_string("data_dir").is_ok();
@@ -26,7 +26,8 @@ pub(crate) fn load_config(path: &Path) -> io::Result<AppConfig> {
     Ok(config)
 }
 
-/// Prepares the independent setup host if needed.
+/// Prepares the independent setup host if needed. An `IdP` that uses a Node never runs setup: it
+/// serves the accounts and issuer keys that the Node holds, or reports that it is not ready.
 ///
 /// # Errors
 ///
@@ -35,17 +36,8 @@ pub fn prepare_setup(
     config: &AppConfig,
     address: SocketAddr,
 ) -> io::Result<Option<IndependentSetupHost>> {
-    if let Some(remote) = &config.identity_database {
-        remote.validate()?;
-        if Path::new(&config.data_dir).join("idp.redb").try_exists()? {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "remote identity consumer cannot also own idp.redb",
-            ));
-        }
-        if config.oauth2.local_signer.is_some() {
-            return Ok(None);
-        }
+    if config.node.is_some() {
+        return Ok(None);
     }
     IndependentSetupHost::prepare(
         "idp",
@@ -57,7 +49,7 @@ pub fn prepare_setup(
             .as_deref()
             .unwrap_or(&config.ui_public_uri),
         config.server.prefix(),
-        config.oauth2.local_signer.is_some() || config.management_data_dir.is_some(),
+        config.management_data_dir.is_some(),
     )
 }
 
@@ -82,7 +74,7 @@ mod tests {
     #[test]
     fn fresh_owner_routing_settings_are_not_relationship_credentials() {
         let root = std::env::temp_dir().join(format!("idp-routing-{}", of_model::id::Id::now_v7()));
-        let config = crate::config::app_config::AppConfig {
+        let config = crate::config::AppConfig {
             data_dir: root.join("idp").to_string_lossy().into_owned(),
             control_plane_uri: Some("https://127.0.0.1:3001".into()),
             ..crate::AppConfig::default()
@@ -99,7 +91,7 @@ mod tests {
     fn fresh_owner_startup_does_not_create_domain_state_or_select_issuer() {
         let root =
             std::env::temp_dir().join(format!("idp-independent-{}", of_model::id::Id::now_v7()));
-        let config = crate::config::app_config::AppConfig {
+        let config = crate::config::AppConfig {
             data_dir: root.join("idp").to_string_lossy().into_owned(),
             ..crate::AppConfig::default()
         };

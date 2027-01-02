@@ -18,11 +18,8 @@ use crate::support::native::{Fixture, Gate, Listener};
 
 async fn start_storage(fixture: &mut Fixture) {
     fixture.storage_listener.stop().await;
-    let state = RouterState::new(
-        "https://storage.test",
-        fixture.identity.endpoint().id().to_string(),
-    )
-    .with_idp_client(fixture.client.clone());
+    let state = RouterState::new("https://storage.test", fixture.endpoint.to_string())
+        .with_idp_client(fixture.client.clone());
     fixture.storage_listener = Listener::start(
         openapi_router(state.clone(), "/storage")
             .split_for_parts()
@@ -187,7 +184,7 @@ async fn public_residency_read_reports_durable_mode_after_native_reopen() {
         ScopedFileSystemRuntime::new(
             fixture._directory.0.join("files"),
             &fixture._directory.0.join("replicas"),
-            fixture.identity.endpoint().id(),
+            fixture.endpoint,
         )
         .expect("native Storage reopen"),
     );
@@ -313,7 +310,7 @@ async fn overlapping_residency_puts_serialize_only_the_exact_copy_and_reopen_con
         ScopedFileSystemRuntime::new(
             fixture._directory.0.join("files"),
             &fixture._directory.0.join("replicas"),
-            fixture.identity.endpoint().id(),
+            fixture.endpoint,
         )
         .expect("reopen native copies"),
     );
@@ -457,11 +454,24 @@ async fn residency_denials_preserve_mode_and_cleanup_fences() {
             .expect("denials preserve Full"),
         storage_server::fs::Residency::Full
     );
-    fixture
+    let heads = fixture.file().await.history_heads().await;
+    let heads = heads.expect("history");
+    let entry = fixture
         .files
-        .remove_local_copy(&fixture.scope, fixture.resource)
+        .catalog_entry(&fixture.scope, fixture.resource)
         .await
-        .expect("owner local-copy retirement");
+        .expect("catalog")
+        .expect("entry");
+    let retired = fixture
+        .files
+        .retire_copy(
+            &fixture.scope,
+            fixture.resource,
+            Some((&entry, &heads)),
+            async { Some(()) },
+        )
+        .await;
+    assert!(retired.expect("retire local copy"));
     assert_eq!(
         put(&fixture, &write, "full").await.status(),
         reqwest::StatusCode::CONFLICT

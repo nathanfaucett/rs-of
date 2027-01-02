@@ -17,7 +17,7 @@ use super::{Node, device_config, use_node};
 pub async fn denial_scenario() {
     use of_management_client::apis::default_api as policy;
     let mut node = Node::new();
-    node.independent_create(true).await;
+    node.independent().await;
     let resource = use_node(&mut node, None, None).await;
     let session = node.login().await;
     let mut user = node.config(&node.idp);
@@ -37,6 +37,7 @@ pub async fn denial_scenario() {
     let local = of_device_client::apis::default_api::list_devices(&device)
         .await
         .unwrap_or_else(|_| panic!("public Device list"))
+        .devices
         .into_iter()
         .next()
         .expect("created Node Device");
@@ -80,8 +81,8 @@ pub async fn denial_scenario() {
         "IdP session is not Management authority"
     );
     assert!(
-        matches!(of_device_client::apis::default_api::get_device_restriction(&restricted_device,
-        of_device_client::apis::default_api::GetDeviceRestrictionParams { device_id:local.id }).await,
+        matches!(of_device_client::apis::default_api::set_device_rule(&restricted_device,
+        of_device_client::apis::default_api::SetDeviceRuleParams { id: local.id, sync_rule: of_device_client::models::SyncRule::new(Vec::new(), Vec::new()) }).await,
         Err(of_device_client::apis::Error::ResponseError(r)) if r.status.as_u16() == 403),
         "ordinary owner enforces the ungranted action"
     );

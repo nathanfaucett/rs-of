@@ -25,7 +25,7 @@ function stubFetch(routes: Record<string, number | "error">, state = "ready") {
 }
 
 describe("checkNodeHealth", () => {
-  it("checks the advertised IdP and Storage on a joined Node", async () => {
+  it("checks the advertised IdP and Storage on a ready Node", async () => {
     const calls = stubFetch({
       [`${idp}/health`]: 200,
       [`${storage}/health`]: 200,

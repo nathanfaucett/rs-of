@@ -165,9 +165,8 @@
             {:else if observation.state === "ready"}
                 <p>Selected services are ready. Setup does not sign you in.</p>
                 <p>
-                    Rename this Node in Devices. Choose local data and Residency
-                    after signing in; selection starts empty and resource
-                    permissions still apply.
+                    Rename this Node in Devices. Choose Residency after signing
+                    in; resource permissions still apply.
                 </p>
                 <a
                     href={resolve("/signin")}

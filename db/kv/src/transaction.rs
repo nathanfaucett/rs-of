@@ -6,8 +6,8 @@ use std::time::Duration;
 #[cfg(feature = "remote")]
 use kv_proto::kvdb::{
     DeleteRequest, GetRequest, ScanAllRequest, ScanPrefixRequest, ScanRequest, SetRequest,
-    TransactionRequest, TransactionResponse, kv_service_client::KvServiceClient,
-    transaction_request::Command, transaction_response::Outcome,
+    TransactionRequest, TransactionResponse, transaction_request::Command,
+    transaction_response::Outcome,
 };
 #[cfg(any(
     feature = "in-memory",
@@ -20,13 +20,13 @@ use tokio::sync::mpsc;
 #[cfg(feature = "remote")]
 use tokio_stream::wrappers::ReceiverStream;
 #[cfg(feature = "remote")]
-use tonic::{Streaming, transport::Channel};
+use tonic::Streaming;
 
 use value::Value;
 
 use crate::Error;
 #[cfg(feature = "remote")]
-use crate::client::map_status;
+use crate::client::{RemoteStore, map_status};
 #[cfg(any(
     feature = "in-memory",
     feature = "redb",
@@ -111,11 +111,11 @@ impl Transaction {
 
     #[cfg(feature = "remote")]
     pub(crate) async fn remote(
-        channel: Channel,
+        store: &RemoteStore,
         deadline: Option<Duration>,
     ) -> Result<Self, Error> {
         Ok(Self {
-            backend: Backend::Remote(Box::new(RemoteTransaction::connect(channel).await?)),
+            backend: Backend::Remote(Box::new(RemoteTransaction::connect(store).await?)),
             request_deadline: deadline,
         })
     }
@@ -490,8 +490,8 @@ struct RemoteTransaction {
 
 #[cfg(feature = "remote")]
 impl RemoteTransaction {
-    async fn connect(channel: Channel) -> Result<Self, Error> {
-        let mut client = KvServiceClient::new(channel);
+    async fn connect(store: &RemoteStore) -> Result<Self, Error> {
+        let mut client = store.service();
         let (sender, receiver) = mpsc::channel(1);
         let response = client
             .transaction(ReceiverStream::new(receiver))

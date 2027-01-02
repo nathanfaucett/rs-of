@@ -1,81 +1,120 @@
-use std::{fs, io, path::Path};
+use std::{
+    future::pending,
+    io::{self, Write},
+    path::{Path, PathBuf},
+    sync::mpsc,
+    thread,
+};
 
-use db::open_private_storage;
-use idp_service::repo::PrivateKeyKeyringRepo;
+use db::NodeConnection;
+use idp_service::repo::{EncryptedKeys, open_signing_database};
+use ofdb_kv::Client;
+use server_common::{random_capability, setup_files};
+use sha2::{Digest, Sha256};
+use tokio::runtime::Builder;
 
 use crate::config::app_config::AppConfig;
 
-/// Opens the issuer private-key provider.
-///
-/// The process credential store is the default. When `local_private_keys` is set, keys live in
-/// the private KV host at `<data_dir>/idp-keys.redb` instead, which lets a headless container
-/// run without a platform credential store. This works with a remote identity database because
-/// issuer keys are local consumer state, not shared identity rows.
-///
+pub const SIGNING_SECRET: &str = "idp-signing.secret";
+
 /// # Errors
-///
-/// Returns an error if the local key host cannot be created or the credential store cannot be initialized.
-pub fn private_key_repo(config: &AppConfig) -> io::Result<PrivateKeyKeyringRepo> {
-    if !config.local_private_keys {
-        return PrivateKeyKeyringRepo::new(&config.oauth2.issuer).map_err(io::Error::other);
+/// Returns an error if setup cannot persist the deployment secret.
+pub fn setup_signing_secret(config: &AppConfig) -> io::Result<()> {
+    let path = config.signing_secret_path()?;
+    let directory = path.parent().unwrap_or_else(|| Path::new("."));
+    setup_files::create_private_directory(directory, true)?;
+    if setup_files::present(&path)? {
+        signing_secret(config)?;
+        return Ok(());
     }
-    let host = Path::new(&config.data_dir).join("idp-keys.redb");
-    fs::create_dir_all(&config.data_dir)?;
-    let storage = open_private_storage(&host)?;
-    PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)
+    let mut file = setup_files::private_options(true).open(&path)?;
+    file.write_all(random_capability()?.as_bytes())?;
+    file.sync_all()?;
+    setup_files::sync_ancestry(directory)?;
+    log::warn!(
+        "Back up the IdP deployment secret at {} separately from the database. Losing it requires a new issuer key and signs everyone out.",
+        path.display()
+    );
+    Ok(())
 }
 
-#[cfg(test)]
-mod tests {
-    use bip32::DerivationPath;
-    use idp_service::repo::PrivateKeyRepo;
+/// # Errors
+/// Returns an error if the deployment secret is absent, invalid or accessible to others.
+pub fn signing_secret(config: &AppConfig) -> io::Result<[u8; 32]> {
+    read_signing_secret(&config.signing_secret_path()?)
+}
 
-    use super::*;
-
-    #[test]
-    fn local_private_keys_persist_across_reopens_without_the_credential_store() {
-        let root =
-            std::env::temp_dir().join(format!("idp-local-keys-{}", of_model::id::Id::now_v7()));
-        let config = AppConfig {
-            data_dir: root.to_string_lossy().into_owned(),
-            local_private_keys: true,
-            ..Default::default()
-        };
-        let key = private_key_repo(&config)
-            .expect("local key host")
-            .ensure_master_key("issuer")
-            .expect("create issuer key");
-        let reopened = private_key_repo(&config).expect("reopen local keys");
-        assert_eq!(
-            reopened
-                .load("issuer", &DerivationPath::default())
-                .expect("read key")
-                .expect("retained key")
-                .to_xprv_string(),
-            key.to_xprv_string()
-        );
-        std::fs::remove_dir_all(&root).expect("remove local keys");
+/// # Errors
+/// Returns an error if the file cannot be used as a deployment secret.
+pub fn read_signing_secret(path: &Path) -> io::Result<[u8; 32]> {
+    let bytes = setup_files::read_private(path).map_err(|e| {
+        io::Error::new(
+            e.kind(),
+            format!("IdP signing secret {} unavailable: {e}", path.display()),
+        )
+    })?;
+    if bytes.len() != 64 || !bytes.iter().all(u8::is_ascii_hexdigit) {
+        return Err(io::Error::other(
+            "invalid IdP signing secret, expected 64 hex characters",
+        ));
     }
+    Ok(Sha256::digest(bytes).into())
+}
 
-    #[test]
-    fn local_private_keys_support_a_remote_identity_database() {
-        let root =
-            std::env::temp_dir().join(format!("idp-remote-keys-{}", of_model::id::Id::now_v7()));
-        let config = AppConfig {
-            data_dir: root.to_string_lossy().into_owned(),
-            identity_database: Some(db::remote::RemoteDatabaseConfig {
-                endpoint: "http://sql.example:50051".to_string(),
-                ca_certificate: None,
-                client_certificate: None,
-                client_key: None,
-                deadline_ms: 100,
-            }),
-            local_private_keys: true,
-            ..Default::default()
-        };
-        let repo = private_key_repo(&config).expect("local keys with remote identity");
-        drop(repo);
-        assert!(root.join("idp-keys.redb").is_file());
-        std::fs::remove_dir_all(&root).expect("remove local keys");
+/// # Errors
+/// Returns an error if the deployment secret or signing database is unavailable.
+pub fn private_key_repo(config: &AppConfig) -> io::Result<EncryptedKeys> {
+    let secret = signing_secret(config)?;
+    let client = if let Some(node) = &config.node {
+        node_signing_database(node)?
+    } else {
+        open_signing_database(&Path::new(&config.data_dir).join("idp-keys.redb"))
+            .map_err(io::Error::other)?
+            .client()
+    };
+    EncryptedKeys::open(client, secret).map_err(io::Error::other)
+}
+
+/// Connects to the encrypted issuer keys on a Node. The signing secret stays here.
+///
+/// # Errors
+/// Returns an error if the configuration is invalid or the Node does not answer in time.
+pub fn node_signing_database(node: &NodeConnection) -> io::Result<Client> {
+    let node = node.clone();
+    let (connected, client) = mpsc::channel();
+    // Signing blocks its caller, so the connection needs a runtime that no caller can block.
+    thread::Builder::new()
+        .name("idp-signing-keys".into())
+        .spawn(move || {
+            let runtime = match Builder::new_current_thread().enable_all().build() {
+                Ok(runtime) => runtime,
+                Err(error) => return drop(connected.send(Err(error))),
+            };
+            runtime.block_on(async {
+                let client = node.keys().await;
+                let serve = client.is_ok();
+                let _ = connected.send(client);
+                if serve {
+                    pending::<()>().await;
+                }
+            });
+        })?;
+    client.recv().map_err(io::Error::other)?
+}
+
+impl AppConfig {
+    /// The deployment secret is never read from or written to a Node.
+    ///
+    /// # Errors
+    /// Returns an error if a Node is configured without an explicit secret path.
+    pub fn signing_secret_path(&self) -> io::Result<PathBuf> {
+        match &self.signing_secret {
+            Some(path) => Ok(path.clone()),
+            None if self.node.is_some() => Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "an IdP that uses a Node requires signing_secret, the path of its deployment secret",
+            )),
+            None => Ok(Path::new(&self.data_dir).join(SIGNING_SECRET)),
+        }
     }
 }

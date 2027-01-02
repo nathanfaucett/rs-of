@@ -9,8 +9,11 @@
 use std::{collections::HashSet, fmt, io};
 
 use axum::Router;
+use db::Store;
+use ofdb_kv::Database as KvDatabase;
+use ofdb_sql::{Database, SharedHost};
 
-use idp_service::repo::PrivateKeyKeyringRepo;
+use idp_service::repo::{EncryptedKeys, local_signing_database};
 use iroh::EndpointId;
 use management_service::LocalPermissions;
 use of_model::id::Id;
@@ -52,7 +55,29 @@ impl fmt::Debug for NodeIdp<'_> {
     }
 }
 
-/// Builds the unified Create `IdP` in an initialized shared database.
+/// The stores of a unified Node that its full peers also hold. Each has the contents of the store
+/// with the same name on a standalone Node.
+pub struct NodeAccounts {
+    pub identity: Database,
+    pub policy: Database,
+    pub signing_keys: KvDatabase,
+}
+
+impl NodeAccounts {
+    /// # Errors
+    /// Returns an error if a store cannot be opened.
+    pub fn open(storage: &SharedHost) -> io::Result<Self> {
+        let sql =
+            |store: Store| Database::open_shared(storage, store.name()).map_err(io::Error::other);
+        Ok(Self {
+            identity: sql(Store::Identity)?,
+            policy: sql(Store::Policy)?,
+            signing_keys: local_signing_database(storage).map_err(io::Error::other)?,
+        })
+    }
+}
+
+/// Builds the unified Create `IdP` in initialized stores.
 ///
 /// Returns the router and the Management Application ID.
 /// The caller owns policy setup. This does not migrate standalone setup data.
@@ -61,7 +86,7 @@ impl fmt::Debug for NodeIdp<'_> {
 /// Returns an error if configuration, provisioning, or retained identity verification fails.
 pub async fn build_node_idp(
     config: &AppConfig,
-    database: &db::EmbeddedDatabase,
+    accounts: &NodeAccounts,
     spec: NodeIdp<'_>,
 ) -> io::Result<(Router, Id)> {
     validate_spec(config, &spec)?;
@@ -71,22 +96,33 @@ pub async fn build_node_idp(
         spec.device_uri,
         spec.storage_uri,
     );
-    let mut config = config.clone();
+
     let endpoint = spec.endpoint_id.to_string();
     let binding =
         config.retained_node_signer_binding(spec.member_id, spec.key_id, Some(&endpoint))?;
-    // Keep the endpoint and initial key bound even when KeyService loads a rotated key.
-    config.key_namespace = format!(
-        "{}:embedded:{endpoint}:{}",
-        config.key_namespace, spec.key_id
-    );
-    let engine = database.client();
-    let storage = database.storage();
+    let engine = accounts.identity.client();
     let provision = spec.password.is_some();
+    if provision
+        && idp_service::repo::KeyRepo::issuer_keys(
+            &idp_service::ofdb::DbKeyRepo::new(engine.clone()),
+            &config.oauth2.issuer,
+            0,
+        )
+        .await
+        .map_err(io::Error::other)?
+        .is_empty()
+    {
+        idp_server::setup_signing_secret(config)?;
+    }
+    let keys = EncryptedKeys::open(
+        accounts.signing_keys.client(),
+        idp_server::signing_secret(config)?,
+    )
+    .map_err(io::Error::other)?;
     if provision {
         ensure_initial_signer(
             engine.clone(),
-            PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?,
+            keys.clone(),
             &config.key_namespace,
             &config.oauth2.issuer,
             &binding,
@@ -94,10 +130,8 @@ pub async fn build_node_idp(
         .await?;
     }
 
-    config.oauth2.local_signer = Some(binding);
-    let permissions = LocalPermissions::new(engine.clone());
-    let keys = PrivateKeyKeyringRepo::new_local(&storage).map_err(io::Error::other)?;
-    let state = build_state_with_keys(&config, engine, None, None, Some(permissions), keys).await?;
+    let permissions = LocalPermissions::new(accounts.policy.client());
+    let state = build_state_with_keys(config, engine, Some(permissions), keys).await?;
     ensure_operator(&state, &spec).await?;
     let application = ensure_registration(&state, login, provision).await?;
     for registration in spec.clients {
@@ -114,7 +148,7 @@ pub async fn build_node_idp(
 fn validate_spec(config: &AppConfig, spec: &NodeIdp<'_>) -> io::Result<()> {
     config.validate_installation_settings()?;
     config.validate_service_audience()?;
-    if config.identity_database.is_some()
+    if config.node.is_some()
         || config.oauth2.trusted_issuer_jwks.is_some()
         || spec.user_id.is_nil()
         || spec.login_id.is_nil()
@@ -239,7 +273,7 @@ mod tests {
     use of_model::id::Id;
     use tower::ServiceExt;
 
-    use super::{AppConfig, NodeIdp, build_node_idp};
+    use super::{AppConfig, NodeAccounts, NodeIdp, build_node_idp};
     use crate::node_runtime::tests::run_on_node_runtime;
 
     async fn token_response(router: Router, form: String) -> (StatusCode, String) {
@@ -281,10 +315,7 @@ mod tests {
     async fn check_retained_storage_rejection() {
         let dir = env::temp_dir().join(format!("idp-embedded-test-{}", Id::now_v7()));
         let mut config = AppConfig {
-            data_dir: dir
-                .join("unused-idp-directory")
-                .to_string_lossy()
-                .into_owned(),
+            data_dir: dir.join("services").to_string_lossy().into_owned(),
             api_public_uri: "https://node.test/idp".into(),
             ..AppConfig::default()
         };
@@ -316,7 +347,8 @@ mod tests {
         let database = EmbeddedDatabase::open(&dir)
             .await
             .expect("embedded database");
-        let router = provision(&config, &database, spec).await;
+        let accounts = NodeAccounts::open(&database.storage()).expect("accounts");
+        let router = provision(&config, &accounts, spec).await;
         let mut current_registration = clients[0].clone();
         current_registration
             .allowed_audiences
@@ -325,43 +357,44 @@ mod tests {
             clients: &[current_registration],
             ..spec
         };
-        build_node_idp(&config, &database, current)
+        build_node_idp(&config, &accounts, current)
             .await
             .expect_err("a retained Client missing storage:sync must be rejected");
         assert_token(router.clone(), format!("grant_type=client_credentials&client_id={service_id}&client_secret=test-service-secret&scope=idp.token.validate&audience=https%3A%2F%2Fnode.test%2Fidp")).await;
         assert_audience_rejected(router, format!("grant_type=client_credentials&client_id={service_id}&client_secret=test-service-secret&scope=idp.token.validate&audience=storage%3Async")).await;
-        drop(database);
+        drop((accounts, database));
 
         let database = EmbeddedDatabase::open(&dir)
             .await
             .expect("reopen embedded database");
+        let accounts = NodeAccounts::open(&database.storage()).expect("accounts");
         for _ in 0..2 {
-            build_node_idp(&config, &database, current)
+            build_node_idp(&config, &accounts, current)
                 .await
                 .expect_err("restart must reject the unchanged retained Client");
         }
-        assert!(!Path::new(&config.data_dir).exists());
-        drop(database);
+        assert!(
+            Path::new(&config.data_dir)
+                .join(idp_server::SIGNING_SECRET)
+                .is_file()
+        );
+        drop((accounts, database));
         fs::remove_dir_all(dir).expect("remove test database");
     }
 
-    async fn provision(
-        config: &AppConfig,
-        database: &EmbeddedDatabase,
-        spec: NodeIdp<'_>,
-    ) -> Router {
-        idp_service::ofdb::up(&database.client())
+    async fn provision(config: &AppConfig, accounts: &NodeAccounts, spec: NodeIdp<'_>) -> Router {
+        idp_service::ofdb::up(&accounts.identity.client())
             .await
             .expect("Identity schema");
-        management_service::ofdb::up(&database.client())
+        management_service::ofdb::up(&accounts.policy.client())
             .await
             .expect("Management schema");
-        build_node_idp(config, database, spec)
+        build_node_idp(config, accounts, spec)
             .await
             .expect_err("reopen cannot provision a missing signer");
         let (router, application) = build_node_idp(
             config,
-            database,
+            accounts,
             NodeIdp {
                 password: Some("test-operator-password"),
                 ..spec

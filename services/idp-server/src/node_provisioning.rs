@@ -927,7 +927,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
 
     pub async fn verify_node_signer(&self, binding: &NodeSignerBinding) -> io::Result<JwkPublic> {
         validate_binding(binding)?;
-        self.oauth2.verify_issuer_signer(binding, now()?).await
+        self.oauth2.verify_issuer_signer(now()?).await
     }
 
     pub async fn delete_local_secrets(
@@ -1044,11 +1044,8 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                 "unexpected private material contradicts metadata-only capture; explicit recovery required before reset")?;
             entities.push((entity_type, entity, paths));
         }
-        self.oauth2.check_signer_reset(
-            member_id,
-            key_id,
-            matches!(node, NodePreparation::NeverStarted),
-        )?;
+        self.oauth2
+            .check_signer_reset(key_id, matches!(node, NodePreparation::NeverStarted))?;
         let mut inventory = self.read_inventory()?;
         inventory["phase"] = json!("resetting");
         self.write_inventory(&inventory)?;
@@ -1060,7 +1057,7 @@ impl<P: PrivateKeyRepo + Send + Sync> OwnerProvisioner<P> {
                 "private material appeared during metadata-only reset; evidence retained",
             )?;
         }
-        self.oauth2.reset_node_signer(member_id, key_id)?;
+        self.oauth2.reset_node_signer(key_id)?;
         for (entity_type, entity, _) in entities {
             self.oauth2.reset_metadata_root(entity_type, entity).await?;
         }
@@ -1251,15 +1248,6 @@ impl AppConfig {
                 .to_owned(),
         };
         validate_binding(&binding)?;
-        if self.oauth2.local_signer.as_ref().is_some_and(|configured| {
-            configured.member_id != binding.member_id
-                || configured.key_id != binding.key_id
-                || configured.endpoint_id != binding.endpoint_id
-        }) {
-            return Err(invalid(
-                "configured Node signer conflicts with retained binding",
-            ));
-        }
         Ok(binding)
     }
 

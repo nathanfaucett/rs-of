@@ -17,7 +17,7 @@ default = ["native", "ofdb"]
 ofdb = ["dep:ofdb-sql", "ofdb-sql/in-memory", "dep:thiserror"]
 native = ["ofdb", "ofdb-sql/redb"]
 postgres = ["ofdb", "ofdb-sql/postgres"]
-remote = ["ofdb", "ofdb-sql/remote", "dep:serde", "dep:tokio", "dep:url"]
+remote = ["ofdb", "dep:ofdb-kv", "ofdb-sql/remote", "dep:serde", "dep:tokio", "dep:url"]
 device-group = ["ofdb", "ofdb-sql/validated-history", "dep:serde_json", "dep:serde"]
 network = ["native", "device-group", "dep:iroh"]
 server = ["native", "ofdb-sql/server"]
@@ -40,6 +40,10 @@ url = { version = "2.5", default-features = false, features = [
 
 ofdb-sql = { package = "ofdb-sql", path = "../../db/sql", default-features = false, features = [
     "sql",
+], optional = true }
+
+ofdb-kv = { path = "../../db/kv", default-features = false, features = [
+    "remote",
 ], optional = true }
 
 # Error handling

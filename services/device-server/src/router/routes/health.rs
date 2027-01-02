@@ -9,7 +9,7 @@ use of_model::contract::{health_response::HealthResponse, health_status::HealthS
         (status = SERVICE_UNAVAILABLE, description = "Local service is not active")
     )
 )]
-pub(crate) async fn health(State(ready): State<bool>) -> Result<Json<HealthResponse>, StatusCode> {
+pub async fn health(State(ready): State<bool>) -> Result<Json<HealthResponse>, StatusCode> {
     if !ready {
         return Err(StatusCode::SERVICE_UNAVAILABLE);
     }

@@ -8,7 +8,6 @@ pub mod localhost_trust;
 pub mod native_host;
 pub mod onboarding;
 pub mod runtime;
-pub mod setup_peer_revocation;
 #[cfg(unix)]
 pub mod setup_reset;
 #[cfg(not(unix))]

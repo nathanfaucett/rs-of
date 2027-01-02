@@ -8,6 +8,7 @@
 )]
 use std::{
     fs,
+    future::ready,
     net::SocketAddr,
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
@@ -26,11 +27,10 @@ use server_common::{IndependentCreateIntent, LocalTls};
 use tokio_util::sync::CancellationToken;
 
 use crate::owner_composition_tests::create::{
-    current_status, normal_use, setup, setup_code, start, wait,
+    current_status, normal_use, released, restart_address, setup, setup_code, start, wait,
 };
 
 #[test]
-#[ignore = "requires built service launcher and identity-database"]
 fn production_independent_signer_free_operation_and_delayed_authority_reopen() {
     let root = std::env::temp_dir().join(format!("independent-operation-{}", Id::now_v7()));
     fs::create_dir(&root).expect("isolated roots");
@@ -38,8 +38,7 @@ fn production_independent_signer_free_operation_and_delayed_authority_reopen() {
     let mut addresses = Vec::new();
     let mut bundle = Vec::new();
     for owner in ["idp", "device", "storage"] {
-        let reserved = std::net::TcpListener::bind("127.0.0.1:0").expect("reserve");
-        let address = reserved.local_addr().expect("address");
+        let address = restart_address();
         let host = setup(&root, owner, address);
         bundle.extend(fs::read(host.tls().ca_path()).expect("owner CA"));
         addresses.push(address);
@@ -171,10 +170,8 @@ async fn operation_child() {
     let servers = start(&root, &addresses, &shutdown).await;
     wait(&http, &intent, true).await;
     let operation_root = root.join("operation-storage");
-    let operation_address = std::net::TcpListener::bind("127.0.0.1:0")
-        .expect("reserve")
-        .local_addr()
-        .expect("address");
+    fs::create_dir_all(operation_root.join("replicas")).expect("operation replicas");
+    let operation_address = restart_address();
 
     let mut runtime = operation_runtime(
         &root,
@@ -182,7 +179,8 @@ async fn operation_child() {
         &intent,
         &endpoint,
         shutdown.child_token(),
-    );
+    )
+    .await;
     let listener = tokio::net::TcpListener::bind(operation_address)
         .await
         .expect("operation listener");
@@ -215,7 +213,8 @@ async fn operation_child() {
         &intent,
         &endpoint,
         shutdown.child_token(),
-    );
+    )
+    .await;
     let connections = Arc::new(AtomicUsize::new(0));
     let listener = CountedListener(
         tls.listener(
@@ -301,7 +300,7 @@ async fn operation(http: &Client, url: &str, token: Option<&str>) -> StatusCode 
     status
 }
 
-fn operation_runtime(
+async fn operation_runtime(
     root: &Path,
     data: &Path,
     intent: &IndependentCreateIntent,
@@ -316,37 +315,24 @@ fn operation_runtime(
         "independent-setup:{}",
         root.join("storage.setup-host").display()
     );
-    let client = |index: usize| {
-        let id = record["clients"][index].as_str().expect("Client");
-        (
-            id,
-            idp_service::setup_credentials::load_setup_secret(&scope, id)
-                .expect("protected secret"),
-        )
-    };
-    let (id, secret) = client(0);
+    let id = record["client"].as_str().expect("Client");
+    let secret =
+        idp_service::setup_credentials::load_setup_secret(&scope, id).expect("protected secret");
     let idp = storage_server::IdpClient::new(&intent.idp, id, &secret, &intent.issuer, &intent.idp)
         .expect("IdP client");
-    let (id, secret) = client(1);
-    let device = storage_server::DeviceClient::new(
-        &intent.device,
-        &intent.idp,
-        id,
-        &secret,
-        &intent.issuer,
-        &intent.storage,
-    )
-    .expect("Management client");
-    storage_server::build_http_runtime(
-        storage_server::RouterState::new(&intent.storage, endpoint)
-            .with_idp_client(idp)
-            .with_device_client(device),
-        data,
-        &root.join("replicas"),
-        "/storage",
-        endpoint.parse().expect("approved endpoint"),
-        shutdown,
-    )
+    released("Cannot acquire lock", || {
+        let runtime = storage_server::build_http_runtime(
+            storage_server::RouterState::new(&intent.storage, endpoint)
+                .with_idp_client(idp.clone()),
+            data,
+            &data.join("replicas"),
+            "/storage",
+            endpoint.parse().expect("approved endpoint"),
+            shutdown.clone(),
+        );
+        ready(runtime.map_err(|error| error.to_string()))
+    })
+    .await
     .expect("production HTTP runtime")
 }
 
@@ -412,15 +398,13 @@ async fn delayed_authority_reopen(
     })
     .await
     .expect("completed router restored before authority responds");
-    let status = http
-        .get(format!("{}/setup/owner/status", intent.storage))
-        .timeout(Duration::from_secs(1))
-        .send()
-        .await;
-    assert!(
-        status.is_err_and(|error| error.is_timeout()),
-        "readiness observation times out without stopping the completed Storage host"
-    );
+    // Readiness covers what this owner holds, so it does not wait for another owner.
+    tokio::time::timeout(
+        Duration::from_secs(1),
+        current_status(http, &intent.storage, true),
+    )
+    .await
+    .expect("Storage readiness does not wait for the delayed authority");
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(
         !server.is_finished(),
@@ -433,7 +417,7 @@ async fn delayed_authority_reopen(
         "completed Storage listener survives the delayed authority failure"
     );
     drop(host);
-    current_status(http, &intent.storage, false).await;
+    current_status(http, &intent.storage, true).await;
     assert_eq!(
         http.get(format!("{}/databases", intent.storage))
             .send()

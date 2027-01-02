@@ -1,6 +1,6 @@
 # Container deployment
 
-Run these examples from the repository root with Docker and Compose. Run one example at a time. Both compositions use loopback port 8080. The separate composition also needs Linux host networking and free loopback ports 3000–3003 and 8081–8082.
+Run these examples from the repository root with Docker and Compose. Run one example at a time. Both compositions use loopback port 8080. The separate composition also needs Linux host networking and free loopback ports 3000–3003, 7443 and 8080.
 
 The images serve HTTP. Put a TLS proxy in front of the public APIs for browser use. Set the advertised URLs to those that clients can reach. Keep the data volumes and public URLs across restarts. The browser apps run separately.
 
@@ -35,21 +35,34 @@ curl --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:8080/
 docker compose -p of-unified-check -f docker-compose.unified.yml down
 ```
 
-Use the [Node descriptor](../openapi/node.json) to check setup status. Listener health can return 200 before the Installation is ready, and `/setup/node` returns 503 while the setup runtime starts. Unified service health handlers under `/idp/health`, `/management/health`, `/device/health`, and `/storage/health` return 503 while their service is stopped. A joined Node uses the existing IdP. See [Unified setup](../services/unified-server/README.md#set-up-and-restart) and [peer signaling](../services/unified-server/README.md#peer-signaling).
+Use the [Node descriptor](../openapi/node.json) to check setup status. Listener health can return 200 before the Installation is ready, and `/setup/node` returns 503 while the setup runtime starts. Unified service health handlers under `/idp/health`, `/management/health`, `/device/health`, and `/storage/health` return 503 while their service is stopped. See [Unified setup](../services/unified-server/README.md#set-up-and-restart) and [peer signaling](../services/unified-server/README.md#peer-signaling).
+
+To let other Nodes reach a server in a container, publish the UDP port of its Node. Set that port as `bind` in `network.json` under the `node` directory of the data volume. An invitation contains only the addresses that the container sees. See the [data Node network settings](../services/data-node/README.md#network-settings).
 
 For a disposable project, add `--volumes` to `down` after the probe to remove its data.
 
 ## Separate services
 
-Use the [separate composition](../docker-compose.separate.yml) to serve an already provisioned Installation. Supply the matching identity and Device databases, IdP signer key store and binding, and service state together. The Compose file does not provision an Installation. See [configuration samples](../config/README.md#separate-service-state) and [independent setup process tests](../tests/system/README.md#ignored-independent-process-scenarios). The process tests use their own fixtures.
+The [separate composition](../docker-compose.separate.yml) runs the four services and one Node that holds all their data. Only the Node has a volume. You can replace a service container without losing data.
 
-Inject the retained credentials into the Compose invocation through your private environment. Compose requires these values:
+Prepare these before the first start:
 
+1. An Installation that was set up without a Node. The Compose file does not provision one.
+2. A certificate directory. Put `ca.pem`, `node.pem`, `node.key` and the certificates `idp.pem`, `management.pem`, `device.pem` and `storage.pem` in `node/`. The Node certificate must be valid for `localhost`. Put `ca.pem`, `client.pem` and `client.key` of each service in `idp/`, `management/`, `device/` and `storage/`.
+3. A directory with the retained `idp-signing.secret`. Only the IdP container mounts it. Never put it in the Node volume.
+4. The Node volume with the Installation data. See [the files to copy](../services/data-node/README.md#accept-services). For a volume without a Node key, create one with `docker compose -p of-separate-check -f docker-compose.separate.yml run --rm node identity /app/data`.
+
+The containers run as user 65532, which must own the private files.
+
+Supply these values through your private environment:
+
+- `OF_CERTIFICATES` and `IDP_SECRETS` are the two directories.
+- The IdP and Device each need a Client that may ask Management for permission decisions: `IDP_PERMISSION_EVALUATOR_CLIENT_ID`, `IDP_PERMISSION_EVALUATOR_CLIENT_SECRET`, `DEVICE_PERMISSION_EVALUATOR_CLIENT_ID` and `DEVICE_PERMISSION_EVALUATOR_CLIENT_SECRET`.
 - Management uses `MANAGEMENT_IDP_CLIENT_ID` and `MANAGEMENT_IDP_CLIENT_SECRET`.
 - Device uses `DEVICE_IDP_CLIENT_ID` and `DEVICE_IDP_CLIENT_SECRET`.
-- Storage uses `STORAGE_IDP_OAUTH_CLIENT_ID`, `STORAGE_IDP_OAUTH_CLIENT_SECRET`, `STORAGE_DEVICE_OAUTH_CLIENT_ID`, `STORAGE_DEVICE_OAUTH_CLIENT_SECRET`, and `STORAGE_DEVICE_ENDPOINT_ID`.
+- Storage uses `STORAGE_IDP_OAUTH_CLIENT_ID` and `STORAGE_IDP_OAUTH_CLIENT_SECRET`.
 
-Use the same project name that holds the prepared volumes. The following example uses `of-separate-check`:
+Use the same project name that holds the prepared volume. The following example uses `of-separate-check`:
 
 ```sh
 docker compose -p of-separate-check -f docker-compose.separate.yml up -d
@@ -58,6 +71,12 @@ curl --fail --retry 20 --retry-delay 1 --retry-all-errors http://127.0.0.1:3000/
 docker compose -p of-separate-check -f docker-compose.separate.yml down
 ```
 
-The discovery response must advertise the expected IdP issuer. Check readiness with authenticated requests through each needed service contract before sending user traffic. The separate example advertises loopback HTTP. When you deploy it behind TLS, configure the public service origins, issuer, and audience bindings together. Keep both domain SQL owners on loopback. Use the domain database images from the Compose file for their data. CI also builds the generic `ofdb-sql-server` (port 8081) and `ofdb-kv-server` (port 8080) images. They do not run the domain migrations, so do not use them for `identity.redb` or `devices.redb`.
+The discovery response must advertise the expected IdP issuer. A `/health` response shows only that the service runs. It does not check the Node. Check readiness with authenticated requests through each needed service contract before sending user traffic. The separate example advertises loopback HTTP. When you deploy it behind TLS, configure the public service origins, issuer, and audience bindings together.
+
+Separate services do not serve `/setup/node`, so the browser apps cannot discover them from one Node URL. Build the apps with the [fixed-client settings](../apps/password-manager/README.md), or let your proxy answer `/setup/node` with the [Node descriptor](../openapi/node.json). If the proxy routes by path and keeps the path, set `server.prefix` of each service to its path, for example `/storage`. The Storage API always has the path `/storage`. The other services have no path by default.
+
+To use another Node, follow [Move the services to another Node](../services/data-node/README.md#move-the-services-to-another-node). The `endpoint` is in the four files under `config/separate`.
+
+CI also builds the generic `ofdb-sql-server` (port 8081) and `ofdb-kv-server` (port 8080) images. The services do not use them.
 
 The standalone signaling service listens on `127.0.0.1:8080`. Set `HOST` or `PORT` in its environment to change its listener.

@@ -16,7 +16,9 @@ use serde::Deserialize;
 pub struct AppConfig {
     pub server: ServerConfig,
     pub data_dir: String,
-    pub identity_database: Option<db::remote::RemoteDatabaseConfig>,
+    /// The Node that holds the policy of a deployment with separate services.
+    pub node: Option<db::NodeConnection>,
+    /// The socket of an `IdP` that holds the policy in its own database.
     pub identity_socket: Option<PathBuf>,
     pub identity_socket_deadline_ms: u64,
 
@@ -26,6 +28,7 @@ pub struct AppConfig {
     pub expected_issuer: String,
     pub storage_audience: String,
     pub idp_permission_evaluator_client_id: Option<String>,
+    pub device_permission_evaluator_client_id: Option<String>,
 }
 
 impl Default for AppConfig {
@@ -33,7 +36,7 @@ impl Default for AppConfig {
         Self {
             server: ServerConfig::default(),
             data_dir: "data".to_string(),
-            identity_database: None,
+            node: None,
             identity_socket: None,
             identity_socket_deadline_ms: 10_000,
 
@@ -43,6 +46,7 @@ impl Default for AppConfig {
             expected_issuer: String::new(),
             storage_audience: String::new(),
             idp_permission_evaluator_client_id: None,
+            device_permission_evaluator_client_id: None,
         }
     }
 }
@@ -62,9 +66,9 @@ impl<'a> TryFrom<&'a Path> for AppConfig {
 }
 
 impl AppConfig {
-    pub(crate) fn validate_identity_connection(&self) -> io::Result<()> {
-        match (&self.identity_database, &self.identity_socket) {
-            (Some(remote), None) => remote.validate(),
+    pub(crate) fn validate_policy_connection(&self) -> io::Result<()> {
+        match (&self.node, &self.identity_socket) {
+            (Some(node), None) => node.validate(),
             (None, Some(path))
                 if path.is_absolute()
                     && (1..=300_000).contains(&self.identity_socket_deadline_ms) =>
@@ -83,7 +87,7 @@ impl AppConfig {
             }
             _ => Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "select exactly one of identity_database or identity_socket; identity_socket requires an absolute path and a deadline of 1..=300000 ms",
+                "select exactly one of node or identity_socket; identity_socket requires an absolute path and a deadline of 1..=300000 ms",
             )),
         }
     }

@@ -18,7 +18,7 @@ use db::Database;
 use device_service::HostedControlPlane;
 use idp_service::{
     ofdb::{DbApplicationRepo, DbClientRepo, DbKeyRepo},
-    repo::{ApplicationRepo, ClientRepo, KeyService, PrivateKeyKeyringRepo},
+    repo::{ApplicationRepo, ClientRepo, KeyService},
 };
 use management_service::ManagementService;
 use management_service::ofdb::DbPermissionRepo;
@@ -165,18 +165,9 @@ async fn independent_permission_management_https_child() {
         );
         let owners = root.join("owners");
         let issuer = format!("https://permission-{}.test", Id::now_v7());
-        let secret = iroh::SecretKey::generate();
-        let server = iroh_chain::Server::bind_with_secret_key(
-            iroh::endpoint::presets::Minimal,
-            secret.clone(),
-            iroh_chain::EndpointIdStore::default(),
-        )
-        .await
-        .expect("isolated IdP endpoint");
         let fixture = seed_idp(
             &owners,
             &issuer,
-            &server.endpoint().id().to_string(),
             &iroh::SecretKey::generate().public().to_string(),
         )
         .await;
@@ -184,7 +175,11 @@ async fn independent_permission_management_https_child() {
             Arc::new(Database::open(owners.join("idp/idp.redb")).expect("IdP owner store"));
         let keys = Arc::new(KeyService::new(
             DbKeyRepo::new(idp_engine.client()),
-            PrivateKeyKeyringRepo::new(&issuer).expect("existing isolated fixture provider"),
+            idp_server::private_key_repo(&idp_server::AppConfig {
+                data_dir: owners.join("idp").to_string_lossy().into_owned(),
+                ..Default::default()
+            })
+            .expect("existing isolated fixture provider"),
             "lidp".to_owned(),
         ));
         let clients = DbClientRepo::new(idp_engine.client(), keys);
@@ -219,6 +214,7 @@ async fn independent_permission_management_https_child() {
             .expect("other Application lookup")
             .expect("other Application")
             .id;
+        drop(clients);
         let idp_listener = tokio::net::TcpListener::bind("127.0.0.1:0")
             .await
             .expect("independent IdP listener");
@@ -243,21 +239,10 @@ async fn independent_permission_management_https_child() {
             ..Default::default()
         };
         config.oauth2.issuer = issuer.clone();
-        config.oauth2.local_signer = Some(fixture.local_signer.clone());
         config.server.prefix = Some("/idp".into());
-        let runtime = idp_server::build_runtime(
-            &config,
-            idp_engine.client(),
-            None,
-            Arc::new(
-                device_service::device_identity_from_server(&server, secret)
-                    .expect("local IdP identity"),
-            ),
-            server.clone(),
-            None,
-        )
-        .await
-        .expect("production independent IdP runtime without local Management policy");
+        let runtime = idp_server::build_runtime(&config, idp_engine.client(), None)
+            .await
+            .expect("production independent IdP runtime without local Management policy");
         let control_plane = HostedControlPlane::new_with_issuer(&idp_base, &issuer)
             .expect("independent Management IdP binding")
             .with_idp_service_client("management-idp", "management-idp-secret", "idp-services")
@@ -493,7 +478,6 @@ async fn independent_permission_management_https_child() {
         );
         stop_idp.send(()).expect("stop independent IdP");
         idp_task.await.expect("IdP HTTPS shutdown");
-        server.endpoint().close().await;
         drop(runtime);
     })
     .await

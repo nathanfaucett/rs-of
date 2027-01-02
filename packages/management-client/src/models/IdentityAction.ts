@@ -47,14 +47,8 @@ export const IdentityAction = {
     DevicesEnroll: 'devices_enroll',
     DevicesRename: 'devices_rename',
     DevicesRevoke: 'devices_revoke',
-    DeviceRestrictionsRead: 'device_restrictions_read',
-    DeviceRestrictionsUpdate: 'device_restrictions_update',
-    DevicePairingRead: 'device_pairing_read',
-    DevicePairingUpdate: 'device_pairing_update',
-    IdpSecuritySync: 'idp_security_sync',
-    ManagementSecuritySync: 'management_security_sync',
+    DevicesSetRule: 'devices_set_rule',
     StorageCatalogRead: 'storage_catalog_read',
-    StorageSelectionManage: 'storage_selection_manage',
 } as const;
 export type IdentityAction = typeof IdentityAction[keyof typeof IdentityAction];
 
