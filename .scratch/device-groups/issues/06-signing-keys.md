@@ -2,7 +2,7 @@
 
 Status: ready-for-agent
 
-Work status: in progress (implemented; browser qualification remains)
+Work status: resolved
 
 Blocked by: None (can start immediately)
 
@@ -101,3 +101,7 @@ Before closing this ticket, run these three tests on CI or a faster host, with a
 
 - The Password Manager `native-vault*` tests above no longer exist. 04 deleted Join, which they needed. The unexplained "Cloud sync: Synced" timeout was in sync between two Unified servers, a path that is also gone. Ticket 07 must cover sync through a second Node.
 - Unified replication between Nodes no longer fences on commits to the control database. Nodes trust each other by device key in the group, not by issuer tokens, so issuer rotation does not interrupt Node sync. User requests with old tokens still fail at once.
+
+### Closed, 2027-01-01
+
+Ticket 07 covers the open browser check: `separate-services.spec.ts` syncs through a Node in another process and through an IdP outage.

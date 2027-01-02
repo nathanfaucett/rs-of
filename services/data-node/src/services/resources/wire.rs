@@ -10,12 +10,15 @@ use super::{
     api::{Done, Failure},
     proto::{FromNode, ToNode, from_node, to_node},
 };
+use crate::sync_limits::SESSION_TIMEOUT;
 
 /// Frames that Storage may send before the Node consumes one.
 pub(super) const WINDOW: usize = 4;
 /// Messages that may wait in each direction: a window of frames, their credits and one check.
 pub(super) const QUEUE: usize = 2 * WINDOW + 2;
-const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+/// Storage limits each check itself and closes the stream when it refuses. A slow answer is not
+/// a refusal, so this is only the limit of the session.
+const CHECK_TIMEOUT: Duration = SESSION_TIMEOUT;
 
 pub(super) type Inbound = Pin<Box<dyn Stream<Item = io::Result<ToNode>> + Send>>;
 type Outbound = Pin<Box<dyn Stream<Item = io::Result<FromNode>> + Send>>;
