@@ -125,4 +125,10 @@
             {/if}
         </fieldset>
     {/each}
+{:else}
+    <p class="mb-0 text-sm text-muted-foreground">
+        This includes all accounts, password hashes and permissions, and
+        encrypted sign-in keys. Choose it only for a device that you trust
+        with all data and accounts.
+    </p>
 {/if}

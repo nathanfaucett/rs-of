@@ -51,7 +51,6 @@ pub fn build_local_router(
         NodeGroupClient::local(Service::Device, nodes)?,
         &format!("{base}/device"),
         "/device",
-        &format!("{base}/storage"),
         Arc::new(control),
     ))
 }
@@ -99,7 +98,6 @@ pub async fn build_configured_router(
         group,
         &config.api_public_uri,
         config.server.prefix(),
-        &config.storage_audience,
         control_plane,
     );
     Ok((router, node))
@@ -111,7 +109,6 @@ pub fn build_router(
     nodes: NodeGroupClient,
     api_base_uri: &str,
     prefix: &str,
-    storage_audience: &str,
     control_plane: Arc<HostedControlPlane>,
 ) -> Router {
     let router_state = RouterState {
@@ -119,7 +116,6 @@ pub fn build_router(
         permissions,
         control_plane,
         nodes,
-        storage_audience: storage_audience.to_owned(),
     };
     openapi_router(router_state, prefix).into()
 }
@@ -158,7 +154,6 @@ mod tests {
             idp_api_base: "http://127.0.0.1:3000".into(),
             storage_api_base: "http://127.0.0.1:3002".into(),
             expected_issuer: "http://127.0.0.1:3000".into(),
-            storage_audience: "http://127.0.0.1:3002".into(),
             ..AppConfig::default()
         };
         let control = HostedControlPlane::new_with_services(

@@ -28,7 +28,7 @@ pub struct DeviceAuthorization {
 impl DeviceAuthorization {
     /// # Errors
     /// Returns an error unless the token identifies a User and is for this API.
-    pub fn from_claims(claims: &StandardClaims, audience: &str) -> Result<Self, ErrorResponse> {
+    fn from_claims(claims: &StandardClaims, audience: &str) -> Result<Self, ErrorResponse> {
         if claims.principal_type != PrincipalType::User || claims.aud != audience {
             return Err(ErrorResponse::new(ErrorCode::NotAuthorized));
         }
@@ -58,7 +58,7 @@ where
 ///
 /// # Errors
 /// Returns an error if the token is missing or rejected, or the `IdP` is unavailable.
-pub async fn validate_token(
+async fn validate_token(
     state: &RouterState,
     headers: &HeaderMap,
 ) -> Result<StandardClaims, ErrorResponse> {

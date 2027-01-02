@@ -50,9 +50,10 @@ use crate::{
     sync_limits::SESSION_TIMEOUT,
 };
 
-type FrameAuthorizer = Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Access> + Send>> + Send + Sync>;
+pub type FrameAuthorizer =
+    Arc<dyn Fn() -> Pin<Box<dyn Future<Output = Access> + Send>> + Send + Sync>;
 const MAX_HANDSHAKE_BYTES: usize = 4096;
-const KV_STREAM_FRAME_BYTES: usize = ofdb_kv::MAX_SYNC_FRAME_BYTES - size_of::<u32>();
+pub const KV_STREAM_FRAME_BYTES: usize = ofdb_kv::MAX_SYNC_FRAME_BYTES - size_of::<u32>();
 
 /// What one outbound session achieved.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -507,9 +508,9 @@ pub fn descriptor(resource: &ReplicaResource) -> Option<DatabaseResourceDescript
     })
 }
 
-struct AuthorizedTransport<T = DatabaseTransport> {
-    transport: T,
-    authorize: FrameAuthorizer,
+pub struct AuthorizedTransport<T = DatabaseTransport> {
+    pub transport: T,
+    pub authorize: FrameAuthorizer,
 }
 impl<T: SyncTransport<Error = io::Error> + Send> SyncTransport for AuthorizedTransport<T> {
     type Error = io::Error;
@@ -527,7 +528,7 @@ impl<T: SyncTransport<Error = io::Error> + Send> SyncTransport for AuthorizedTra
 async fn require_frame(authorize: &FrameAuthorizer) -> io::Result<()> {
     authorize().await.require("database sync")
 }
-async fn check_apply(
+pub async fn check_apply(
     authorize: FrameAuthorizer,
     cancellation: CancellationToken,
 ) -> Result<(), String> {
@@ -543,7 +544,7 @@ async fn check_apply(
         Err("database sync access revoked before apply".into())
     }
 }
-fn sql_sync_error(error: ofdb_sql::history::SyncError<io::Error>) -> io::Error {
+pub fn sql_sync_error(error: ofdb_sql::history::SyncError<io::Error>) -> io::Error {
     match error {
         ofdb_sql::history::SyncError::PreApply(reason) => {
             io::Error::new(io::ErrorKind::PermissionDenied, reason)
@@ -552,7 +553,7 @@ fn sql_sync_error(error: ofdb_sql::history::SyncError<io::Error>) -> io::Error {
         error => io::Error::other(error),
     }
 }
-fn kv_sync_error(error: ofdb_kv::history::Error<io::Error>) -> io::Error {
+pub fn kv_sync_error(error: ofdb_kv::history::Error<io::Error>) -> io::Error {
     use ofdb_kv::history::{Error, Rejection};
 
     let kind = match error {

@@ -122,12 +122,6 @@ pub async fn seed_idp_with_config(
             ],
             vec!["openid"],
         ),
-        (
-            "storage-device",
-            "storage-device-secret",
-            vec!["storage-service"],
-            vec!["management.device.list"],
-        ),
     ] {
         clients
             .create_client(ClientRegistration {

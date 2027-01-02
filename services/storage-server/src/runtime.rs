@@ -1,7 +1,7 @@
 use std::{fmt, io, path::Path, sync::Arc, thread};
 
 use axum::Router;
-use data_node::{NodeGroup, StorageReplicationRuntime, resources::Resources};
+use data_node::{AccountStores, NodeGroup, StorageReplicationRuntime, resources::Resources};
 use db::adapters::EmbeddedDatabase;
 use iroh::{EndpointId, SecretKey};
 use management_service::{
@@ -286,6 +286,7 @@ pub fn build_shared_http_runtime_with_group(
     api_prefix: &str,
     database: &EmbeddedDatabase,
     group: Arc<NodeGroup>,
+    accounts: Arc<AccountStores>,
     cancellation_token: CancellationToken,
 ) -> io::Result<StorageRuntime> {
     let endpoint = group.endpoint_id();
@@ -295,7 +296,7 @@ pub fn build_shared_http_runtime_with_group(
         replica_root,
         api_prefix,
         "",
-        Some(group),
+        Some((group, accounts)),
         Some(endpoint),
         cancellation_token,
         Some((&database.storage, database.client())),
@@ -308,7 +309,7 @@ fn build_runtime_inner(
     replica_root: &Path,
     api_prefix: &str,
     resource_prefix: &str,
-    group: Option<Arc<NodeGroup>>,
+    group: Option<(Arc<NodeGroup>, Arc<AccountStores>)>,
     endpoint: Option<EndpointId>,
     cancellation_token: CancellationToken,
     shared: Option<(&ofdb_sql::SharedHost, ofdb_sql::Client)>,
@@ -350,11 +351,12 @@ fn build_runtime_inner(
 
     let replication = group
         .zip(file_systems.clone())
-        .map(|(group, file_systems)| {
+        .map(|((group, accounts), file_systems)| {
             StorageReplicationRuntime::start(
                 group,
                 Arc::clone(&databases),
                 file_systems,
+                accounts,
                 cancellation_token.clone(),
             )
         });

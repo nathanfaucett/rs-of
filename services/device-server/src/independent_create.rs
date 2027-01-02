@@ -323,7 +323,6 @@ async fn build(
         NodeGroupClient::local(Service::Device, group)?,
         &intent.device,
         config.server.prefix(),
-        &intent.storage,
         plane.clone(),
     );
     Ok(IndependentDeviceRuntime {

@@ -1,11 +1,12 @@
 use core::fmt;
-use std::{fmt::Display, thread};
+use std::{fmt::Display, path::Path, thread};
 
 use aes_gcm::{
     Aes256Gcm, KeyInit,
     aead::{Aead, Payload},
 };
 use bip32::DerivationPath;
+use db::private_file;
 use key::{derived_key::DerivedKey, master_key::MasterKey};
 use of_model::id::Id;
 use ofdb_kv::{Client, Database, SharedHost, Value};
@@ -25,14 +26,21 @@ impl fmt::Debug for EncryptedKeys {
     }
 }
 
-/// Opens the signing database in a local storage file.
+/// Opens the signing database in storage that a server shares between its databases.
 ///
 /// # Errors
 /// Returns an error if the database cannot be opened.
-pub fn local_signing_database(storage: &SharedHost) -> RepoResult<Client> {
-    Ok(Database::open_shared(storage, "idp-private-keys")
-        .map_err(error)?
-        .client())
+pub fn local_signing_database(storage: &SharedHost) -> RepoResult<Database> {
+    Database::open_shared(storage, "idp-private-keys").map_err(error)
+}
+
+/// Opens the signing database that owns a private file.
+///
+/// # Errors
+/// Returns an error if the file is not private or the database cannot be opened.
+pub fn open_signing_database(path: &Path) -> RepoResult<Database> {
+    private_file(path).map_err(error)?;
+    Database::open(path).map_err(error)
 }
 
 impl EncryptedKeys {

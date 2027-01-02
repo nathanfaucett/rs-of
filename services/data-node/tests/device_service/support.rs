@@ -128,7 +128,9 @@ impl Services {
             .await
             .expect("Node group");
         let shutdown = CancellationToken::new();
-        let node = Node::start(root, &group, shutdown.clone()).expect("services Node");
+        let node = Node::start(root, &group, shutdown.clone())
+            .await
+            .expect("services Node");
         let identity = Database::in_memory().client();
         up(&identity).await.expect("Management schema");
         let administrator = Id::now_v7();
@@ -147,7 +149,6 @@ impl Services {
             NodeGroupClient::local(Service::Device, group).expect("Device service"),
             API,
             "/device",
-            STORAGE,
             Arc::new(plane),
         );
         Self {
@@ -231,12 +232,25 @@ impl Services {
         list
     }
 
-    /// What the administrator sees about data outside the rule of a Node.
-    pub async fn holds_data_outside_rule(&self, member: &str) -> Value {
+    async fn device(&self, member: &str) -> Value {
         let list = self.list().await;
         let devices = list["devices"].as_array().expect("devices");
         let device = devices.iter().find(|device| device["id"] == member);
-        device.expect("member")["holdsDataOutsideRule"].clone()
+        device.expect("member").clone()
+    }
+
+    /// What the administrator sees about data outside the rule of a Node.
+    pub async fn holds_data_outside_rule(&self, member: &str) -> Value {
+        self.device(member).await["holdsDataOutsideRule"].clone()
+    }
+
+    /// Whether the administrator sees that a Node has all accounts that this Node has.
+    pub async fn has_current_accounts(&self, member: &str) -> Value {
+        self.device(member).await["hasCurrentAccounts"].clone()
+    }
+
+    pub fn root(&self) -> &Path {
+        self.directory.path()
     }
 
     /// Returns the ID and the code of a new invitation.
@@ -363,7 +377,9 @@ impl Member {
             .await
             .expect("member group");
         let shutdown = CancellationToken::new();
-        let node = Node::start(root, &group, shutdown.clone()).expect("member Node");
+        let node = Node::start(root, &group, shutdown.clone())
+            .await
+            .expect("member Node");
         Self {
             id,
             group,
@@ -441,8 +457,8 @@ impl Member {
 /// What a Node keeps on its disk while it does not run.
 pub struct StoppedMember {
     pub id: String,
-    key: SecretKey,
-    group: Database,
+    pub key: SecretKey,
+    pub group: Database,
     pub directory: tempfile::TempDir,
 }
 

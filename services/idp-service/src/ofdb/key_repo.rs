@@ -277,7 +277,11 @@ impl KeyRepo for DbKeyRepo {
             .keys()
             .await?
             .into_iter()
-            .filter(|key| key.parent_id == parent_id)
+            .filter(|key| {
+                key.parent_id == parent_id
+                    && key.entity_type == entity_type
+                    && key.entity_id == entity_id
+            })
             .map(|key| key.derivation_index)
             .max()
         {

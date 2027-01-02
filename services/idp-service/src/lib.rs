@@ -91,7 +91,6 @@ pub mod oauth2;
 #[cfg(feature = "ofdb")]
 pub mod ofdb;
 pub mod repo;
-pub mod security_sync;
 #[cfg(feature = "std")]
 pub mod setup_credentials;
 
@@ -109,8 +108,4 @@ pub use oauth2::Principal;
 pub use oauth2::UserPrincipal;
 pub use password_config::PasswordConfig;
 
-#[cfg(feature = "ofdb")]
-mod idp_history;
-#[cfg(feature = "ofdb")]
-pub use idp_history::IdpHistory;
 pub use util::{encrypt_password, generate_random_string};

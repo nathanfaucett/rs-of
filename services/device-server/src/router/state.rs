@@ -13,5 +13,4 @@ pub struct RouterState {
     pub control_plane: Arc<HostedControlPlane>,
     /// The group of the Node that this service uses.
     pub nodes: NodeGroupClient,
-    pub storage_audience: String,
 }

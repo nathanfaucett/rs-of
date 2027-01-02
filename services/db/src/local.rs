@@ -11,13 +11,12 @@ use ofdb_sql::SharedHost;
 
 use crate::adapters::EmbeddedDatabase;
 
-/// Creates a private storage file with secure permissions (0o600 on Unix).
+/// Creates an empty private file (0o600 on Unix), or checks the one that exists.
 ///
 /// # Errors
 ///
-/// Returns an error if file creation or validation fails, permissions are too broad, or the
-/// storage cannot be opened.
-pub fn open_private_storage(path: &Path) -> io::Result<SharedHost> {
+/// Returns an error if the file is not regular or its permissions are too broad.
+pub fn private_file(path: &Path) -> io::Result<()> {
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -47,6 +46,16 @@ pub fn open_private_storage(path: &Path) -> io::Result<SharedHost> {
             ));
         }
     }
+    Ok(())
+}
+
+/// Opens storage in a private file, and creates the file if it is absent.
+///
+/// # Errors
+///
+/// Returns an error if the file is not private or the storage cannot be opened.
+pub fn open_private_storage(path: &Path) -> io::Result<SharedHost> {
+    private_file(path)?;
     SharedHost::create(path)
 }
 

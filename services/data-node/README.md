@@ -51,7 +51,21 @@ The name of a database or KV store does not sync yet. A copy whose name the full
 
 The Node checks both keys locally, reconciles group history and checks membership before it exchanges Resource identities or data. After a removal, members that learn it stop exchanges with the removed Node, including an exchange in progress. A disconnected Node can still trust a removed key until it learns the removal. Removal leaves existing copies on disk.
 
-Accounts and issuer keys do not sync between Nodes yet.
+### Accounts and keys on Nodes
+
+Nodes without a Sync Rule also sync the accounts, the policy and the encrypted issuer keys of the Installation, in both directions. This needs no service and no setting. A Node with a rule gets none of them. When a Node gets a rule, it frees these stores in the same way as a Resource. If it accepts services at that time, it stops with an error and frees them after the next start.
+
+Choose a Node without a rule only if you trust it with all accounts. It holds password hashes and can change accounts and permissions. It cannot read the issuer keys. See [the IdP security rules](../idp-service/docs/local-security.md#sync-between-nodes).
+
+**Devices** shows for each full Node whether its accounts and keys are up to date. Management does not run when its Node failed. Then run this command on the other Node. It reads the last comparison from `services/sync.json`:
+
+```sh
+cargo run --locked -p data-node -- status .data/node
+```
+
+A removed Node keeps everything that it had, including accounts and encrypted keys. The removal signs nobody out.
+
+If an Installation keeps its accounts in the data directories of the services, its Nodes do not get them. Move the services to a Node first.
 
 ## Network settings
 
@@ -121,6 +135,17 @@ A service with `node` never runs the setup ceremony. Set up the Installation wit
 
 The tests do not cover a move of existing Resources from a Storage data directory.
 
-To use another Node with the same data, change `endpoint` and restart the services. Do not run two Nodes on copies of the same data.
+### Move the services to another Node
+
+Use this after the Node of the services failed, or to replace it. The other Node must have no rule.
+
+1. Before a planned move, check on **Devices** that the accounts and keys of the other Node are up to date. After a failure, run `data-node status` on the other Node. Changes that the failed Node did not send are lost, for example a key rotation or a revoked login.
+2. Stop the services, and make sure that the failed Node does not serve them again.
+3. Save `services.json` on the other Node and restart it. The Node refuses the services until it received all accounts once.
+4. On the host of the services, set `endpoint` to the other Node. If this is a new host, bring `idp-signing.secret` and the other secrets of the services from your backup. No Node has the signing secret, and without it the IdP does not start.
+5. Start the services. Passwords, open logins and tokens continue to work.
+6. Remove the failed Node on **Devices**.
+
+Do not run two Nodes on file copies of the same data.
 
 Storage checks the User and the Resource Grant for each request and during each sync. The Node runs the sync itself and checks that the service allowed the read or write. The [cross-process test](../../tests/services_on_a_node.rs) covers these paths.

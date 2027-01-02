@@ -13,6 +13,8 @@ use tokio::{
 use tokio_util::sync::CancellationToken;
 
 use crate::{
+    account_stores::AccountStores,
+    account_sync::{ACCOUNT_STREAM, AccountExchange},
     copy_release::{CopyRelease, RELEASE_STREAM},
     data_protocol::{DataProtocolHandler, PeerConnections},
     database_protocol::{DatabaseProtocolHandler, PeerSync},
@@ -30,6 +32,8 @@ pub struct StorageReplicationRuntime {
     policy_task: Option<JoinHandle<()>>,
     sync_task: Option<JoinHandle<()>>,
     group_task: Option<JoinHandle<()>>,
+    accounts: AccountExchange,
+    account_task: Option<JoinHandle<()>>,
     release: CopyRelease,
     release_task: Option<JoinHandle<()>>,
     lifetime: CancellationToken,
@@ -129,6 +133,7 @@ impl StorageReplicationRuntime {
         group: Arc<NodeGroup>,
         databases: Arc<DatabaseRuntime>,
         file_systems: Arc<ScopedFileSystemRuntime<EndpointId>>,
+        stores: Arc<AccountStores>,
         cancellation_token: CancellationToken,
     ) -> Self {
         let server = group.server().clone();
@@ -165,15 +170,27 @@ impl StorageReplicationRuntime {
             connections: peer_connections.clone(),
             databases: Arc::clone(&databases),
             files: Arc::clone(&file_systems),
+            accounts: Arc::clone(&stores),
         };
-        let accepting = release.clone();
+        let accounts = AccountExchange {
+            group: Arc::clone(&group),
+            server: server.clone(),
+            connections: peer_connections.clone(),
+            admission: database.admission.clone(),
+            stores,
+            cancellation: lifetime.clone(),
+        };
+        let accepting = (release.clone(), accounts.clone());
         let handler =
             DataProtocolHandler::new(database.clone(), file_system.clone(), lifetime.clone())
                 .with_additional_stream(move |kind, connection, send, recv| {
-                    let release = accepting.clone();
+                    let (release, accounts) = accepting.clone();
                     async move {
                         if kind == RELEASE_STREAM {
                             return release.confirm(&connection, send, recv).await;
+                        }
+                        if kind == ACCOUNT_STREAM {
+                            return accounts.accept(connection, send, recv).await;
                         }
                         release.group.accept(kind, &connection, send, recv).await?;
                         // Both Nodes can dial at once. Only the connection that exchanged the
@@ -202,6 +219,8 @@ impl StorageReplicationRuntime {
             policy_task: None,
             sync_task: None,
             group_task: None,
+            accounts,
+            account_task: None,
             release,
             release_task: None,
             lifetime,
@@ -246,9 +265,11 @@ impl StorageReplicationRuntime {
             },
             Arc::clone(&self.host.databases),
             Arc::clone(&self.host.file_systems),
+            Arc::clone(&self.accounts.stores),
             hold_files,
             self.lifetime.clone(),
         )));
+        self.account_task = Some(tokio::spawn(self.accounts.clone().run()));
         self.release_task = Some(tokio::spawn(
             self.release.clone().run(self.lifetime.clone()),
         ));
@@ -362,9 +383,13 @@ impl StorageReplicationRuntime {
             task.abort();
             let _ = task.await;
         }
-        for task in [self.group_task.take(), self.release_task.take()]
-            .into_iter()
-            .flatten()
+        for task in [
+            self.group_task.take(),
+            self.account_task.take(),
+            self.release_task.take(),
+        ]
+        .into_iter()
+        .flatten()
         {
             let _ = task.await;
         }

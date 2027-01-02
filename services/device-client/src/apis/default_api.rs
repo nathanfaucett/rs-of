@@ -275,7 +275,7 @@ pub async fn invite_device(
     }
 }
 
-/// Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.
+/// Lists the trusted Nodes and the open invitations. Requires the Installation permission management.devices.read.
 /// # Errors
 /// Returns an error when the request or response cannot be processed.
 pub async fn list_devices(

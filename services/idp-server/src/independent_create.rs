@@ -400,13 +400,7 @@ async fn provision(
     let mut registrations = Vec::new();
     for (peer, relationships) in [
         (&device, &[SetupRelationship::ManagementIdp][..]),
-        (
-            &storage,
-            &[
-                SetupRelationship::StorageIdp,
-                SetupRelationship::StorageManagement,
-            ][..],
-        ),
+        (&storage, &[SetupRelationship::StorageIdp][..]),
     ] {
         if peer.clients.len() != relationships.len() {
             return Err(io::Error::other("unexpected consumer relationships"));

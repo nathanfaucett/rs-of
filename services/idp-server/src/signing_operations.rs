@@ -10,7 +10,9 @@ use db::{Store, open_private_storage};
 use idp_service::{
     oauth2::node_signer::replacement_issuer_key,
     ofdb::{DbIssuerKeyRepo, DbKeyRepo},
-    repo::{EncryptedKeys, KeyService, PrivateKeyRepo, local_signing_database},
+    repo::{
+        EncryptedKeys, KeyService, PrivateKeyRepo, local_signing_database, open_signing_database,
+    },
 };
 use of_model::id::Id;
 use ofdb_kv::Client as KvClient;
@@ -39,11 +41,23 @@ impl SigningDeployment {
     /// Returns an error if the directory does not hold exactly one signing database.
     pub fn local(directory: &Path) -> io::Result<Self> {
         let path = signing_database(directory)?;
-        let host = open_private_storage(&path)?;
+        let (signing, identity) = if path.ends_with("unified.redb") {
+            let host = open_private_storage(&path)?;
+            let identity = Database::open_shared_existing(&host, Store::Identity.name());
+            (
+                local_signing_database(&host).map_err(io::Error::other)?,
+                identity.map_err(io::Error::other)?,
+            )
+        } else {
+            (
+                open_signing_database(&path).map_err(io::Error::other)?,
+                identity_database(directory)?,
+            )
+        };
         Ok(Self {
             secret: directory.join(SIGNING_SECRET),
-            signing: local_signing_database(&host).map_err(io::Error::other)?,
-            identity: identity_database(directory, &path, &host)?.map(|database| database.client()),
+            signing: signing.client(),
+            identity: identity.map(|database| database.client()),
         })
     }
 
@@ -246,14 +260,7 @@ fn signing_database(directory: &Path) -> io::Result<PathBuf> {
     }
 }
 
-fn identity_database(
-    directory: &Path,
-    signing: &Path,
-    host: &SharedHost,
-) -> io::Result<Option<Database>> {
-    if signing.ends_with("unified.redb") {
-        return Database::open_shared_existing(host, "control").map_err(io::Error::other);
-    }
+fn identity_database(directory: &Path) -> io::Result<Option<Database>> {
     let path = directory.join("idp.redb");
     if !path.is_file() {
         return Ok(None);

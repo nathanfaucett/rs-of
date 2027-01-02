@@ -57,8 +57,6 @@ pub enum IdentityAction {
     DevicesRename,
     DevicesRevoke,
     DevicesSetRule,
-    IdpSecuritySync,
-    ManagementSecuritySync,
     StorageCatalogRead,
 }
 
@@ -96,8 +94,6 @@ impl IdentityAction {
             Self::DevicesRename => "management.devices.rename",
             Self::DevicesRevoke => "management.devices.revoke",
             Self::DevicesSetRule => "management.devices.set_rule",
-            Self::IdpSecuritySync => "idp.security.sync",
-            Self::ManagementSecuritySync => "management.security.sync",
             Self::StorageCatalogRead => "storage.catalog.read",
         }
     }
@@ -158,7 +154,6 @@ pub enum IdentityResource {
         id: Option<Id>,
     },
     IdpSecurity,
-    ManagementSecurity,
     StorageCatalog,
 }
 
@@ -244,8 +239,7 @@ impl PermissionEvaluationRequest {
                 | A::DevicesSetRule,
                 IdentityResource::Device { id: Some(id) },
             ) => !id.is_nil(),
-            (A::IdpSecuritySync | A::KeysRotate, IdentityResource::IdpSecurity)
-            | (A::ManagementSecuritySync, IdentityResource::ManagementSecurity)
+            (A::KeysRotate, IdentityResource::IdpSecurity)
             | (A::StorageCatalogRead, IdentityResource::StorageCatalog) => true,
             _ => false,
         };
@@ -349,48 +343,6 @@ mod tests {
             request.target = PermissionTarget::Application {
                 application_id: Id::from_u128(4),
                 resource: IdentityResource::Device { id: Some(device) },
-            };
-            assert_eq!(request.policy_namespace(), None);
-        }
-    }
-
-    #[test]
-    fn security_sync_permissions_are_context_exact_and_installation_scoped() {
-        for (action, resource, permission) in [
-            (
-                IdentityAction::IdpSecuritySync,
-                IdentityResource::IdpSecurity,
-                "idp.security.sync",
-            ),
-            (
-                IdentityAction::ManagementSecuritySync,
-                IdentityResource::ManagementSecurity,
-                "management.security.sync",
-            ),
-        ] {
-            let mut request = PermissionEvaluationRequest {
-                request_id: Id::from_u128(1),
-                subject: PermissionSubject::User {
-                    id: Id::from_u128(2),
-                },
-                action,
-                target: PermissionTarget::Installation {
-                    resource: resource.clone(),
-                },
-            };
-            assert_eq!(request.policy_namespace(), Some(Id::nil()));
-            assert_eq!(action.permission(), permission);
-            request.target = PermissionTarget::Application {
-                application_id: Id::from_u128(3),
-                resource,
-            };
-            assert_eq!(request.policy_namespace(), None);
-            request.target = PermissionTarget::Installation {
-                resource: if action == IdentityAction::IdpSecuritySync {
-                    IdentityResource::ManagementSecurity
-                } else {
-                    IdentityResource::IdpSecurity
-                },
             };
             assert_eq!(request.policy_namespace(), None);
         }

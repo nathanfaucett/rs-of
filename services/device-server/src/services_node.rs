@@ -19,8 +19,9 @@ impl ServicesNode {
     pub async fn open(data_dir: &Path, key: SecretKey, name: &str) -> io::Result<Self> {
         let root = data_dir.join("node");
         let group = NodeGroup::create(&root, key, name).await?;
+        group.require_full().await?;
         let shutdown = CancellationToken::new();
-        let node = Node::start(&root, &group, shutdown.clone())?;
+        let node = Node::start(&root, &group, shutdown.clone()).await?;
         Ok(Self {
             group,
             node,

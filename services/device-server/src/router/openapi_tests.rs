@@ -27,7 +27,6 @@ async fn served_contract_matches_the_export() {
         NodeGroupClient::local(Service::Device, nodes).expect("Device service"),
         "https://device.example/device",
         "/device",
-        "storage-api",
         Arc::new(
             HostedControlPlane::new_with_issuer("http://127.0.0.1", "https://installation.example")
                 .expect("construct unused control plane"),

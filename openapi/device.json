@@ -35,6 +35,10 @@
       "Device": {
         "description": "A trusted Node of the Installation.",
         "properties": {
+          "hasCurrentAccounts": {
+            "description": "Whether the Node has the same accounts, permissions and sign-in keys as the Node that the\nservices use. Absent for a Node with a Sync Rule, before the Node reports, or if the\nservices keep the accounts outside their Node.",
+            "type": "boolean"
+          },
           "holdsDataOutsideRule": {
             "description": "Whether the Node still holds data that its Sync Rule does not include. It frees the data\nwhen another Node holds a copy. Absent until the Node reports for its current rule.",
             "type": "boolean"
@@ -357,7 +361,7 @@
   "paths": {
     "/devices": {
       "get": {
-        "description": "Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.",
+        "description": "Lists the trusted Nodes and the open invitations. Requires the Installation permission management.devices.read.",
         "operationId": "list_devices",
         "responses": {
           "200": {

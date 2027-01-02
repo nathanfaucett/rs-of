@@ -6,7 +6,10 @@ use std::{
     },
 };
 
+use db::Store;
 use of_model::id::Id;
+
+use crate::account_stores::ACCOUNT_STORES;
 
 /// The outcome of one authorization check. Only `Denied` is terminal for replication.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,6 +65,20 @@ pub struct ReplicaResource {
     pub application_id: String,
     pub kind: String,
     pub resource_id: String,
+}
+
+/// Data that a Node holds and that its Sync Rule can exclude.
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
+pub enum LocalCopy {
+    Resource(ReplicaResource),
+    Accounts(Store),
+}
+
+pub fn valid_copy(copy: &LocalCopy) -> bool {
+    match copy {
+        LocalCopy::Resource(resource) => valid_resource(resource),
+        LocalCopy::Accounts(store) => ACCOUNT_STORES.contains(store),
+    }
 }
 
 pub fn valid_resource(resource: &ReplicaResource) -> bool {

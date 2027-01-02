@@ -48,8 +48,6 @@ export const IdentityAction = {
     DevicesRename: 'devices_rename',
     DevicesRevoke: 'devices_revoke',
     DevicesSetRule: 'devices_set_rule',
-    IdpSecuritySync: 'idp_security_sync',
-    ManagementSecuritySync: 'management_security_sync',
     StorageCatalogRead: 'storage_catalog_read',
 } as const;
 export type IdentityAction = typeof IdentityAction[keyof typeof IdentityAction];

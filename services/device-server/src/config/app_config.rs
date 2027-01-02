@@ -30,7 +30,6 @@ pub struct AppConfig {
     pub idp_api_base: String,
     pub storage_api_base: String,
     pub expected_issuer: String,
-    pub storage_audience: String,
 }
 
 impl Default for AppConfig {
@@ -48,7 +47,6 @@ impl Default for AppConfig {
             idp_api_base: String::new(),
             storage_api_base: String::new(),
             expected_issuer: String::new(),
-            storage_audience: String::new(),
         }
     }
 }

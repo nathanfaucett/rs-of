@@ -167,7 +167,7 @@ export interface DefaultApiInterface {
     listDevicesRequestOpts(): Promise<runtime.RequestOpts>;
 
     /**
-     * Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.
+     * Lists the trusted Nodes and the open invitations. Requires the Installation permission management.devices.read.
      * @param {*} [options] Override http request option.
      * @throws {RequiredError}
      * @memberof DefaultApiInterface
@@ -175,7 +175,7 @@ export interface DefaultApiInterface {
     listDevicesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceList>>;
 
     /**
-     * Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.
+     * Lists the trusted Nodes and the open invitations. Requires the Installation permission management.devices.read.
      */
     listDevices(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceList>;
 
@@ -464,7 +464,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.
+     * Lists the trusted Nodes and the open invitations. Requires the Installation permission management.devices.read.
      */
     async listDevicesRaw(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<DeviceList>> {
         const requestOptions = await this.listDevicesRequestOpts();
@@ -474,7 +474,7 @@ export class DefaultApi extends runtime.BaseAPI implements DefaultApiInterface {
     }
 
     /**
-     * Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.
+     * Lists the trusted Nodes and the open invitations. Requires the Installation permission management.devices.read.
      */
     async listDevices(initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<DeviceList> {
         const response = await this.listDevicesRaw(initOverrides);

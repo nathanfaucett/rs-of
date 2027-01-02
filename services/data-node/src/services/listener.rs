@@ -29,6 +29,8 @@ use tonic::{
 
 use super::{NodeStores, group, resources::service, stores::check};
 
+use crate::account_stores::{ACCOUNT_STORES, AccountStore, AccountStores};
+
 const CONFIG: &str = "services.json";
 const KEEPALIVE: Duration = Duration::from_secs(20);
 
@@ -63,7 +65,11 @@ fn pins(root: &Path, services: &BTreeMap<Service, PathBuf>) -> io::Result<Pins> 
 }
 
 /// Refuses a request before its store can open.
-async fn authorize(State(pins): State<Pins>, request: Request, next: Next) -> Response {
+async fn authorize(
+    State((pins, accounts)): State<(Pins, Arc<AccountStores>)>,
+    request: Request,
+    next: Next,
+) -> Response {
     let service = request
         .extensions()
         .get::<TlsConnectInfo<TcpConnectInfo>>()
@@ -84,6 +90,12 @@ async fn authorize(State(pins): State<Pins>, request: Request, next: Next) -> Re
         (_, None) => Err("unknown store".into()),
     };
     match allowed {
+        Ok(())
+            if store.is_some_and(|store| ACCOUNT_STORES.contains(&store))
+                && !accounts.arrived() =>
+        {
+            Status::unavailable("this Node did not receive the accounts yet").into_http()
+        }
         Ok(()) => next.run(request).await,
         Err(message) => {
             log::warn!("Refused a service request: {message}");
@@ -103,11 +115,7 @@ pub fn configured(root: &Path) -> io::Result<bool> {
 ///
 /// # Errors
 /// Returns an error if the configuration, a certificate or the address cannot be used.
-pub async fn serve(
-    root: &Path,
-    stores: impl FnOnce() -> io::Result<NodeStores>,
-    shutdown: CancellationToken,
-) -> io::Result<()> {
+pub async fn serve(root: &Path, stores: NodeStores, shutdown: CancellationToken) -> io::Result<()> {
     if !configured(root)? {
         return Ok(());
     }
@@ -120,21 +128,26 @@ pub async fn serve(
             read(&config.private_key)?,
         ))
         .client_ca_root(Certificate::from_pem(read(&config.client_ca)?));
-    let stores = stores()?;
-    let mut router = Router::new();
-    for (store, routes) in [
-        (Store::Identity, stores.identity.service_routes().await?),
-        (Store::Policy, stores.policy.service_routes().await?),
+    let mut services = vec![
         (Store::Devices, Routes::new(group::service(stores.group))),
-        (
-            Store::SigningKeys,
-            stores.signing_keys.service_routes().await?,
-        ),
         (Store::Resources, Routes::new(service(stores.resources))),
-    ] {
+    ];
+    for store in ACCOUNT_STORES {
+        let routes = match stores.accounts.get(store) {
+            Some(AccountStore::Sql(database)) => database.service_routes().await?,
+            Some(AccountStore::Kv(database)) => database.service_routes().await?,
+            None => return Err(io::ErrorKind::NotFound.into()),
+        };
+        services.push((store, routes));
+    }
+    let mut router = Router::new();
+    for (store, routes) in services {
         router = router.nest(&format!("/{}", store.name()), routes.into_axum_router());
     }
-    let router = router.layer(middleware::from_fn_with_state(pins, authorize));
+    let router = router.layer(middleware::from_fn_with_state(
+        (pins, stores.accounts),
+        authorize,
+    ));
     let listener = TcpListener::bind(config.bind).await?;
     let serving = Server::builder()
         .http2_keepalive_interval(Some(KEEPALIVE))

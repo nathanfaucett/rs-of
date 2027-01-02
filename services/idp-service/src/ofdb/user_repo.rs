@@ -3,6 +3,8 @@ use core::{
     fmt::{self, Display},
 };
 
+use alloc::collections::BTreeSet;
+
 use super::insert::generated_insert;
 use crate::ofdb::validators::{SecurityRow, SecurityTable, allows_authorization};
 use chrono::{DateTime, Timelike, Utc};
@@ -213,7 +215,7 @@ impl UserRepo for DbUserRepo {
         if user.is_some() {
             return Ok(user);
         }
-        let email = self
+        let emails = self
             .rows::<EmailRow>(
                 select(
                     EMAILS,
@@ -225,13 +227,23 @@ impl UserRepo for DbUserRepo {
             .await?
             .into_iter()
             .map(UserEmail::try_from)
-            .collect::<RepoResult<Vec<_>>>()?
-            .into_iter()
-            .max_by_key(|email| (email.primary, Reverse(email.id)));
-        match email {
-            Some(email) => self.find_user_by_id(email.user_id).await,
-            None => Ok(None),
+            .collect::<RepoResult<Vec<_>>>()?;
+        // An address identifies a User only if no other User verified it too.
+        let verified = emails.iter().any(|email| email.verified);
+        let owners = emails
+            .iter()
+            .filter(|email| email.verified == verified)
+            .map(|email| email.user_id)
+            .collect::<BTreeSet<_>>();
+        let mut found = None;
+        for owner in owners {
+            if let Some(user) = self.find_user_by_id(owner).await?
+                && found.replace(user).is_some()
+            {
+                return Ok(None);
+            }
         }
+        Ok(found)
     }
 
     async fn find_user_emails_by_user_id(&self, user_id: Id) -> RepoResult<Vec<UserEmail>> {

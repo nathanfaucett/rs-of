@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS keys (
     updated_at INTEGER,
     public_jwk TEXT
 );
-CREATE UNIQUE INDEX IF NOT EXISTS keys_derivation_path ON keys (derivation_path);
+CREATE UNIQUE INDEX IF NOT EXISTS keys_derivation_path ON keys (entity_type, entity_id, derivation_path);
 CREATE UNIQUE INDEX IF NOT EXISTS keys_parent_derivation_index ON keys (parent_id, derivation_index);
 
 CREATE TABLE IF NOT EXISTS applications (

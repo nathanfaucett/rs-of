@@ -28,7 +28,10 @@ use super::{
     signed_in::{Browser, SqlSocket, exchange, file_replica},
     support::identity::{PermissionFixture, seed_idp_with_config, seed_permissions_at, user_token},
 };
-use of_model::{id::Id, idp::contract::TokenEndpointAuthMethod};
+use of_model::{
+    id::Id,
+    idp::contract::{TokenEndpointAuthMethod, grant_type::GrantType},
+};
 use setup::operator_login_registration;
 
 const SERVICES: [&str; 4] = ["idp", "management", "device", "storage"];
@@ -164,7 +167,6 @@ impl Deployment {
                     "idp_api_base": idp,
                     "expected_issuer": issuer,
                     "storage_api_base": self.origin("storage"),
-                    "storage_audience": "storage-service",
                     "management_permissions": {
                         "api_base_uri": format!("{management}/management"),
                         "client_id": "device-evaluator",
@@ -391,8 +393,117 @@ impl Deployment {
         assert_eq!(owner.names(database).await, NAMES);
     }
 
+    /// Requests tokens from the `IdP` as the login Client of a User.
+    async fn grant(&self, form: &Value) -> (StatusCode, Value) {
+        let response = self
+            .http
+            .post(format!("{}/oauth2/token", self.issuer()))
+            .basic_auth("human-client", Some("human-secret"))
+            .form(form)
+            .send()
+            .await
+            .expect("token request");
+        let status = response.status();
+        let body = response.text().await.expect("token response");
+        (
+            status,
+            serde_json::from_str(&body).unwrap_or_else(|_| json!(body)),
+        )
+    }
+
+    async fn user_info(&self, token: &str) -> StatusCode {
+        let url = format!("{}/userinfo", self.issuer());
+        self.admin("GET", &url, token, &Value::Null).await.0
+    }
+
+    /// Signs in once and returns the refresh token of this login.
+    async fn login(&self) -> String {
+        let (status, tokens) = self
+            .grant(&json!({
+                "grant_type": "password", "client_id": "human-client", "username": "administrator",
+                "password": "user-password", "scope": "openid",
+            }))
+            .await;
+        assert_eq!(status, StatusCode::OK, "{tokens}");
+        refresh_token(&tokens)
+    }
+
+    async fn refresh(&self, token: &str) -> (StatusCode, Value) {
+        let form = json!({
+            "grant_type": "refresh_token", "client_id": "human-client", "refresh_token": token,
+        });
+        self.grant(&form).await
+    }
+
+    async fn revoke(&self, token: &str) {
+        let response = self
+            .http
+            .post(format!("{}/oauth2/revoke", self.issuer()))
+            .basic_auth("human-client", Some("human-secret"))
+            .form(&json!({ "token": token }))
+            .send()
+            .await
+            .expect("revocation");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    /// Adds a Node without a rule, and waits until the operator sees that it holds all accounts.
+    async fn add_node(&self, root: &Path) -> Node {
+        let api = self.device_api();
+        let devices = format!("{api}/devices");
+        let token = user_token(&self.http, &self.origin("idp"), "administrator", &api).await;
+        let (status, invitation) = self.admin("POST", &devices, &token, &Value::Null).await;
+        assert_eq!(status, StatusCode::OK, "{invitation}");
+        let id = invitation["id"].as_str().expect("invitation ID");
+        let mut joining = super::node_command()
+            .arg("join")
+            .arg(root)
+            .arg(invitation["invitation"].as_str().expect("invitation"))
+            .arg("Second server")
+            .stdout(Stdio::null())
+            .spawn()
+            .expect("join");
+        let find = async |kind: &str| {
+            let (_, list) = self.admin("GET", &devices, &token, &Value::Null).await;
+            let mut found = list[kind].as_array().expect("list").iter();
+            found
+                .find(|entry| entry["id"] == id)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let deadline = Instant::now() + Duration::from_secs(60);
+        let key = loop {
+            let open = find("invitations").await;
+            if open["request"].is_object() {
+                break open["request"]["publicKey"].clone();
+            }
+            assert!(Instant::now() < deadline, "the Node did not ask to join");
+            sleep(Duration::from_millis(100)).await;
+        };
+        let confirmed = json!({
+            "publicKey": key, "rule": { "applications": [], "users": [] },
+        });
+        let (status, body) = self
+            .admin(
+                "POST",
+                &format!("{devices}/{id}/confirm"),
+                &token,
+                &confirmed,
+            )
+            .await;
+        assert_eq!(status, StatusCode::NO_CONTENT, "{body}");
+        assert!(joining.wait().expect("join").success());
+        let node = Node::start(root);
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while find("devices").await["hasCurrentAccounts"] != true {
+            assert!(Instant::now() < deadline, "the accounts did not arrive");
+            sleep(Duration::from_millis(100)).await;
+        }
+        node
+    }
+
     /// Returns the ID of the Node that holds the group.
-    async fn check_group(&self) -> Value {
+    async fn check_group(&self, nodes: usize) -> Value {
         let base = self.origin("idp");
         let api = self.device_api();
         let devices = format!("{api}/devices");
@@ -410,7 +521,7 @@ impl Deployment {
             .admin("GET", &devices, &administrator, &Value::Null)
             .await;
         assert_eq!(status, StatusCode::OK, "{list}");
-        assert_eq!(list["devices"].as_array().map(Vec::len), Some(1));
+        assert_eq!(list["devices"].as_array().map(Vec::len), Some(nodes));
         assert_eq!(list["devices"][0]["servicesNode"], true);
         assert!(
             list["invitations"]
@@ -542,9 +653,14 @@ async fn allow_audiences(deployment: &Deployment, accounts: &Path, config: &AppC
                 client.token_endpoint_auth_method = TokenEndpointAuthMethod::ClientSecretBasic;
             }
             "management-idp" => {}
-            _ => client
-                .allowed_audiences
-                .extend(AUDIENCES.map(str::to_owned)),
+            _ => {
+                client
+                    .allowed_audiences
+                    .extend(AUDIENCES.map(str::to_owned));
+                if name == "human-client" {
+                    client.allowed_grant_types.push(GrantType::RefreshToken);
+                }
+            }
         }
         client
             .allowed_audiences
@@ -556,17 +672,15 @@ async fn allow_audiences(deployment: &Deployment, accounts: &Path, config: &AppC
     }
 }
 
-fn copy(from: &Path, to: &Path) {
-    fs::create_dir(to).expect("copy directory");
-    for entry in fs::read_dir(from).expect("read directory") {
-        let entry = entry.expect("entry");
-        let target = to.join(entry.file_name());
-        if entry.file_type().expect("type").is_dir() {
-            copy(&entry.path(), &target);
-        } else {
-            fs::copy(entry.path(), target).expect("copy file");
-        }
-    }
+fn refresh_token(tokens: &Value) -> String {
+    let token = tokens["refresh_token"].as_str();
+    token.expect("refresh token").to_owned()
+}
+
+/// The `data-node status` command, which works when no service runs.
+fn assert_same_accounts(node: &Path) {
+    let status = data_node::status(node).expect("status");
+    assert!(status.contains("the same accounts and keys"), "{status}");
 }
 
 fn contains(directory: &Path, secret: &[u8]) -> bool {
@@ -611,7 +725,7 @@ pub async fn services_keep_their_data_on_a_node() {
     deployment.start().await;
 
     deployment.check_policy(&fixture).await;
-    let member_id = deployment.check_group().await;
+    let member_id = deployment.check_group(1).await;
     let owner = deployment.sign_in("administrator").await;
     let member = deployment.sign_in("unassigned").await;
 
@@ -683,14 +797,38 @@ pub async fn services_keep_their_data_on_a_node() {
         "idp-services",
     )
     .await;
-    let user_info = async |token: &str| {
-        let url = format!("{}/userinfo", deployment.issuer());
-        deployment.admin("GET", &url, token, &Value::Null).await.0
-    };
-    assert_eq!(user_info(&session).await, StatusCode::OK);
-    assert_eq!(user_info("forged").await, StatusCode::UNAUTHORIZED);
+    assert_eq!(deployment.user_info(&session).await, StatusCode::OK);
+    assert_eq!(
+        deployment.user_info("forged").await,
+        StatusCode::UNAUTHORIZED
+    );
+    // Another Node gets a copy of everything while the services use the first one.
+    let second = root.join("second-node");
+    let other = deployment.add_node(&second).await;
+    let [revoked, used, kept] = [
+        deployment.login().await,
+        deployment.login().await,
+        deployment.login().await,
+    ];
+    deployment.revoke(&revoked).await;
+    let (status, tokens) = deployment.refresh(&used).await;
+    assert_eq!(status, StatusCode::OK, "{tokens}");
+    let renewed = refresh_token(&tokens);
+    for text in [BYTES, b"laptop"] {
+        let deadline = Instant::now() + Duration::from_secs(60);
+        while !contains(&second.join("replicas"), text) {
+            assert!(Instant::now() < deadline, "the Resources did not arrive");
+            sleep(Duration::from_millis(200)).await;
+        }
+    }
+    // A Node compares the accounts each second.
+    sleep(Duration::from_secs(10)).await;
+    assert_same_accounts(&second);
     node.stop();
-    assert_eq!(user_info(&session).await, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        deployment.user_info(&session).await,
+        StatusCode::SERVICE_UNAVAILABLE
+    );
     assert_outage(open).await;
     for secret in [&old, &new] {
         assert!(!contains(&first, secret), "signing secret on the Node");
@@ -702,11 +840,10 @@ pub async fn services_keep_their_data_on_a_node() {
     let (status, _) = owner.sql(database, "SELECT name FROM notes").await;
     assert!(!status.is_success(), "{status}");
 
-    // Another Node with the same data needs only its address in the configuration.
+    // The services need only the address of the other Node. They keep the signing secret.
     deployment.stop();
-    let second = root.join("second-node");
-    copy(&first, &second);
     fs::remove_dir_all(&first).expect("lose the first Node");
+    other.stop();
     let moved = super::node::configure_services(
         &second,
         &deployment.credentials,
@@ -716,9 +853,22 @@ pub async fn services_keep_their_data_on_a_node() {
     let node = Node::start(&second);
     deployment.use_node(moved);
     deployment.start().await;
+    // Tokens from before the move still work, and a used or revoked login stays invalid.
     assert_eq!(owner.names(database).await, NAMES);
+    assert_eq!(deployment.user_info(&session).await, StatusCode::OK);
+    for invalid in [&revoked, &used] {
+        let (status, body) = deployment.refresh(invalid).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
+    for valid in [&kept, &renewed] {
+        let (status, body) = deployment.refresh(valid).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+    for secret in [&old, &new] {
+        assert!(!contains(&second, secret), "signing secret on the Node");
+    }
     deployment.check_policy(&fixture).await;
-    assert_eq!(deployment.check_group().await, member_id);
+    assert_ne!(deployment.check_group(2).await, member_id);
     let owner = deployment.sign_in("administrator").await;
     owner
         .sync_database(database, &laptop)

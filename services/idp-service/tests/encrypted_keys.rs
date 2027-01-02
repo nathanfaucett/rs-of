@@ -8,7 +8,9 @@ use bip32::DerivationPath;
 use idp_service::repo::{EncryptedKeys, local_signing_database, private_key_repo::PrivateKeyRepo};
 
 fn signing(host: &ofdb_kv::SharedHost) -> ofdb_kv::Client {
-    local_signing_database(host).expect("signing database")
+    local_signing_database(host)
+        .expect("signing database")
+        .client()
 }
 
 #[test]

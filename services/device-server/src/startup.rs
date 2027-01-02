@@ -172,7 +172,6 @@ mod tests {
             idp_api_base: "https://127.0.0.1:3000".into(),
             storage_api_base: "https://127.0.0.1:3002".into(),
             expected_issuer: "https://127.0.0.1:3000/idp".into(),
-            storage_audience: "storage:databases".into(),
             ..crate::AppConfig::default()
         };
         let host =

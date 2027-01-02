@@ -181,14 +181,15 @@ async fn trust(root: &Path, members: [&str; 2]) {
     let group = Database::open(root.join("group.redb")).expect("group");
     let migrations = Migration::from_files(protocol().migrations).expect("migrations");
     group.client().migrate(&migrations).await.expect("schema");
-    for member in members {
+    // Member IDs are in the order of their creation.
+    for (id, member) in ["1", "2"].into_iter().zip(members) {
         let device = Device {
             key: member.to_owned(),
             name: member.to_owned(),
             applications: Vec::new(),
             users: Vec::new(),
         };
-        Group::change(&group, members[0], member, Change::Add(device))
+        Group::change(&group, members[0], id, Change::Add(device))
             .await
             .expect("approve");
     }

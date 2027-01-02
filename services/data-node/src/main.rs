@@ -31,12 +31,16 @@ fn main() -> io::Result<()> {
             println!("Pairing complete");
             Ok(())
         }
+        [_, "status", root] => {
+            print!("{}", data_node::status(Path::new(root))?);
+            Ok(())
+        }
         [_, "identity", root] => {
             println!("{}", device_key(Path::new(root), true)?.public());
             Ok(())
         }
         _ => Err(io::Error::other(
-            "usage: data-node (identity ROOT | join ROOT INVITATION NAME | run ROOT)",
+            "usage: data-node (identity ROOT | join ROOT INVITATION NAME | run ROOT | status ROOT)",
         )),
     }
 }

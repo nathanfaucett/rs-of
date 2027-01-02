@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{
     NodeGroup, NodeStores,
+    account_stores::AccountStores,
     node_group::TIMEOUT,
     replica_access::ReplicaResource,
     replication_runtime::{GroupExchange, StorageReplicationRuntime},
@@ -21,6 +22,7 @@ use crate::{
 pub struct Node {
     pub databases: Arc<DatabaseRuntime>,
     pub files: Arc<ScopedFileSystemRuntime<EndpointId>>,
+    pub accounts: Arc<AccountStores>,
     runtime: StorageReplicationRuntime,
 }
 
@@ -29,7 +31,7 @@ impl Node {
     ///
     /// # Errors
     /// Returns an error if the local stores cannot be opened.
-    pub fn start(
+    pub async fn start(
         root: &Path,
         group: &Arc<NodeGroup>,
         shutdown: CancellationToken,
@@ -42,16 +44,21 @@ impl Node {
             &replicas,
             group.endpoint_id(),
         )?);
+        let accounts = Arc::new(AccountStores::in_node(root));
+        accounts.open(group.is_full().await)?;
+        accounts.set_arrived(group.is_first().await, &accounts.read_sync()?);
         let mut runtime = StorageReplicationRuntime::start(
             Arc::clone(group),
             Arc::clone(&databases),
             Arc::clone(&files),
+            Arc::clone(&accounts),
             shutdown.clone(),
         );
         runtime.start_sync(shutdown, true);
         Ok(Self {
             databases,
             files,
+            accounts,
             runtime,
         })
     }
@@ -69,25 +76,47 @@ impl Node {
 /// Returns an error if the identity, network, group or local stores cannot be opened.
 pub async fn run(root: &Path, key: SecretKey, shutdown: CancellationToken) -> io::Result<()> {
     // A Node that serves the services can be the first member of its group.
-    let group = if services::configured(root)? {
+    let configured = services::configured(root)?;
+    let group = if configured {
         NodeGroup::create(root, key, "Server").await?
     } else {
         NodeGroup::open(root, key).await?
     };
-    let node = Node::start(root, &group, shutdown.clone())?;
+    let limited = group.is_limited().await;
+    if configured && !limited {
+        group.require_full().await?;
+    }
+    let node = Node::start(root, &group, shutdown.clone()).await?;
     let resources = Arc::new(ResourceStore::new(
         Some(Arc::clone(&node.databases)),
         Some(Arc::clone(&node.files)),
     ));
-    services::serve(
-        root,
-        || NodeStores::open(root, Arc::clone(&group), resources),
-        shutdown.clone(),
-    )
-    .await?;
+    if limited {
+        if configured {
+            log::error!("This Node has a Sync Rule, so it accepts no services.");
+        }
+    } else if configured {
+        let stores = NodeStores {
+            accounts: Arc::clone(&node.accounts),
+            group: Arc::clone(&group),
+            resources,
+        };
+        services::serve(root, stores, shutdown.clone()).await?;
+    }
     println!("Ready {}", group.endpoint_id());
-    shutdown.cancelled().await;
-    node.shutdown().await
+    let narrowed = tokio::select! {
+        () = shutdown.cancelled() => false,
+        () = group.narrowed(), if configured && !limited => true,
+    };
+    shutdown.cancel();
+    node.shutdown().await?;
+    if narrowed {
+        // An open service connection keeps the accounts open. The next start frees them.
+        return Err(io::Error::other(
+            "this Node got a Sync Rule, so it cannot accept services",
+        ));
+    }
+    Ok(())
 }
 
 /// Exchanges the group with other Nodes, and keeps file content if `hold_files` is set.
@@ -95,19 +124,21 @@ pub async fn sync_group(
     runtime: GroupExchange,
     databases: Arc<DatabaseRuntime>,
     files: Arc<ScopedFileSystemRuntime<EndpointId>>,
+    accounts: Arc<AccountStores>,
     hold_files: bool,
     shutdown: CancellationToken,
 ) {
     let group = Arc::clone(&runtime.group);
     let mut database_changes = databases.catalog_changes();
     let mut file_changes = files.catalog_changes();
+    let mut account_changes = accounts.subscribe();
     let mut tick = tokio::time::interval(Duration::from_secs(1));
     let mut held = BTreeMap::<ReplicaResource, AbortHandle>::new();
     let mut content = JoinSet::new();
     let mut stale = true;
     loop {
         if stale {
-            match group.refresh(&databases, &files).await {
+            match group.refresh(&databases, &files, &accounts).await {
                 Ok(()) => stale = false,
                 Err(error) => log::warn!("Node catalog is unavailable: {error}"),
             }
@@ -116,6 +147,7 @@ pub async fn sync_group(
             () = shutdown.cancelled() => break,
             _ = database_changes.changed() => stale = true,
             _ = file_changes.changed() => stale = true,
+            _ = account_changes.changed() => stale = true,
             _ = tick.tick() => {
                 if hold_files {
                     let wanted = group.file_systems().await;

@@ -3,11 +3,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use axum::{
     Json,
     extract::{Path, State},
-    http::{HeaderMap, StatusCode},
+    http::StatusCode,
 };
 use data_node::{Member, PendingInvite};
 use of_model::{
-    contract::principal_type::PrincipalType,
     device::contract::{
         ConfirmDeviceRequest, Device, DeviceInvitation, DeviceList, DeviceRequest,
         InviteDeviceResponse, RenameDeviceRequest, SyncRule,
@@ -17,15 +16,13 @@ use of_model::{
         error_code::ErrorCode,
         error_response::ErrorResponse,
         permission_evaluation::{IdentityAction, IdentityResource, PermissionTarget},
-        service_scopes::MANAGEMENT_DEVICE_LIST_SCOPE,
     },
 };
 
 use crate::router::{
     api_error::ApiError,
     middleware::{
-        device_authorization::{DeviceAuthorization, validate_token},
-        device_permission::require_identity_permission,
+        device_authorization::DeviceAuthorization, device_permission::require_identity_permission,
     },
     state::RouterState,
 };
@@ -36,7 +33,7 @@ const MAX_RULE_IDS: usize = 256;
 #[utoipa::path(
     get,
     path = "/devices",
-    description = "Lists the trusted Nodes and the open invitations. A User needs the Installation permission management.devices.read. A service Client needs the scope management.device.list, and gets no invitations.",
+    description = "Lists the trusted Nodes and the open invitations. Requires the Installation permission management.devices.read.",
     responses(
         (status = 200, description = "Trusted Nodes and open invitations", body = DeviceList),
         (status = 401, description = "Invalid access token"),
@@ -46,19 +43,9 @@ const MAX_RULE_IDS: usize = 256;
 )]
 pub async fn list_devices(
     State(state): State<RouterState>,
-    headers: HeaderMap,
+    actor: DeviceAuthorization,
 ) -> Result<Json<DeviceList>, ApiError> {
-    let claims = validate_token(&state, &headers).await?;
-    let service = claims.principal_type == PrincipalType::Client
-        && claims.aud == state.storage_audience
-        && claims
-            .scope
-            .iter()
-            .any(|scope| scope == MANAGEMENT_DEVICE_LIST_SCOPE);
-    if !service {
-        let actor = DeviceAuthorization::from_claims(&claims, &state.api_base_uri)?;
-        authorize(&state, &actor, IdentityAction::DevicesRead, None).await?;
-    }
+    authorize(&state, &actor, IdentityAction::DevicesRead, None).await?;
     let devices = state
         .nodes
         .members()
@@ -66,17 +53,13 @@ pub async fn list_devices(
         .into_iter()
         .map(device)
         .collect::<Result<_, _>>()?;
-    let invitations = if service {
-        Vec::new()
-    } else {
-        state
-            .nodes
-            .invitations()
-            .await?
-            .into_iter()
-            .map(invitation)
-            .collect::<Result<_, _>>()?
-    };
+    let invitations = state
+        .nodes
+        .invitations()
+        .await?
+        .into_iter()
+        .map(invitation)
+        .collect::<Result<_, _>>()?;
     Ok(Json(DeviceList {
         devices,
         invitations,
@@ -258,6 +241,7 @@ fn device(member: Member) -> Result<Device, ErrorResponse> {
         public_key: member.public_key,
         name: member.name,
         holds_data_outside_rule: member.holds_data_outside_rule,
+        has_current_accounts: member.has_current_accounts,
         services_node: member.local,
     })
 }
