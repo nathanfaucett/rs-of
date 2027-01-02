@@ -6,7 +6,7 @@ use automerge::{
 };
 use ofdb_kv::history::Message;
 
-use crate::{Error, file_system::RETIREMENT_PREFIX};
+use crate::{Error, replica::RETIREMENT_PREFIX};
 
 pub fn validate_retirement_history(message: &Message) -> Result<(), Error> {
     // The prefix contains no NUL bytes, so it is identical in the wire Document ID.

@@ -1,17 +1,18 @@
 use std::{
-    fmt,
+    fmt::{self, Debug},
     pin::Pin,
-    sync::Arc,
     task::{Context, Poll},
 };
 
 use bytes::Bytes;
 use futures_core::Stream;
 use futures_util::stream::unfold;
+use ofdb_platform::{MaybeSend, MaybeSync};
+use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Error, file_system::is_retired, managed_copy::ManagedCopy};
+use crate::{Entry, Error, FileClient, FileKind};
 
-/// Asynchronous chunk reads of one Content Revision, driven by the content port.
+/// Asynchronous chunk reads of one Content Revision, read one range at a time.
 pub struct ReadStream {
     inner: BoxStream,
 }
@@ -22,34 +23,38 @@ type BoxStream = Pin<Box<dyn Stream<Item = Result<Bytes, Error>> + Send>>;
 #[cfg(target_arch = "wasm32")]
 type BoxStream = Pin<Box<dyn Stream<Item = Result<Bytes, Error>>>>;
 
-struct Chunks {
-    path: String,
-    owner: Arc<ManagedCopy>,
-    file_id: uuid::Uuid,
-    revision: uuid::Uuid,
+struct Chunks<PeerId>
+where
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + 'static,
+{
+    client: FileClient<PeerId>,
+    entry: Entry<PeerId>,
     offset: u64,
-    chunk_size: usize,
+    chunk_size: u32,
     ended: bool,
 }
 
 impl ReadStream {
-    pub(crate) fn new(
-        path: String,
-        file_id: uuid::Uuid,
-        revision: uuid::Uuid,
+    pub(crate) fn new<PeerId>(
+        client: FileClient<PeerId>,
+        entry: Entry<PeerId>,
         chunk_size: usize,
-        owner: Arc<ManagedCopy>,
-    ) -> Result<Self, Error> {
+    ) -> Result<Self, Error>
+    where
+        PeerId:
+            Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
+    {
+        if entry.meta.kind == FileKind::Directory {
+            return Err(Error::IsDirectory);
+        }
         if chunk_size == 0 {
             return Err(Error::InvalidChunkSize);
         }
         let state = Chunks {
-            path,
-            owner,
-            file_id,
-            revision,
+            client,
+            entry,
             offset: 0,
-            chunk_size,
+            chunk_size: u32::try_from(chunk_size).unwrap_or(u32::MAX),
             ended: false,
         };
         Ok(Self {
@@ -57,28 +62,11 @@ impl ReadStream {
                 if state.ended {
                     return None;
                 }
-                let result = async {
-                    let access = state.owner.admit().await?;
-                    let storage = access.as_ref().ok_or(Error::PermissionDenied)?;
-                    let execution = state.owner.execution.lock().await;
-                    if is_retired(&storage.client, &state.path).await? {
-                        return Err(Error::NotFound);
-                    }
-                    let result = storage
-                        .content
-                        .read_range(
-                            state.file_id,
-                            state.revision,
-                            state.offset,
-                            u32::try_from(state.chunk_size).unwrap_or(u32::MAX),
-                        )
-                        .await;
-                    drop(execution);
-                    drop(access);
-                    result
-                }
-                .await;
-                match result {
+                match state
+                    .client
+                    .read_opened(&state.entry, state.offset, state.chunk_size)
+                    .await
+                {
                     Ok(chunk) if chunk.is_empty() => None,
                     Ok(chunk) => {
                         state.offset += chunk.len() as u64;

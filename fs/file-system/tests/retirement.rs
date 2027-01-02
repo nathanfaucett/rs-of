@@ -11,7 +11,7 @@ use std::{
     thread,
 };
 
-use file_system::{Error, FileHandle, FileSystemCatalog, OpenRequest, Residency};
+use file_system::{Error, FileHandle, FileSystemCatalog, OpenRequest, Residency, SyncError};
 use futures_util::StreamExt;
 use uuid::Uuid;
 
@@ -32,17 +32,23 @@ async fn projected_eviction_revokes_retained_native_handles() {
         .await
         .expect("full");
     filesystem
+        .client()
         .write("file", b"native content")
         .await
         .expect("write");
     let mut handle = cloned
+        .client()
         .open_handle(OpenRequest {
             path: "file".into(),
             revision: None,
         })
         .await
         .expect("open handle");
-    let mut stream = filesystem.stream("file", 3).await.expect("open stream");
+    let mut stream = filesystem
+        .client()
+        .stream("file", 3)
+        .await
+        .expect("open stream");
     assert_eq!(
         stream.next().await.expect("chunk").expect("read").as_ref(),
         b"nat"
@@ -52,7 +58,7 @@ async fn projected_eviction_revokes_retained_native_handles() {
         .await
         .expect("remove copy");
     assert!(matches!(
-        cloned.read("file").await,
+        cloned.client().read("file").await,
         Err(Error::PermissionDenied)
     ));
     assert!(matches!(
@@ -86,37 +92,49 @@ async fn passthrough_denies_delete_and_rename_including_descendants_and_destinat
         .await
         .expect("full");
     filesystem
+        .client()
         .write("dir/file", b"original")
         .await
         .expect("write");
-    let before = filesystem.entry("dir/file").await.expect("entry");
+    let before = filesystem.client().entry("dir/file").await.expect("entry");
     filesystem
         .set_residency("dir/file", Residency::Passthrough)
         .await
         .expect("passthrough child");
     assert!(matches!(
-        filesystem.delete("dir/file").await,
+        filesystem.client().delete("dir/file").await,
         Err(Error::PassthroughWrite)
     ));
     assert!(matches!(
-        filesystem.rename("dir", "moved").await,
+        filesystem.client().rename("dir", "moved").await,
         Err(Error::PassthroughWrite)
     ));
     assert_eq!(
-        filesystem.entry("dir/file").await.expect("identity intact"),
+        filesystem
+            .client()
+            .entry("dir/file")
+            .await
+            .expect("identity intact"),
         before
     );
     assert!(matches!(
-        filesystem.entry("moved").await,
+        filesystem.client().entry("moved").await,
         Err(Error::NotFound)
     ));
     filesystem
         .set_residency("destination", Residency::Passthrough)
         .await
         .expect("passthrough destination");
-    filesystem.write("source", b"source").await.expect("source");
+    filesystem
+        .client()
+        .write("source", b"source")
+        .await
+        .expect("source");
     assert!(matches!(
-        filesystem.rename("source", "destination/file").await,
+        filesystem
+            .client()
+            .rename("source", "destination/file")
+            .await,
         Err(Error::PassthroughWrite)
     ));
     filesystem
@@ -128,18 +146,21 @@ async fn passthrough_denies_delete_and_rename_including_descendants_and_destinat
         .await
         .expect_err("missing content cannot become full");
     filesystem
+        .client()
         .write("other/file", b"other")
         .await
         .expect("other source");
     assert!(matches!(
-        filesystem.rename("other", "moved").await,
+        filesystem.client().rename("other", "moved").await,
         Err(Error::PassthroughWrite)
     ));
     filesystem
+        .client()
         .delete("source")
         .await
         .expect("full delete allowed");
     filesystem
+        .client()
         .rename("other", "allowed")
         .await
         .expect("full rename allowed");
@@ -187,7 +208,11 @@ async fn created_copy_cleanup_failure_retries_after_native_reopen_without_catalo
             .await
             .expect("fresh native unrelated reopen");
         assert_eq!(
-            retained.read("file").await.expect("fresh native content"),
+            retained
+                .client()
+                .read("file")
+                .await
+                .expect("fresh native content"),
             b"keep"
         );
         return;
@@ -228,10 +253,15 @@ async fn created_copy_cleanup_failure_retries_after_native_reopen_without_catalo
         .await
         .expect("other full");
     filesystem
+        .client()
         .write("file", b"target")
         .await
         .expect("target content");
-    other.write("file", b"keep").await.expect("other content");
+    other
+        .client()
+        .write("file", b"keep")
+        .await
+        .expect("other content");
     let local_root = root
         .join("filesystems")
         .join(resource.id.as_uuid().to_string());
@@ -245,16 +275,19 @@ async fn created_copy_cleanup_failure_retries_after_native_reopen_without_catalo
         Err(Error::Io(_))
     ));
     assert!(matches!(
-        clone.read("file").await,
+        clone.client().read("file").await,
         Err(Error::PermissionDenied)
     ));
     assert!(matches!(
-        clone.write("new", b"blocked").await,
+        clone.client().write("new", b"blocked").await,
         Err(Error::PermissionDenied)
     ));
     assert!(matches!(clone.residency(""), Err(Error::PermissionDenied)));
     assert_eq!(catalog.snapshot().await.expect("unchanged catalog"), before);
-    assert_eq!(other.read("file").await.expect("unrelated usable"), b"keep");
+    assert_eq!(
+        other.client().read("file").await.expect("unrelated usable"),
+        b"keep"
+    );
     fs::remove_file(&local_root).expect("remove obstruction");
     fs::rename(&saved, &local_root).expect("restore native copy");
     // Native exclusivity proves the owner released its metadata handle despite retained filesystem Arcs.
@@ -290,7 +323,11 @@ async fn created_copy_cleanup_failure_retries_after_native_reopen_without_catalo
         before
     );
     assert_eq!(
-        other.read("file").await.expect("other still usable"),
+        other
+            .client()
+            .read("file")
+            .await
+            .expect("other still usable"),
         b"keep"
     );
     drop(clone);
@@ -312,6 +349,7 @@ async fn created_copy_cleanup_failure_retries_after_native_reopen_without_catalo
         .expect("reopen unrelated native store");
     assert_eq!(
         retained
+            .client()
             .read("file")
             .await
             .expect("unrelated content durable"),
@@ -322,7 +360,7 @@ async fn created_copy_cleanup_failure_retries_after_native_reopen_without_catalo
         Residency::Passthrough
     );
     assert!(matches!(
-        retained.delete("file").await,
+        retained.client().delete("file").await,
         Err(Error::PassthroughWrite)
     ));
     drop(retained);
@@ -348,6 +386,7 @@ async fn created_copy_cleanup_failure_retries_after_native_reopen_without_catalo
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one scenario")]
 async fn retirement_cancels_pending_sync_admission_and_invalidates_live_sessions() {
     use file_system::{FileOperation, FileSessionService, OperationControl, RemoteOperation};
     use std::{
@@ -366,7 +405,11 @@ async fn retirement_cancels_pending_sync_admission_and_invalidates_live_sessions
         .set_residency("", Residency::Full)
         .await
         .expect("full");
-    filesystem.write("file", b"original").await.expect("write");
+    filesystem
+        .client()
+        .write("file", b"original")
+        .await
+        .expect("write");
     let network = MemoryNetwork::new(32);
     let transport = network.transport(2);
     let control = OperationControl::new(|_, operation| {
@@ -422,15 +465,26 @@ async fn retirement_cancels_pending_sync_admission_and_invalidates_live_sessions
         ))
     ));
     assert!(matches!(
-        server.fetch("file").await,
+        server
+            .fetch("file")
+            .await
+            .as_ref()
+            .map_err(SyncError::cause),
         Err(Error::PermissionDenied)
     ));
     assert!(matches!(
-        server.set_residency("file", Residency::Full).await,
+        server
+            .set_residency("file", Residency::Full)
+            .await
+            .as_ref()
+            .map_err(SyncError::cause),
         Err(Error::PermissionDenied)
     ));
     let read = handle.read(0, 8);
-    assert!(matches!(server.pump().await, Err(Error::PermissionDenied)));
+    assert!(matches!(
+        server.pump().await.as_ref().map_err(SyncError::cause),
+        Err(Error::PermissionDenied)
+    ));
     assert!(matches!(
         read.await,
         Err(MemoryTransportError::SessionClosed)
@@ -472,7 +526,10 @@ async fn retirement_wakes_idle_sync_run_and_preserves_target_tombstone() {
         .remove_managed_copy(resource.id)
         .await
         .expect("retire tombstoned copy");
-    assert!(matches!(run.await, Err(Error::PermissionDenied)));
+    assert!(matches!(
+        run.await.as_ref().map_err(SyncError::cause),
+        Err(Error::PermissionDenied)
+    ));
     assert_eq!(
         catalog
             .snapshot()
@@ -481,7 +538,7 @@ async fn retirement_wakes_idle_sync_run_and_preserves_target_tombstone() {
         before
     );
     assert!(matches!(
-        filesystem.entry("file").await,
+        filesystem.client().entry("file").await,
         Err(Error::PermissionDenied)
     ));
     drop(filesystem);
@@ -511,6 +568,7 @@ async fn retirement_cancels_unpublished_content_stage_without_touching_provider(
         .await
         .expect("provider full");
     let entry = source
+        .client()
         .write("file", b"provider content")
         .await
         .expect("provider content");
@@ -548,11 +606,18 @@ async fn retirement_cancels_unpublished_content_stage_without_touching_provider(
             .poll(&mut Context::from_waker(Waker::noop()))
             .is_pending()
     );
-    assert!(matches!(fetch.await, Err(Error::PermissionDenied)));
+    assert!(matches!(
+        fetch.await.as_ref().map_err(SyncError::cause),
+        Err(Error::PermissionDenied)
+    ));
     retirement.await.expect("stage unwinds and drain completes");
     assert!(!local_root.exists());
     assert_eq!(
-        source.read("file").await.expect("provider unaffected"),
+        source
+            .client()
+            .read("file")
+            .await
+            .expect("provider unaffected"),
         b"provider content"
     );
     drop(client);
@@ -588,17 +653,18 @@ async fn native_process_lease_blocks_cleanup_until_owner_releases() {
             .await
             .expect("child full");
         filesystem
+            .client()
             .write("file", b"native process")
             .await
             .expect("child native content");
         fs::write(root.join("ready"), b"").expect("signal native ownership");
         wait_for(&root.join("release"));
         assert!(matches!(
-            filesystem.read("file").await,
+            filesystem.client().read("file").await,
             Err(Error::PermissionDenied)
         ));
         assert!(matches!(
-            filesystem.write("new", b"blocked").await,
+            filesystem.client().write("new", b"blocked").await,
             Err(Error::PermissionDenied)
         ));
         return;
@@ -667,6 +733,7 @@ async fn live_replica_rejects_replacement_directory_on_reopen_and_removal() {
         .await
         .expect("Full");
     original
+        .client()
         .write("file", b"original")
         .await
         .expect("write original");
@@ -679,6 +746,7 @@ async fn live_replica_rejects_replacement_directory_on_reopen_and_removal() {
         .await
         .expect("Full");
     other
+        .client()
         .write("file", b"replacement")
         .await
         .expect("write replacement");
@@ -691,7 +759,7 @@ async fn live_replica_rejects_replacement_directory_on_reopen_and_removal() {
         Err(Error::Io(_))
     ));
     assert!(matches!(
-        original.write("new", b"stale").await,
+        original.client().write("new", b"stale").await,
         Err(Error::Io(_))
     ));
     assert!(matches!(
@@ -705,7 +773,7 @@ async fn live_replica_rejects_replacement_directory_on_reopen_and_removal() {
         .await
         .expect("retry removal");
     assert!(matches!(
-        original.read("file").await,
+        original.client().read("file").await,
         Err(Error::PermissionDenied)
     ));
 
@@ -713,7 +781,11 @@ async fn live_replica_rejects_replacement_directory_on_reopen_and_removal() {
         .await
         .expect("reopen replacement");
     assert_eq!(
-        other.read("file").await.expect("intact replacement"),
+        other
+            .client()
+            .read("file")
+            .await
+            .expect("intact replacement"),
         b"replacement"
     );
     drop(other);

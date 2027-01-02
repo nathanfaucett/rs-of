@@ -429,23 +429,21 @@ pub async fn exchange_metadata(
         recv: Arc::new(AsyncMutex::new(input)),
     };
     tokio::try_join!(
-        Box::pin(file_system::exchange_ordered_metadata_selected(
-            left,
+        Box::pin(left.exchange_metadata(
             right_id,
             a,
             super::allow_all(),
             file_system::SyncRole::Initiator,
             file_system::SyncConfig::default(),
-            None,
+            None
         )),
-        Box::pin(file_system::exchange_ordered_metadata_selected(
-            right,
+        Box::pin(right.exchange_metadata(
             left_id,
             b,
             super::allow_all(),
             file_system::SyncRole::Responder,
             file_system::SyncConfig::default(),
-            None,
+            None
         )),
     )
     .expect("metadata exchange");

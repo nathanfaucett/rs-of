@@ -8,7 +8,7 @@ use tokio::task::yield_now;
 
 use bytes::Bytes;
 use file_system::{
-    Error, FileHandle, FileKind, FileSessionService, FileSystem, OpenRequest, Residency,
+    Error, FileHandle, FileKind, FileSessionService, FileSystem, OpenRequest, Residency, SyncError,
 };
 use redb::ReadableDatabase;
 
@@ -38,11 +38,11 @@ async fn residency_defaults_to_passthrough_and_uses_longest_prefix() {
         Residency::Passthrough
     );
     assert!(matches!(
-        file_system.write("blocked.txt", b"content").await,
+        file_system.client().write("blocked.txt", b"content").await,
         Err(Error::PassthroughWrite)
     ));
     assert!(matches!(
-        file_system.entry("blocked.txt").await,
+        file_system.client().entry("blocked.txt").await,
         Err(Error::NotFound)
     ));
 
@@ -76,14 +76,18 @@ async fn passthrough_evicts_content_and_full_requires_materialization() {
     let root = root();
     let file_system = FileSystem::open(&root, 7_u8).await.unwrap();
     full(&file_system).await;
-    let entry = file_system.write("notes.txt", b"content").await.unwrap();
+    let entry = file_system
+        .client()
+        .write("notes.txt", b"content")
+        .await
+        .unwrap();
 
     file_system
         .set_residency("notes.txt", Residency::Passthrough)
         .await
         .unwrap();
     assert!(matches!(
-        file_system.read("notes.txt").await,
+        file_system.client().read("notes.txt").await,
         Err(Error::ContentUnavailable)
     ));
     assert!(matches!(
@@ -93,7 +97,13 @@ async fn passthrough_evicts_content_and_full_requires_materialization() {
         Err(Error::ContentUnavailable)
     ));
     assert_eq!(
-        file_system.entry("notes.txt").await.unwrap().meta.file_id,
+        file_system
+            .client()
+            .entry("notes.txt")
+            .await
+            .unwrap()
+            .meta
+            .file_id,
         entry.meta.file_id
     );
 
@@ -105,14 +115,24 @@ async fn passthrough_fetch_reports_no_peers() {
     let root = root();
     let file_system = FileSystem::open(&root, 7_u8).await.unwrap();
     full(&file_system).await;
-    file_system.write("notes.txt", b"content").await.unwrap();
+    file_system
+        .client()
+        .write("notes.txt", b"content")
+        .await
+        .unwrap();
     file_system
         .set_residency("notes.txt", Residency::Passthrough)
         .await
         .unwrap();
     let sync = file_system.file_sessions(MemoryNetwork::new(1).transport(7), allow_all());
 
-    assert!(matches!(sync.fetch("notes.txt").await, Err(Error::NoPeers)));
+    assert!(matches!(
+        sync.fetch("notes.txt")
+            .await
+            .as_ref()
+            .map_err(SyncError::cause),
+        Err(Error::NoPeers)
+    ));
     fs::remove_dir_all(root).unwrap();
 }
 
@@ -124,7 +144,7 @@ async fn passthrough_fetch_materializes_before_full_residency() {
     let left = FileSystem::open(&left_root, 1_u8).await.unwrap();
     let right = FileSystem::open(&right_root, 2_u8).await.unwrap();
     full(&left).await;
-    left.write("notes.txt", b"content").await.unwrap();
+    left.client().write("notes.txt", b"content").await.unwrap();
     let left_transport = network.transport(1);
     let right_transport = network.transport(2);
     let right_sender = right_transport.clone();
@@ -171,25 +191,29 @@ async fn metadata_sync_converges_tombstones_and_late_joiners() {
     full(&left).await;
     full(&right).await;
 
-    left.write("conflict.txt", b"left").await.unwrap();
-    right.write("conflict.txt", b"right").await.unwrap();
+    left.client().write("conflict.txt", b"left").await.unwrap();
+    right
+        .client()
+        .write("conflict.txt", b"right")
+        .await
+        .unwrap();
     exchange_metadata(&left, 1, &right, 2).await;
 
-    let left_entry = left.entry("conflict.txt").await.unwrap();
-    let right_entry = right.entry("conflict.txt").await.unwrap();
+    let left_entry = left.client().entry("conflict.txt").await.unwrap();
+    let right_entry = right.client().entry("conflict.txt").await.unwrap();
     assert_eq!(left_entry.meta, right_entry.meta);
 
-    left.delete("conflict.txt").await.unwrap();
+    left.client().delete("conflict.txt").await.unwrap();
     exchange_metadata(&left, 1, &right, 2).await;
     assert!(matches!(
-        right.entry("conflict.txt").await,
+        right.client().entry("conflict.txt").await,
         Err(file_system::Error::NotFound)
     ));
 
     let late = FileSystem::open(&late_root, 3_u8).await.unwrap();
     exchange_metadata(&right, 2, &late, 3).await;
     assert!(matches!(
-        late.entry("conflict.txt").await,
+        late.client().entry("conflict.txt").await,
         Err(file_system::Error::NotFound)
     ));
 
@@ -211,16 +235,17 @@ async fn syncs_content_and_rejects_stale_responses() {
 
     full(&left).await;
     full(&right).await;
-    let created = left.create_file("file.txt").await.unwrap();
-    left.write_at(
-        "file.txt",
-        created.meta.revision,
-        0,
-        Bytes::from_static(b"old"),
-    )
-    .await
-    .unwrap();
-    let stale_revision = left.revision("file.txt").await.unwrap();
+    let created = left.client().create_file("file.txt").await.unwrap();
+    left.client()
+        .write_at(
+            "file.txt",
+            created.meta.revision,
+            0,
+            Bytes::from_static(b"old"),
+        )
+        .await
+        .unwrap();
+    let stale_revision = left.client().revision("file.txt").await.unwrap();
     let mut left_sync = left.file_sessions(left_transport, allow_all());
     let right_sync = right.file_sessions(right_transport, allow_all());
     exchange_metadata(&left, 1, &right, 2).await;
@@ -240,7 +265,7 @@ async fn syncs_content_and_rejects_stale_responses() {
     let content = pending.await.unwrap();
     assert_eq!(content, b"old".as_slice());
 
-    left.write("file.txt", b"new").await.unwrap();
+    left.client().write("file.txt", b"new").await.unwrap();
     exchange_metadata(&left, 1, &right, 2).await;
     let stale = right_sender
         .open(
@@ -259,14 +284,21 @@ async fn syncs_content_and_rejects_stale_responses() {
         () = yield_now() => { left_sync.pump().await.unwrap(); write.await.unwrap_err(); }
     }
     assert_eq!(
-        right.entry("file.txt").await.unwrap().meta,
-        left.entry("file.txt").await.unwrap().meta
+        right.client().entry("file.txt").await.unwrap().meta,
+        left.client().entry("file.txt").await.unwrap().meta
     );
 
-    let current = left.revision("file.txt").await.unwrap();
-    let truncated = left.truncate("file.txt", current, 1).await.unwrap();
+    let current = left.client().revision("file.txt").await.unwrap();
+    let truncated = left
+        .client()
+        .truncate("file.txt", current, 1)
+        .await
+        .unwrap();
     exchange_metadata(&left, 1, &right, 2).await;
-    assert_eq!(right.revision("file.txt").await.unwrap(), truncated);
+    assert_eq!(
+        right.client().revision("file.txt").await.unwrap(),
+        truncated
+    );
     let fetch = right_sync.fetch("file.txt");
     tokio::pin!(fetch);
     loop {
@@ -279,8 +311,11 @@ async fn syncs_content_and_rejects_stale_responses() {
             () = yield_now() => left_sync.pump().await.unwrap(),
         }
     }
-    assert_eq!(right.read("file.txt").await.unwrap(), b"n");
-    assert_eq!(right.local_content_len("file.txt").await.unwrap(), 1);
+    assert_eq!(right.client().read("file.txt").await.unwrap(), b"n");
+    assert_eq!(
+        right.client().local_content_len("file.txt").await.unwrap(),
+        1
+    );
     fs::remove_dir_all(left_root).unwrap();
     fs::remove_dir_all(right_root).unwrap();
 }
@@ -294,7 +329,7 @@ async fn full_peer_serves_content_to_passthrough_peer() {
     let right = FileSystem::open(&right_root, 2_u8).await.unwrap();
     full(&left).await;
     full(&right).await;
-    left.write("file.txt", b"content").await.unwrap();
+    left.client().write("file.txt", b"content").await.unwrap();
 
     let left_transport = network.transport(1);
     let right_transport = network.transport(2);
@@ -306,7 +341,7 @@ async fn full_peer_serves_content_to_passthrough_peer() {
         .await
         .unwrap();
     assert!(matches!(
-        right.read("file.txt").await,
+        right.client().read("file.txt").await,
         Err(Error::ContentUnavailable)
     ));
 
@@ -326,7 +361,7 @@ async fn full_peer_serves_content_to_passthrough_peer() {
     let content = pending.await.unwrap();
     assert_eq!(content, b"content".as_slice());
     assert!(matches!(
-        right.read("file.txt").await,
+        right.client().read("file.txt").await,
         Err(Error::ContentUnavailable)
     ));
 
@@ -343,7 +378,7 @@ async fn cancelled_remote_read_can_be_retried() {
     let right = FileSystem::open(&right_root, 2_u8).await.unwrap();
     full(&left).await;
     full(&right).await;
-    left.write("file.txt", b"content").await.unwrap();
+    left.client().write("file.txt", b"content").await.unwrap();
 
     let left_transport = network.transport(1);
     let right_transport = network.transport(2);
@@ -417,26 +452,40 @@ async fn write_at_requires_current_revision_and_preserves_offset_semantics() {
     let root = root();
     let file_system = FileSystem::open(&root, 7_u8).await.unwrap();
     full(&file_system).await;
-    file_system.write("file.txt", b"hello").await.unwrap();
-    let revision = file_system.revision("file.txt").await.unwrap();
+    file_system
+        .client()
+        .write("file.txt", b"hello")
+        .await
+        .unwrap();
+    let revision = file_system.client().revision("file.txt").await.unwrap();
 
+    let written = file_system
+        .client()
+        .write_at("file.txt", revision, 1, Bytes::from_static(b"i"))
+        .await
+        .unwrap();
     assert_eq!(
-        file_system
-            .write_at("file.txt", revision, 1, Bytes::from_static(b"i"))
-            .await
-            .unwrap(),
-        1
+        file_system.client().revision("file.txt").await.unwrap(),
+        written
     );
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"hillo");
+    assert_eq!(
+        file_system.client().read("file.txt").await.unwrap(),
+        b"hillo"
+    );
 
     let stale = file_system
+        .client()
         .write_at("file.txt", revision, 0, Bytes::from_static(b"x"))
         .await;
     assert!(matches!(stale, Err(Error::StaleRevision)));
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"hillo");
+    assert_eq!(
+        file_system.client().read("file.txt").await.unwrap(),
+        b"hillo"
+    );
 
-    let current = file_system.revision("file.txt").await.unwrap();
+    let current = file_system.client().revision("file.txt").await.unwrap();
     let error = file_system
+        .client()
         .write_at(
             "file.txt",
             current,
@@ -449,67 +498,122 @@ async fn write_at_requires_current_revision_and_preserves_offset_semantics() {
         error,
         Error::Io(ref error) if error.kind() == ErrorKind::InvalidInput
     ));
-    assert_eq!(file_system.revision("file.txt").await.unwrap(), current);
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"hillo");
+    assert_eq!(
+        file_system.client().revision("file.txt").await.unwrap(),
+        current
+    );
+    assert_eq!(
+        file_system.client().read("file.txt").await.unwrap(),
+        b"hillo"
+    );
     fs::remove_dir_all(root).unwrap();
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one scenario")]
 async fn truncate_requires_current_revision_and_changes_length() {
     let root = root();
     let file_system = FileSystem::open(&root, 7_u8).await.unwrap();
     full(&file_system).await;
-    let created = file_system.write("file.txt", b"hello world").await.unwrap();
-    let denied = file_system.write("denied.txt", b"keep").await.unwrap();
+    let created = file_system
+        .client()
+        .write("file.txt", b"hello world")
+        .await
+        .unwrap();
+    let denied = file_system
+        .client()
+        .write("denied.txt", b"keep")
+        .await
+        .unwrap();
     file_system
         .set_residency("denied.txt", Residency::Passthrough)
         .await
         .unwrap();
     assert!(matches!(
         file_system
+            .client()
             .truncate("denied.txt", denied.meta.revision, 0)
             .await,
         Err(Error::PassthroughWrite)
     ));
     assert_eq!(
-        file_system.revision("denied.txt").await.unwrap(),
+        file_system.client().revision("denied.txt").await.unwrap(),
         denied.meta.revision
     );
 
     let shrunk = file_system
+        .client()
         .truncate("file.txt", created.meta.revision, 5)
         .await
         .unwrap();
     assert_ne!(shrunk, created.meta.revision);
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"hello");
-    assert_eq!(file_system.local_content_len("file.txt").await.unwrap(), 5);
     assert_eq!(
-        file_system.entry("file.txt").await.unwrap().meta.file_id,
+        file_system.client().read("file.txt").await.unwrap(),
+        b"hello"
+    );
+    assert_eq!(
+        file_system
+            .client()
+            .local_content_len("file.txt")
+            .await
+            .unwrap(),
+        5
+    );
+    assert_eq!(
+        file_system
+            .client()
+            .entry("file.txt")
+            .await
+            .unwrap()
+            .meta
+            .file_id,
         created.meta.file_id
     );
 
     assert!(matches!(
         file_system
+            .client()
             .truncate("file.txt", created.meta.revision, 0)
             .await,
         Err(Error::StaleRevision)
     ));
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"hello");
-
-    let extended = file_system.truncate("file.txt", shrunk, 9).await.unwrap();
     assert_eq!(
-        file_system.read("file.txt").await.unwrap(),
+        file_system.client().read("file.txt").await.unwrap(),
+        b"hello"
+    );
+
+    let extended = file_system
+        .client()
+        .truncate("file.txt", shrunk, 9)
+        .await
+        .unwrap();
+    assert_eq!(
+        file_system.client().read("file.txt").await.unwrap(),
         b"hello\0\0\0\0"
     );
-    let emptied = file_system.truncate("file.txt", extended, 0).await.unwrap();
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"");
-    file_system.truncate("file.txt", emptied, 4).await.unwrap();
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"\0\0\0\0");
+    let emptied = file_system
+        .client()
+        .truncate("file.txt", extended, 0)
+        .await
+        .unwrap();
+    assert_eq!(file_system.client().read("file.txt").await.unwrap(), b"");
+    file_system
+        .client()
+        .truncate("file.txt", emptied, 4)
+        .await
+        .unwrap();
+    assert_eq!(
+        file_system.client().read("file.txt").await.unwrap(),
+        b"\0\0\0\0"
+    );
 
-    file_system.create_dir("dir").await.unwrap();
-    let directory_revision = file_system.revision("dir").await.unwrap();
+    file_system.client().create_dir("dir").await.unwrap();
+    let directory_revision = file_system.client().revision("dir").await.unwrap();
     assert!(matches!(
-        file_system.truncate("dir", directory_revision, 0).await,
+        file_system
+            .client()
+            .truncate("dir", directory_revision, 0)
+            .await,
         Err(Error::IsDirectory)
     ));
     fs::remove_dir_all(root).unwrap();
@@ -520,14 +624,15 @@ async fn create_file_is_atomic_and_preserves_existing_entries() {
     let root = root();
     let file_system = FileSystem::open(&root, 7_u8).await.unwrap();
     assert!(matches!(
-        file_system.create_file("file.txt").await,
+        file_system.client().create_file("file.txt").await,
         Err(Error::PassthroughWrite)
     ));
     full(&file_system).await;
 
+    let client = file_system.client();
     let (first, second) = tokio::join!(
-        file_system.create_file("file.txt"),
-        file_system.create_file("file.txt")
+        client.create_file("file.txt"),
+        client.create_file("file.txt")
     );
     let ((Ok(created), Err(Error::AlreadyExists)) | (Err(Error::AlreadyExists), Ok(created))) =
         (first, second)
@@ -536,22 +641,29 @@ async fn create_file_is_atomic_and_preserves_existing_entries() {
     };
     assert_eq!(created.meta.kind, FileKind::File);
     assert_eq!(created.meta.mode, 0o644);
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"");
+    assert_eq!(file_system.client().read("file.txt").await.unwrap(), b"");
 
-    let existing = file_system.write("file.txt", b"keep").await.unwrap();
+    let existing = file_system
+        .client()
+        .write("file.txt", b"keep")
+        .await
+        .unwrap();
     assert!(matches!(
-        file_system.create_file("file.txt").await,
+        file_system.client().create_file("file.txt").await,
         Err(Error::AlreadyExists)
     ));
     assert_eq!(
-        file_system.entry("file.txt").await.unwrap().meta,
+        file_system.client().entry("file.txt").await.unwrap().meta,
         existing.meta
     );
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"keep");
+    assert_eq!(
+        file_system.client().read("file.txt").await.unwrap(),
+        b"keep"
+    );
 
-    file_system.create_dir("dir").await.unwrap();
+    file_system.client().create_dir("dir").await.unwrap();
     assert!(matches!(
-        file_system.create_file("dir").await,
+        file_system.client().create_file("dir").await,
         Err(Error::AlreadyExists)
     ));
     fs::remove_dir_all(root).unwrap();
@@ -562,14 +674,36 @@ async fn local_content_len_reports_current_revision_bytes() {
     let root = root();
     let file_system = FileSystem::open(&root, 7_u8).await.unwrap();
     full(&file_system).await;
-    file_system.write("file.txt", b"hello").await.unwrap();
+    file_system
+        .client()
+        .write("file.txt", b"hello")
+        .await
+        .unwrap();
 
-    assert_eq!(file_system.local_content_len("file.txt").await.unwrap(), 5);
-    file_system.write("file.txt", b"hello world").await.unwrap();
-    assert_eq!(file_system.local_content_len("file.txt").await.unwrap(), 11);
-    file_system.create_dir("dir").await.unwrap();
+    assert_eq!(
+        file_system
+            .client()
+            .local_content_len("file.txt")
+            .await
+            .unwrap(),
+        5
+    );
+    file_system
+        .client()
+        .write("file.txt", b"hello world")
+        .await
+        .unwrap();
+    assert_eq!(
+        file_system
+            .client()
+            .local_content_len("file.txt")
+            .await
+            .unwrap(),
+        11
+    );
+    file_system.client().create_dir("dir").await.unwrap();
     assert!(matches!(
-        file_system.local_content_len("dir").await,
+        file_system.client().local_content_len("dir").await,
         Err(Error::IsDirectory)
     ));
     file_system
@@ -577,7 +711,7 @@ async fn local_content_len_reports_current_revision_bytes() {
         .await
         .unwrap();
     assert!(matches!(
-        file_system.local_content_len("file.txt").await,
+        file_system.client().local_content_len("file.txt").await,
         Err(Error::ContentUnavailable)
     ));
 
@@ -589,8 +723,13 @@ async fn local_file_handle_owns_a_filesystem_clone() {
     let root = root();
     let file_system = FileSystem::open(&root, 7_u8).await.unwrap();
     full(&file_system).await;
-    file_system.write("file.txt", b"hello").await.unwrap();
+    file_system
+        .client()
+        .write("file.txt", b"hello")
+        .await
+        .unwrap();
     let mut handle = file_system
+        .client()
         .open_handle(OpenRequest {
             path: "file.txt".to_owned(),
             revision: None,
@@ -610,13 +749,22 @@ async fn local_file_handle_supports_offset_io_and_scans() {
     let root = root();
     let file_system = FileSystem::open(&root, 7_u8).await.unwrap();
     full(&file_system).await;
-    file_system.write("file.txt", b"hello").await.unwrap();
-    file_system.write("other.txt", b"world").await.unwrap();
-    file_system.create_dir("dir").await.unwrap();
-    file_system.write("dir/a.txt", b"a").await.unwrap();
-    file_system.write("dir/b.txt", b"b").await.unwrap();
+    file_system
+        .client()
+        .write("file.txt", b"hello")
+        .await
+        .unwrap();
+    file_system
+        .client()
+        .write("other.txt", b"world")
+        .await
+        .unwrap();
+    file_system.client().create_dir("dir").await.unwrap();
+    file_system.client().write("dir/a.txt", b"a").await.unwrap();
+    file_system.client().write("dir/b.txt", b"b").await.unwrap();
 
     let mut handle = file_system
+        .client()
         .open_handle(OpenRequest {
             path: "file.txt".to_owned(),
             revision: None,
@@ -625,10 +773,14 @@ async fn local_file_handle_supports_offset_io_and_scans() {
         .unwrap();
     assert_eq!(handle.read(1, 3).await.unwrap(), Bytes::from_static(b"ell"));
     assert_eq!(handle.write(1, Bytes::from_static(b"i")).await.unwrap(), 1);
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"hillo");
+    assert_eq!(
+        file_system.client().read("file.txt").await.unwrap(),
+        b"hillo"
+    );
     handle.close().await.unwrap();
 
     let mut directory = file_system
+        .client()
         .open_handle(OpenRequest {
             path: "dir".to_owned(),
             revision: None,
@@ -647,8 +799,13 @@ async fn local_file_handle_truncates_and_tracks_revision() {
     let root = root();
     let file_system = FileSystem::open(&root, 7_u8).await.unwrap();
     full(&file_system).await;
-    let created = file_system.write("file.txt", b"hello").await.unwrap();
+    let created = file_system
+        .client()
+        .write("file.txt", b"hello")
+        .await
+        .unwrap();
     let mut handle = file_system
+        .client()
         .open_handle(OpenRequest {
             path: "file.txt".to_owned(),
             revision: Some(created.meta.revision),
@@ -658,12 +815,21 @@ async fn local_file_handle_truncates_and_tracks_revision() {
 
     let truncated = handle.truncate(3).await.unwrap();
     assert_ne!(truncated, created.meta.revision);
-    assert_eq!(file_system.revision("file.txt").await.unwrap(), truncated);
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"hel");
+    assert_eq!(
+        file_system.client().revision("file.txt").await.unwrap(),
+        truncated
+    );
+    assert_eq!(file_system.client().read("file.txt").await.unwrap(), b"hel");
     assert_eq!(handle.write(3, Bytes::from_static(b"!")).await.unwrap(), 1);
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"hel!");
+    assert_eq!(
+        file_system.client().read("file.txt").await.unwrap(),
+        b"hel!"
+    );
     handle.truncate(6).await.unwrap();
-    assert_eq!(file_system.read("file.txt").await.unwrap(), b"hel!\0\0");
+    assert_eq!(
+        file_system.client().read("file.txt").await.unwrap(),
+        b"hel!\0\0"
+    );
     handle.close().await.unwrap();
     fs::remove_dir_all(root).unwrap();
 }
@@ -674,19 +840,24 @@ async fn scan_uses_valid_cursors_and_has_no_phantom_final_cursor() {
     let file_system = FileSystem::open(&root, 7_u8).await.unwrap();
     full(&file_system).await;
     for name in ["a", "b", "c"] {
-        file_system.write(name, name.as_bytes()).await.unwrap();
+        file_system
+            .client()
+            .write(name, name.as_bytes())
+            .await
+            .unwrap();
     }
 
-    let first = file_system.scan("", None, 2).await.unwrap();
+    let first = file_system.client().scan("", None, 2).await.unwrap();
     assert_eq!(first.entries.len(), 2);
     let second = file_system
+        .client()
         .scan("", first.next.as_deref(), 2)
         .await
         .unwrap();
     assert_eq!(second.entries.len(), 1);
     assert_eq!(second.next, None);
     assert!(matches!(
-        file_system.scan("", Some("missing"), 2).await,
+        file_system.client().scan("", Some("missing"), 2).await,
         Err(Error::InvalidScanCursor)
     ));
     fs::remove_dir_all(root).unwrap();
@@ -698,7 +869,11 @@ async fn supports_non_uuid_peer_ids() {
     let file_system = FileSystem::open(&root, 7_u8).await.unwrap();
 
     full(&file_system).await;
-    let entry = file_system.write("file.txt", b"content").await.unwrap();
+    let entry = file_system
+        .client()
+        .write("file.txt", b"content")
+        .await
+        .unwrap();
 
     assert_eq!(entry.meta.providers.into_iter().collect::<Vec<_>>(), [7]);
     fs::remove_dir_all(root).unwrap();
@@ -711,36 +886,45 @@ async fn preserves_file_identity_across_overwrite_append_and_rename() {
 
     full(&file_system).await;
     let created = file_system
+        .client()
         .write("notes/today.txt", b"hello")
         .await
         .unwrap();
     file_system
+        .client()
         .append("notes/today.txt", b" world")
         .await
         .unwrap();
     let overwritten = file_system
+        .client()
         .write("notes/today.txt", b"updated")
         .await
         .unwrap();
     file_system
+        .client()
         .rename("notes/today.txt", "notes/tomorrow.txt")
         .await
         .unwrap();
 
     assert_eq!(created.meta.file_id, overwritten.meta.file_id);
     assert_eq!(
-        file_system.read("notes/tomorrow.txt").await.unwrap(),
+        file_system
+            .client()
+            .read("notes/tomorrow.txt")
+            .await
+            .unwrap(),
         b"updated"
     );
     assert_eq!(
         file_system
+            .client()
             .entry("notes/today.txt")
             .await
             .unwrap_err()
             .to_string(),
         "path was not found"
     );
-    assert_eq!(file_system.list("notes").await.unwrap().len(), 1);
+    assert_eq!(file_system.client().list("notes").await.unwrap().len(), 1);
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -751,16 +935,17 @@ async fn directory_semantics_and_boundaries() {
     let file_system = FileSystem::open(&root, Uuid::now_v7()).await.unwrap();
 
     full(&file_system).await;
-    file_system.write("a/b.txt", b"b").await.unwrap();
-    file_system.create_dir("a/empty").await.unwrap();
-    file_system.write("z.txt", b"z").await.unwrap();
+    file_system.client().write("a/b.txt", b"b").await.unwrap();
+    file_system.client().create_dir("a/empty").await.unwrap();
+    file_system.client().write("z.txt", b"z").await.unwrap();
 
     assert_eq!(
-        file_system.entry("a").await.unwrap().meta.kind,
+        file_system.client().entry("a").await.unwrap().meta.kind,
         FileKind::Directory
     );
     assert_eq!(
         file_system
+            .client()
             .list("")
             .await
             .unwrap()
@@ -771,6 +956,7 @@ async fn directory_semantics_and_boundaries() {
     );
     assert_eq!(
         file_system
+            .client()
             .list("a")
             .await
             .unwrap()
@@ -780,30 +966,30 @@ async fn directory_semantics_and_boundaries() {
         ["a/b.txt", "a/empty"]
     );
     assert!(matches!(
-        file_system.list("missing").await,
+        file_system.client().list("missing").await,
         Err(file_system::Error::NotFound)
     ));
     assert!(matches!(
-        file_system.list("z.txt").await,
+        file_system.client().list("z.txt").await,
         Err(file_system::Error::NotDirectory)
     ));
     assert!(matches!(
-        file_system.create_dir("z.txt/child").await,
+        file_system.client().create_dir("z.txt/child").await,
         Err(file_system::Error::NotDirectory)
     ));
     assert!(matches!(
-        file_system.write("a", b"x").await,
+        file_system.client().write("a", b"x").await,
         Err(file_system::Error::IsDirectory)
     ));
     assert!(matches!(
-        file_system.stream("z.txt", 0).await,
+        file_system.client().stream("z.txt", 0).await,
         Err(file_system::Error::InvalidChunkSize)
     ));
     for path in ["", "/a", "a//b", "a/./b", "a/../b", ".data/a"] {
-        file_system.write(path, b"x").await.unwrap_err();
+        file_system.client().write(path, b"x").await.unwrap_err();
     }
 
-    file_system.delete("z.txt").await.unwrap();
+    file_system.client().delete("z.txt").await.unwrap();
     assert_eq!(fs::read_dir(root.join(".data")).unwrap().count(), 2);
     fs::remove_dir_all(root).unwrap();
 }
@@ -813,34 +999,44 @@ async fn renames_directories_without_changing_identities() {
     let root = root();
     let file_system = FileSystem::open(&root, Uuid::now_v7()).await.unwrap();
     full(&file_system).await;
-    let directory = file_system.create_dir("a").await.unwrap();
-    let file = file_system.write("a/file.txt", b"content").await.unwrap();
+    let directory = file_system.client().create_dir("a").await.unwrap();
+    let file = file_system
+        .client()
+        .write("a/file.txt", b"content")
+        .await
+        .unwrap();
 
-    file_system.rename("a", "b").await.unwrap();
+    file_system.client().rename("a", "b").await.unwrap();
 
     assert_eq!(
-        file_system.entry("b").await.unwrap().meta.file_id,
+        file_system.client().entry("b").await.unwrap().meta.file_id,
         directory.meta.file_id
     );
     assert_eq!(
-        file_system.entry("b/file.txt").await.unwrap().meta.file_id,
+        file_system
+            .client()
+            .entry("b/file.txt")
+            .await
+            .unwrap()
+            .meta
+            .file_id,
         file.meta.file_id
     );
     assert!(matches!(
-        file_system.entry("a").await,
+        file_system.client().entry("a").await,
         Err(file_system::Error::NotFound)
     ));
     assert!(matches!(
-        file_system.entry("a/file.txt").await,
+        file_system.client().entry("a/file.txt").await,
         Err(file_system::Error::NotFound)
     ));
     assert!(matches!(
-        file_system.rename("b", "b/file.txt/nested").await,
+        file_system.client().rename("b", "b/file.txt/nested").await,
         Err(file_system::Error::InvalidPath)
     ));
-    file_system.create_dir("taken").await.unwrap();
+    file_system.client().create_dir("taken").await.unwrap();
     assert!(matches!(
-        file_system.rename("b", "taken").await,
+        file_system.client().rename("b", "taken").await,
         Err(file_system::Error::AlreadyExists)
     ));
 
@@ -854,8 +1050,9 @@ async fn persists_metadata_content_and_directory_markers() {
     let file_id = {
         let file_system = FileSystem::open(&root, node_id).await.unwrap();
         full(&file_system).await;
-        file_system.create_dir("empty").await.unwrap();
+        file_system.client().create_dir("empty").await.unwrap();
         file_system
+            .client()
             .write("notes/today.txt", b"hello")
             .await
             .unwrap()
@@ -866,11 +1063,12 @@ async fn persists_metadata_content_and_directory_markers() {
     full(&file_system).await;
 
     assert_eq!(
-        file_system.entry("empty").await.unwrap().meta.kind,
+        file_system.client().entry("empty").await.unwrap().meta.kind,
         FileKind::Directory
     );
     assert_eq!(
         file_system
+            .client()
             .entry("notes/today.txt")
             .await
             .unwrap()
@@ -878,7 +1076,10 @@ async fn persists_metadata_content_and_directory_markers() {
             .file_id,
         file_id
     );
-    assert_eq!(file_system.read("notes/today.txt").await.unwrap(), b"hello");
+    assert_eq!(
+        file_system.client().read("notes/today.txt").await.unwrap(),
+        b"hello"
+    );
 
     fs::remove_dir_all(root).unwrap();
 }
@@ -891,21 +1092,21 @@ async fn reconnect_exchange_recovers_missed_updates_and_deletes() {
     let right = FileSystem::open(&right_root, 2_u8).await.unwrap();
     full(&left).await;
     full(&right).await;
-    left.write("keep.txt", b"initial").await.unwrap();
-    left.write("remove.txt", b"removed").await.unwrap();
+    left.client().write("keep.txt", b"initial").await.unwrap();
+    left.client().write("remove.txt", b"removed").await.unwrap();
 
     exchange_metadata(&left, 1, &right, 2).await;
 
-    left.write("keep.txt", b"updated").await.unwrap();
-    left.delete("remove.txt").await.unwrap();
+    left.client().write("keep.txt", b"updated").await.unwrap();
+    left.client().delete("remove.txt").await.unwrap();
     exchange_metadata(&left, 1, &right, 2).await;
 
     assert_eq!(
-        right.entry("keep.txt").await.unwrap().meta,
-        left.entry("keep.txt").await.unwrap().meta
+        right.client().entry("keep.txt").await.unwrap().meta,
+        left.client().entry("keep.txt").await.unwrap().meta
     );
     assert!(matches!(
-        right.entry("remove.txt").await,
+        right.client().entry("remove.txt").await,
         Err(Error::NotFound)
     ));
     fs::remove_dir_all(left_root).unwrap();
@@ -918,14 +1119,22 @@ async fn writes_produce_persistent_distinct_revisions() {
     let file_system = FileSystem::open(&root, 1_u8).await.unwrap();
     full(&file_system).await;
 
-    let first = file_system.write("file.txt", b"one").await.unwrap();
-    let second = file_system.write("file.txt", b"two").await.unwrap();
+    let first = file_system
+        .client()
+        .write("file.txt", b"one")
+        .await
+        .unwrap();
+    let second = file_system
+        .client()
+        .write("file.txt", b"two")
+        .await
+        .unwrap();
     assert_ne!(first.meta.revision, second.meta.revision);
     drop(file_system);
 
     let reopened = FileSystem::open(&root, 1_u8).await.unwrap();
     assert_eq!(
-        reopened.revision("file.txt").await.unwrap(),
+        reopened.client().revision("file.txt").await.unwrap(),
         second.meta.revision
     );
     fs::remove_dir_all(root).unwrap();
@@ -976,6 +1185,7 @@ async fn directory_deletion_requires_explicit_bottom_up_removal() {
         .expect("open replica");
     full(&source).await;
     source
+        .client()
         .write("tree/branch/leaf", b"content")
         .await
         .expect("create tree");
@@ -984,17 +1194,27 @@ async fn directory_deletion_requires_explicit_bottom_up_removal() {
     let paths = ["tree", "tree/branch", "tree/branch/leaf"];
     let mut entries = Vec::new();
     for path in paths {
-        entries.push(source.entry(path).await.expect("entry before deletion"));
+        entries.push(
+            source
+                .client()
+                .entry(path)
+                .await
+                .expect("entry before deletion"),
+        );
     }
     assert!(matches!(
-        source.delete("tree").await,
+        source.client().delete("tree").await,
         Err(Error::DirectoryNotEmpty)
     ));
     for (path, entry) in paths.into_iter().zip(entries) {
-        assert_eq!(source.entry(path).await.expect("unchanged entry"), entry);
+        assert_eq!(
+            source.client().entry(path).await.expect("unchanged entry"),
+            entry
+        );
     }
     assert_eq!(
         source
+            .client()
             .read("tree/branch/leaf")
             .await
             .expect("unchanged bytes"),
@@ -1003,13 +1223,17 @@ async fn directory_deletion_requires_explicit_bottom_up_removal() {
 
     for path in paths.into_iter().rev() {
         source
+            .client()
             .delete(path)
             .await
             .expect("delete file or empty directory");
     }
     Box::pin(exchange_metadata(&source, 1, &replica, 2)).await;
     for path in paths {
-        assert!(matches!(replica.entry(path).await, Err(Error::NotFound)));
+        assert!(matches!(
+            replica.client().entry(path).await,
+            Err(Error::NotFound)
+        ));
     }
     fs::remove_dir_all(source_root).expect("remove source root");
     fs::remove_dir_all(replica_root).expect("remove replica root");
@@ -1021,7 +1245,8 @@ async fn content_sync_selects_only_current_changed_files_and_can_recover() {
     let fs = FileSystem::open(&root, 7_u8).await.unwrap();
     full(&fs).await;
     for index in 0..32 {
-        fs.write(&format!("photos/{index}"), b"original")
+        fs.client()
+            .write(&format!("photos/{index}"), b"original")
             .await
             .unwrap();
     }
@@ -1037,16 +1262,25 @@ async fn content_sync_selects_only_current_changed_files_and_can_recover() {
     assert!(!unchanged.full);
     assert_eq!(unchanged.visited, 0);
 
-    let replacement = fs.write("photos/3", b"replacement").await.unwrap();
+    let replacement = fs.client().write("photos/3", b"replacement").await.unwrap();
     let interrupted = fs.content_work(&mut changes, false).await.unwrap();
     assert_eq!(interrupted.files, vec![replacement]);
     assert!(!interrupted.full);
     assert_eq!(interrupted.visited, 1);
-    fs.rename("photos/3", "photos/moved").await.unwrap();
-    fs.delete("photos/4").await.unwrap();
+    fs.client()
+        .rename("photos/3", "photos/moved")
+        .await
+        .unwrap();
+    fs.client().delete("photos/4").await.unwrap();
     let retry = fs.content_work(&mut changes, false).await.unwrap();
-    assert_eq!(retry.files, vec![fs.entry("photos/moved").await.unwrap()]);
-    assert_eq!(fs.read("photos/moved").await.unwrap(), b"replacement");
+    assert_eq!(
+        retry.files,
+        vec![fs.client().entry("photos/moved").await.unwrap()]
+    );
+    assert_eq!(
+        fs.client().read("photos/moved").await.unwrap(),
+        b"replacement"
+    );
     assert!(changes.acknowledge(&retry));
     assert_eq!(
         fs.content_work(&mut changes, true)
@@ -1058,7 +1292,10 @@ async fn content_sync_selects_only_current_changed_files_and_can_recover() {
     );
 
     for index in 0..129 {
-        fs.create_dir(&format!("later/{index}")).await.unwrap();
+        fs.client()
+            .create_dir(&format!("later/{index}"))
+            .await
+            .unwrap();
     }
     let mut lagged_files = Vec::new();
     let mut after = None;
@@ -1098,7 +1335,10 @@ async fn content_sync_selects_only_current_changed_files_and_can_recover() {
     }
     assert!(recovered_full);
     assert_eq!(recovered_files.len(), 31);
-    assert_eq!(fs.read("photos/moved").await.unwrap(), b"replacement");
+    assert_eq!(
+        fs.client().read("photos/moved").await.unwrap(),
+        b"replacement"
+    );
     drop(fs);
     fs::remove_dir_all(root).unwrap();
 }

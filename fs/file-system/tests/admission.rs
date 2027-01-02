@@ -10,7 +10,7 @@ use std::{
     },
 };
 
-use file_system::{Error, FileSystem, OperationControl, Residency};
+use file_system::{Error, FileSystem, OperationControl, Residency, SyncError};
 use file_system::{
     FileOperation, FileResponse, FileServiceError, FileSessionService, OpenRequest, SessionRequest,
 };
@@ -61,7 +61,7 @@ impl FileSessionService<u8> for Exchange {
 )]
 async fn generic_session_codecs_preserve_open_read_write_scan_and_close_semantics() {
     async fn request(
-        sync: &mut file_system::FileSessions<'_, u8, Exchange>,
+        sync: &mut file_system::FileSessions<u8, Exchange>,
         exchange: &Exchange,
         operation: FileOperation,
     ) -> Vec<FileResponse<u8>> {
@@ -91,6 +91,7 @@ async fn generic_session_codecs_preserve_open_read_write_scan_and_close_semantic
         .await
         .expect("full residency");
     let entry = files
+        .client()
         .write("folder/shared.txt", b"before")
         .await
         .expect("initial write");
@@ -164,6 +165,7 @@ async fn generic_session_codecs_preserve_open_read_write_scan_and_close_semantic
     assert_ne!(*revision, entry.meta.revision);
     assert_eq!(
         files
+            .client()
             .revision("folder/shared.txt")
             .await
             .expect("committed revision"),
@@ -171,6 +173,7 @@ async fn generic_session_codecs_preserve_open_read_write_scan_and_close_semantic
     );
     assert_eq!(
         files
+            .client()
             .read("folder/shared.txt")
             .await
             .expect("committed bytes"),
@@ -246,11 +249,13 @@ async fn generic_session_codecs_preserve_open_read_write_scan_and_close_semantic
     );
     drop(sync);
     files
+        .client()
         .append("folder/shared.txt", b" offline")
         .await
         .expect("local write after session shutdown");
     assert_eq!(
         files
+            .client()
             .read("folder/shared.txt")
             .await
             .expect("offline bytes"),
@@ -260,6 +265,7 @@ async fn generic_session_codecs_preserve_open_read_write_scan_and_close_semantic
 }
 
 #[tokio::test]
+#[allow(clippy::too_many_lines, reason = "one scenario")]
 async fn established_handle_rechecks_every_queued_operation() {
     let root = env::temp_dir().join(format!("offs-admission-{}", Uuid::now_v7()));
     let files = FileSystem::open(&root, 1_u8)
@@ -270,6 +276,7 @@ async fn established_handle_rechecks_every_queued_operation() {
         .await
         .expect("full residency");
     let entry = files
+        .client()
         .write("file", b"original")
         .await
         .expect("initial write");
@@ -327,11 +334,19 @@ async fn established_handle_rechecks_every_queued_operation() {
         );
     }
     assert_eq!(
-        files.read("file").await.expect("valid content remains"),
+        files
+            .client()
+            .read("file")
+            .await
+            .expect("valid content remains"),
         b"original"
     );
     assert_eq!(
-        files.revision("file").await.expect("revision remains"),
+        files
+            .client()
+            .revision("file")
+            .await
+            .expect("revision remains"),
         entry.meta.revision
     );
     allowed.store(true, Ordering::SeqCst);
@@ -346,7 +361,7 @@ async fn established_handle_rechecks_every_queued_operation() {
         .await
         .expect("response loss does not undo admitted write");
     assert_eq!(
-        files.read("file").await.expect("write retained"),
+        files.client().read("file").await.expect("write retained"),
         b"accepted"
     );
     let mut response = exchange.queue(FileOperation::Close { handle });
@@ -373,7 +388,11 @@ async fn cancellation_drops_pending_policy_and_prevents_queued_mutation() {
         .set_residency("", Residency::Full)
         .await
         .expect("full residency");
-    let entry = files.write("file", b"valid").await.expect("initial write");
+    let entry = files
+        .client()
+        .write("file", b"valid")
+        .await
+        .expect("initial write");
     let started = Arc::new(Notify::new());
     let dropped = Arc::new(AtomicBool::new(false));
     let notify = Arc::clone(&started);
@@ -403,13 +422,21 @@ async fn cancellation_drops_pending_policy_and_prevents_queued_mutation() {
         response.recv().await,
         Some(FileResponse::Error(FileServiceError::PermissionDenied))
     );
-    assert!(matches!(sync.pump().await, Err(Error::Cancelled)));
+    assert!(matches!(
+        sync.pump().await.as_ref().map_err(SyncError::cause),
+        Err(Error::Cancelled)
+    ));
     assert_eq!(
-        files.revision("file").await.expect("revision intact"),
+        files
+            .client()
+            .revision("file")
+            .await
+            .expect("revision intact"),
         entry.meta.revision
     );
     drop(sync);
     files
+        .client()
         .write("offline", b"still local")
         .await
         .expect("local writes survive stopped sync");
@@ -427,6 +454,7 @@ async fn admitted_write_survives_cancellation_during_response_backpressure() {
         .await
         .expect("full residency");
     let entry = files
+        .client()
         .write("file", b"original")
         .await
         .expect("initial write");
@@ -484,7 +512,11 @@ async fn admitted_write_survives_cancellation_during_response_backpressure() {
     let (result, ()) = tokio::join!(sync.pump(), async {
         admitted.notified().await;
         assert_eq!(
-            files.read("file").await.expect("admitted commit visible"),
+            files
+                .client()
+                .read("file")
+                .await
+                .expect("admitted commit visible"),
             b"accepted"
         );
         control.cancel();
@@ -497,11 +529,15 @@ async fn admitted_write_survives_cancellation_during_response_backpressure() {
         Some(FileResponse::Error(FileServiceError::PermissionDenied))
     );
     assert_eq!(
-        files.read("file").await.expect("commit retained"),
+        files.client().read("file").await.expect("commit retained"),
         b"accepted"
     );
     assert_ne!(
-        files.revision("file").await.expect("committed revision"),
+        files
+            .client()
+            .revision("file")
+            .await
+            .expect("committed revision"),
         entry.meta.revision
     );
     fs::remove_dir_all(root).expect("cleanup");

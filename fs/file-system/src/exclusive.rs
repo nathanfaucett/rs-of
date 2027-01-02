@@ -1,8 +1,11 @@
-use std::fmt::{self, Debug};
+use std::{
+    fmt::{self, Debug},
+    sync::Arc,
+};
 
 use ofdb_kv::history::KvHeads;
 use serde::{Serialize, de::DeserializeOwned};
-use tokio::sync::{MutexGuard, RwLockReadGuard};
+use tokio::sync::{OwnedMutexGuard, OwnedRwLockReadGuard};
 
 use crate::{
     Error, FileSystem,
@@ -10,20 +13,20 @@ use crate::{
 };
 
 /// Sole write access to a filesystem, from [`FileSystem::exclusive_history`].
-pub struct ExclusiveFileSystem<'a> {
-    copy: &'a ManagedCopy,
-    storage: RwLockReadGuard<'a, Option<Storage>>,
-    _execution: MutexGuard<'a, ()>,
+pub struct ExclusiveFileSystem {
+    copy: Arc<ManagedCopy>,
+    storage: OwnedRwLockReadGuard<Option<Storage>>,
+    _execution: OwnedMutexGuard<()>,
 }
 
-impl Debug for ExclusiveFileSystem<'_> {
+impl Debug for ExclusiveFileSystem {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("ExclusiveFileSystem")
             .finish_non_exhaustive()
     }
 }
 
-impl ExclusiveFileSystem<'_> {
+impl ExclusiveFileSystem {
     /// Reads the metadata heads that no write can change while this access exists.
     /// Each file record names its exact content, so the heads also identify the content.
     ///
@@ -50,8 +53,9 @@ where
     ///
     /// Returns an error if the filesystem is retired or the metadata cannot be read.
     pub async fn history_heads(&self) -> Result<Vec<KvHeads>, Error> {
-        self.owner.refresh().await?;
-        heads(self.owner.admit().await?.as_ref()).await
+        let replica = self.replica()?;
+        replica.owner.refresh().await?;
+        heads(replica.owner.admit().await?.as_ref()).await
     }
 
     /// Returns whether the metadata already holds every change up to `heads`.
@@ -61,8 +65,9 @@ where
     ///
     /// Returns an error if the filesystem is retired or the metadata cannot be read.
     pub async fn contains_history(&self, heads: &[KvHeads]) -> Result<bool, Error> {
-        self.owner.refresh().await?;
-        let storage = self.owner.admit().await?;
+        let replica = self.replica()?;
+        replica.owner.refresh().await?;
+        let storage = replica.owner.admit().await?;
         metadata(storage.as_ref())?
             .contains_history(heads)
             .await
@@ -75,12 +80,13 @@ where
     /// # Errors
     ///
     /// Returns an error if the filesystem is retired or unavailable.
-    pub async fn exclusive_history(&self) -> Result<ExclusiveFileSystem<'_>, Error> {
-        self.owner.refresh().await?;
-        let storage = self.owner.admit().await?;
-        let execution = self.owner.wait(self.owner.execution.lock()).await?;
+    pub async fn exclusive_history(&self) -> Result<ExclusiveFileSystem, Error> {
+        let copy = Arc::clone(&self.replica()?.owner);
+        copy.refresh().await?;
+        let storage = copy.admit_owned().await?;
+        let execution = copy.wait(Arc::clone(&copy.execution).lock_owned()).await?;
         Ok(ExclusiveFileSystem {
-            copy: &self.owner,
+            copy,
             storage,
             _execution: execution,
         })

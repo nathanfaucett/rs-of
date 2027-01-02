@@ -10,9 +10,9 @@ use ofdb_kv::{ChangeSubscription, ChangeWork, Database, KvInvalidation, history:
 use ofdb_platform::{MaybeSend, MaybeSync};
 use serde::{Serialize, de::DeserializeOwned};
 
-use crate::{Entry, Error, FileKind, FileSystem, managed_copy::ManagedCopy};
+use crate::{Entry, Error, FileKind, managed_copy::ManagedCopy};
 
-use super::{RETIREMENT_PREFIX, entry_key, metadata_error};
+use super::{RETIREMENT_PREFIX, Replica, entry_key, metadata_error};
 
 const PAGE_SIZE: usize = 64;
 
@@ -48,9 +48,9 @@ impl ContentChanges {
     /// # Errors
     ///
     /// Returns an error if the checkpoint belongs to another Replica.
-    pub fn begin_metadata<PeerId>(
+    pub(crate) fn begin_metadata<PeerId>(
         &mut self,
-        fs: &FileSystem<PeerId>,
+        fs: &Replica<PeerId>,
         database: &Database,
     ) -> Result<(ChangeWork, Vec<KvInvalidation>), Error>
     where
@@ -69,13 +69,12 @@ impl ContentChanges {
         Ok((work, invalidations))
     }
 
-    #[doc(hidden)]
-    pub const fn metadata_continuation(&mut self) -> &mut Continuation {
+    pub(crate) const fn metadata_continuation(&mut self) -> &mut Continuation {
         &mut self.continuation
     }
 
     /// Acknowledges a completed metadata exchange.
-    pub fn finish_metadata(&mut self, work: &ChangeWork) {
+    pub(crate) fn finish_metadata(&mut self, work: &ChangeWork) {
         self.subscription.acknowledge(work);
         self.retry_full = false;
     }
@@ -87,15 +86,10 @@ impl ContentChanges {
     }
 }
 
-impl<PeerId> FileSystem<PeerId>
+impl<PeerId> Replica<PeerId>
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
 {
-    /// Returns an opaque watermark of metadata commits and received content.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Replica or committed change signal is unavailable.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn change_watermark(&self) -> Result<String, Error> {
         let access = self.access().await?;
@@ -105,11 +99,6 @@ where
         Ok(format!("{}:{metadata}:{content}", self.owner.change_epoch))
     }
 
-    /// Returns an opaque watermark of metadata commits.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Replica or committed change signal is unavailable.
     #[cfg(not(target_arch = "wasm32"))]
     pub async fn metadata_watermark(&self) -> Result<String, Error> {
         let access = self.access().await?;
@@ -118,11 +107,6 @@ where
         Ok(format!("{}:{metadata}", self.owner.change_epoch))
     }
 
-    /// Starts a content attachment. Its first selection reads the current metadata.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the Replica or committed change log is unavailable.
     pub async fn content_changes(&self) -> Result<ContentChanges, Error> {
         let subscription = self.access().await?.database().sync_changes()?;
         Ok(ContentChanges {
@@ -133,25 +117,6 @@ where
         })
     }
 
-    /// Selects current Content Revisions after metadata reconciliation. A new
-    /// attachment, explicit verification, or a gap starts a paged metadata scan.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the attachment belongs to another Replica or metadata is unavailable.
-    pub async fn content_work(
-        &self,
-        changes: &mut ContentChanges,
-        verify: bool,
-    ) -> Result<ContentWork<PeerId>, Error> {
-        self.content_work_after(changes, verify, None).await
-    }
-
-    /// Selects a page after the previous page's continuation.
-    ///
-    /// # Errors
-    ///
-    /// Returns an error if the attachment belongs to another Replica or metadata is unavailable.
     pub async fn content_work_after(
         &self,
         changes: &mut ContentChanges,
@@ -162,7 +127,7 @@ where
             return Err(Error::PermissionDenied);
         }
         let access = self.access().await?;
-        let execution = self.owner.execution.lock().await;
+        let execution = access.execute().await?;
         #[cfg(target_arch = "wasm32")]
         access
             .database()

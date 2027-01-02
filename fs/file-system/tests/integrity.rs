@@ -17,7 +17,7 @@ use std::{
 use bytes::Bytes;
 use file_system::{
     Error, FileFuture, FileHandle, FileSessionService, FileSystem, OpenRequest, OperationControl,
-    Residency, ScanPage, SessionRequest,
+    Residency, ScanPage, SessionRequest, SyncError,
 };
 use futures_util::StreamExt;
 use tokio::sync::{Notify, broadcast};
@@ -124,6 +124,7 @@ impl Fixture {
             .await
             .expect("target full");
         source
+            .client()
             .write("file", b"complete")
             .await
             .expect("source write");
@@ -197,10 +198,13 @@ async fn cancelling_a_polled_multichunk_fetch_cleans_staging_and_retries() {
     assert_eq!(stages.len(), 1);
     assert_eq!(fs::read(&stages[0]).expect("staged bytes"), b"partial");
     control.cancel();
-    assert!(matches!(fetch.await, Err(Error::Cancelled)));
+    assert!(matches!(
+        fetch.await.as_ref().map_err(SyncError::cause),
+        Err(Error::Cancelled)
+    ));
     assert_eq!(fixture.temporary_files(), [] as [PathBuf; 0]);
     assert!(matches!(
-        fixture.target.read("file").await,
+        fixture.target.client().read("file").await,
         Err(Error::ContentUnavailable)
     ));
     assert_eq!(*fixture.exchange.dropped.lock().expect("handle counter"), 1);
@@ -211,7 +215,12 @@ async fn cancelling_a_polled_multichunk_fetch_cleans_staging_and_retries() {
         .file_sessions(fixture.exchange.clone(), allow_all());
     retry.fetch("file").await.expect("retry completes");
     assert_eq!(
-        fixture.target.read("file").await.expect("complete visible"),
+        fixture
+            .target
+            .client()
+            .read("file")
+            .await
+            .expect("complete visible"),
         b"complete"
     );
     assert_eq!(fixture.temporary_files(), [] as [PathBuf; 0]);
@@ -235,6 +244,7 @@ async fn dropping_a_polled_fetch_and_stream_errors_remove_only_abandoned_staging
         fixture.metadata().await;
         fixture
             .target
+            .client()
             .write("retained", b"earlier complete file")
             .await
             .expect("earlier local commit");
@@ -244,16 +254,20 @@ async fn dropping_a_polled_fetch_and_stream_errors_remove_only_abandoned_staging
             assert_eq!(fixture.temporary_files().len(), 1);
             drop(fetch);
         } else {
-            assert!(matches!(sync.fetch("file").await, Err(Error::Offline)));
+            assert!(matches!(
+                sync.fetch("file").await.as_ref().map_err(SyncError::cause),
+                Err(Error::Offline)
+            ));
         }
         assert_eq!(fixture.temporary_files(), [] as [PathBuf; 0]);
         assert!(matches!(
-            fixture.target.read("file").await,
+            fixture.target.client().read("file").await,
             Err(Error::ContentUnavailable)
         ));
         assert_eq!(
             fixture
                 .target
+                .client()
                 .read("retained")
                 .await
                 .expect("earlier commit intact"),
@@ -279,15 +293,20 @@ async fn revision_change_during_staging_cannot_replace_newer_valid_content() {
     poll_until_staged(&mut fetch).await;
     let newer = fixture
         .target
+        .client()
         .write("file", b"newer local content")
         .await
         .expect("newer local revision");
     release.notify_one();
-    assert!(matches!(fetch.await, Err(Error::StaleRevision)));
+    assert!(matches!(
+        fetch.await.as_ref().map_err(SyncError::cause),
+        Err(Error::StaleRevision)
+    ));
     assert_eq!(fixture.temporary_files(), [] as [PathBuf; 0]);
     assert_eq!(
         fixture
             .target
+            .client()
             .read("file")
             .await
             .expect("newer content intact"),
@@ -296,6 +315,7 @@ async fn revision_change_during_staging_cannot_replace_newer_valid_content() {
     assert_eq!(
         fixture
             .target
+            .client()
             .revision("file")
             .await
             .expect("newer revision intact"),
@@ -325,10 +345,13 @@ async fn complete_staging_still_requires_a_new_publication_decision() {
     poll_until_staged(&mut fetch).await;
     allowed.store(false, Ordering::SeqCst);
     release.notify_one();
-    assert!(matches!(fetch.await, Err(Error::PermissionDenied)));
+    assert!(matches!(
+        fetch.await.as_ref().map_err(SyncError::cause),
+        Err(Error::PermissionDenied)
+    ));
     assert_eq!(fixture.temporary_files(), [] as [PathBuf; 0]);
     assert!(matches!(
-        fixture.target.read("file").await,
+        fixture.target.client().read("file").await,
         Err(Error::ContentUnavailable)
     ));
 }
@@ -347,29 +370,34 @@ async fn imported_new_revision_needs_new_content_and_keeps_earlier_complete_byte
     sync.fetch("file").await.expect("first complete fetch");
     let mut previous = fixture
         .target
+        .client()
         .stream("file", 16)
         .await
         .expect("open prior revision");
     fixture
         .source
+        .client()
         .write("file", b"replacement")
         .await
         .expect("new source revision");
     fixture.metadata().await;
     assert!(matches!(
-        fixture.target.read("file").await,
+        fixture.target.client().read("file").await,
         Err(Error::ContentUnavailable)
     ));
     *fixture.exchange.chunks.lock().expect("script") =
         vec![Chunk::Bytes(Bytes::from_static(b"partial")), Chunk::Error].into();
-    assert!(matches!(sync.fetch("file").await, Err(Error::Offline)));
+    assert!(matches!(
+        sync.fetch("file").await.as_ref().map_err(SyncError::cause),
+        Err(Error::Offline)
+    ));
     for bytes in [b"partial".as_slice(), b"substituted"] {
         *fixture.exchange.chunks.lock().expect("script") =
             vec![Chunk::Bytes(Bytes::from_static(bytes)), Chunk::End].into();
         let error = sync.fetch("file").await.expect_err("digest mismatch");
         assert_eq!(error.to_string(), "content digest mismatch");
         assert!(matches!(
-            fixture.target.read("file").await,
+            fixture.target.client().read("file").await,
             Err(Error::ContentUnavailable)
         ));
         assert_eq!(fixture.temporary_files(), [] as [PathBuf; 0]);
@@ -389,6 +417,7 @@ async fn imported_new_revision_needs_new_content_and_keeps_earlier_complete_byte
     assert_eq!(
         fixture
             .target
+            .client()
             .read("file")
             .await
             .expect("new content visible"),
@@ -402,6 +431,7 @@ async fn empty_file_fetch_publishes_on_clean_end_of_stream() {
     let fixture = Fixture::new(vec![Chunk::End]).await;
     fixture
         .source
+        .client()
         .create_file("empty")
         .await
         .expect("create empty file");
@@ -413,6 +443,7 @@ async fn empty_file_fetch_publishes_on_clean_end_of_stream() {
     assert_eq!(
         fixture
             .target
+            .client()
             .read("empty")
             .await
             .expect("empty revision retained"),
@@ -430,7 +461,10 @@ async fn denied_fetch_does_not_open_the_remote_file() {
     );
     let result = sessions.fetch("file").await;
     assert_eq!(*fixture.exchange.opened.lock().expect("open counter"), 0);
-    assert!(matches!(result, Err(Error::PermissionDenied)));
+    assert!(matches!(
+        result.as_ref().map_err(SyncError::cause),
+        Err(Error::PermissionDenied)
+    ));
 }
 
 #[tokio::test]
@@ -450,7 +484,11 @@ async fn fetch_rechecks_admission_before_continuing_transfer() {
         }),
     );
     assert!(matches!(
-        sessions.fetch("file").await,
+        sessions
+            .fetch("file")
+            .await
+            .as_ref()
+            .map_err(SyncError::cause),
         Err(Error::PermissionDenied)
     ));
     assert_eq!(
@@ -460,6 +498,7 @@ async fn fetch_rechecks_admission_before_continuing_transfer() {
     assert!(
         !fixture
             .target
+            .client()
             .has_content("file")
             .await
             .expect("content state")

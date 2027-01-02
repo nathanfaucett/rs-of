@@ -15,7 +15,8 @@ use serde::{Serialize, de::DeserializeOwned};
 use tokio::sync::{broadcast, mpsc};
 
 use ofdb_kv::{
-    KvInvalidation, MAX_SYNC_FRAME_BYTES, SyncConfig, SyncError, SyncRole, SyncTransport, Value,
+    KvInvalidation, MAX_SYNC_FRAME_BYTES, SyncConfig, SyncError as HistoryError, SyncRole,
+    SyncTransport, Value,
     history::{CandidateValidator, Continuation, LocalBindings, Message, Rejection},
 };
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
@@ -23,13 +24,13 @@ use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 use crate::{
     ContentChanges, Entry, Error, FileFuture, FileHandle, FileHandleId, FileMeta, FileOperation,
     FileResponse, FileServiceError, FileSessionService, FileSystem, OpenRequest, OperationControl,
-    RemoteOperation, ScanPage, SessionRequest,
-    file_system::{
-        FileSystemAccess, RETIREMENT_MARKER, RETIREMENT_PREFIX, entry_key, parse_entry,
-        revision_key,
-    },
+    RemoteOperation, ScanPage, SessionRequest, SyncError,
     managed_copy::ManagedCopy,
     path::file,
+    replica::{
+        RETIREMENT_MARKER, RETIREMENT_PREFIX, Replica, ReplicaAccess, entry_key, parse_entry,
+        revision_key,
+    },
     retirement_history::validate_retirement_history,
 };
 
@@ -254,7 +255,7 @@ where
     }
 }
 
-struct ValidateMetadata<'a, 'fs, PeerId>(&'a FileSystemAccess<'fs, PeerId>)
+struct ValidateMetadata<'a, 'fs, PeerId>(&'a ReplicaAccess<'fs, PeerId>)
 where
     PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + 'static;
 
@@ -302,20 +303,82 @@ where
     }
 }
 
-/// Reconciles both peers' pending metadata changes through the checked KV history protocol on a
-/// dedicated connection. Discard the connection on failure.
-///
-/// Without `changes`, the comparison is broad.
-/// A missing checkpoint, gap, or failed exchange requires broad reconciliation.
-/// A retained checkpoint can resume at a verified range. Use a separate checkpoint
-/// for content selection.
-///
-/// # Errors
-///
-/// Returns an error for a foreign checkpoint, denial, cancellation, invalid frames, or storage failure.
+impl<PeerId> FileSystem<PeerId>
+where
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
+{
+    /// Reconciles both peers' pending metadata changes through the checked KV history protocol
+    /// on a dedicated connection. Discard the connection on failure.
+    ///
+    /// Without `changes`, the comparison is broad.
+    /// A missing checkpoint, gap, or failed exchange requires broad reconciliation.
+    /// A retained checkpoint can resume at a verified range. Use a separate checkpoint
+    /// for content selection.
+    ///
+    /// Each batch commits after `control` admits it. Batches that committed before a failure
+    /// stay committed.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a foreign checkpoint, denial, cancellation, invalid frames, or
+    /// storage failure.
+    pub async fn exchange_metadata<F: OrderedFrames>(
+        &self,
+        peer: PeerId,
+        frames: F,
+        control: OperationControl<PeerId>,
+        role: SyncRole,
+        config: SyncConfig,
+        changes: Option<&mut ContentChanges>,
+    ) -> Result<(), SyncError> {
+        let replica = self.sync_replica()?;
+        Ok(exchange_metadata(&replica, peer, frames, control, role, config, changes).await?)
+    }
+
+    /// Fetches the current revision from this exact authorized connection if it is not stored
+    /// locally. The connection peer need not appear in the entry's provider metadata.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for a missing or stale revision, denial, or transport or storage
+    /// failures.
+    pub async fn fetch_file<F: OrderedFrames>(
+        &self,
+        path: &str,
+        peer: PeerId,
+        frames: F,
+        control: OperationControl<PeerId>,
+    ) -> Result<(), SyncError> {
+        frames.check()?;
+        Ok(self
+            .file_sessions(OrderedPeer::new(peer.clone(), frames), control)
+            .fetch_revision(path, Some(peer))
+            .await?)
+    }
+
+    /// Serves one read-only, revision-bound session for the specified path.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error for denied or invalid operations, cancellation, or transport or
+    /// storage failures.
+    pub async fn serve_file<F: OrderedFrames>(
+        &self,
+        path: &str,
+        peer: PeerId,
+        frames: F,
+        control: OperationControl<PeerId>,
+    ) -> Result<(), SyncError>
+    where
+        PeerId: Display,
+    {
+        Ok(serve_file(self, path, peer, frames, control).await?)
+    }
+}
+
 #[allow(clippy::too_many_lines, reason = "one checked metadata exchange")]
-pub async fn exchange_ordered_metadata_selected<PeerId, F>(
-    fs: &FileSystem<PeerId>,
+async fn exchange_metadata<PeerId, F>(
+    fs: &Replica<PeerId>,
     peer: PeerId,
     frames: F,
     control: OperationControl<PeerId>,
@@ -379,24 +442,28 @@ where
         )
         .await
         .map_err(|error| match error {
-            SyncError::Transport(error) | SyncError::BatchRejected(error) => error,
-            SyncError::FrameTooLarge => Error::SyncFrameTooLarge,
+            HistoryError::Transport(error) | HistoryError::BatchRejected(error) => error,
+            HistoryError::FrameTooLarge => Error::SyncFrameTooLarge,
             // The peer does not say which limit it reached.
-            SyncError::Rejected(Rejection::Capacity) => Error::SyncCapacity {
+            HistoryError::Rejected(Rejection::Capacity) => Error::SyncCapacity {
                 item: "peer capacity",
                 max: 0,
             },
-            SyncError::SessionTooLarge { size, max } => Error::SyncSessionTooLarge { size, max },
-            SyncError::PreApply(_) if control.is_cancelled() => Error::Cancelled,
-            SyncError::PreApply(_) | SyncError::Rejected(Rejection::Access) => {
+            HistoryError::SessionTooLarge { size, max } => Error::SyncSessionTooLarge { size, max },
+            HistoryError::PreApply(_) if control.is_cancelled() => Error::Cancelled,
+            HistoryError::PreApply(_) | HistoryError::Rejected(Rejection::Access) => {
                 Error::PermissionDenied
             }
-            SyncError::Capacity { item, max } => Error::SyncCapacity { item, max },
-            SyncError::Interrupted | SyncError::Rejected(Rejection::Interrupted) => Error::Offline,
-            SyncError::Rejected(Rejection::Validation) => Error::SyncValidation(error.to_string()),
-            SyncError::Rejected(Rejection::Storage) => Error::Metadata(error.to_string()),
-            SyncError::Validation(reason) => Error::SyncValidation(reason),
-            SyncError::Storage(reason) => Error::Metadata(reason),
+            HistoryError::Capacity { item, max } => Error::SyncCapacity { item, max },
+            HistoryError::Interrupted | HistoryError::Rejected(Rejection::Interrupted) => {
+                Error::Offline
+            }
+            HistoryError::Rejected(Rejection::Validation) => {
+                Error::SyncValidation(error.to_string())
+            }
+            HistoryError::Rejected(Rejection::Storage) => Error::Metadata(error.to_string()),
+            HistoryError::Validation(reason) => Error::SyncValidation(reason),
+            HistoryError::Storage(reason) => Error::Metadata(reason),
             _ => Error::InvalidSyncFrame(error.to_string()),
         })?;
     drop(access);
@@ -407,49 +474,7 @@ where
     Ok(())
 }
 
-/// Fetches the current revision from this exact authorized connection if it is not stored locally.
-/// The connection peer need not appear in the entry's provider metadata.
-///
-/// # Errors
-///
-/// Returns an error for a missing or stale revision, denial, or transport or storage failures.
-pub async fn fetch_ordered_file<PeerId, F>(
-    fs: &FileSystem<PeerId>,
-    path: &str,
-    peer: PeerId,
-    frames: F,
-    control: OperationControl<PeerId>,
-) -> Result<(), Error>
-where
-    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
-    F: OrderedFrames,
-{
-    frames.check()?;
-    fs.file_sessions(OrderedPeer::new(peer.clone(), frames), control)
-        .fetch_revision(path, Some(peer))
-        .await
-}
-
-#[cfg(all(target_arch = "wasm32", feature = "browser"))]
-pub async fn fetch_ordered_file_from_provider(
-    fs: &FileSystem<String>,
-    path: &str,
-    peer: String,
-    frames: impl OrderedFrames,
-    control: OperationControl<String>,
-) -> Result<(), Error> {
-    frames.check()?;
-    fs.file_sessions(OrderedPeer::new(peer, frames), control)
-        .fetch(path)
-        .await
-}
-
-/// Serves one read-only, revision-bound session for the specified path.
-///
-/// # Errors
-///
-/// Returns an error for denied or invalid operations, cancellation, or transport or storage failures.
-pub async fn serve_ordered_file<PeerId, F>(
+async fn serve_file<PeerId, F>(
     fs: &FileSystem<PeerId>,
     path: &str,
     peer: PeerId,

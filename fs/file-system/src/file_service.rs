@@ -2,6 +2,7 @@ use std::{
     error::Error as StdError,
     fmt::{self, Debug},
     future::ready,
+    io,
 };
 
 use bytes::Bytes;
@@ -10,7 +11,7 @@ use uuid::Uuid;
 
 use ofdb_platform::{BoxFuture, MaybeSend, MaybeSync};
 
-use crate::{Entry, Error, FileKind, FileSystem, file_system::FileSystemAccess};
+use crate::{Entry, Error, FileClient, FileKind};
 
 pub const DEFAULT_SCAN_LIMIT: u32 = 256;
 pub const MAX_SCAN_LIMIT: u32 = 4096;
@@ -93,22 +94,24 @@ pub enum FileServiceError {
 
 pub type FileFuture<'a, T> = BoxFuture<'a, T>;
 
-pub struct LocalFileHandle<PeerId>
+/// An open file or directory that expects one Content Revision. Each write advances the
+/// expected revision. A write by another client makes the handle stale.
+pub struct OpenFile<PeerId>
 where
-    PeerId: Clone + Debug + Ord + serde::Serialize + DeserializeOwned + 'static,
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + 'static,
 {
-    file_system: FileSystem<PeerId>,
-    pub(crate) path: String,
-    pub(crate) revision: Uuid,
+    client: FileClient<PeerId>,
+    path: String,
+    revision: Uuid,
     kind: FileKind,
 }
 
-impl<PeerId> fmt::Debug for LocalFileHandle<PeerId>
+impl<PeerId> Debug for OpenFile<PeerId>
 where
-    PeerId: Clone + Debug + Ord + serde::Serialize + DeserializeOwned + 'static,
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + 'static,
 {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("LocalFileHandle")
+        f.debug_struct("OpenFile")
             .field("path", &self.path)
             .field("revision", &self.revision)
             .field("kind", &self.kind)
@@ -116,39 +119,17 @@ where
     }
 }
 
-impl<PeerId> LocalFileHandle<PeerId>
+impl<PeerId> OpenFile<PeerId>
 where
-    PeerId: Clone + Debug + Ord + serde::Serialize + DeserializeOwned + 'static,
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + 'static,
 {
-    pub(crate) fn new(
-        file_system: &FileSystem<PeerId>,
-        path: String,
-        revision: Uuid,
-        kind: FileKind,
-    ) -> Self {
+    pub(crate) fn new(client: FileClient<PeerId>, entry: Entry<PeerId>) -> Self {
         Self {
-            file_system: file_system.clone(),
-            path,
-            revision,
-            kind,
+            client,
+            path: entry.path,
+            revision: entry.meta.revision,
+            kind: entry.meta.kind,
         }
-    }
-
-    pub(crate) async fn read_admitted(
-        &self,
-        access: &FileSystemAccess<'_, PeerId>,
-        offset: u64,
-        length: u32,
-    ) -> Result<Bytes, Error>
-    where
-        PeerId: MaybeSend + MaybeSync,
-    {
-        if self.kind == FileKind::Directory {
-            return Err(Error::IsDirectory);
-        }
-        access
-            .read_range(&self.path, self.revision, offset, length)
-            .await
     }
 
     /// Returns the Content Revision this handle expects for its next operation.
@@ -161,23 +142,21 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error for stale revisions, wrong file types, residency restrictions, or
+    /// Returns an error for stale revisions, wrong file types, Residency restrictions, or
     /// content/storage failures.
     pub async fn truncate(&mut self, length: u64) -> Result<Uuid, Error>
     where
         PeerId: MaybeSend + MaybeSync,
     {
-        let access = self.file_system.access().await?;
-        if self.kind == FileKind::Directory {
-            return Err(Error::IsDirectory);
-        }
-        let revision = access.truncate(&self.path, self.revision, length).await?;
-        self.revision = revision;
-        drop(access);
-        Ok(revision)
+        self.require_file()?;
+        self.revision = self
+            .client
+            .truncate(&self.path, self.revision, length)
+            .await?;
+        Ok(self.revision)
     }
 
-    /// Closes this local handle.
+    /// Closes this handle.
     ///
     /// # Errors
     ///
@@ -185,6 +164,13 @@ where
     pub fn close(self) -> impl Future<Output = Result<(), Error>> {
         drop(self);
         ready(Ok(()))
+    }
+
+    fn require_file(&self) -> Result<(), Error> {
+        if self.kind == FileKind::Directory {
+            return Err(Error::IsDirectory);
+        }
+        Ok(())
     }
 }
 
@@ -204,32 +190,30 @@ pub trait FileHandle<PeerId>: MaybeSend + MaybeSync {
     fn close(self: Box<Self>) -> FileFuture<'static, Result<(), Self::Error>>;
 }
 
-impl<PeerId> FileHandle<PeerId> for LocalFileHandle<PeerId>
+impl<PeerId> FileHandle<PeerId> for OpenFile<PeerId>
 where
-    PeerId:
-        Clone + Debug + Ord + serde::Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
+    PeerId: Clone + Debug + Ord + Serialize + DeserializeOwned + MaybeSend + MaybeSync + 'static,
 {
     type Error = Error;
 
     fn read(&mut self, offset: u64, length: u32) -> FileFuture<'_, Result<Bytes, Error>> {
         Box::pin(async move {
-            let access = self.file_system.access().await?;
-            self.read_admitted(&access, offset, length).await
+            self.require_file()?;
+            self.client
+                .read_range(&self.path, self.revision, offset, length)
+                .await
         })
     }
 
     fn write(&mut self, offset: u64, data: Bytes) -> FileFuture<'_, Result<u32, Error>> {
         Box::pin(async move {
-            let access = self.file_system.access().await?;
-            if self.kind == FileKind::Directory {
-                return Err(Error::IsDirectory);
-            }
-            let written = access
+            self.require_file()?;
+            let count = written_length(&data)?;
+            self.revision = self
+                .client
                 .write_at(&self.path, self.revision, offset, data)
                 .await?;
-            self.revision = access.revision(&self.path).await?;
-            drop(access);
-            Ok(written)
+            Ok(count)
         })
     }
 
@@ -239,12 +223,10 @@ where
         limit: u32,
     ) -> FileFuture<'_, Result<ScanPage<PeerId>, Error>> {
         Box::pin(async move {
-            let access = self.file_system.access().await?;
             if self.kind != FileKind::Directory {
                 return Err(Error::NotDirectory);
             }
-            let _execution = self.file_system.owner.execution.lock().await;
-            access.scan(&self.path, cursor.as_deref(), limit).await
+            self.client.scan(&self.path, cursor.as_deref(), limit).await
         })
     }
 
@@ -253,7 +235,17 @@ where
     }
 }
 
-pub(crate) fn scan_limit(limit: u32) -> Result<usize, Error> {
+/// The byte count that a write operation reports.
+pub fn written_length(data: &Bytes) -> Result<u32, Error> {
+    u32::try_from(data.len()).map_err(|_error| {
+        Error::Io(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "write is too large",
+        ))
+    })
+}
+
+pub fn scan_limit(limit: u32) -> Result<usize, Error> {
     let limit = if limit == 0 {
         DEFAULT_SCAN_LIMIT
     } else {
@@ -264,7 +256,7 @@ pub(crate) fn scan_limit(limit: u32) -> Result<usize, Error> {
         .ok_or(Error::InvalidScanLimit)
 }
 
-pub(crate) fn scan_page<PeerId: Clone + Ord>(
+pub fn scan_page<PeerId: Clone + Ord>(
     entries: Vec<Entry<PeerId>>,
     cursor: Option<&str>,
     limit: u32,

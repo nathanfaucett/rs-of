@@ -16,19 +16,23 @@ fn main() {
             .await
             .expect("retain local file content");
         file_system
+            .client()
             .create_dir("notes")
             .await
             .expect("create notes directory");
         file_system
+            .client()
             .create_file("notes/hello.txt")
             .await
             .expect("create hello file");
         file_system
+            .client()
             .write("notes/hello.txt", b"hello")
             .await
             .expect("write hello file");
         assert_eq!(
             file_system
+                .client()
                 .read("notes/hello.txt")
                 .await
                 .expect("read hello file"),
