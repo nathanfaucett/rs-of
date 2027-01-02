@@ -39,6 +39,7 @@ type DecisionObject<PeerId> = dyn Decision<PeerId>;
 pub struct OperationControl<PeerId> {
     decision: Arc<DecisionObject<PeerId>>,
     cancelled: watch::Sender<bool>,
+    closed: Option<watch::Receiver<bool>>,
 }
 
 impl<PeerId> fmt::Debug for OperationControl<PeerId> {
@@ -54,6 +55,7 @@ impl<PeerId> Clone for OperationControl<PeerId> {
         Self {
             decision: Arc::clone(&self.decision),
             cancelled: self.cancelled.clone(),
+            closed: self.closed.clone(),
         }
     }
 }
@@ -70,7 +72,13 @@ impl<PeerId> OperationControl<PeerId> {
         Self {
             decision: Arc::new(decision),
             cancelled: watch::channel(false).0,
+            closed: None,
         }
+    }
+
+    pub(crate) fn until_closed(mut self, closed: watch::Receiver<bool>) -> Self {
+        self.closed = Some(closed);
+        self
     }
 
     pub fn cancel(&self) {
@@ -79,12 +87,20 @@ impl<PeerId> OperationControl<PeerId> {
 
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
-        *self.cancelled.borrow()
+        *self.cancelled.borrow() || self.closed.as_ref().is_some_and(|closed| *closed.borrow())
     }
 
     pub async fn cancelled(&self) {
         let mut receiver = self.cancelled.subscribe();
-        let _ = receiver.wait_for(|cancelled| *cancelled).await;
+        let cancelled = receiver.wait_for(|cancelled| *cancelled);
+        if let Some(mut closed) = self.closed.clone() {
+            tokio::select! {
+                _ = cancelled => {},
+                _ = closed.wait_for(|closed| *closed) => {},
+            }
+        } else {
+            let _ = cancelled.await;
+        }
     }
 
     pub(crate) async fn wait<F: Future>(&self, future: F) -> Result<F::Output, Error> {

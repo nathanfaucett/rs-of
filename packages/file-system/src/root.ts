@@ -39,10 +39,9 @@ export class Root {
     deadline?: number
   ): Promise<T> {
     try {
-      return await this.#open.run(({ operations, control }) => {
-        const result = operation(operations);
-        return control || deadline === undefined ? result : expire(result, deadline);
-      });
+      const remote = !this.#open.get().control;
+      const result = this.#open.run(({ operations }) => operation(operations));
+      return await (remote && deadline !== undefined ? expire(result, deadline) : result);
     } catch (error) {
       throw asFileSystemError(error);
     }

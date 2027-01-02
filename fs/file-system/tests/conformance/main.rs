@@ -662,3 +662,44 @@ async fn commit_needs_every_staged_byte() {
     drop((client, files));
     fs::remove_dir_all(root).unwrap();
 }
+
+#[tokio::test]
+async fn commit_rejects_changed_staged_bytes() {
+    let root = root();
+    let files = FileSystem::open_local(&root).await.unwrap();
+    let client = files.client();
+    let mut transaction = client.transaction().await.unwrap();
+    transaction.write("file", b"good").await.unwrap();
+    let staged = stored(&root.join(".data"));
+    fs::write(staged.first().expect("one staged revision"), b"evil").unwrap();
+    assert!(matches!(
+        transaction.commit().await,
+        Err(Error::ContentIntegrity)
+    ));
+    assert!(!client.has_content("file").await.unwrap());
+    assert!(stored(&root.join(".data")).is_empty());
+    drop((client, files));
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[tokio::test]
+async fn failed_delete_does_not_require_full_residency_at_commit() {
+    let root = root();
+    let files = FileSystem::open(&root, "peer".to_owned()).await.unwrap();
+    files.set_residency("", Residency::Full).await.unwrap();
+    let client = files.client();
+    let mut transaction = client.transaction().await.unwrap();
+    transaction.write("a", b"kept").await.unwrap();
+    assert!(matches!(
+        transaction.delete("b").await,
+        Err(Error::NotFound)
+    ));
+    files
+        .set_residency("b", Residency::Passthrough)
+        .await
+        .unwrap();
+    transaction.commit().await.unwrap();
+    assert_eq!(client.read("a").await.unwrap(), b"kept");
+    drop((client, files));
+    fs::remove_dir_all(root).unwrap();
+}

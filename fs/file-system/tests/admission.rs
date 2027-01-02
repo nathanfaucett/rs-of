@@ -578,3 +578,28 @@ async fn cancellation_wins_when_policy_completes_in_the_same_poll() {
     holder.lock().expect("control lock").take();
     fs::remove_dir_all(root).expect("cleanup");
 }
+
+#[tokio::test]
+async fn cancelled_session_cannot_evict_content() {
+    let root = env::temp_dir().join(format!("offs-admission-{}", Uuid::now_v7()));
+    let files = FileSystem::open(&root, 1_u8).await.expect("open");
+    files
+        .set_residency("", Residency::Full)
+        .await
+        .expect("full");
+    files.client().write("file", b"keep").await.expect("write");
+    let control = allow_all();
+    let session = files.file_sessions(Exchange::new(), control.clone());
+    control.cancel();
+    assert!(matches!(
+        session
+            .set_residency("", Residency::Passthrough)
+            .await
+            .as_ref()
+            .map_err(SyncError::cause),
+        Err(Error::Cancelled)
+    ));
+    assert_eq!(files.client().read("file").await.expect("read"), b"keep");
+    files.close();
+    fs::remove_dir_all(root).expect("cleanup");
+}

@@ -44,6 +44,7 @@ pub struct Row {
 }
 
 struct Savepoint {
+    paths: Vec<String>,
     rows: Vec<(String, Option<Row>)>,
     writes: usize,
     stages: usize,
@@ -196,13 +197,18 @@ impl<PeerId> Batch<PeerId> {
     }
 
     pub(crate) fn require_full(&mut self, path: &str) {
-        self.paths.insert(path.to_owned());
+        if self.paths.insert(path.to_owned())
+            && let Some(savepoint) = &mut self.savepoint
+        {
+            savepoint.paths.push(path.to_owned());
+        }
     }
 
     /// Starts one operation. An earlier operation that did not finish is undone.
     pub(crate) fn begin(&mut self) {
         self.undo();
         self.savepoint = Some(Savepoint {
+            paths: Vec::new(),
             rows: Vec::new(),
             writes: self.writes.len(),
             stages: self.stages.len(),
@@ -227,6 +233,9 @@ impl<PeerId> Batch<PeerId> {
                 Some(row) => self.rows.insert(key, row),
                 None => self.rows.remove(&key),
             };
+        }
+        for path in savepoint.paths {
+            self.paths.remove(&path);
         }
         self.writes.truncate(savepoint.writes);
         self.stages.truncate(savepoint.stages);

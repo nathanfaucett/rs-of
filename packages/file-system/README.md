@@ -44,6 +44,8 @@ adapter for a remote File System. The package supplies no adapter and no wire
 protocol. Residency, change subscription, and synchronization are `unsupported`
 on a remote File System. `client.withDeadline(milliseconds)` limits only calls to
 the adapter. A `timeout` error does not show whether a remote change committed.
+The deadline ends the caller's wait. The adapter must settle each request,
+including a lost response, before the root can release the connection.
 
 ### Transactions
 

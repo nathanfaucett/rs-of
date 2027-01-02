@@ -214,6 +214,13 @@ where
         self.connection.close();
     }
 
+    pub(crate) fn sync_control(
+        &self,
+        control: OperationControl<PeerId>,
+    ) -> OperationControl<PeerId> {
+        control.until_closed(self.connection.subscribe_closed())
+    }
+
     pub(crate) async fn closed(&self) {
         let mut closed = self.connection.subscribe_closed();
         let _ = closed.wait_for(|closed| *closed).await;
@@ -376,7 +383,14 @@ where
     ) -> Result<(), SyncError> {
         Ok(self
             .sync_replica()?
-            .publish_content(path, revision, adapter, max_bytes, control, peer)
+            .publish_content(
+                path,
+                revision,
+                adapter,
+                max_bytes,
+                &self.sync_control(control.clone()),
+                peer,
+            )
             .await?)
     }
 
@@ -399,7 +413,14 @@ where
     ) -> Result<(), SyncError> {
         Ok(self
             .sync_replica()?
-            .fetch_content(path, revision, adapter, max_bytes, control, peer)
+            .fetch_content(
+                path,
+                revision,
+                adapter,
+                max_bytes,
+                &self.sync_control(control.clone()),
+                peer,
+            )
             .await?)
     }
 }
