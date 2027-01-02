@@ -2095,3 +2095,43 @@ async fn established_checkpoints_load_only_edited_documents() {
         "loads must not grow with unrelated keys"
     );
 }
+
+#[tokio::test]
+async fn close_stops_metadata_wait_without_cancelling_other_sessions() {
+    let root = env::temp_dir().join(format!("offs-ordered-{}", Uuid::now_v7()));
+    let source = FileSystem::open(&root, SOURCE.to_owned())
+        .await
+        .expect("open");
+    let (left, right) = MemoryFrames::pair();
+    let control = allow_all();
+    let (result, ()) = timeout(Duration::from_secs(5), async {
+        tokio::join!(
+            Box::pin(source.exchange_metadata(
+                CLEAN.to_owned(),
+                left,
+                control.clone(),
+                SyncRole::Initiator,
+                TEST_CONFIG,
+                None
+            )),
+            async {
+                right
+                    .incoming
+                    .lock()
+                    .await
+                    .recv()
+                    .await
+                    .expect("first frame");
+                source.close();
+            }
+        )
+    })
+    .await
+    .expect("close stops the frame wait");
+    assert!(matches!(
+        result.as_ref().map_err(SyncError::cause),
+        Err(Error::Cancelled)
+    ));
+    assert!(!control.is_cancelled());
+    fs::remove_dir_all(root).expect("cleanup");
+}

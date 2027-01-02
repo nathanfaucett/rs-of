@@ -332,6 +332,7 @@ where
         changes: Option<&mut ContentChanges>,
     ) -> Result<(), SyncError> {
         let replica = self.sync_replica()?;
+        let control = self.sync_control(control);
         Ok(exchange_metadata(&replica, peer, frames, control, role, config, changes).await?)
     }
 

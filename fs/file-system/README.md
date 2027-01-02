@@ -32,7 +32,7 @@ path changes, and transactions. Both are cheap to clone.
 | `connect(adapter)`                      | Owned by the adapter      | Unsupported     |
 
 `FileSystem::close` stops all clones, clients, open files, and transactions of that open. They fail with
-`Error::Closed`. Calls that were admitted finish, and then the root is released. A separate open of the same root
+`Error::Closed`. Admitted mutations finish before the root is released. Close cancels pending sync waits and prevents admission of later batches. Earlier commits remain in place. A separate open of the same root
 continues. A dropped client affects only itself. A live client keeps the root open after the `FileSystem` is dropped.
 
 `FileClient::transaction` stages changes against one pinned revision of the File System. Reads in the transaction

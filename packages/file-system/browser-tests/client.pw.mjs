@@ -9,7 +9,8 @@ async function installRemote(page) {
     const { FileSystem } = await import("/packages/file-system/esm/index.js");
     window.FileSystem = FileSystem;
     window.answer = (response) => response;
-    window.lose = () => new Promise(() => {});
+    window.lost = [];
+    window.lose = () => new Promise((resolve) => window.lost.push(resolve));
     window.connectRemote = async () => {
       const far = await FileSystem.inMemory();
       const link = { far, respond: window.answer, closed: 0, discarded: 0 };
@@ -257,7 +258,10 @@ test("a deadline limits remote waits and leaves the outcome unknown", async ({ p
     });
     local.close();
     link.files.close();
-    return { write, applied, commit, bytes, length, invalid, closed: link.closed };
+    const pending = link.closed;
+    for (const resolve of window.lost) resolve();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    return { write, applied, commit, bytes, length, invalid, pending, closed: link.closed };
   });
   expect(result).toEqual({
     write: "timeout",
@@ -266,6 +270,7 @@ test("a deadline limits remote waits and leaves the outcome unknown", async ({ p
     bytes: [4],
     length: 8n * 1024n * 1024n,
     invalid: ["validation", "validation", "validation", "validation"],
+    pending: 0,
     closed: 1,
   });
 });
@@ -330,4 +335,20 @@ test("an attachment closes with its file system", async ({ page }) => {
     kind: "rejected",
     retryable: false,
   });
+});
+
+test("close rejects an attachment that is still opening", async ({ page }) => {
+  await installRemote(page);
+  const result = await page.evaluate(async () => {
+    const files = await window.FileSystem.open("closing", {
+      peerId: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
+    });
+    const pending = window.kind(files.attach("peer"));
+    files.close();
+    const kind = await pending;
+    const reopened = await window.FileSystem.openLocal("closing");
+    reopened.close();
+    return kind;
+  });
+  expect(result).toBe("rejected");
 });

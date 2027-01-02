@@ -72,7 +72,7 @@ where
             transport,
             sessions,
             handles: BTreeMap::new(),
-            control,
+            control: self.sync_control(control),
         }
     }
 }
@@ -183,7 +183,7 @@ where
     pub async fn set_residency(&self, path: &str, residency: Residency) -> Result<(), SyncError> {
         let replica = self.file_system.sync_replica()?;
         if residency == Residency::Passthrough {
-            return Ok(replica.set_residency(path, residency).await?);
+            return Ok(self.wait(replica.set_residency(path, residency)).await??);
         }
         let entries = self.materialize(path, false).await?;
         // Recheck under the execution lock: transfers must not hold it across network I/O.
@@ -270,8 +270,8 @@ where
         loop {
             tokio::select! {
                 biased;
-                () = self.control.cancelled() => return Err(Error::Cancelled.into()),
                 () = self.file_system.closed() => return Err(Error::Closed.into()),
+                () = self.control.cancelled() => return Err(Error::Cancelled.into()),
                 () = &mut retired => return Err(Error::PermissionDenied.into()),
                 result = self.sessions.recv() => match result {
                     Ok((peer, operation, response)) => self.receive_session(peer, operation, response).await?,

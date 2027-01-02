@@ -29,11 +29,13 @@ export function openAttachmentsFileSystem(root = imagesName): Promise<FileSystem
   if (!pending) {
     const created = (async () => {
       const fs = await FileSystem.open(root, { peerId: await app.deviceId() });
-      await fs
-        .client()
-        .createDir(attachmentsDir)
-        .catch(() => {}); // Already exists.
-      return fs;
+      try {
+        await fs.client().createDir(attachmentsDir);
+        return fs;
+      } catch (error) {
+        fs.close();
+        throw error;
+      }
     })().catch((cause: unknown) => {
       if (fileSystems.get(root) === created) fileSystems.delete(root);
       throw cause;

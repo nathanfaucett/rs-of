@@ -986,6 +986,25 @@ where
         if !store.has(file_id, revision).await? {
             return Ok(());
         }
+        if let Err(error) = self.check_digest(file_id, revision, expected).await {
+            self.owner
+                .verified
+                .lock()
+                .expect("verified revisions lock")
+                .remove(&revision_key(file_id, revision));
+            return Err(error);
+        }
+        self.remember_verified(file_id, revision, expected);
+        Ok(())
+    }
+
+    async fn check_digest(
+        &self,
+        file_id: Uuid,
+        revision: Uuid,
+        expected: [u8; 32],
+    ) -> Result<(), Error> {
+        let store = self.content_store();
         let mut offset = 0;
         let mut digest = Sha256::new();
         loop {
@@ -1000,14 +1019,8 @@ where
         }
         let actual: [u8; 32] = digest.finalize().into();
         if actual != expected {
-            self.owner
-                .verified
-                .lock()
-                .expect("verified revisions lock")
-                .remove(&revision_key(file_id, revision));
             return Err(Error::ContentIntegrity);
         }
-        self.remember_verified(file_id, revision, expected);
         Ok(())
     }
 
@@ -1254,12 +1267,13 @@ where
         let staged: Vec<_> = pending
             .stages
             .iter()
-            .map(|stage| (stage.file_id, stage.revision))
+            .map(|stage| (stage.file_id, stage.revision, stage.digest))
             .collect();
-        for (file_id, revision) in staged {
+        for (file_id, revision, digest) in staged {
             if !self.content_store().has(file_id, revision).await? {
                 return Err(Error::ContentUnavailable);
             }
+            self.check_digest(file_id, revision, digest).await?;
         }
         self.commit(pending).await
     }

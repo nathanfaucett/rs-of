@@ -141,6 +141,12 @@ export class FileSystem {
           "synchronization attachment is closed"
         )
       );
+      try {
+        this.#root.check();
+      } catch (error) {
+        attachment.close();
+        throw error;
+      }
       this.#attachments.add(attachment);
       return attachment;
     } catch (error) {

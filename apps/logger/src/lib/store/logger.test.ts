@@ -815,3 +815,17 @@ it("saves an Entry and its image once when other commits land during the save", 
     store.close();
   }
 });
+
+it("releases the image root when directory creation fails and allows a retry", async () => {
+  const root = crypto.randomUUID();
+  const failure = new Error("Cannot create directory");
+  const create = vi.spyOn(FileClient.prototype, "createDir").mockRejectedValueOnce(failure);
+  try {
+    await expect(openAttachmentsFileSystem(root)).rejects.toBe(failure);
+    const files = await openAttachmentsFileSystem(root);
+    await expect(files.client().isDirectory("attachments")).resolves.toBe(true);
+  } finally {
+    create.mockRestore();
+    await closeAttachmentsFileSystem(root);
+  }
+});
