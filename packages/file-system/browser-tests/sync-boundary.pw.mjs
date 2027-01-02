@@ -5,25 +5,18 @@ test("browser sync exposes only ordered methods and requires canApply", async ({
   const result = await page.evaluate(async () => {
     const wasm = await import("/packages/file-system/pkg/file_system_wasm.js");
     const { FileSystem } = await import("/packages/file-system/esm/index.js");
-    const surface = [
-      "announce",
-      "fetch",
-      "pump",
-      "sync",
-      "export_snapshots",
-      "exchange_metadata",
-      "fetch_file",
-      "fetch_file_from",
-      "serve_file",
-    ].map((name) => [name, typeof wasm.FileSystemHandle.prototype[name]]);
+    const methods = ({ prototype }) =>
+      Object.getOwnPropertyNames(prototype)
+        .filter((name) => name !== "constructor" && !name.startsWith("__"))
+        .sort();
     const files = await FileSystem.open("missing-callback", {
       peerId: "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
     });
     let calls = 0;
     let omitted = "";
     try {
-      await files.exchangeMetadata(
-        "right",
+      const sync = await files.attach("right");
+      await sync.exchangeMetadata(
         {
           async send() {
             calls++;
@@ -36,30 +29,47 @@ test("browser sync exposes only ordered methods and requires canApply", async ({
         "initiator"
       );
     } catch (error) {
-      omitted = String(error);
+      omitted = `${error.kind} ${error.retryable}`;
     } finally {
       files.close();
     }
     return {
-      surface,
-      wrapperExport: typeof FileSystem.prototype.exportSnapshots,
+      control: methods(wasm.FileSystemHandle),
+      sync: methods(wasm.SyncAttachmentHandle),
+      wrapper: methods(FileSystem),
       omitted,
       calls,
     };
   });
-  expect(result.surface).toEqual([
-    ["announce", "undefined"],
-    ["fetch", "undefined"],
-    ["pump", "undefined"],
-    ["sync", "undefined"],
-    ["export_snapshots", "undefined"],
-    ["exchange_metadata", "function"],
-    ["fetch_file", "function"],
-    ["fetch_file_from", "function"],
-    ["serve_file", "function"],
+  expect(result.control).toEqual([
+    "attach",
+    "client",
+    "close",
+    "free",
+    "residency",
+    "setResidency",
+    "watchMetadataChanges",
   ]);
-  expect(result.wrapperExport).toBe("undefined");
-  expect(result.omitted).not.toBe("");
+  expect(result.sync).toEqual([
+    "acknowledge",
+    "exchangeMetadata",
+    "fetchFile",
+    "free",
+    "isCurrent",
+    "localChanged",
+    "selectContent",
+    "serveFile",
+  ]);
+  expect(result.wrapper).toEqual([
+    "attach",
+    "client",
+    "close",
+    "onMetadataChange",
+    "residency",
+    "setResidency",
+    "storageName",
+  ]);
+  expect(result.omitted).toBe("denied false");
   expect(result.calls).toBe(0);
 });
 
@@ -71,9 +81,10 @@ test("browser fetch verifies the full revision before publishing", async ({ page
     const rightId = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
     const left = await FileSystem.open("explicit-left", { peerId: leftId });
     const right = await FileSystem.open("explicit-right", { peerId: rightId });
-    const cursor = await right.openContentCursor();
+    const leftSync = await left.attach(rightId);
+    const rightSync = await right.attach(leftId);
     const expected = Uint8Array.from({ length: 150_123 }, (_, index) => index % 251);
-    const written = await left.write("note", expected);
+    const written = await left.client().write("note", expected);
     function frames(port, corrupt = false) {
       const queue = [];
       let pending;
@@ -115,27 +126,27 @@ test("browser fetch verifies the full revision before publishing", async ({ page
       }
     }
     try {
-      await right.selectContent(cursor, false);
-      cursor.acknowledge();
+      await rightSync.selectContent(false);
+      rightSync.acknowledge();
       await exchange((leftFrames, rightFrames) =>
         Promise.all([
-          left.exchangeMetadata(rightId, leftFrames, "initiator"),
-          right.exchangeMetadata(leftId, rightFrames, "responder"),
+          leftSync.exchangeMetadata(leftFrames, "initiator"),
+          rightSync.exchangeMetadata(rightFrames, "responder"),
         ])
       );
-      const selection = await right.selectContent(cursor, false);
+      const selection = await rightSync.selectContent(false);
       let mismatch = "";
       function transfer(leftFrames, rightFrames) {
         return Promise.all([
-          left.serveFile("note", rightId, leftFrames),
-          right.fetchFile("note", leftId, rightFrames).catch((error) => {
+          leftSync.serveFile("note", leftFrames),
+          rightSync.fetchFile("note", rightFrames).catch((error) => {
             mismatch = String(error);
           }),
         ]);
       }
       await exchange(transfer, true);
       const rejected = mismatch;
-      const retained = await right.hasContent("note");
+      const retained = await right.client().hasContent("note");
       const move = FileSystemFileHandle.prototype.move;
       FileSystemFileHandle.prototype.move = () => {
         throw new Error("injected OPFS publication failure");
@@ -146,10 +157,10 @@ test("browser fetch verifies the full revision before publishing", async ({ page
         FileSystemFileHandle.prototype.move = move;
       }
       const failedMove = mismatch;
-      const visibleAfterFailedMove = await right.hasContent("note");
+      const visibleAfterFailedMove = await right.client().hasContent("note");
       mismatch = "";
       await exchange(transfer);
-      const actual = await right.read("note");
+      const actual = await right.client().read("note");
       return {
         selection,
         revision: written.meta.revision,
@@ -162,7 +173,6 @@ test("browser fetch verifies the full revision before publishing", async ({ page
           actual.length === expected.length && actual.every((byte, i) => byte === expected[i]),
       };
     } finally {
-      cursor.free();
       left.close();
       right.close();
     }
@@ -198,17 +208,9 @@ test("browser sync needs an explicit valid peer key", async ({ page }) => {
       }
     }
     const local = await FileSystem.openLocal("local-only");
-    await local.write("note", new Uint8Array([1]));
+    await local.client().write("note", new Uint8Array([1]));
     try {
-      await local.exchangeMetadata(
-        "remote",
-        {
-          canApply: () => true,
-          send: () => Promise.reject(new Error("unexpected send")),
-          receive: () => Promise.reject(new Error("unexpected receive")),
-        },
-        "initiator"
-      );
+      await local.attach("remote");
       errors.push("");
     } catch (error) {
       errors.push(String(error));
@@ -226,8 +228,8 @@ test("retiring an absent immutable path survives browser reload", async ({ page 
   await page.evaluate(async () => {
     const { FileSystem } = await import("/packages/file-system/esm/index.js");
     const files = await FileSystem.openLocal("retired-attachment");
-    await files.retireFile("images/late");
-    await files.write("images/keep", Uint8Array.of(42));
+    await files.client().retireFile("images/late");
+    await files.client().write("images/keep", Uint8Array.of(42));
     files.close();
   });
   await page.reload();
@@ -235,12 +237,15 @@ test("retiring an absent immutable path survives browser reload", async ({ page 
     const { FileSystem } = await import("/packages/file-system/esm/index.js");
     const files = await FileSystem.openLocal("retired-attachment");
     try {
-      await files.retireFile("images/late");
-      const denied = await files.write("images/late", Uint8Array.of(1)).then(
-        () => false,
-        (error) => error.kind === "denied"
-      );
-      return { denied, bytes: Array.from(await files.read("images/keep")) };
+      await files.client().retireFile("images/late");
+      const denied = await files
+        .client()
+        .write("images/late", Uint8Array.of(1))
+        .then(
+          () => false,
+          (error) => error.kind === "denied"
+        );
+      return { denied, bytes: Array.from(await files.client().read("images/keep")) };
     } finally {
       files.close();
     }
@@ -260,9 +265,9 @@ test("browser metadata deadline cancels a stalled receive", async ({ page }) => 
     const started = new Promise((resolve) => {
       waiting = resolve;
     });
-    window.metadataDeadline = files
+    const sync = await files.attach("right");
+    window.metadataDeadline = sync
       .exchangeMetadata(
-        "right",
         {
           canApply: () => true,
           async send() {},
@@ -292,6 +297,8 @@ test("OPFS preserves concurrent parent and child files after reopen", async ({ p
     const rightId = "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c";
     const left = await FileSystem.open("hierarchy-left", { peerId: leftId });
     const right = await FileSystem.open("hierarchy-right", { peerId: rightId });
+    const leftSync = await left.attach(rightId);
+    const rightSync = await right.attach(leftId);
 
     // Each side handles one ordered receive at a time.
     function frames(port) {
@@ -332,18 +339,18 @@ test("OPFS preserves concurrent parent and child files after reopen", async ({ p
       }
     }
 
-    await left.write("docs", new Uint8Array([7, 8]));
-    await right.write("docs/readme.txt", new Uint8Array([9, 10]));
+    await left.client().write("docs", new Uint8Array([7, 8]));
+    await right.client().write("docs/readme.txt", new Uint8Array([9, 10]));
     await exchange((outgoing, incoming) =>
       Promise.all([
-        left.exchangeMetadata(rightId, outgoing, "initiator"),
-        right.exchangeMetadata(leftId, incoming, "responder"),
+        leftSync.exchangeMetadata(outgoing, "initiator"),
+        rightSync.exchangeMetadata(incoming, "responder"),
       ])
     );
     await exchange((outgoing, incoming) =>
       Promise.all([
-        left.serveFile("docs/.offs-conflict", rightId, outgoing),
-        right.fetchFile("docs/.offs-conflict", leftId, incoming),
+        leftSync.serveFile("docs/.offs-conflict", outgoing),
+        rightSync.fetchFile("docs/.offs-conflict", incoming),
       ])
     );
     left.close();
@@ -352,10 +359,10 @@ test("OPFS preserves concurrent parent and child files after reopen", async ({ p
     const reopened = await FileSystem.open("hierarchy-right", { peerId: rightId });
     try {
       return {
-        root: (await reopened.list("")).map(({ path }) => path),
-        children: (await reopened.list("docs")).map(({ path }) => path),
-        parentBytes: Array.from(await reopened.read("docs/.offs-conflict")),
-        childBytes: Array.from(await reopened.read("docs/readme.txt")),
+        root: (await reopened.client().list("")).map(({ path }) => path),
+        children: (await reopened.client().list("docs")).map(({ path }) => path),
+        parentBytes: Array.from(await reopened.client().read("docs/.offs-conflict")),
+        childBytes: Array.from(await reopened.client().read("docs/readme.txt")),
       };
     } finally {
       reopened.close();
