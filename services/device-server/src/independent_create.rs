@@ -41,7 +41,7 @@ use setup::{
     IndependentCreateCommand, IndependentCreateControl, IndependentCreateIntent,
     IndependentOwnerPublic, IndependentSetupHost,
 };
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_util::sync::CancellationToken;
 
 use crate::{AppConfig, router::Permissions, services_node::ServicesNode};
@@ -143,42 +143,53 @@ pub async fn serve_independent_create(
         },
     }
 }
+/// Publishes the clients of a running Device service to the services in this process.
+type Serving = watch::Sender<Option<(ofdb_sql::Client, Arc<HostedControlPlane>)>>;
+
+fn publish(serving: Option<&Serving>, runtime: Option<&IndependentDeviceRuntime>) {
+    if let (Some(serving), Some(runtime)) = (serving, runtime) {
+        serving.send_replace(Some((runtime.identity.clone(), runtime.plane.clone())));
+    }
+}
+
+/// Opens the Node and the service again after a completed setup.
+async fn restore(
+    config: &AppConfig,
+    control: &IndependentCreateControl,
+) -> io::Result<Option<(ServicesNode, IndependentDeviceRuntime)>> {
+    let Some(record) = control.read_record::<Record>()? else {
+        return Ok(None);
+    };
+    record.validate()?;
+    if !record.complete {
+        return Ok(None);
+    }
+    let intent = control
+        .intent()
+        .await
+        .ok_or_else(|| io::Error::other("completed Management has no exact operation"))?;
+    if !group_file(config).is_file() {
+        return Err(io::Error::other("attempted Node group missing"));
+    }
+    let node = open_node(config, control, &intent, &record).await?;
+    let group = Arc::clone(&node.group);
+    verify(&group, &record).await?;
+    public(control, &intent, &record).await?;
+    let runtime = build(config, control, &intent, &record, Arc::clone(&group)).await?;
+    observe(control, group, &record)?;
+    control.restore(runtime.router()).await?;
+    Ok(Some((node, runtime)))
+}
+
 pub async fn run_owner_setup(
     config: Arc<AppConfig>,
     control: IndependentCreateControl,
     mut commands: mpsc::Receiver<IndependentCreateCommand>,
     shutdown: CancellationToken,
-    serving: Option<
-        tokio::sync::watch::Sender<Option<(ofdb_sql::Client, Arc<HostedControlPlane>)>>,
-    >,
+    serving: Option<Serving>,
 ) -> io::Result<()> {
-    let mut node = None;
-    let mut router = None;
-    if let Some(record) = control.read_record::<Record>()? {
-        record.validate()?;
-        if record.complete {
-            let intent = control
-                .intent()
-                .await
-                .ok_or_else(|| io::Error::other("completed Management has no exact operation"))?;
-            if !group_file(&config).is_file() {
-                return Err(io::Error::other("attempted Node group missing"));
-            }
-            let opened = open_node(&config, &control, &intent, &record).await?;
-            let group = Arc::clone(&opened.group);
-            node = Some(opened);
-            verify(&group, &record).await?;
-            public(&control, &intent, &record).await?;
-            router = Some(build(&config, &control, &intent, &record, Arc::clone(&group)).await?);
-            observe(&control, group, &record)?;
-            control
-                .restore(router.as_ref().expect("router").router())
-                .await?;
-        }
-    }
-    if let (Some(serving), Some(runtime)) = (&serving, &router) {
-        serving.send_replace(Some((runtime.identity.clone(), runtime.plane.clone())));
-    }
+    let (mut node, mut router) = restore(&config, &control).await?.unzip();
+    publish(serving.as_ref(), router.as_ref());
     loop {
         let command = tokio::select! { biased; () = shutdown.cancelled() => break, command = commands.recv() => match command { Some(command) => command, None => break } };
         if let Err(error) = provision(&config, &control, &command, &mut node, &mut router).await {
@@ -188,9 +199,7 @@ pub async fn run_owner_setup(
             );
             control.unfinished().await;
         }
-        if let (Some(serving), Some(runtime)) = (&serving, &router) {
-            serving.send_replace(Some((runtime.identity.clone(), runtime.plane.clone())));
-        }
+        publish(serving.as_ref(), router.as_ref());
     }
     drop(router);
     if let Some(node) = node {
@@ -332,47 +341,22 @@ async fn build(
         plane,
     })
 }
-async fn provision(
-    config: &AppConfig,
-    control: &IndependentCreateControl,
-    command: &IndependentCreateCommand,
-    node: &mut Option<ServicesNode>,
-    router: &mut Option<IndependentDeviceRuntime>,
-) -> io::Result<()> {
-    let mut record = match control.read_record::<Record>()? {
-        Some(record) => record,
-        None => {
-            let record = Record::new();
-            control.write_record(&record)?;
-            record
-        }
-    };
-    record.validate()?;
-    if record.complete {
-        return control
-            .finish(
-                command,
-                router
-                    .as_ref()
-                    .ok_or_else(|| io::Error::other("completed Management runtime not reopened"))?
-                    .router(),
-                &record,
-            )
-            .await;
-    }
-    let protected_at = Instant::now();
+/// Creates the Client secret and the Node key once. A retry loads them.
+fn protect_keys(control: &IndependentCreateControl, record: &mut Record) -> io::Result<()> {
+    let service = service(control);
+    let client = record.client.to_string();
     if !record.secret_attempted {
         record.secret_attempted = true;
-        control.write_record(&record)?;
-        create_setup_secret(&service(control), &record.client.to_string())?;
+        control.write_record(&*record)?;
+        create_setup_secret(&service, &client)?;
     }
-    load_setup_secret(&service(control), &record.client.to_string())?;
+    load_setup_secret(&service, &client)?;
     if !record.endpoint_attempted {
         record.endpoint_attempted = true;
-        control.write_record(&record)?;
-        create_setup_secret(&service(control), "endpoint")?;
+        control.write_record(&*record)?;
+        create_setup_secret(&service, "endpoint")?;
     }
-    let secret: iroh::SecretKey = load_setup_secret(&service(control), "endpoint")?
+    let secret: iroh::SecretKey = load_setup_secret(&service, "endpoint")?
         .parse()
         .map_err(io::Error::other)?;
     let endpoint = secret.public().to_string();
@@ -384,13 +368,16 @@ async fn provision(
         return Err(io::Error::other("protected endpoint changed"));
     }
     record.endpoint = Some(endpoint);
-    control.write_record(&record)?;
-    log::debug!(
-        "Independent setup owner=device purpose={} phase=consumer-endpoint-keys elapsed_ms={}",
-        command.intent.purpose,
-        protected_at.elapsed().as_millis()
-    );
-    public(control, &command.intent, &record).await?;
+    control.write_record(&*record)
+}
+
+/// Waits until the `IdP` names the first User, and returns that User and the Management
+/// Application.
+async fn adopt_seed(
+    control: &IndependentCreateControl,
+    command: &IndependentCreateCommand,
+    record: &mut Record,
+) -> io::Result<(Id, Id)> {
     control
         .wait_registered(&record.client.to_string(), &command.cancellation)
         .await?;
@@ -418,80 +405,112 @@ async fn provision(
     }
     record.user = Some(user);
     record.evaluator = Some(evaluator);
-    control.write_record(&record)?;
-    let opened_at = Instant::now();
-    if node.is_none() {
-        if !record.domain_attempted {
-            if Path::new(&config.data_dir).exists() {
-                return Err(io::Error::other("unattempted Management store exists"));
-            }
-            record.domain_attempted = true;
-            control.write_record(&record)?;
-        } else if !record.device.is_nil() && !group_file(config).is_file() {
-            return Err(io::Error::other("attempted Node group missing"));
+    control.write_record(&*record)?;
+    Ok((user, management_application))
+}
+
+/// Opens the Node for the first time, or again after an interrupted attempt.
+async fn create_node(
+    config: &AppConfig,
+    control: &IndependentCreateControl,
+    intent: &IndependentCreateIntent,
+    record: &mut Record,
+) -> io::Result<ServicesNode> {
+    if !record.domain_attempted {
+        if Path::new(&config.data_dir).exists() {
+            return Err(io::Error::other("unattempted Management store exists"));
         }
-        *node = Some(open_node(config, control, &command.intent, &record).await?);
+        record.domain_attempted = true;
+        control.write_record(&*record)?;
+    } else if !record.device.is_nil() && !group_file(config).is_file() {
+        return Err(io::Error::other("attempted Node group missing"));
     }
+    open_node(config, control, intent, record).await
+}
+
+/// Creates the Management data and binds the setup to the Node.
+async fn seed(
+    identity: &ofdb_sql::Client,
+    control: &IndependentCreateControl,
+    node: &ServicesNode,
+    (user, management_application): (Id, Id),
+    record: &mut Record,
+) -> io::Result<()> {
+    management_service::ofdb::up(identity)
+        .await
+        .map_err(io::Error::other)?;
+    management_service::ofdb::provision_initial_operator(identity, user, management_application)
+        .await
+        .map_err(io::Error::other)?;
+    let device = node.member().await?.id.parse().map_err(io::Error::other)?;
+    if !record.device.is_nil() && record.device != device {
+        return Err(io::Error::other("Installation endpoint binding changed"));
+    }
+    record.device = device;
+    control.write_record(&*record)?;
+    verify(&node.group, record).await
+}
+
+fn log_phase(phase: &str, started: Instant) {
     log::debug!(
-        "Independent setup owner=device purpose=create phase=schema-open elapsed_ms={}",
-        opened_at.elapsed().as_millis()
+        "Independent setup owner=device purpose=create phase={phase} elapsed_ms={}",
+        started.elapsed().as_millis()
     );
+}
+
+async fn provision(
+    config: &AppConfig,
+    control: &IndependentCreateControl,
+    command: &IndependentCreateCommand,
+    node: &mut Option<ServicesNode>,
+    router: &mut Option<IndependentDeviceRuntime>,
+) -> io::Result<()> {
+    let mut record = match control.read_record::<Record>()? {
+        Some(record) => record,
+        None => {
+            let record = Record::new();
+            control.write_record(&record)?;
+            record
+        }
+    };
+    record.validate()?;
+    if record.complete {
+        let runtime = router
+            .as_ref()
+            .ok_or_else(|| io::Error::other("completed Management runtime not reopened"))?;
+        return control.finish(command, runtime.router(), &record).await;
+    }
+    let started = Instant::now();
+    protect_keys(control, &mut record)?;
+    log_phase("consumer-endpoint-keys", started);
+    public(control, &command.intent, &record).await?;
+    let owners = adopt_seed(control, command, &mut record).await?;
+    let started = Instant::now();
+    if node.is_none() {
+        *node = Some(create_node(config, control, &command.intent, &mut record).await?);
+    }
+    let node = node.as_ref().expect("opened Node");
+    log_phase("schema-open", started);
     if command.cancellation.is_cancelled() {
         return Err(io::Error::new(
             io::ErrorKind::Interrupted,
             "Create cancelled",
         ));
     }
-    let node = node.as_ref().expect("opened Node");
-    let seeded_at = Instant::now();
-    let identity_client = identity_client(config, control, &command.intent).await?;
-    management_service::ofdb::up(&identity_client)
-        .await
-        .map_err(io::Error::other)?;
-    management_service::ofdb::provision_initial_operator(
-        &identity_client,
-        user,
-        management_application,
-    )
-    .await
-    .map_err(io::Error::other)?;
-    let device = node.member().await?.id.parse().map_err(io::Error::other)?;
-    if !record.device.is_nil() && record.device != device {
-        return Err(io::Error::other("Installation endpoint binding changed"));
-    }
-    record.device = device;
-    control.write_record(&record)?;
-    verify(&node.group, &record).await?;
-    log::debug!(
-        "Independent setup owner=device purpose=create phase=semantic-seed elapsed_ms={}",
-        seeded_at.elapsed().as_millis()
-    );
-    let serving_at = Instant::now();
+    let started = Instant::now();
+    let identity = identity_client(config, control, &command.intent).await?;
+    seed(&identity, control, node, owners, &mut record).await?;
+    log_phase("semantic-seed", started);
+    let started = Instant::now();
     if router.is_none() {
-        *router = Some(
-            build(
-                config,
-                control,
-                &command.intent,
-                &record,
-                Arc::clone(&node.group),
-            )
-            .await?,
-        );
+        let group = Arc::clone(&node.group);
+        *router = Some(build(config, control, &command.intent, &record, group).await?);
     }
-    log::debug!(
-        "Independent setup owner=device purpose=create phase=serving elapsed_ms={}",
-        serving_at.elapsed().as_millis()
-    );
+    let runtime = router.as_ref().expect("Management router");
+    log_phase("serving", started);
     record.complete = true;
     observe(control, Arc::clone(&node.group), &record)?;
-    control
-        .finish(
-            command,
-            router.as_ref().expect("Management router").router(),
-            &record,
-        )
-        .await
+    control.finish(command, runtime.router(), &record).await
 }
 
 async fn identity_client(

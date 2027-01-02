@@ -30,7 +30,7 @@ use server_common::{IndependentCreateIntent, LocalTls};
 use tokio::time::{Duration, Instant, sleep};
 use tokio_util::sync::CancellationToken;
 
-use crate::owner_composition_tests::create::{setup, setup_code};
+use crate::owner_composition_tests::create::{released, setup, setup_code};
 
 pub(super) fn prepare_trust_removal(root: &Path) {
     let command = root.join("commands/pkexec");
@@ -554,10 +554,14 @@ async fn qualify_unsupported_records(root: &Path, provider: &Provider) {
                 result.is_err(),
                 "ordinary startup refuses unsupported {owner} evidence"
             );
-            let error = reset(owner, &domain, true)
-                .await
-                .expect_err("unsupported/malformed evidence must refuse before deletion");
-            assert!(error.to_string().contains(reason), "{owner}: {error}");
+            let error = released("operation.lock is active", async || {
+                reset(owner, &domain, true)
+                    .await
+                    .map_err(|error| error.to_string())
+            })
+            .await
+            .expect_err("unsupported/malformed evidence must refuse before deletion");
+            assert!(error.contains(reason), "{owner}: {error}");
             assert_eq!(provider.snapshot(), before, "protected material preserved");
             assert_eq!(fs::read(&path).expect("worker preserved"), bytes);
             assert_eq!(

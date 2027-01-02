@@ -1,9 +1,7 @@
 #[cfg(target_os = "linux")]
 mod create;
 #[cfg(target_os = "linux")]
-#[cfg(target_os = "linux")]
 mod operation;
 mod permissions;
-#[cfg(target_os = "linux")]
 #[cfg(target_os = "linux")]
 mod reset;
